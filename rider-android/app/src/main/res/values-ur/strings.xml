@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ڈیرہ شنواری رائیڈر</string>
+    <string name="brand_title">ڈیرہ شنواری</string>
+    <string name="brand_urdu">دیره شنوار</string>
+    <string name="brand_subtitle">ریسٹورنٹ اینڈ فاسٹ فوڈ · رائیڈر ایپ</string>
+
+    <string name="loading">لوڈ ہو رہا ہے…</string>
+    <string name="retry">دوبارہ کوشش کریں</string>
+    <string name="cancel">منسوخ کریں</string>
+    <string name="confirm">تصدیق کریں</string>
+    <string name="save">محفوظ کریں</string>
+    <string name="back">واپس</string>
+    <string name="unavailable">دستیاب نہیں</string>
+    <string name="not_configured">ایڈمن نے مقرر نہیں کیا</string>
+
+    <string name="login_heading">رائیڈر سائن ان</string>
+    <string name="login_subtitle">ڈیرہ شنواری ایڈمن سے منسلک ہونے کے لیے گوگل اکاؤنٹ سے سائن ان کریں۔</string>
+    <string name="btn_google_sign_in">گوگل کے ساتھ جاری رکھیں</string>
+    <string name="register_heading">رائیڈر رجسٹریشن مکمل کریں</string>
+    <string name="hint_full_name">مکمل نام</string>
+    <string name="hint_phone">فون / واٹس ایپ نمبر (03XXXXXXXXX)</string>
+    <string name="hint_vehicle_type">سواری کی قسم (بائیک / اسکوٹر / کار)</string>
+    <string name="hint_plate_number">نمبر پلیٹ</string>
+    <string name="btn_submit_registration">ایڈمن منظوری کے لیے بھیجیں</string>
+
+    <string name="pending_title">ایڈمن کی منظوری کا انتظار ہے</string>
+    <string name="pending_desc">آپ کا رائیڈر اکاؤنٹ زیر التواء ہے۔ ڈلیوری شروع کرنے سے پہلے ایڈمن کی منظوری ضروری ہے۔</string>
+    <string name="suspended_title">اکاؤنٹ معطل ہے</string>
+    <string name="suspended_desc">ایڈمن کی جانب سے آپ کی رائیڈر رسائی معطل کر دی گئی ہے۔ ریسٹورنٹ انتظامیہ سے رابطہ کریں۔</string>
+    <string name="btn_refresh_status">منظوری چیک کریں</string>
+    <string name="btn_sign_out">سائن آؤٹ</string>
+
+    <string name="nav_dashboard">ہوم</string>
+    <string name="nav_orders">ڈلیوریز</string>
+    <string name="nav_history">ریکارڈ</string>
+    <string name="nav_profile">پروفائل</string>
+
+    <string name="status_online">آن لائن · دستیاب</string>
+    <string name="status_offline">آف لائن</string>
+    <string name="conn_online">آن لائن</string>
+    <string name="conn_offline">آف لائن (محفوظ شدہ)</string>
+    <string name="conn_syncing">ہم آہنگی جاری (%1$d قطار میں)</string>
+    <string name="last_sync">آخری سنک: %1$s</string>
+
+    <string name="kpi_new">نیا آرڈر</string>
+    <string name="kpi_active">جاری</string>
+    <string name="kpi_pickup">پک اپ باقی</string>
+    <string name="kpi_delivered_today">آج مکمل</string>
+    <string name="kpi_failed_today">ناکام / منسوخ</string>
+
+    <string name="current_delivery">موجودہ فعال ڈلیوری</string>
+    <string name="no_active_delivery">اس وقت کوئی فعال ڈلیوری نہیں ہے۔ نئے آرڈرز کے لیے آن لائن رہیں۔</string>
+    <string name="recent_activity">حالیہ سرگرمی</string>
+    <string name="notifications_title">اطلاعات</string>
+    <string name="notifications_disabled_banner">اطلاعات بند ہیں۔ نئے آرڈر کی اطلاع کے لیے سیٹنگز سے نوٹیفکیشن آن کریں۔</string>
+    <string name="open_settings">سیٹنگز کھولیں</string>
+
+    <string name="order_items">آرڈر کی تفصیل</string>
+    <string name="customer_details">کسٹمر کی معلومات</string>
+    <string name="delivery_instructions">ڈلیوری ہدایات</string>
+    <string name="payment_collection">ادائیگی اور کیش وصولی</string>
+    <string name="btn_call_customer">کال</string>
+    <string name="btn_whatsapp_customer">واٹس ایپ</string>
+    <string name="btn_navigate">نیویگیٹ</string>
+    <string name="btn_copy_phone">نمبر کاپی</string>
+    <string name="step_submit_cash">کیش کاؤنٹر پر جمع کرائیں</string>
+
+    <string name="step_accept">آرڈر قبول کریں</string>
+    <string name="step_decline">مسترد کریں</string>
+    <string name="step_arrived_restaurant">ریسٹورنٹ پہنچ گیا</string>
+    <string name="step_picked_up">آرڈر پک اپ کی تصدیق</string>
+    <string name="step_arrived_customer">کسٹمر کے پاس پہنچ گیا</string>
+    <string name="step_mark_delivered">ڈلیوری مکمل</string>
+    <string name="step_report_failed">ڈلیوری ناکام رپورٹ</string>
+    <string name="order_cancelled_banner">ایڈمن نے منسوخ کر دیا — ڈلیوری روک دی گئی ہے۔</string>
+
+    <string name="sos_button">SOS</string>
+    <string name="sos_title">رائیڈر ہنگامی مدد (SOS)</string>
+    <string name="sos_warning">صرف ہنگامی صورت حال میں استعمال کریں۔ ایڈمن کو فوراً الرٹ بھیجا جاتا ہے۔</string>
+    <string name="sos_send_btn">SOS الرٹ ابھی بھیجیں</string>
+    <string name="sos_call_restaurant">ریسٹورنٹ ایمرجنسی کال</string>
+    <string name="sos_resolve_btn">مسئلہ حل ہو گیا</string>
+
+    <string name="history_title">ڈلیوری ہسٹری</string>
+    <string name="tab_delivered">مکمل</string>
+    <string name="tab_failed">ناکام</string>
+    <string name="tab_cancelled">منسوخ</string>
+    <string name="filter_today">آج</string>
+    <string name="filter_week">اس ہفتے</string>
+    <string name="filter_month">اس مہینے</string>
+
+    <string name="profile_title">رائیڈر پروفائل اور سیٹنگز</string>
+    <string name="language_label">ایپ کی زبان</string>
+    <string name="lang_english">English</string>
+    <string name="lang_urdu">اردو (Urdu RTL)</string>
+    <string name="location_perm_label">لوکیشن شیئرنگ اسٹیٹس</string>
+    <string name="notif_perm_label">نوٹیفکیشن اسٹیٹس</string>
+    <string name="protected_fields_note">کردار، منظوری، کمیشن پالیسی اور آرڈر تفویض مکمل طور پر ڈیرہ شنواری ایڈمن کے کنٹرول میں ہیں۔</string>
+</resources>

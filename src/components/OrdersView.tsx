@@ -1,0 +1,1287 @@
+import React, {useEffect, useMemo, useState} from 'react';
+import {collection, onSnapshot, orderBy, query} from 'firebase/firestore';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  CreditCard,
+  ExternalLink,
+  History,
+  Image as ImageIcon,
+  MapPin,
+  Printer,
+  Search,
+  ShieldAlert,
+  Trash2,
+  Truck,
+  Wallet,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {useAdminData} from '../context/AdminDataContext';
+import {db} from '../firebase';
+import {formatKarachiTime, formatPkr, toSafeIsoString} from '../lib/format';
+import {resolveCounterBoardStage, resolveOrderDisplayStatusLabel} from '../lib/orderStateMachine';
+import {formatReceiptText, triggerSystemPrintWindow} from '../lib/printer';
+import type {
+  CounterStageKey,
+  OrderChannel,
+  OrderEvent,
+  OrderRecord,
+  OrderStatus,
+  OrderType,
+  PaymentLedgerEntry,
+} from '../types';
+import {DeleteOrderPinModal} from './DeleteOrderPinModal';
+
+type StageFilter = 'all' | CounterStageKey | 'cancelled';
+
+function getStatusBadgeClass(status: OrderStatus): string {
+  switch (status) {
+    case 'pending':
+      return 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/40';
+    case 'accepted':
+      return 'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/40';
+    case 'preparing':
+      return 'bg-blue-50 text-[#2563EB] border-blue-200 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/40';
+    case 'ready':
+      return 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/40';
+    case 'dispatched':
+      return 'bg-indigo-50 text-indigo-800 border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/40';
+    case 'delivered':
+    case 'completed':
+      return 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-500/40';
+    case 'cancelled':
+      return 'bg-red-50 text-[#DC2626] border-red-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/40';
+    default:
+      return 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
+  }
+}
+
+function formatChannelLabel(channel: string): string {
+  if (channel === 'counter_app') return 'Counter App';
+  if (channel === 'pos_walkin') return 'Walk-in / POS';
+  if (channel === 'customer_web') return 'Customer Web';
+  if (channel === 'waiter_app') return 'Waiter App';
+  if (channel === 'whatsapp' || channel === 'whatsapp_bot') return 'WhatsApp';
+  if (channel === 'phone_call') return 'Phone Call';
+  return channel;
+}
+
+export const OrdersView: React.FC = () => {
+  const {
+    user,
+    orders,
+    riderAssignments,
+    printJobs,
+    settings,
+    safeSetDoc,
+    safeUpdateDoc,
+    deleteOrderWithCleanup,
+    resolveBumpedOrder,
+    adminEmergencyOrderOverride,
+    runLegacyOrdersMigration,
+    pushToast,
+  } = useAdminData();
+
+  const [channelFilter, setChannelFilter] = useState<'all' | OrderChannel>('all');
+  const [stageFilter, setStageFilter] = useState<StageFilter>('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | OrderType>('all');
+  const [onlyBumped, setOnlyBumped] = useState(false);
+  const [onlyNeedsReview, setOnlyNeedsReview] = useState(false);
+  const [migratingLegacy, setMigratingLegacy] = useState(false);
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const selectedOrder = useMemo(
+    () => (selectedOrderId ? orders.find((o) => o.id === selectedOrderId) || null : null),
+    [orders, selectedOrderId],
+  );
+  const selectedOrderAssignment = useMemo(
+    () =>
+      selectedOrder
+        ? riderAssignments.find((a) => a.orderId === selectedOrder.id) || null
+        : null,
+    [riderAssignments, selectedOrder],
+  );
+  const selectedOrderPrintJobs = useMemo(
+    () => (selectedOrder ? printJobs.filter((j) => j.orderId === selectedOrder.id) : []),
+    [printJobs, selectedOrder],
+  );
+
+  // Live event timeline for selected order
+  const [orderEvents, setOrderEvents] = useState<OrderEvent[]>([]);
+  useEffect(() => {
+    if (!selectedOrder?.id) {
+      setOrderEvents([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'orders', selectedOrder.id, 'events'),
+      orderBy('createdAt', 'desc'),
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list: OrderEvent[] = snap.docs.map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          return {
+            id: d.id,
+            action: String(data.action || 'event'),
+            fromStatus: data.fromStatus ? String(data.fromStatus) : undefined,
+            toStatus: data.toStatus ? String(data.toStatus) : undefined,
+            note: data.note ? String(data.note) : undefined,
+            actorEmail: String(data.actorEmail || 'system'),
+            createdAt: toSafeIsoString(data.createdAt),
+          };
+        });
+        setOrderEvents(list);
+      },
+      () => {
+        setOrderEvents([]);
+      },
+    );
+    return () => unsub();
+  }, [selectedOrder?.id]);
+
+  const [orderToDelete, setOrderToDelete] = useState<OrderRecord | null>(null);
+  const [bumpResolutionNote, setBumpResolutionNote] = useState('');
+  const [bumpBusy, setBumpBusy] = useState(false);
+
+  const [proofZoomUrl, setProofZoomUrl] = useState<string | null>(null);
+  const [showRejectProofBox, setShowRejectProofBox] = useState(false);
+  const [rejectProofReason, setRejectProofReason] = useState('');
+  const [paymentBusy, setPaymentBusy] = useState(false);
+
+  // Audited Emergency Override Panel State
+  const [showEmergencyOverride, setShowEmergencyOverride] = useState(false);
+  const [overrideStatus, setOverrideStatus] = useState<OrderStatus>('completed');
+  const [overrideReleaseTable, setOverrideReleaseTable] = useState(false);
+  const [overrideReason, setOverrideReason] = useState('');
+  const [overrideBusy, setOverrideBusy] = useState(false);
+
+  // Auto-open order if Admin tapped a notification
+  useEffect(() => {
+    const openById = (orderId: string) => {
+      const found = orders.find((o) => o.id === orderId);
+      if (found) setSelectedOrderId(found.id);
+    };
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const oid = params.get('orderId');
+      if (oid && orders.length > 0) {
+        openById(oid);
+        params.delete('orderId');
+        const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    } catch {
+      // ignore
+    }
+    const onNotifClick = (e: Event) => {
+      const custom = e as CustomEvent<{orderId?: string}>;
+      if (custom.detail?.orderId) openById(custom.detail.orderId);
+    };
+    window.addEventListener('dera-notification-order-click', onNotifClick);
+    return () => window.removeEventListener('dera-notification-order-click', onNotifClick);
+  }, [orders]);
+
+  const bumpedCount = useMemo(
+    () => orders.filter((o) => o.bumpedIncomplete === true).length,
+    [orders],
+  );
+  const needsReviewCount = useMemo(
+    () => orders.filter((o) => o.needsAdminReview === true).length,
+    [orders],
+  );
+
+  const channelCounts = useMemo(() => {
+    const map: Record<string, number> = {
+      all: orders.length,
+      counter_app: 0,
+      pos_walkin: 0,
+      customer_web: 0,
+      whatsapp: 0,
+      waiter_app: 0,
+      phone_call: 0,
+    };
+    orders.forEach((o) => {
+      if (map[o.channel] !== undefined) map[o.channel] += 1;
+    });
+    return map;
+  }, [orders]);
+
+  const stageCounts = useMemo(() => {
+    const map: Record<StageFilter, number> = {
+      all: 0,
+      new: 0,
+      preparing: 0,
+      ready: 0,
+      delivery: 0,
+      completed: 0,
+      cancelled: 0,
+    };
+    orders.forEach((o) => {
+      if (channelFilter !== 'all' && o.channel !== channelFilter) return;
+      if (typeFilter !== 'all' && o.orderType !== typeFilter) return;
+      if (onlyBumped && !o.bumpedIncomplete) return;
+      if (onlyNeedsReview && !o.needsAdminReview) return;
+      map.all += 1;
+      if (o.status === 'cancelled') {
+        map.cancelled += 1;
+      } else {
+        const st = resolveCounterBoardStage(o);
+        if (st !== 'exception') map[st] += 1;
+      }
+    });
+    return map;
+  }, [orders, channelFilter, typeFilter, onlyBumped, onlyNeedsReview]);
+
+  const filtered = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (onlyBumped && !o.bumpedIncomplete) return false;
+      if (onlyNeedsReview && !o.needsAdminReview) return false;
+      if (channelFilter !== 'all' && o.channel !== channelFilter) return false;
+      if (typeFilter !== 'all' && o.orderType !== typeFilter) return false;
+      if (stageFilter !== 'all') {
+        if (stageFilter === 'cancelled') {
+          if (o.status !== 'cancelled') return false;
+        } else if (o.status === 'cancelled' || resolveCounterBoardStage(o) !== stageFilter) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return (
+        o.orderNumber.toLowerCase().includes(q) ||
+        (o.customerName || '').toLowerCase().includes(q) ||
+        (o.customerPhone || '').toLowerCase().includes(q) ||
+        (o.tableLabel || '').toLowerCase().includes(q) ||
+        (o.serverName || '').toLowerCase().includes(q) ||
+        (o.riderName || '').toLowerCase().includes(q) ||
+        o.items.some((i) => i.name.toLowerCase().includes(q))
+      );
+    });
+  }, [orders, channelFilter, stageFilter, typeFilter, onlyBumped, onlyNeedsReview, searchTerm]);
+
+  const handleVerifyPayment = async (order: OrderRecord, methodOverride?: string) => {
+    if (paymentBusy) return;
+    setPaymentBusy(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const actor = user?.email || 'admin';
+      const remaining = Math.max(0, Math.round((order.totalPkr || 0) - (order.paidPkr || 0)));
+      const amountNow = remaining > 0 ? remaining : Math.round(order.totalPkr || 0);
+      const ledgerEntry: PaymentLedgerEntry = {
+        id: `pay_${Date.now()}`,
+        amountPkr: amountNow,
+        method: methodOverride || order.paymentMethod || 'Cash',
+        transactionId: order.transactionId,
+        action:
+          order.paymentMethod === 'EasyPaisa' || order.paymentMethod === 'JazzCash'
+            ? 'proof_verified'
+            : 'payment_received',
+        receivedBy: actor,
+        note: `Verified & marked Paid by ${actor}`,
+        createdAt: nowIso,
+      };
+      const nextLedger = [...(order.paymentLedger || []), ledgerEntry];
+      await safeUpdateDoc('orders', order.id, {
+        paymentMethod: methodOverride || order.paymentMethod,
+        paymentStatus: 'paid',
+        paymentVerificationStatus: 'verified',
+        paymentState: 'ONLINE_PAID_VERIFIED',
+        paymentVerifiedBy: actor,
+        paymentVerifiedAt: nowIso,
+        paymentRejectedReason: '',
+        paidPkr: Math.round(order.totalPkr || 0),
+        paymentLedger: nextLedger,
+        updatedAt: nowIso,
+      });
+      await safeSetDoc('publicOrderTracking', order.id, {
+        id: order.id,
+        orderNumber: order.orderNumber,
+        orderType: order.orderType,
+        status: order.status,
+        paymentMethod: methodOverride || order.paymentMethod,
+        paymentStatus: 'paid',
+        paymentVerificationStatus: 'verified',
+        paymentRejectedReason: '',
+        paidPkr: Math.round(order.totalPkr || 0),
+        totalPkr: Math.round(order.totalPkr || 0),
+        tableId: order.tableId,
+        tableLabel: order.tableLabel,
+        guestCount: order.guestCount,
+        updatedAt: nowIso,
+      });
+      await safeSetDoc(`orders/${order.id}/events`, `evt_pay_verify_${Date.now()}`, {
+        action: 'payment_verified',
+        note: `Verified ${methodOverride || order.paymentMethod} payment of ${formatPkr(order.totalPkr)}`,
+        actorEmail: actor,
+        createdAt: nowIso,
+      });
+      setShowRejectProofBox(false);
+      setRejectProofReason('');
+      pushToast('success', `Marked ${order.orderNumber} as Verified & Paid.`);
+    } finally {
+      setPaymentBusy(false);
+    }
+  };
+
+  const handleRejectPaymentProof = async (order: OrderRecord) => {
+    const reason = rejectProofReason.trim();
+    if (!reason) {
+      pushToast('warning', 'Please enter a rejection reason before rejecting payment proof.');
+      return;
+    }
+    if (paymentBusy) return;
+    setPaymentBusy(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const actor = user?.email || 'admin';
+      const ledgerEntry: PaymentLedgerEntry = {
+        id: `rej_${Date.now()}`,
+        amountPkr: 0,
+        method: order.paymentMethod || 'Online',
+        transactionId: order.transactionId,
+        action: 'proof_rejected',
+        receivedBy: actor,
+        note: `Proof rejected: ${reason}`,
+        createdAt: nowIso,
+      };
+      await safeUpdateDoc('orders', order.id, {
+        paymentStatus: 'unpaid',
+        paymentVerificationStatus: 'rejected',
+        paymentState: 'PAYMENT_ISSUE',
+        paymentRejectedReason: reason,
+        paidPkr: 0,
+        paymentLedger: [...(order.paymentLedger || []), ledgerEntry],
+        updatedAt: nowIso,
+      });
+      await safeSetDoc('publicOrderTracking', order.id, {
+        id: order.id,
+        orderNumber: order.orderNumber,
+        orderType: order.orderType,
+        status: order.status,
+        paymentMethod: order.paymentMethod,
+        paymentStatus: 'unpaid',
+        paymentVerificationStatus: 'rejected',
+        paymentRejectedReason: reason,
+        paidPkr: 0,
+        totalPkr: Math.round(order.totalPkr || 0),
+        tableId: order.tableId,
+        tableLabel: order.tableLabel,
+        guestCount: order.guestCount,
+        updatedAt: nowIso,
+      });
+      await safeSetDoc(`orders/${order.id}/events`, `evt_pay_reject_${Date.now()}`, {
+        action: 'payment_proof_rejected',
+        note: `Rejected ${order.paymentMethod} proof: ${reason}`,
+        actorEmail: actor,
+        createdAt: nowIso,
+      });
+      setShowRejectProofBox(false);
+      setRejectProofReason('');
+      pushToast('warning', `Rejected payment proof for ${order.orderNumber}.`);
+    } finally {
+      setPaymentBusy(false);
+    }
+  };
+
+  const handleExecuteEmergencyOverride = async () => {
+    if (!selectedOrder) return;
+    if (overrideReason.trim().length < 4) {
+      pushToast('warning', 'Enter a clear audit reason (min 4 characters) for emergency override.');
+      return;
+    }
+    setOverrideBusy(true);
+    try {
+      await adminEmergencyOrderOverride(
+        selectedOrder,
+        {
+          status: overrideStatus,
+          releaseTable: overrideReleaseTable,
+        },
+        overrideReason.trim(),
+      );
+      setOverrideReason('');
+      setShowEmergencyOverride(false);
+    } finally {
+      setOverrideBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3.5">
+      {/* Monitoring Notice + Legacy Migration Utility */}
+      <div className="bg-blue-50/70 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 rounded-xl px-3.5 py-2.5 text-xs text-blue-950 dark:text-blue-100 flex flex-wrap items-center justify-between gap-2">
+        <span>
+          <strong>Orders Monitor (Read-Only Routine Flow):</strong> Inspect orders across all 5 stages, timelines, printing logs, online payment proofs, and Admin Review exceptions. Routine processing &amp; rider dispatch run in the Counter App.
+        </span>
+        <button
+          type="button"
+          disabled={migratingLegacy}
+          onClick={async () => {
+            setMigratingLegacy(true);
+            try {
+              await runLegacyOrdersMigration();
+            } catch (err) {
+              pushToast('error', err instanceof Error ? err.message : 'Legacy migration failed.');
+            } finally {
+              setMigratingLegacy(false);
+            }
+          }}
+          className="h-7 px-3 rounded-lg bg-white dark:bg-slate-900 border border-blue-300 dark:border-blue-500/40 text-[#2563EB] dark:text-blue-200 text-[11px] font-bold hover:bg-blue-100/50 cursor-pointer disabled:opacity-50 shrink-0"
+        >
+          {migratingLegacy ? 'Normalizing Legacy Orders...' : 'Normalize Legacy Orders'}
+        </button>
+      </div>
+
+      {/* Unified Source Tabs + Search + Type Filter */}
+      <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-3.5 shadow-xs space-y-3">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          {(
+            [
+              {id: 'all', label: 'All Sources'},
+              {id: 'counter_app', label: 'Counter App'},
+              {id: 'pos_walkin', label: 'POS / Walk-in'},
+              {id: 'waiter_app', label: 'Waiter App'},
+              {id: 'customer_web', label: 'Customer Web'},
+              {id: 'whatsapp', label: 'WhatsApp'},
+              {id: 'phone_call', label: 'Phone'},
+            ] as const
+          ).map((tab) => {
+            const active = !onlyBumped && !onlyNeedsReview && channelFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setOnlyBumped(false);
+                  setOnlyNeedsReview(false);
+                  setChannelFilter(tab.id as 'all' | OrderChannel);
+                }}
+                className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
+                  active
+                    ? 'bg-[#2563EB] text-white'
+                    : 'bg-[#F5F7FA] dark:bg-slate-800 text-[#344054] dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums ${
+                    active ? 'bg-white/20 text-white' : 'bg-white dark:bg-slate-900 text-[#667085] dark:text-slate-400'
+                  }`}
+                >
+                  {channelCounts[tab.id] || 0}
+                </span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => {
+              setOnlyNeedsReview(false);
+              setOnlyBumped((v) => !v);
+            }}
+            className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
+              onlyBumped
+                ? 'bg-[#DC2626] text-white'
+                : bumpedCount > 0
+                  ? 'bg-red-50 dark:bg-rose-500/20 border border-red-200 dark:border-rose-500/40 text-[#DC2626] dark:text-rose-200'
+                  : 'bg-[#F5F7FA] dark:bg-slate-800 text-[#667085] dark:text-slate-400'
+            }`}
+          >
+            <AlertTriangle className="w-3.5 h-3.5" />
+            <span>BUMP / Incomplete</span>
+            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums bg-white/80 dark:bg-slate-900 text-[#DC2626]">
+              {bumpedCount}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOnlyBumped(false);
+              setOnlyNeedsReview((v) => !v);
+            }}
+            className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
+              onlyNeedsReview
+                ? 'bg-[#D97706] text-white'
+                : needsReviewCount > 0
+                  ? 'bg-amber-50 dark:bg-amber-500/20 border border-amber-200 dark:border-amber-500/40 text-[#B45309] dark:text-amber-200'
+                  : 'bg-[#F5F7FA] dark:bg-slate-800 text-[#667085] dark:text-slate-400'
+            }`}
+          >
+            <ShieldAlert className="w-3.5 h-3.5" />
+            <span>Admin Review Queue</span>
+            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums bg-white/80 dark:bg-slate-900 text-[#B45309]">
+              {needsReviewCount}
+            </span>
+          </button>
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 text-[#667085] absolute start-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Search order #, customer, phone, table, waiter, rider, or dish..."
+              className="w-full h-9 ps-9 pe-3 rounded-lg bg-white dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-xs text-[#172033] dark:text-white placeholder-[#667085]"
+            />
+          </div>
+          <select
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value as 'all' | OrderType)}
+            className="h-9 px-3 rounded-lg bg-white dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-xs font-medium text-[#172033] dark:text-slate-200 shrink-0"
+          >
+            <option value="all">All Order Types</option>
+            <option value="dine_in">Dine-In</option>
+            <option value="takeaway">Takeaway</option>
+            <option value="delivery">Delivery</option>
+          </select>
+        </div>
+
+        {/* 5-Stage Pipeline Pills */}
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+          {(
+            [
+              {id: 'all', label: 'All Stages'},
+              {id: 'new', label: '1. NEW'},
+              {id: 'preparing', label: '2. PREPARING'},
+              {id: 'ready', label: '3. READY'},
+              {id: 'delivery', label: '4. DELIVERY'},
+              {id: 'completed', label: '5. COMPLETED'},
+              {id: 'cancelled', label: 'Cancelled'},
+            ] as const
+          ).map((st) => {
+            const active = stageFilter === st.id;
+            return (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => setStageFilter(st.id)}
+                className={`h-7 px-2.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 border transition cursor-pointer ${
+                  active
+                    ? 'bg-[#172033] text-white border-[#172033] dark:bg-blue-600 dark:border-blue-600'
+                    : 'bg-white dark:bg-slate-800/60 border-[#E5E7EB] dark:border-slate-700 text-[#667085] dark:text-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                <span>{st.label}</span>
+                <span className="tabular-nums opacity-80">({stageCounts[st.id] || 0})</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Orders Table & Mobile List */}
+      <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
+        {filtered.length === 0 ? (
+          <div className="py-10 text-center text-xs text-[#667085]">
+            No orders match the selected filters.
+          </div>
+        ) : (
+          <>
+            <div className="md:hidden divide-y divide-[#E5E7EB] dark:divide-slate-800">
+              {filtered.map((o) => (
+                <div
+                  key={o.id}
+                  onClick={() => {
+                    setSelectedOrderId(o.id);
+                    setShowEmergencyOverride(false);
+                  }}
+                  className="p-3 space-y-2 hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer transition"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-mono text-xs font-bold text-[#172033] dark:text-white flex flex-wrap items-center gap-1.5">
+                        <span>{o.orderNumber}</span>
+                        <span className={`px-1.5 py-0.5 rounded border text-[10px] font-sans font-bold uppercase ${getStatusBadgeClass(o.status)}`}>
+                          {resolveOrderDisplayStatusLabel(o)}
+                        </span>
+                        {o.bumpedIncomplete && (
+                          <span className="rounded bg-red-100 text-[#DC2626] px-1.5 py-0.5 text-[10px] font-sans font-bold">
+                            BUMPED
+                          </span>
+                        )}
+                        {o.needsAdminReview && (
+                          <span className="rounded bg-amber-100 text-[#B45309] px-1.5 py-0.5 text-[10px] font-sans font-bold">
+                            REVIEW
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[#667085] truncate mt-0.5">
+                        {formatKarachiTime(o.createdAt)} · {formatChannelLabel(o.channel)} · {o.orderType.replace('_', ' ')}
+                        {o.tableLabel ? ` · ${o.tableLabel}` : ''}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="font-mono text-sm font-bold text-[#172033] dark:text-white tabular-nums">
+                        {formatPkr(o.totalPkr)}
+                      </div>
+                      <div className="text-[10px] font-semibold uppercase text-[#667085]">
+                        {o.paymentMethod || 'Cash'} · {o.paymentStatus}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="text-left text-[11px] font-semibold uppercase tracking-wider text-[#667085] dark:text-slate-400 border-b border-[#E5E7EB] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-800/60">
+                    <th className="py-2.5 px-3">Order #</th>
+                    <th className="py-2.5 px-3">Customer / Staff</th>
+                    <th className="py-2.5 px-3">Source</th>
+                    <th className="py-2.5 px-3">Type / Table</th>
+                    <th className="py-2.5 px-3">Payment</th>
+                    <th className="py-2.5 px-3">Status</th>
+                    <th className="py-2.5 px-3">Rider</th>
+                    <th className="py-2.5 px-3 text-right">Total</th>
+                    <th className="py-2.5 px-3 text-right">Inspect</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5E7EB] dark:divide-slate-800">
+                  {filtered.map((o) => (
+                    <tr
+                      key={o.id}
+                      onClick={() => {
+                        setSelectedOrderId(o.id);
+                        setShowEmergencyOverride(false);
+                      }}
+                      className="hover:bg-[#F8FAFC] dark:hover:bg-slate-800/40 cursor-pointer transition"
+                    >
+                      <td className="py-2.5 px-3 font-mono text-[#172033] dark:text-white">
+                        <div className="flex items-center gap-1.5 flex-wrap font-bold">
+                          <span>{o.orderNumber}</span>
+                          {o.bumpedIncomplete && (
+                            <span className="rounded bg-red-100 dark:bg-rose-500/20 text-[#DC2626] dark:text-rose-200 px-1.5 py-0.5 text-[10px] font-sans font-bold uppercase">
+                              BUMPED
+                            </span>
+                          )}
+                          {o.lastPrintStatus === 'failed' && (
+                            <span className="rounded bg-rose-100 text-rose-700 px-1.5 py-0.5 text-[10px] font-sans font-semibold">
+                              Print Failed
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-sans text-[#667085]">
+                          {formatKarachiTime(o.createdAt)}
+                          {o.kitchenPrintCount ? ` · KOT×${o.kitchenPrintCount}` : ''}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-[#172033] dark:text-slate-200">
+                        <div className="font-medium truncate max-w-[160px]">{o.customerName || o.serverName || 'Walk-in'}</div>
+                        <div className="text-[11px] text-[#667085] font-mono">{o.customerPhone || o.createdBy || '—'}</div>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span className="px-2 py-0.5 rounded-md bg-[#F5F7FA] dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 text-[#344054] dark:text-slate-300 text-[11px] font-medium whitespace-nowrap">
+                          {formatChannelLabel(o.channel)}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-[#344054] dark:text-slate-300 whitespace-nowrap">
+                        <span className="capitalize font-medium">{o.orderType.replace('_', ' ')}</span>
+                        {o.tableLabel ? ` · ${o.tableLabel}` : ''}
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                            o.paymentStatus === 'paid'
+                              ? 'bg-emerald-50 text-[#16A34A] dark:bg-emerald-500/15 dark:text-emerald-300'
+                              : o.paymentVerificationStatus === 'pending_verification'
+                                ? 'bg-blue-50 text-[#2563EB] dark:bg-blue-500/15 dark:text-blue-300'
+                                : 'bg-amber-50 text-[#D97706] dark:bg-amber-500/15 dark:text-amber-300'
+                          }`}
+                        >
+                          {o.paymentMethod || 'Cash'} · {o.paymentStatus}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        <div className="flex items-center gap-1 flex-wrap">
+                          <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${getStatusBadgeClass(o.status)}`}>
+                            {resolveOrderDisplayStatusLabel(o)}
+                          </span>
+                          {o.needsAdminReview && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-[#B45309] dark:text-amber-200 text-[10px] font-bold uppercase">
+                              Review
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-[#667085] dark:text-slate-300 whitespace-nowrap">
+                        {o.riderName || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-bold text-[#172033] dark:text-white tabular-nums whitespace-nowrap">
+                        {formatPkr(o.totalPkr)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedOrderId(o.id);
+                              setShowEmergencyOverride(false);
+                            }}
+                            className="h-7 px-2.5 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Inspect
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setOrderToDelete(o)}
+                            title="Delete Order (Requires PIN)"
+                            className="w-7 h-7 rounded-lg bg-red-50 dark:bg-rose-500/15 border border-red-200 dark:border-rose-500/40 hover:bg-red-100 text-[#DC2626] dark:text-rose-300 flex items-center justify-center cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Monitoring-First Order Inspector Modal */}
+      {selectedOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setSelectedOrderId(null)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-2xl max-w-2xl w-full p-4 sm:p-5 space-y-4 max-h-[88dvh] overflow-y-auto overscroll-contain"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="flex items-start justify-between border-b border-[#E5E7EB] dark:border-slate-800 pb-3 gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-base font-bold text-[#172033] dark:text-white font-mono">
+                    Order #{selectedOrder.orderNumber}
+                  </h3>
+                  <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${getStatusBadgeClass(selectedOrder.status)}`}>
+                    {resolveOrderDisplayStatusLabel(selectedOrder)}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-[#F5F7FA] dark:bg-slate-800 text-[#667085] dark:text-slate-300 text-[11px] font-medium">
+                    {formatChannelLabel(selectedOrder.channel)}
+                  </span>
+                </div>
+                <p className="text-xs text-[#667085] dark:text-slate-400 mt-0.5">
+                  {selectedOrder.orderType.replace('_', ' ').toUpperCase()}
+                  {selectedOrder.tableLabel ? ` · ${selectedOrder.tableLabel}` : ''}
+                  {selectedOrder.guestCount ? ` (${selectedOrder.guestCount} guests)` : ''} ·{' '}
+                  {formatKarachiTime(selectedOrder.createdAt)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedOrderId(null)}
+                className="w-8 h-8 rounded-lg border border-[#E5E7EB] dark:border-slate-700 text-[#667085] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Admin Review Queue Panel (COD Discrepancy / Delivery Failure / Legacy Audit) */}
+            {selectedOrder.needsAdminReview && (
+              <div className="rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-500/50 p-3.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                <div className="flex items-start gap-2 text-amber-950 dark:text-amber-100">
+                  <ShieldAlert className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-bold uppercase tracking-wide">
+                      Flagged for Admin Review
+                    </div>
+                    <div>
+                      {selectedOrder.codCollectionStatus === 'disputed'
+                        ? 'COD cash discrepancy reported at Counter handover.'
+                        : selectedOrder.incompleteReason === 'delivery_failed'
+                          ? `Delivery failed (${selectedOrder.incompleteNote || 'rider reported issue'}).`
+                          : 'Historical / legacy COD or settlement record requires Admin audit confirmation.'}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={reviewBusy}
+                  onClick={async () => {
+                    setReviewBusy(true);
+                    try {
+                      const nowIso = new Date().toISOString();
+                      await safeUpdateDoc('orders', selectedOrder.id, {
+                        needsAdminReview: false,
+                        updatedAt: nowIso,
+                      });
+                      await safeSetDoc(`orders/${selectedOrder.id}/events`, `evt_review_${Date.now()}`, {
+                        action: 'admin_review_cleared',
+                        note: 'Admin reviewed and cleared review flag',
+                        actorEmail: user?.email || 'admin',
+                        createdAt: nowIso,
+                      });
+                      pushToast('success', `Cleared Admin Review flag for #${selectedOrder.orderNumber}.`);
+                    } finally {
+                      setReviewBusy(false);
+                    }
+                  }}
+                  className="h-8 px-3 rounded-lg bg-[#D97706] hover:bg-amber-700 text-white font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  {reviewBusy ? 'Clearing...' : 'Mark Reviewed & Clear Flag'}
+                </button>
+              </div>
+            )}
+
+            {/* BUMP / INCOMPLETE Exception Resolution Panel */}
+            {selectedOrder.bumpedIncomplete && (
+              <div className="rounded-xl bg-red-50 dark:bg-rose-950/60 border border-red-300 dark:border-rose-500/50 p-3.5 space-y-2.5">
+                <div className="flex items-start gap-2 text-xs text-red-900 dark:text-rose-100">
+                  <AlertTriangle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-bold uppercase tracking-wide">
+                      BUMP / INCOMPLETE Exception — Admin Resolution Required
+                    </div>
+                    <div>
+                      Reason: <strong>{(selectedOrder.incompleteReason || 'unspecified').replace(/_/g, ' ')}</strong>
+                      {selectedOrder.bumpedBy ? ` · Bumped by ${selectedOrder.bumpedBy}` : ''}
+                    </div>
+                    {selectedOrder.incompleteNote && <div>Note: {selectedOrder.incompleteNote}</div>}
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  value={bumpResolutionNote}
+                  onChange={(e) => setBumpResolutionNote(e.target.value)}
+                  placeholder="Optional admin resolution note (logged to audit trail)..."
+                  className="w-full h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-red-200 dark:border-rose-500/40 text-xs text-[#172033] dark:text-white"
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    disabled={bumpBusy}
+                    onClick={async () => {
+                      setBumpBusy(true);
+                      try {
+                        await resolveBumpedOrder(selectedOrder, 'reopen_preparing', bumpResolutionNote);
+                        setBumpResolutionNote('');
+                      } finally {
+                        setBumpBusy(false);
+                      }
+                    }}
+                    className="h-8 px-3 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    Reopen to Preparing
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bumpBusy}
+                    onClick={async () => {
+                      setBumpBusy(true);
+                      try {
+                        await resolveBumpedOrder(selectedOrder, 'cancel', bumpResolutionNote);
+                        setBumpResolutionNote('');
+                      } finally {
+                        setBumpBusy(false);
+                      }
+                    }}
+                    className="h-8 px-3 rounded-lg bg-[#DC2626] hover:bg-red-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    Cancel Order
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bumpBusy}
+                    onClick={async () => {
+                      setBumpBusy(true);
+                      try {
+                        await resolveBumpedOrder(selectedOrder, 'resolve_refunded', bumpResolutionNote);
+                        setBumpResolutionNote('');
+                      } finally {
+                        setBumpBusy(false);
+                      }
+                    }}
+                    className="h-8 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    Resolve / Refunded
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Operational Separation Summary & Timestamps */}
+            <div className="bg-[#F8FAFC] dark:bg-slate-800/50 border border-[#E5E7EB] dark:border-slate-700 rounded-xl p-3 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-[#172033] dark:text-white">
+                  Operational Lifecycle (Managed in Counter / Waiter / Rider Apps)
+                </span>
+                <span className="text-[11px] font-mono text-[#667085]">
+                  State: {selectedOrder.operationalState || selectedOrder.status.toUpperCase()}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[#667085] dark:text-slate-400">
+                <span>Created: <strong className="text-[#172033] dark:text-slate-200">{formatKarachiTime(selectedOrder.createdAt)}</strong></span>
+                {selectedOrder.acceptedBy && <span>Accepted by: <strong className="text-[#172033] dark:text-slate-200">{selectedOrder.acceptedBy}</strong></span>}
+                {selectedOrder.preparationStartedAt && <span>Prep: <strong className="text-[#172033] dark:text-slate-200">{formatKarachiTime(selectedOrder.preparationStartedAt)}</strong></span>}
+                {selectedOrder.readyAt && <span>Ready: <strong className="text-[#172033] dark:text-slate-200">{formatKarachiTime(selectedOrder.readyAt)}</strong></span>}
+                {selectedOrder.dispatchedAt && <span>Dispatched: <strong className="text-[#172033] dark:text-slate-200">{formatKarachiTime(selectedOrder.dispatchedAt)}</strong></span>}
+                {selectedOrder.completedAt && <span>Completed: <strong className="text-[#16A34A]">{formatKarachiTime(selectedOrder.completedAt)}</strong></span>}
+              </div>
+            </div>
+
+            {/* Order Items Summary */}
+            <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-3.5 space-y-2">
+              <div className="text-xs font-bold text-[#172033] dark:text-white">
+                Order Items ({selectedOrder.items.length})
+              </div>
+              {selectedOrder.items.map((li) => (
+                <div key={li.lineId} className="flex items-start justify-between gap-2 text-xs text-[#344054] dark:text-slate-300">
+                  <div className="min-w-0">
+                    <span>
+                      {li.quantity}x {li.name} {li.note ? `(${li.note})` : ''}
+                    </span>
+                    {li.isAddOn && (
+                      <span className="ms-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                        + ADD-ON
+                      </span>
+                    )}
+                  </div>
+                  <span className="font-mono tabular-nums shrink-0 font-semibold">{formatPkr(li.lineTotalPkr)}</span>
+                </div>
+              ))}
+              <div className="border-t border-[#E5E7EB] dark:border-slate-800 pt-2 flex justify-between text-sm font-bold text-[#172033] dark:text-white tabular-nums">
+                <span>Total (Delivery {formatPkr(selectedOrder.deliveryFeePkr)}, Discount {formatPkr(selectedOrder.discountPkr || 0)})</span>
+                <span className="font-mono">{formatPkr(selectedOrder.totalPkr)}</span>
+              </div>
+            </div>
+
+            {/* Delivery & Rider Info (Read-Only Monitoring) */}
+            {selectedOrder.orderType === 'delivery' && (
+              <div className="bg-[#F8FAFC] dark:bg-slate-800/50 border border-[#E5E7EB] dark:border-slate-700 rounded-xl p-3.5 space-y-1.5 text-xs">
+                <div className="font-bold text-[#172033] dark:text-white flex items-center gap-1.5">
+                  <Truck className="w-4 h-4 text-[#2563EB]" />
+                  <span>Delivery &amp; Rider Assignment Monitor</span>
+                </div>
+                <div className="text-[#344054] dark:text-slate-300">
+                  Customer: <strong>{selectedOrder.customerName || '—'}</strong> · {selectedOrder.customerPhone || '—'}
+                </div>
+                <div className="text-[#667085] dark:text-slate-400">
+                  Address: {selectedOrder.deliveryAddress || '—'}
+                </div>
+                {(selectedOrder.locationMapUrl || (selectedOrder.deliveryLat && selectedOrder.deliveryLng)) && (
+                  <a
+                    href={
+                      selectedOrder.locationMapUrl ||
+                      `https://maps.google.com/?q=${selectedOrder.deliveryLat},${selectedOrder.deliveryLng}`
+                    }
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[#2563EB] hover:underline font-semibold"
+                  >
+                    <MapPin className="w-3.5 h-3.5" />
+                    <span>Open Customer Pin in Maps</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+                <div className="pt-1 text-[#344054] dark:text-slate-300">
+                  Rider:{' '}
+                  <strong>
+                    {selectedOrder.riderName
+                      ? `${selectedOrder.riderName} (${selectedOrder.riderPhone || ''}) · ${selectedOrderAssignment?.status?.replace(/_/g, ' ').toUpperCase() || 'ASSIGNED'}`
+                      : 'Not yet assigned by Counter'}
+                  </strong>
+                </div>
+              </div>
+            )}
+
+            {/* Payment & Proof Verification Panel */}
+            <div className="bg-[#F8FAFC] dark:bg-slate-800/60 border border-[#E5E7EB] dark:border-slate-700 rounded-xl p-3.5 space-y-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-bold text-[#172033] dark:text-white flex items-center gap-1.5">
+                  <CreditCard className="w-4 h-4 text-[#2563EB]" />
+                  <span>Payment: {selectedOrder.paymentMethod || 'Cash'}</span>
+                </div>
+                <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-700 font-bold uppercase text-[10px]">
+                  {selectedOrder.paymentStatus} · {(selectedOrder.paymentVerificationStatus || 'not_required').replace(/_/g, ' ')}
+                </span>
+              </div>
+
+              {(selectedOrder.transactionId || selectedOrder.paymentProofDataUrl) && (
+                <div className="space-y-2">
+                  {selectedOrder.transactionId && (
+                    <div>
+                      Transaction ID (TID): <strong className="font-mono text-[#2563EB]">{selectedOrder.transactionId}</strong>
+                    </div>
+                  )}
+                  {selectedOrder.paymentProofDataUrl && (
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setProofZoomUrl(selectedOrder.paymentProofDataUrl || null)}
+                        className="rounded-lg overflow-hidden border border-[#E5E7EB] cursor-pointer"
+                      >
+                        <img
+                          src={selectedOrder.paymentProofDataUrl}
+                          alt="Payment proof"
+                          className="w-20 h-20 object-cover"
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setProofZoomUrl(selectedOrder.paymentProofDataUrl || null)}
+                        className="h-8 px-3 rounded-lg bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-700 font-semibold text-[#2563EB] cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        <span>Inspect Full Screenshot</span>
+                      </button>
+                    </div>
+                  )}
+                  {selectedOrder.paymentStatus !== 'paid' && (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={paymentBusy}
+                          onClick={() => void handleVerifyPayment(selectedOrder)}
+                          className="h-8 px-3 rounded-lg bg-[#16A34A] hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Verify &amp; Mark Paid</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowRejectProofBox((v) => !v)}
+                          className="h-8 px-3 rounded-lg bg-red-50 border border-red-200 text-[#DC2626] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Reject Proof</span>
+                        </button>
+                      </div>
+                      {showRejectProofBox && (
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={rejectProofReason}
+                            onChange={(e) => setRejectProofReason(e.target.value)}
+                            placeholder="Reason for rejecting proof..."
+                            className="flex-1 h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-red-200 text-xs"
+                          />
+                          <button
+                            type="button"
+                            disabled={paymentBusy}
+                            onClick={() => void handleRejectPaymentProof(selectedOrder)}
+                            className="h-8 px-3 rounded-lg bg-[#DC2626] text-white font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            Confirm Reject
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {selectedOrderAssignment && (
+                <div className="pt-2 border-t border-[#E5E7EB] dark:border-slate-700 flex items-center justify-between text-[11px]">
+                  <span className="inline-flex items-center gap-1 font-semibold">
+                    <Wallet className="w-3.5 h-3.5 text-[#D97706]" />
+                    COD Handover: {(selectedOrderAssignment.cashHandoverStatus || 'not_applicable').replace(/_/g, ' ')}
+                  </span>
+                  {selectedOrderAssignment.cashConfirmedPkr !== undefined && (
+                    <span className="font-mono font-bold text-[#16A34A]">
+                      Confirmed {formatPkr(selectedOrderAssignment.cashConfirmedPkr)}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Print Job History & Audit Timeline */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-3 space-y-2">
+                <div className="text-xs font-bold text-[#172033] dark:text-white flex items-center gap-1.5">
+                  <History className="w-3.5 h-3.5 text-[#2563EB]" />
+                  <span>Live Order Timeline ({orderEvents.length})</span>
+                </div>
+                {orderEvents.length === 0 ? (
+                  <div className="text-[11px] text-[#667085]">No sub-events recorded yet.</div>
+                ) : (
+                  <div className="space-y-1.5 max-h-44 overflow-y-auto text-[11px]">
+                    {orderEvents.map((ev) => (
+                      <div key={ev.id} className="border-s-2 border-blue-200 dark:border-blue-500/40 ps-2 py-0.5">
+                        <div className="font-semibold text-[#172033] dark:text-slate-200 capitalize">
+                          {ev.action.replace(/_/g, ' ')}
+                          {ev.toStatus ? ` → ${ev.toStatus}` : ''}
+                        </div>
+                        {ev.note && <div className="text-[#667085] dark:text-slate-400">{ev.note}</div>}
+                        <div className="text-[10px] text-[#667085] flex items-center gap-1">
+                          <Clock className="w-2.5 h-2.5" />
+                          <span>{formatKarachiTime(ev.createdAt)} · {ev.actorEmail}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-3 space-y-2">
+                <div className="text-xs font-bold text-[#172033] dark:text-white flex items-center gap-1.5">
+                  <Printer className="w-3.5 h-3.5 text-[#2563EB]" />
+                  <span>Print History ({selectedOrderPrintJobs.length})</span>
+                </div>
+                {selectedOrderPrintJobs.length === 0 ? (
+                  <div className="text-[11px] text-[#667085]">No print jobs logged for this order.</div>
+                ) : (
+                  <div className="space-y-1.5 max-h-44 overflow-y-auto text-[11px]">
+                    {selectedOrderPrintJobs.map((j) => (
+                      <div key={j.id} className="flex items-center justify-between gap-2 border-b border-[#E5E7EB] dark:border-slate-800 pb-1 last:border-b-0">
+                        <div>
+                          <div className="font-semibold capitalize">{j.jobType.replace(/_/g, ' ')}</div>
+                          <div className="text-[10px] text-[#667085]">{formatKarachiTime(j.createdAt)}</div>
+                        </div>
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${j.status === 'failed' ? 'bg-red-50 text-[#DC2626]' : 'bg-emerald-50 text-emerald-700'}`}>
+                          {j.status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Narrowly Scoped, Audited Admin Emergency Override */}
+            <div className="rounded-xl border border-red-200 dark:border-rose-500/40 bg-red-50/50 dark:bg-rose-950/30 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowEmergencyOverride((v) => !v)}
+                className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-bold text-[#DC2626] dark:text-rose-300 cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <ShieldAlert className="w-4 h-4" />
+                  <span>Admin Emergency Override (Audited — Use Only for Stuck Orders)</span>
+                </span>
+                {showEmergencyOverride ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              </button>
+              {showEmergencyOverride && (
+                <div className="px-3.5 pb-3.5 pt-1 space-y-2.5 border-t border-red-200 dark:border-rose-500/30 text-xs">
+                  <p className="text-[11px] text-red-900 dark:text-rose-200">
+                    Every emergency override is permanently logged to the order audit timeline with your Admin Gmail and mandatory reason.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <select
+                      value={overrideStatus}
+                      onChange={(e) => setOverrideStatus(e.target.value as OrderStatus)}
+                      className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-red-200 dark:border-rose-500/40 text-xs"
+                    >
+                      <option value="preparing">Force Preparing</option>
+                      <option value="ready">Force Ready</option>
+                      <option value="dispatched">Force Dispatched</option>
+                      <option value="delivered">Force Delivered</option>
+                      <option value="completed">Force Completed</option>
+                      <option value="cancelled">Force Cancelled</option>
+                    </select>
+                    {selectedOrder.tableId && (
+                      <label className="inline-flex items-center gap-2 text-xs text-red-900 dark:text-rose-200">
+                        <input
+                          type="checkbox"
+                          checked={overrideReleaseTable}
+                          onChange={(e) => setOverrideReleaseTable(e.target.checked)}
+                        />
+                        <span>Also release {selectedOrder.tableLabel || 'Table'}</span>
+                      </label>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={overrideReason}
+                    onChange={(e) => setOverrideReason(e.target.value)}
+                    placeholder="Mandatory emergency reason (e.g. Counter tablet power failure / duplicate stuck order) *"
+                    className="w-full h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-red-200 dark:border-rose-500/40 text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={overrideBusy}
+                    onClick={() => void handleExecuteEmergencyOverride()}
+                    className="h-8 px-3.5 rounded-lg bg-[#DC2626] hover:bg-red-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {overrideBusy ? 'Applying Override...' : 'Confirm Audited Emergency Override'}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Footer Utilities */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E5E7EB] dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() =>
+                  triggerSystemPrintWindow(
+                    formatReceiptText(selectedOrder, settings, 'duplicate_receipt', true),
+                    settings.printerPaperWidth,
+                    selectedOrder.orderNumber,
+                    selectedOrder.id,
+                  )
+                }
+                className="h-8 px-3 rounded-lg bg-white dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 text-xs font-semibold text-[#172033] dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>View / Print Duplicate Copy</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setOrderToDelete(selectedOrder)}
+                className="h-8 px-3 rounded-lg bg-[#DC2626] hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete (PIN)</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {proofZoomUrl && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/85 flex items-center justify-center p-4"
+          onClick={() => setProofZoomUrl(null)}
+        >
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-xl w-full p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold text-white">Customer Payment Receipt Screenshot</span>
+              <button
+                type="button"
+                onClick={() => setProofZoomUrl(null)}
+                className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={proofZoomUrl}
+              alt="Full payment proof"
+              className="w-full max-h-[75vh] object-contain rounded-xl bg-slate-950"
+            />
+          </div>
+        </div>
+      )}
+
+      <DeleteOrderPinModal
+        order={orderToDelete}
+        expectedPin={settings.deletePinCode || '1755'}
+        onClose={() => setOrderToDelete(null)}
+        onConfirmDelete={async (ord) => {
+          await deleteOrderWithCleanup(ord);
+          if (selectedOrder?.id === ord.id) {
+            setSelectedOrderId(null);
+          }
+        }}
+      />
+    </div>
+  );
+};

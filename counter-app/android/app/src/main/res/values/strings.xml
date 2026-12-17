@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Dera Shanwari Counter</string>
+    <string name="title_activity_main">Dera Shanwari Counter</string>
+    <string name="package_name">com.derashanwari.counter</string>
+    <string name="custom_url_scheme">com.derashanwari.counter</string>
+</resources>

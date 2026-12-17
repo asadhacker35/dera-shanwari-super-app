@@ -1,0 +1,2278 @@
+import type {
+  AdminRole,
+  AiActionLog,
+  DiningTable,
+  ExpenseRecord,
+  InventoryItem,
+  MenuItem,
+  OrderLineItem,
+  OrderRecord,
+  RestaurantSettings,
+  RiderRecord,
+} from '../types';
+import {computeCashDrawerSummary, type BusinessCycleBounds} from './businessDay';
+import {formatKarachiTime, formatPkr, generateOrderNumber, getKarachiDateKey} from './format';
+
+export type AiActionType =
+  | 'none'
+  | 'get_table_status'
+  | 'list_tables'
+  | 'occupy_table'
+  | 'create_table_order'
+  | 'add_items_to_table'
+  | 'update_order_item'
+  | 'remove_items_from_table'
+  | 'shift_table'
+  | 'calculate_bill'
+  | 'settle_free_table'
+  | 'free_table_only'
+  | 'print_table_kitchen'
+  | 'print_table_bill'
+  | 'get_kitchen_queue'
+  | 'search_orders'
+  | 'get_rider_status'
+  | 'assign_rider'
+  | 'get_sales_report'
+  | 'get_inventory_status'
+  | 'check_menu_price'
+  | 'create_takeaway_order'
+  | 'create_delivery_order';
+
+export interface AiActionItemInput {
+  menuItemId?: string;
+  name: string;
+  variantName?: string;
+  quantity: number;
+  note?: string;
+}
+
+export interface AiPosAction {
+  type: AiActionType;
+  tableNumber?: string;
+  targetTableNumber?: string;
+  guestCount?: number;
+  paymentMethod?: string;
+  customerName?: string;
+  customerPhone?: string;
+  deliveryAddress?: string;
+  riderName?: string;
+  riderId?: string;
+  orderId?: string;
+  orderQuery?: string;
+  searchQuery?: string;
+  dateRange?: 'today' | 'week';
+  printMode?: 'kitchen' | 'customer' | 'both' | 'none';
+  notes?: string;
+  items?: AiActionItemInput[];
+  /** Operator explicitly resolved conflict (e.g. confirmed adding to occupied table or settling unpaid table) */
+  allowAddToOccupied?: boolean;
+  confirmUnpaidSettle?: boolean;
+}
+
+export interface RoleCapabilities {
+  role: AdminRole;
+  canManageTables: boolean;
+  canCreateDineInOrder: boolean;
+  canEditOrRemoveItems: boolean;
+  canPrintKitchen: boolean;
+  canPrintCustomerBill: boolean;
+  canSettleOrApprovePayment: boolean;
+  canViewSalesAndReports: boolean;
+  canAssignRider: boolean;
+  canViewInventory: boolean;
+  canViewKitchenQueue: boolean;
+}
+
+export function getRoleCapabilities(role: AdminRole = 'cashier', isOwner = false): RoleCapabilities {
+  if (isOwner || role === 'owner' || role === 'manager') {
+    return {
+      role: isOwner ? 'owner' : role,
+      canManageTables: true,
+      canCreateDineInOrder: true,
+      canEditOrRemoveItems: true,
+      canPrintKitchen: true,
+      canPrintCustomerBill: true,
+      canSettleOrApprovePayment: true,
+      canViewSalesAndReports: true,
+      canAssignRider: true,
+      canViewInventory: true,
+      canViewKitchenQueue: true,
+    };
+  }
+  if (role === 'cashier') {
+    return {
+      role,
+      canManageTables: true,
+      canCreateDineInOrder: true,
+      canEditOrRemoveItems: true,
+      canPrintKitchen: true,
+      canPrintCustomerBill: true,
+      canSettleOrApprovePayment: true,
+      canViewSalesAndReports: true,
+      canAssignRider: true,
+      canViewInventory: true,
+      canViewKitchenQueue: true,
+    };
+  }
+  if (role === 'waiter') {
+    return {
+      role,
+      canManageTables: true,
+      canCreateDineInOrder: true,
+      canEditOrRemoveItems: false,
+      canPrintKitchen: true,
+      canPrintCustomerBill: false,
+      canSettleOrApprovePayment: false,
+      canViewSalesAndReports: false,
+      canAssignRider: false,
+      canViewInventory: false,
+      canViewKitchenQueue: true,
+    };
+  }
+  if (role === 'kitchen') {
+    return {
+      role,
+      canManageTables: false,
+      canCreateDineInOrder: false,
+      canEditOrRemoveItems: false,
+      canPrintKitchen: true,
+      canPrintCustomerBill: false,
+      canSettleOrApprovePayment: false,
+      canViewSalesAndReports: false,
+      canAssignRider: false,
+      canViewInventory: true,
+      canViewKitchenQueue: true,
+    };
+  }
+  // accountant
+  return {
+    role,
+    canManageTables: false,
+    canCreateDineInOrder: false,
+    canEditOrRemoveItems: false,
+    canPrintKitchen: false,
+    canPrintCustomerBill: false,
+    canSettleOrApprovePayment: false,
+    canViewSalesAndReports: true,
+    canAssignRider: false,
+    canViewInventory: true,
+    canViewKitchenQueue: false,
+  };
+}
+
+export interface PrinterStatusInfo {
+  serialConnected: boolean;
+  serialName: string | null;
+  bridgeOnline: boolean;
+  directHardwareReady: boolean;
+  modeLabel: string;
+}
+
+export interface PrintOutcome {
+  attempted: boolean;
+  printerConnected: boolean;
+  mode: 'usb_serial' | 'pos_bridge' | 'manual_fallback' | 'skipped' | 'failed';
+  message: string;
+}
+
+export interface UndoDescriptor {
+  kind: 'unoccupy_empty_table' | 'cancel_new_order' | 'revert_added_items';
+  tableId?: string;
+  tableNumber?: string;
+  orderId?: string;
+  addedLineIds?: string[];
+  previousGuestCount?: number;
+  label: string;
+}
+
+export interface ExecutedActionReceipt {
+  badge: string;
+  title: string;
+  subtitle: string;
+  order?: OrderRecord;
+  itemsSummary: string[];
+  totalPkr?: number;
+  unmatchedItems?: string[];
+  printOutcome?: PrintOutcome;
+  duplicatePrevented?: boolean;
+  blocked?: boolean;
+  denied?: boolean;
+  undo?: UndoDescriptor;
+  idempotencyKey?: string;
+}
+
+export interface ClarificationChoice {
+  label: string;
+  sublabel?: string;
+  patchedAction: AiPosAction;
+}
+
+export interface AgentPlan {
+  status: 'ready' | 'needs_confirmation' | 'needs_clarification' | 'blocked' | 'denied';
+  action: AiPosAction;
+  interpretedIntent: string;
+  confidence: 'high' | 'medium' | 'low';
+  reason?: string;
+  confirmationPrompt?: string;
+  table?: DiningTable;
+  targetTable?: DiningTable;
+  activeOrder?: OrderRecord;
+  matchedLines: OrderLineItem[];
+  unmatchedItems: {requested: string; suggestions: MenuItem[]}[];
+  riderMatches: RiderRecord[];
+  orderMatches: OrderRecord[];
+  clarificationChoices?: ClarificationChoice[];
+  idempotencyKey: string;
+  replyPreview: string;
+}
+
+const URDU_DIGIT_MAP: Record<string, string> = {
+  '۰': '0',
+  '۱': '1',
+  '۲': '2',
+  '۳': '3',
+  '۴': '4',
+  '۵': '5',
+  '۶': '6',
+  '۷': '7',
+  '۸': '8',
+  '۹': '9',
+  '٠': '0',
+  '١': '1',
+  '٢': '2',
+  '٣': '3',
+  '٤': '4',
+  '٥': '5',
+  '٦': '6',
+  '٧': '7',
+  '٨': '8',
+  '٩': '9',
+};
+
+const SPOKEN_NUMBER_WORDS: [RegExp, string][] = [
+  [/\b(twenty|bees)\b|بیس/gi, '20'],
+  [/\b(nineteen|unnees)\b|انیس/gi, '19'],
+  [/\b(eighteen|atharah)\b|اٹھارہ/gi, '18'],
+  [/\b(seventeen|satrah)\b|سترہ/gi, '17'],
+  [/\b(sixteen|solah)\b|سولہ/gi, '16'],
+  [/\b(fifteen|pandrah)\b|پندرہ/gi, '15'],
+  [/\b(fourteen|chaudah)\b|چودہ/gi, '14'],
+  [/\b(thirteen|terah)\b|تیرہ/gi, '13'],
+  [/\b(twelve|barah|baara)\b|بارہ/gi, '12'],
+  [/\b(eleven|gyarah|giyarah)\b|گیارہ/gi, '11'],
+  [/\b(ten|das|dus)\b|دس/gi, '10'],
+  [/\b(nine|nau|noo)\b|نو/gi, '9'],
+  [/\b(eight|aath|ath)\b|آٹھ/gi, '8'],
+  [/\b(seven|saat|sat)\b|سات/gi, '7'],
+  [/\b(six|chhe|che|chay|chhey)\b|چھ/gi, '6'],
+  [/\b(five|panch|paanch)\b|پانچ/gi, '5'],
+  [/\b(four|char|chaar)\b|چار/gi, '4'],
+  [/\b(three|teen)\b|تین/gi, '3'],
+  [/\b(two|do)\b|دو/gi, '2'],
+  [/\b(one|ek|aik|ak)\b|ایک/gi, '1'],
+];
+
+const URDU_POS_ALIASES: [RegExp, string][] = [
+  [/ٹیبل|میز/g, ' table '],
+  [/نمبر/g, ' number '],
+  [/والی|والے|والا/g, ' wali '],
+  [/بندوں|بندے|لوگوں|لوگ|مہمان|سیٹیں|سیٹوں|سیٹ/g, ' bande '],
+  [/چکن\s*کڑاہی|چکن\s*کڑائی/g, ' chicken karahi '],
+  [/مٹن\s*کڑاہی|مٹن\s*کڑائی/g, ' mutton karahi '],
+  [/بیف\s*کڑاہی|بیف\s*کڑائی/g, ' beef karahi '],
+  [/کڑاہی|کڑائی/g, ' karahi '],
+  [/چکن\s*ہانڈی/g, ' chicken handi '],
+  [/ہانڈی/g, ' handi '],
+  [/گارلک\s*نان/g, ' garlic naan '],
+  [/روغنی\s*نان/g, ' roghni naan '],
+  [/سادہ\s*نان/g, ' plain naan '],
+  [/نان/g, ' naan '],
+  [/روٹیاں|روٹی/g, ' roti '],
+  [/پراٹھے|پراٹھا/g, ' paratha '],
+  [/زنگر\s*برگر|زنگر/g, ' zinger burger '],
+  [/برگر/g, ' burger '],
+  [/پیزا|پزا/g, ' pizza '],
+  [/شوارما|شوارمہ/g, ' shawarma '],
+  [/بریانی/g, ' biryani '],
+  [/پلاؤ|پلاو/g, ' pulao '],
+  [/رائتہ|رایتہ/g, ' raita '],
+  [/سلاد/g, ' salad '],
+  [/کولڈ\s*ڈرنک|بوتل|بوتلیں/g, ' cold drink '],
+  [/پیپسی/g, ' pepsi '],
+  [/چائے/g, ' tea '],
+  [/پانی/g, ' water '],
+  [/کھیر/g, ' kheer '],
+  [/تکہ/g, ' tikka '],
+  [/کباب/g, ' kabab '],
+  [/بوٹی/g, ' boti '],
+  [/فرائز/g, ' fries '],
+  [/ہاف/g, ' half '],
+  [/فل/g, ' full '],
+  [/آکوپائی|اکوپائی|بزی|بٹھا/g, ' occupy '],
+  [/فری|خالی|کلیئر/g, ' free '],
+  [/پرچی|پرنٹ/g, ' print '],
+  [/کچن/g, ' kitchen '],
+  [/بل/g, ' bill '],
+  [/ہٹا|نکال/g, ' remove '],
+  [/شفٹ|تبدیل/g, ' shift '],
+  [/ٹیک\s*اوے|پارسل/g, ' takeaway '],
+  [/ڈلیوری/g, ' delivery '],
+  [/رائڈر|رایدر/g, ' rider '],
+  [/اسائن|دے دو|بھیجو/g, ' assign '],
+  [/پینڈنگ|باقی/g, ' pending '],
+  [/اسٹیٹس|حالت|حال/g, ' status '],
+  [/سیل|کمائی|آمدنی/g, ' sale '],
+  [/آج/g, ' today '],
+  [/انوینٹری|سٹاک|اسٹاک/g, ' inventory '],
+  [/کتنی|کتنا|کیا|کون\s*سے|بتاؤ|بتاو/g, ' status_query '],
+  [/لگا|آرڈر/g, ' order '],
+];
+
+export function preprocessCommandText(raw: string): string {
+  let out = raw.replace(/[۰-۹٠-٩]/g, (ch) => URDU_DIGIT_MAP[ch] ?? ch);
+  for (const [rx, rep] of URDU_POS_ALIASES) {
+    out = out.replace(rx, rep);
+  }
+  for (const [rx, digit] of SPOKEN_NUMBER_WORDS) {
+    out = out.replace(rx, ` ${digit} `);
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+export function normalizeText(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9\u0600-\u06ff\s]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function extractTableDigits(raw?: string): string {
+  if (!raw) return '';
+  const processed = preprocessCommandText(String(raw));
+  const m = processed.match(/\d+/);
+  return m ? m[0] : processed.trim();
+}
+
+export function findTableByNumber(tables: DiningTable[], rawNum?: string): DiningTable | undefined {
+  const digits = extractTableDigits(rawNum);
+  if (!digits) return undefined;
+  return tables.find(
+    (t) =>
+      String(t.number).trim() === digits ||
+      t.id === `table_${digits}` ||
+      normalizeText(t.number) === normalizeText(rawNum || ''),
+  );
+}
+
+export function resolveActiveOrderForTable(
+  table: DiningTable,
+  orders: OrderRecord[],
+): OrderRecord | undefined {
+  if (table.activeOrderId) {
+    const byId = orders.find((o) => o.id === table.activeOrderId);
+    if (byId && !['completed', 'delivered', 'cancelled'].includes(byId.status)) {
+      return byId;
+    }
+  }
+  return orders.find(
+    (o) =>
+      (o.tableId === table.id || o.tableLabel === `Table ${table.number}`) &&
+      !['completed', 'delivered', 'cancelled'].includes(o.status),
+  );
+}
+
+export function resolveCatalogItem(
+  req: AiActionItemInput,
+  catalog: MenuItem[],
+): {item: MenuItem; displayName: string; unitPricePkr: number} | null {
+  const available = catalog.filter((m) => m.available !== false);
+  const pool = available.length > 0 ? available : catalog;
+
+  let matched: MenuItem | undefined;
+  if (req.menuItemId) {
+    matched = pool.find((m) => m.id === req.menuItemId);
+  }
+  const targetNorm = normalizeText(preprocessCommandText(req.name || ''));
+  if (!matched && targetNorm) {
+    matched = pool.find((m) => normalizeText(m.name) === targetNorm);
+  }
+  if (!matched && targetNorm) {
+    matched = pool.find((m) => {
+      const n = normalizeText(m.name);
+      return n.includes(targetNorm) || targetNorm.includes(n);
+    });
+  }
+  if (!matched && targetNorm) {
+    const tokens = targetNorm.split(' ').filter((tok) => tok.length >= 2);
+    if (tokens.length > 0) {
+      let bestScore = 0;
+      for (const candidate of pool) {
+        const candNorm = normalizeText(candidate.name);
+        let score = 0;
+        for (const tok of tokens) {
+          if (candNorm.includes(tok)) score++;
+        }
+        // Require majority of tokens for multi-word queries or full single-token match to avoid matching "pasta" -> wrong item
+        if (score > bestScore && score >= Math.ceil(tokens.length * 0.6)) {
+          bestScore = score;
+          matched = candidate;
+        }
+      }
+    }
+  }
+
+  if (!matched) return null;
+
+  let unitPricePkr = matched.pricePkr;
+  let displayName = matched.name;
+  if (matched.variants && matched.variants.length > 0) {
+    const vNorm = normalizeText(req.variantName || '');
+    const matchedVariant =
+      (vNorm
+        ? matched.variants.find((v) => {
+            const vn = normalizeText(v.name);
+            return vn === vNorm || vn.includes(vNorm) || vNorm.includes(vn);
+          })
+        : undefined) ||
+      matched.variants.find((v) => {
+        const vn = normalizeText(v.name);
+        return targetNorm.includes(vn);
+      }) ||
+      matched.variants[0];
+    if (matchedVariant) {
+      unitPricePkr = matchedVariant.pricePkr ?? matched.pricePkr;
+      displayName = `${matched.name} (${matchedVariant.name})`;
+    }
+  }
+
+  return {item: matched, displayName, unitPricePkr};
+}
+
+export function suggestClosestMenuItems(query: string, catalog: MenuItem[], limit = 4): MenuItem[] {
+  const pool = catalog.filter((m) => m.available !== false);
+  const items = pool.length > 0 ? pool : catalog;
+  const qNorm = normalizeText(preprocessCommandText(query));
+  const tokens = qNorm.split(' ').filter((t) => t.length >= 2);
+
+  const scored = items.map((m) => {
+    const nameNorm = normalizeText(m.name);
+    const catNorm = normalizeText(m.categoryName || '');
+    let score = 0;
+    for (const tok of tokens) {
+      if (nameNorm.includes(tok)) score += 4;
+      else if (catNorm.includes(tok)) score += 2;
+      else if (nameNorm.slice(0, 3) === tok.slice(0, 3)) score += 1;
+    }
+    return {item: m, score};
+  });
+
+  scored.sort((a, b) => b.score - a.score || (a.item.orderCount ?? 0) - (b.item.orderCount ?? 0));
+  const positive = scored.filter((s) => s.score > 0).map((s) => s.item);
+  return (positive.length > 0 ? positive : items.slice(0, limit)).slice(0, limit);
+}
+
+const COMMAND_FILLER_TOKENS = new Set([
+  'hello', 'hi', 'bhai', 'please', 'plz', 'table', 't', 'no', 'number', 'wali', 'wale', 'par', 'pe',
+  'per', 'mein', 'me', 'ko', 'ka', 'ki', 'ke', 'ne', 'se', 'aur', 'and', 'with', 'for', 'the', 'a', 'an',
+  'bande', 'bandon', 'banda', 'guests', 'guest', 'seats', 'seat', 'baithe', 'baitho', 'hain', 'hai', 'ho',
+  'laga', 'lagao', 'order', 'add', 'kar', 'karo', 'kardo', 'karna', 'karni', 'karke', 'de', 'do', 'dena', 'chahiye', 'mangao',
+  'print', 'parchi', 'kitchen', 'kot', 'receipt', 'bill', 'please', 'aik', 'ek', '1', '2', '3', '4', '5',
+  '6', '7', '8', '9', '10', 'status_query', 'new', 'fresh', 'also', 'sirf', 'only', 'liye',
+]);
+
+function extractUnknownDishHints(promptLower: string, catalog: MenuItem[]): string[] {
+  // Strip already matched catalog item words & common structural words to see if operator named an unknown food item
+  const cleaned = promptLower
+    .replace(/(?:table|t)\s*(?:no\.?|number|#)?\s*\d+/gi, ' ')
+    .replace(/\d+\s*(?:number|wali)?\s*table/gi, ' ')
+    .replace(/\d+\s*(?:bande|bandon|banda|guests?|people|persons?|log|seats?)/gi, ' ');
+
+  const pool = catalog.filter((m) => m.available !== false);
+  let remainder = ` ${cleaned} `;
+  for (const item of pool) {
+    const n = normalizeText(item.name);
+    if (n.length >= 3) {
+      remainder = remainder.replace(new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi'), ' ');
+    }
+  }
+  const leftoverWords = normalizeText(remainder)
+    .split(' ')
+    .filter((w) => w.length >= 3 && !COMMAND_FILLER_TOKENS.has(w) && !/^\d+$/.test(w));
+
+  if (leftoverWords.length === 0) return [];
+  return [leftoverWords.slice(0, 4).join(' ')];
+}
+
+function extractItemsFromPrompt(
+  processedLower: string,
+  catalog: MenuItem[],
+): {items: AiActionItemInput[]; residualText: string} {
+  const available = catalog.filter((m) => m.available !== false);
+  const pool = [...(available.length > 0 ? available : catalog)].sort(
+    (a, b) => b.name.length - a.name.length,
+  );
+
+  let remaining = ` ${processedLower} `;
+  const found: AiActionItemInput[] = [];
+  const usedIds = new Set<string>();
+
+  const tryMatch = (item: MenuItem, phrase: string) => {
+    if (usedIds.has(item.id) || phrase.length < 3) return false;
+    const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const rx = new RegExp(
+      `(?:(\\d+)\\s*(?:x|pcs|plate|plates|kg|order)?\\s+)?(half|full|small|medium|large|1\\.5\\s*ltr|regular)?\\s*\\b${escaped}\\b(?:\\s+(half|full|small|medium|large))?`,
+      'i',
+    );
+    const m = remaining.match(rx);
+    if (!m) return false;
+    const qty = Math.max(1, Math.min(50, Number(m[1]) || 1));
+    const variantName = (m[2] || m[3] || '').trim() || undefined;
+    found.push({
+      menuItemId: item.id,
+      name: item.name,
+      variantName,
+      quantity: qty,
+    });
+    usedIds.add(item.id);
+    remaining = remaining.replace(m[0], ' ');
+    return true;
+  };
+
+  for (const item of pool) {
+    const cleanName = normalizeText(item.name);
+    if (cleanName.length >= 3) {
+      tryMatch(item, cleanName);
+    }
+  }
+
+  const shortTerms = [
+    'chicken karahi',
+    'mutton karahi',
+    'beef karahi',
+    'chicken handi',
+    'garlic naan',
+    'roghni naan',
+    'plain naan',
+    'zinger burger',
+    'cold drink',
+    'mineral water',
+    'chicken biryani',
+    'kabli pulao',
+    'chicken tikka',
+    'malai boti',
+    'seekh kabab',
+    'shawarma',
+    'zinger',
+    'burger',
+    'pizza',
+    'biryani',
+    'pulao',
+    'karahi',
+    'naan',
+    'roti',
+    'paratha',
+    'raita',
+    'salad',
+    'kheer',
+    'pepsi',
+    'fries',
+    'tea',
+    'water',
+  ];
+  for (const term of shortTerms) {
+    if (!new RegExp(`\\b${term.replace(/\s+/g, '\\s+')}\\b`, 'i').test(remaining)) continue;
+    const candidate = pool.find((m) => !usedIds.has(m.id) && normalizeText(m.name).includes(term));
+    if (candidate) {
+      tryMatch(candidate, term);
+    }
+  }
+
+  return {items: found, residualText: remaining};
+}
+
+function extractTableNumbersFromText(lower: string): string[] {
+  const results: string[] = [];
+  const patterns = [
+    /(?:table|t)\s*(?:no\.?|number|#)?\s*(\d+)/gi,
+    /(\d+)\s*(?:no\.?|number|wali)\s*table/gi,
+  ];
+  for (const rx of patterns) {
+    for (const m of lower.matchAll(rx)) {
+      if (m[1] && !results.includes(m[1])) {
+        results.push(m[1]);
+      }
+    }
+  }
+  return results;
+}
+
+export function parseLocalPosCommand(
+  rawPrompt: string,
+  menuItems: MenuItem[],
+  tables: DiningTable[],
+  orders: OrderRecord[],
+): AiPosAction | null {
+  const processed = preprocessCommandText(rawPrompt);
+  const lower = processed.toLowerCase();
+
+  const tableMatches = extractTableNumbersFromText(lower);
+  const primaryTableNum = tableMatches[0];
+  const secondaryTableNum = tableMatches[1];
+
+  const guestMatch = lower.match(/(\d+)\s*(?:bande|bandon|banda|guests?|people|persons?|log|seats?)/i);
+  const guestCount = guestMatch ? Math.max(1, Math.min(40, Number(guestMatch[1]))) : undefined;
+
+  const paymentMethod = /easypaisa/i.test(lower)
+    ? 'EasyPaisa'
+    : /jazzcash/i.test(lower)
+      ? 'JazzCash'
+      : /card/i.test(lower)
+        ? 'Card'
+        : /bank/i.test(lower)
+          ? 'Bank Transfer'
+          : 'Cash';
+
+  // 1. Kitchen queue query
+  if (
+    /\b(kitchen|kds)\b/i.test(lower) &&
+    /\b(pending|queue|orders?|kaun|list|show|status|status_query|preparing)\b/i.test(lower) &&
+    !primaryTableNum
+  ) {
+    return {type: 'get_kitchen_queue'};
+  }
+
+  // 2. Sales report query
+  if (/\b(sale|sales|revenue|income|kamai|earning|report|department)\b/i.test(lower) && !primaryTableNum) {
+    return {
+      type: 'get_sales_report',
+      dateRange: /\b(week|weekly|hafta|7\s*days?)\b/i.test(lower) ? 'week' : 'today',
+    };
+  }
+
+  // 3. Inventory status query
+  if (/\b(inventory|stock|low stock|shortage)\b/i.test(lower) && !primaryTableNum) {
+    return {type: 'get_inventory_status'};
+  }
+
+  // 4. Rider assignment / rider status
+  if (/\brider\b/i.test(lower)) {
+    const riderNameMatch = lower.match(/rider\s+([a-z]+)/i);
+    const candidateName =
+      riderNameMatch && !['status', 'list', 'assign', 'ko', 'ka', 'order'].includes(riderNameMatch[1])
+        ? riderNameMatch[1]
+        : undefined;
+    const orderNumMatch = lower.match(/ds[-_\s]*\d{3,4}[-_\s]*\d{2,4}/i);
+    if (/\b(assign|send|deliver|bhejo)\b/i.test(lower)) {
+      return {
+        type: 'assign_rider',
+        riderName: candidateName,
+        orderQuery: orderNumMatch ? orderNumMatch[0] : undefined,
+      };
+    }
+    return {
+      type: 'get_rider_status',
+      riderName: candidateName,
+    };
+  }
+
+  // 5. Order search
+  const explicitOrderMatch = lower.match(/(ds-\d{4}-\d{3}|\border\s+#?([a-z0-9-]+))/i);
+  if (/\b(search|find|check|track)\b/i.test(lower) && explicitOrderMatch && !primaryTableNum) {
+    return {
+      type: 'search_orders',
+      searchQuery: explicitOrderMatch[1],
+    };
+  }
+
+  // 6. List all / free tables
+  if (!primaryTableNum && /\btables?\b/i.test(lower) && /\b(free|occupied|list|all|kaun|status|available)\b/i.test(lower)) {
+    return {type: 'list_tables'};
+  }
+
+  // 7. Table Status query ("Table 4 ka status batao")
+  if (
+    primaryTableNum &&
+    /\b(status|history|halat|detail|details|check|status_query)\b/i.test(lower) &&
+    !/\b(free|khali|clear|settle|bill|print|order|add|occupy|remove|shift)\b/i.test(lower)
+  ) {
+    return {
+      type: 'get_table_status',
+      tableNumber: primaryTableNum,
+    };
+  }
+
+  // 8. Shift table
+  if (primaryTableNum && secondaryTableNum && /\b(shift|move|transfer|change)\b/i.test(lower)) {
+    return {
+      type: 'shift_table',
+      tableNumber: primaryTableNum,
+      targetTableNumber: secondaryTableNum,
+    };
+  }
+
+  // 9. Explicit settle vs free table only
+  if (primaryTableNum && /\b(settle|clear|paid|pay)\b/i.test(lower) && !/\b(status_query|kitna)\b/i.test(lower)) {
+    return {
+      type: 'settle_free_table',
+      tableNumber: primaryTableNum,
+      paymentMethod,
+      printMode: /\b(print|bill|receipt|parchi)\b/i.test(lower) ? 'customer' : 'none',
+    };
+  }
+
+  if (primaryTableNum && /\b(free|khali|vacate|empty)\b/i.test(lower) && !/\b(status_query|kitna|bill)\b/i.test(lower)) {
+    return {
+      type: 'free_table_only',
+      tableNumber: primaryTableNum,
+      paymentMethod,
+      printMode: 'none',
+    };
+  }
+
+  // 10. Calculate / Print Table Bill ("Table number 4 ka bill bana do aur print kar do")
+  if (primaryTableNum && /\bbill\b/i.test(lower) && !/\b(clear|settle|paid|pay)\b/i.test(lower)) {
+    const wantsPrint = /\b(print|parchi|bana)\b/i.test(lower);
+    return {
+      type: 'calculate_bill',
+      tableNumber: primaryTableNum,
+      printMode: wantsPrint ? 'customer' : 'none',
+    };
+  }
+
+  // Strip table & guest tokens before extracting food items
+  const promptForItems = lower
+    .replace(/(?:table|t)\s*(?:no\.?|number|#)?\s*\d+/gi, ' ')
+    .replace(/\d+\s*(?:no\.?|number|wali)?\s*table/gi, ' ')
+    .replace(/\d+\s*(?:bande|bandon|banda|guests?|people|persons?|log|seats?)/gi, ' ');
+  const {items, residualText} = extractItemsFromPrompt(promptForItems, menuItems);
+
+  // 11. Remove items from table
+  if (primaryTableNum && items.length > 0 && /\b(remove|delete|hata|nikal|minus|cancel)\b/i.test(lower)) {
+    return {
+      type: 'remove_items_from_table',
+      tableNumber: primaryTableNum,
+      items,
+    };
+  }
+
+  // 12. Takeaway / Delivery with items
+  if (!primaryTableNum && items.length > 0 && /\b(takeaway|parcel|pack)\b/i.test(lower)) {
+    return {
+      type: 'create_takeaway_order',
+      items,
+      paymentMethod,
+      printMode: 'both',
+    };
+  }
+  if (!primaryTableNum && items.length > 0 && /\b(delivery|deliver)\b/i.test(lower)) {
+    return {
+      type: 'create_delivery_order',
+      items,
+      paymentMethod,
+      printMode: 'both',
+    };
+  }
+
+  // 13. Create / Add Table Order (detect explicit add vs new order intent + handle unknown dish hints!)
+  const hasOrderVerb =
+    /\b(order|add|laga|lagao|banao|mangao)\b/i.test(lower) ||
+    (!/\b(print|parchi)\b/i.test(lower) && /\bdo\b/i.test(lower));
+  const explicitAddIntent = /\b(add|more|aur|mazeed|extra)\b/i.test(lower);
+  const unknownHints = items.length === 0 && hasOrderVerb ? extractUnknownDishHints(residualText, menuItems) : [];
+
+  if (primaryTableNum && (items.length > 0 || unknownHints.length > 0)) {
+    const finalItems: AiActionItemInput[] = [
+      ...items,
+      ...unknownHints.map((name) => ({name, quantity: 1})),
+    ];
+
+    if (finalItems.length > 0) {
+      const table = findTableByNumber(tables, primaryTableNum);
+      const hasActive = table ? Boolean(resolveActiveOrderForTable(table, orders)) : false;
+      return {
+        type: explicitAddIntent || hasActive ? 'add_items_to_table' : 'create_table_order',
+        tableNumber: primaryTableNum,
+        guestCount: guestCount ?? 2,
+        paymentMethod,
+        items: finalItems,
+        printMode: /\b(kitchen|parchi|print)\b/i.test(lower) ? 'kitchen' : 'kitchen',
+        allowAddToOccupied: explicitAddIntent,
+      };
+    }
+  }
+
+  // 14. Occupy table (guests only)
+  if (
+    primaryTableNum &&
+    (/\b(occupy|busy|seat|book|reserve|bitha)\b/i.test(lower) || Boolean(guestCount)) &&
+    !/\b(history|bill|kitna|status_query|sale|free|khali)\b/i.test(lower)
+  ) {
+    return {
+      type: 'occupy_table',
+      tableNumber: primaryTableNum,
+      guestCount: guestCount ?? 2,
+      printMode: 'none',
+    };
+  }
+
+  // 15. Print Bill or Kitchen ticket for a table
+  if (primaryTableNum && /\b(print|parchi)\b/i.test(lower)) {
+    const isKitchen = /\b(kitchen|kot)\b/i.test(lower);
+    return {
+      type: isKitchen ? 'print_table_kitchen' : 'print_table_bill',
+      tableNumber: primaryTableNum,
+    };
+  }
+
+  // 16. Menu item price & availability check
+  if (!primaryTableNum && (items.length > 0 || /\b(price|rate|qeemat|cost|menu)\b/i.test(lower))) {
+    if (/\b(price|rate|qeemat|kitna|kitne|cost|how much|available)\b/i.test(lower)) {
+      return {
+        type: 'check_menu_price',
+        searchQuery: items[0]?.name || residualText.trim() || rawPrompt.trim(),
+        items,
+      };
+    }
+  }
+
+  return null;
+}
+
+export function isDeterministicFastPathEligible(action: AiPosAction | null): boolean {
+  if (!action || action.type === 'none') return false;
+  return [
+    'create_table_order',
+    'add_items_to_table',
+    'occupy_table',
+    'free_table_only',
+    'calculate_bill',
+    'settle_free_table',
+    'get_table_status',
+    'list_tables',
+    'get_kitchen_queue',
+    'get_sales_report',
+    'get_inventory_status',
+    'check_menu_price',
+    'print_table_kitchen',
+    'print_table_bill',
+    'shift_table',
+    'remove_items_from_table',
+    'assign_rider',
+    'create_takeaway_order',
+    'create_delivery_order',
+  ].includes(action.type);
+}
+
+export class CommandIdempotencyGuard {
+  private readonly executed = new Map<string, {atMs: number; receipt: ExecutedActionReceipt}>();
+  private readonly windowMs: number;
+
+  constructor(windowMs = 60_000) {
+    this.windowMs = windowMs;
+  }
+
+  static computeKey(action: AiPosAction, actorUid: string): string {
+    const itemsSig = (action.items || [])
+      .map((i) => `${i.menuItemId || normalizeText(i.name)}:${normalizeText(i.variantName || '')}:${i.quantity}`)
+      .sort()
+      .join('|');
+    return [
+      actorUid || 'anon',
+      action.type,
+      extractTableDigits(action.tableNumber),
+      extractTableDigits(action.targetTableNumber),
+      action.guestCount ?? '',
+      action.riderId || normalizeText(action.riderName || ''),
+      action.orderId || normalizeText(action.orderQuery || ''),
+      itemsSig,
+    ].join('::');
+  }
+
+  check(key: string, nowMs = Date.now()): ExecutedActionReceipt | null {
+    const entry = this.executed.get(key);
+    if (!entry) return null;
+    if (nowMs - entry.atMs <= this.windowMs) {
+      return entry.receipt;
+    }
+    this.executed.delete(key);
+    return null;
+  }
+
+  record(key: string, receipt: ExecutedActionReceipt, nowMs = Date.now()): void {
+    this.executed.set(key, {atMs: nowMs, receipt});
+  }
+
+  clear(key?: string): void {
+    if (key) this.executed.delete(key);
+    else this.executed.clear();
+  }
+}
+
+export interface AgentEvaluationInput {
+  action: AiPosAction;
+  rawPrompt: string;
+  actorUid: string;
+  role: AdminRole;
+  isOwner?: boolean;
+  confidence?: 'high' | 'medium' | 'low';
+  requiresConfirmationFromModel?: boolean;
+  confirmationPromptFromModel?: string;
+  tables: DiningTable[];
+  orders: OrderRecord[];
+  menuItems: MenuItem[];
+  riders: RiderRecord[];
+  settings: RestaurantSettings;
+}
+
+export function evaluateAgentActionPlan(input: AgentEvaluationInput): AgentPlan {
+  const {
+    action,
+    rawPrompt,
+    actorUid,
+    role,
+    isOwner = false,
+    confidence = 'high',
+    requiresConfirmationFromModel = false,
+    confirmationPromptFromModel,
+    tables,
+    orders,
+    menuItems,
+    riders,
+  } = input;
+
+  const caps = getRoleCapabilities(role, isOwner);
+  const idempotencyKey = CommandIdempotencyGuard.computeKey(action, actorUid);
+  const nowIso = new Date().toISOString();
+
+  // 1. Role permission enforcement BEFORE planning writes/reads
+  const roleDeny = (msg: string): AgentPlan => ({
+    status: 'denied',
+    action,
+    interpretedIntent: `${action.type} (${role})`,
+    confidence,
+    reason: msg,
+    matchedLines: [],
+    unmatchedItems: [],
+    riderMatches: [],
+    orderMatches: [],
+    idempotencyKey,
+    replyPreview: msg,
+  });
+
+  if (action.type === 'get_sales_report' && !caps.canViewSalesAndReports) {
+    return roleDeny(`Permission denied: role "${role}" cannot access sales or profit reports.`);
+  }
+  if (action.type === 'settle_free_table' && !caps.canSettleOrApprovePayment) {
+    return roleDeny(`Permission denied: role "${role}" cannot settle bills or approve payments.`);
+  }
+  if (action.type === 'assign_rider' && !caps.canAssignRider) {
+    return roleDeny(`Permission denied: role "${role}" cannot assign delivery riders.`);
+  }
+  if ((action.type === 'remove_items_from_table' || action.type === 'update_order_item') && !caps.canEditOrRemoveItems) {
+    return roleDeny(`Permission denied: role "${role}" cannot remove or edit saved order items.`);
+  }
+  if (action.type === 'print_table_bill' && !caps.canPrintCustomerBill) {
+    return roleDeny(`Permission denied: role "${role}" cannot issue customer bills.`);
+  }
+  if (
+    ['create_table_order', 'add_items_to_table', 'occupy_table', 'free_table_only', 'shift_table'].includes(action.type) &&
+    !caps.canManageTables
+  ) {
+    return roleDeny(`Permission denied: role "${role}" cannot manage dining tables.`);
+  }
+
+  // 2. Table validation for table-scoped operations
+  const needsTable = [
+    'get_table_status',
+    'occupy_table',
+    'create_table_order',
+    'add_items_to_table',
+    'update_order_item',
+    'remove_items_from_table',
+    'shift_table',
+    'calculate_bill',
+    'settle_free_table',
+    'free_table_only',
+    'print_table_kitchen',
+    'print_table_bill',
+  ].includes(action.type);
+
+  const table = needsTable ? findTableByNumber(tables, action.tableNumber) : undefined;
+  if (needsTable && !table) {
+    const validNums = tables.map((t) => `T${t.number}`).join(', ') || 'None';
+    const msg = `Table ${action.tableNumber || '?'} does not exist. Valid tables: ${validNums}.`;
+    return {
+      status: 'blocked',
+      action,
+      interpretedIntent: `Lookup Table ${action.tableNumber || '?'}`,
+      confidence,
+      reason: msg,
+      matchedLines: [],
+      unmatchedItems: [],
+      riderMatches: [],
+      orderMatches: [],
+      idempotencyKey,
+      replyPreview: msg,
+    };
+  }
+
+  let targetTable: DiningTable | undefined;
+  if (action.type === 'shift_table') {
+    targetTable = findTableByNumber(tables, action.targetTableNumber);
+    if (!targetTable) {
+      const msg = `Destination Table ${action.targetTableNumber || '?'} does not exist.`;
+      return {
+        status: 'blocked',
+        action,
+        interpretedIntent: `Shift Table ${table?.number} -> ${action.targetTableNumber || '?'}`,
+        confidence,
+        reason: msg,
+        table,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+  }
+
+  const activeOrder = table ? resolveActiveOrderForTable(table, orders) : undefined;
+
+  // 3. Resolve & verify real menu catalog items + detect unknown dishes
+  const matchedLines: OrderLineItem[] = [];
+  const unmatchedItems: {requested: string; suggestions: MenuItem[]}[] = [];
+
+  for (const reqItem of action.items || []) {
+    const qty = Math.max(1, Math.min(50, Math.round(Number(reqItem.quantity) || 1)));
+    const resolved = resolveCatalogItem(reqItem, menuItems);
+    if (!resolved) {
+      unmatchedItems.push({
+        requested: `${qty}x ${reqItem.name}`,
+        suggestions: suggestClosestMenuItems(reqItem.name, menuItems, 4),
+      });
+      continue;
+    }
+    matchedLines.push({
+      lineId: `ai_${resolved.item.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      itemId: resolved.item.id,
+      name: resolved.displayName,
+      unitPricePkr: resolved.unitPricePkr,
+      quantity: qty,
+      note: reqItem.note,
+      lineTotalPkr: resolved.unitPricePkr * qty,
+      addedAt: nowIso,
+    });
+  }
+
+  // Unknown item triggers clarification (NEVER create invalid items or silently drop!)
+  if (
+    ['create_table_order', 'add_items_to_table', 'create_takeaway_order', 'create_delivery_order'].includes(action.type) &&
+    unmatchedItems.length > 0
+  ) {
+    const firstUnknown = unmatchedItems[0];
+    const choices: ClarificationChoice[] = firstUnknown.suggestions.map((sug) => {
+      const nextItems: AiActionItemInput[] = [
+        ...matchedLines.map((l) => ({menuItemId: l.itemId, name: l.name, quantity: l.quantity})),
+        {menuItemId: sug.id, name: sug.name, quantity: 1},
+      ];
+      return {
+        label: `${sug.name} (${formatPkr(sug.pricePkr)})`,
+        sublabel: sug.categoryName,
+        patchedAction: {
+          ...action,
+          items: nextItems,
+          allowAddToOccupied: true,
+        },
+      };
+    });
+    const msg = `"${firstUnknown.requested}" menu catalog mein nahi mila. Neeche real menu options mein se select karein:`;
+    return {
+      status: 'needs_clarification',
+      action,
+      interpretedIntent: `Clarify unknown menu item (${firstUnknown.requested})`,
+      confidence: 'medium',
+      reason: msg,
+      table,
+      activeOrder,
+      matchedLines,
+      unmatchedItems,
+      riderMatches: [],
+      orderMatches: [],
+      clarificationChoices: choices,
+      idempotencyKey,
+      replyPreview: msg,
+    };
+  }
+
+  // 4. Occupied table conflict protection!
+  // If Table already has an active unpaid order and command sounds like a NEW dine-in order (allowAddToOccupied !== true),
+  // require explicit operator confirmation/resolution instead of silently duplicating or overwriting.
+  if (action.type === 'create_table_order' && table && activeOrder && !action.allowAddToOccupied) {
+    const msg = `Table ${table.number} already has active order #${activeOrder.orderNumber} (${formatPkr(
+      activeOrder.totalPkr,
+    )}). Add ${matchedLines.map((l) => `${l.quantity}x ${l.name}`).join(', ')} to this existing order?`;
+    return {
+      status: 'needs_confirmation',
+      action: {
+        ...action,
+        type: 'add_items_to_table',
+        allowAddToOccupied: true,
+      },
+      interpretedIntent: `Occupied Table ${table.number} Conflict (#${activeOrder.orderNumber})`,
+      confidence,
+      reason: msg,
+      confirmationPrompt: msg,
+      table,
+      activeOrder,
+      matchedLines,
+      unmatchedItems: [],
+      riderMatches: [],
+      orderMatches: [],
+      idempotencyKey,
+      replyPreview: msg,
+    };
+  }
+
+  // 5. Free Table vs Unpaid Active Order Safeguard
+  if (action.type === 'free_table_only' && table) {
+    if (activeOrder && (activeOrder.paymentStatus !== 'paid' || !['completed', 'cancelled', 'delivered'].includes(activeOrder.status))) {
+      if (!caps.canSettleOrApprovePayment) {
+        const msg = `Table ${table.number} cannot be freed: active unpaid order #${activeOrder.orderNumber} (${formatPkr(
+          activeOrder.totalPkr,
+        )}) requires Cashier/Manager settlement first.`;
+        return {
+          status: 'blocked',
+          action,
+          interpretedIntent: `Free Table ${table.number} Blocked (Unpaid Order)`,
+          confidence,
+          reason: msg,
+          table,
+          activeOrder,
+          matchedLines: [],
+          unmatchedItems: [],
+          riderMatches: [],
+          orderMatches: [],
+          idempotencyKey,
+          replyPreview: msg,
+        };
+      }
+      const msg = `Table ${table.number} cannot be freed directly because unpaid order #${activeOrder.orderNumber} (${formatPkr(
+        activeOrder.totalPkr,
+      )}, ${activeOrder.paymentStatus.toUpperCase()}) is active. Settle & collect payment first (order history will be preserved)?`;
+      return {
+        status: 'blocked',
+        action: {
+          type: 'settle_free_table',
+          tableNumber: table.number,
+          paymentMethod: action.paymentMethod || 'Cash',
+          printMode: 'customer',
+          confirmUnpaidSettle: true,
+        },
+        interpretedIntent: `Free Table ${table.number} Blocked — Unpaid Bill ${formatPkr(activeOrder.totalPkr)}`,
+        confidence,
+        reason: msg,
+        confirmationPrompt: msg,
+        table,
+        activeOrder,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        clarificationChoices: [
+          {
+            label: `Settle Cash (${formatPkr(activeOrder.totalPkr)}) & Free Table ${table.number}`,
+            sublabel: `Closes #${activeOrder.orderNumber} as Paid & preserves history`,
+            patchedAction: {
+              type: 'settle_free_table',
+              tableNumber: table.number,
+              paymentMethod: 'Cash',
+              printMode: 'customer',
+              confirmUnpaidSettle: true,
+            },
+          },
+        ],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+  }
+
+  // 6. Rider assignment resolution & multi-match disambiguation
+  if (action.type === 'assign_rider') {
+    const queryName = normalizeText(action.riderName || '');
+    const approvedRiders = riders.filter((r) => r.status === 'approved');
+    const riderPool = approvedRiders.length > 0 ? approvedRiders : riders;
+    const matchedRiders = action.riderId
+      ? riderPool.filter((r) => r.id === action.riderId)
+      : queryName
+        ? riderPool.filter((r) => normalizeText(r.name).includes(queryName))
+        : riderPool;
+
+    if (matchedRiders.length === 0) {
+      const msg = queryName
+        ? `No approved rider matching "${action.riderName}" found.`
+        : 'No riders available to assign.';
+      return {
+        status: 'blocked',
+        action,
+        interpretedIntent: 'Assign Delivery Rider',
+        confidence,
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+
+    const qOrder = normalizeText(action.orderQuery || '');
+    const eligibleOrders = orders.filter(
+      (o) =>
+        o.orderType === 'delivery' &&
+        !['completed', 'delivered', 'cancelled'].includes(o.status) &&
+        (!action.orderId ? true : o.id === action.orderId) &&
+        (!qOrder
+          ? !o.riderId
+          : normalizeText(o.orderNumber).includes(qOrder) || normalizeText(o.customerName || '').includes(qOrder)),
+    );
+
+    if (eligibleOrders.length === 0) {
+      const msg = 'No unassigned active delivery order found right now.';
+      return {
+        status: 'blocked',
+        action,
+        interpretedIntent: 'Assign Delivery Rider',
+        confidence,
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: matchedRiders,
+        orderMatches: [],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+
+    if (matchedRiders.length > 1 || eligibleOrders.length > 1) {
+      const choices: ClarificationChoice[] = [];
+      for (const r of matchedRiders.slice(0, 3)) {
+        for (const o of eligibleOrders.slice(0, 2)) {
+          choices.push({
+            label: `Assign ${r.name} -> #${o.orderNumber} (${formatPkr(o.totalPkr)})`,
+            sublabel: `${o.customerName || 'Customer'} · ${o.deliveryAddress || 'Address check'}`,
+            patchedAction: {
+              ...action,
+              riderId: r.id,
+              riderName: r.name,
+              orderId: o.id,
+              orderQuery: o.orderNumber,
+            },
+          });
+        }
+      }
+      const msg =
+        matchedRiders.length > 1
+          ? `Multiple riders matched "${action.riderName}". Select the exact rider & delivery order:`
+          : `Multiple delivery orders are waiting. Select which order to assign to ${matchedRiders[0].name}:`;
+      return {
+        status: 'needs_clarification',
+        action,
+        interpretedIntent: 'Clarify Rider / Delivery Order Match',
+        confidence: 'medium',
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: matchedRiders,
+        orderMatches: eligibleOrders,
+        clarificationChoices: choices,
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+
+    // Exact 1 rider & 1 order — require confirmation unless already confirmed
+    const resolvedAction: AiPosAction = {
+      ...action,
+      riderId: matchedRiders[0].id,
+      riderName: matchedRiders[0].name,
+      orderId: eligibleOrders[0].id,
+      orderQuery: eligibleOrders[0].orderNumber,
+    };
+    return {
+      status: requiresConfirmationFromModel ? 'needs_confirmation' : 'ready',
+      action: resolvedAction,
+      interpretedIntent: `Assign Rider ${matchedRiders[0].name} to #${eligibleOrders[0].orderNumber}`,
+      confidence,
+      confirmationPrompt:
+        confirmationPromptFromModel ||
+        `Assign ${matchedRiders[0].name} (${matchedRiders[0].phone}) to #${eligibleOrders[0].orderNumber} (${formatPkr(
+          eligibleOrders[0].totalPkr,
+        )}) & notify rider?`,
+      matchedLines: [],
+      unmatchedItems: [],
+      riderMatches: matchedRiders,
+      orderMatches: eligibleOrders,
+      idempotencyKey,
+      replyPreview: `Rider ${matchedRiders[0].name} -> #${eligibleOrders[0].orderNumber}`,
+    };
+  }
+
+  // 7. Financial settlements / destructive removals / shifts / low confidence require explicit confirmation!
+  const needsConfirmationGate =
+    requiresConfirmationFromModel ||
+    confidence === 'low' ||
+    action.type === 'remove_items_from_table' ||
+    action.type === 'shift_table' ||
+    (action.type === 'settle_free_table' && Boolean(activeOrder) && !action.confirmUnpaidSettle);
+
+  if (needsConfirmationGate) {
+    const promptMsg =
+      confirmationPromptFromModel ||
+      (action.type === 'settle_free_table' && table && activeOrder
+        ? `Confirm settlement for Table ${table.number} (#${activeOrder.orderNumber}) — ${formatPkr(
+            activeOrder.totalPkr,
+          )} via ${action.paymentMethod || 'Cash'}, mark order Paid & free table?`
+        : action.type === 'remove_items_from_table' && table
+          ? `Confirm removing items from Table ${table.number} (${rawPrompt})?`
+          : action.type === 'shift_table' && table && targetTable
+            ? `Confirm shifting Table ${table.number} to Table ${targetTable.number}?`
+            : `Please confirm: "${rawPrompt}"`);
+
+    return {
+      status: 'needs_confirmation',
+      action,
+      interpretedIntent: `${action.type}${table ? ` (Table ${table.number})` : ''}`,
+      confidence,
+      confirmationPrompt: promptMsg,
+      table,
+      targetTable,
+      activeOrder,
+      matchedLines,
+      unmatchedItems: [],
+      riderMatches: [],
+      orderMatches: [],
+      idempotencyKey,
+      replyPreview: promptMsg,
+    };
+  }
+
+  return {
+    status: 'ready',
+    action,
+    interpretedIntent: `${action.type}${table ? ` (Table ${table.number})` : ''}`,
+    confidence,
+    table,
+    targetTable,
+    activeOrder,
+    matchedLines,
+    unmatchedItems: [],
+    riderMatches: [],
+    orderMatches: [],
+    idempotencyKey,
+    replyPreview: `Executing ${action.type}`,
+  };
+}
+
+export interface AgentBackendTransactionInput {
+  plan: AgentPlan;
+  rawPrompt: string;
+  actorEmail: string;
+  actorRole: AdminRole;
+  settings: RestaurantSettings;
+  orders: OrderRecord[];
+  tables: DiningTable[];
+  expenses: ExpenseRecord[];
+  menuItems: MenuItem[];
+  inventoryItems: InventoryItem[];
+  riders: RiderRecord[];
+  businessCycle?: BusinessCycleBounds;
+  printerStatus: PrinterStatusInfo;
+}
+
+/**
+ * Port interface isolating Firestore atomic transactions / printing / audit persistence
+ * so both the real Firestore implementation and automated concurrency tests exercise the exact same orchestration rules!
+ */
+export interface AgentStoragePort {
+  createTableOrderTx: (params: {
+    tableId: string;
+    order: OrderRecord;
+    guestCount: number;
+    actorEmail: string;
+    eventNote: string;
+  }) => Promise<{ok: true; order: OrderRecord} | {ok: false; conflictOrder?: OrderRecord; error: string}>;
+
+  addItemsToTableTx: (params: {
+    tableId: string;
+    orderId: string;
+    addedLines: OrderLineItem[];
+    guestCount?: number;
+    actorEmail: string;
+    taxPercent: number;
+  }) => Promise<{ok: true; order: OrderRecord} | {ok: false; error: string}>;
+
+  updateOrRemoveTableItemsTx: (params: {
+    tableId: string;
+    orderId: string;
+    itemsToRemove: AiActionItemInput[];
+    actorEmail: string;
+    taxPercent: number;
+  }) => Promise<{ok: true; order: OrderRecord; removedLabels: string[]} | {ok: false; error: string}>;
+
+  occupyTableTx: (params: {
+    tableId: string;
+    guestCount: number;
+  }) => Promise<{ok: true; previousGuestCount: number} | {ok: false; error: string}>;
+
+  freeTableOnlyTx: (params: {
+    tableId: string;
+  }) => Promise<{ok: true} | {ok: false; unpaidOrder?: OrderRecord; error: string}>;
+
+  settleAndFreeTableTx: (params: {
+    tableId: string;
+    orderId?: string;
+    paymentMethod: string;
+    actorEmail: string;
+  }) => Promise<{ok: true; settledOrder?: OrderRecord} | {ok: false; error: string}>;
+
+  shiftTableTx: (params: {
+    fromTableId: string;
+    toTableId: string;
+    actorEmail: string;
+  }) => Promise<{ok: true; shiftedOrder?: OrderRecord} | {ok: false; error: string}>;
+
+  createWalkinOrder: (order: OrderRecord, actorEmail: string) => Promise<void>;
+
+  assignRiderAndNotify: (params: {
+    order: OrderRecord;
+    rider: RiderRecord;
+    actorEmail: string;
+  }) => Promise<{ok: true; notified: boolean} | {ok: false; error: string}>;
+
+  printOrder: (
+    order: OrderRecord,
+    mode: 'kitchen' | 'customer' | 'both' | 'kitchen_addon',
+  ) => Promise<PrintOutcome>;
+
+  undoActionTx: (undo: UndoDescriptor, actorEmail: string) => Promise<{ok: boolean; message: string}>;
+
+  writeAuditLog: (log: AiActionLog) => Promise<void>;
+}
+
+export async function executeAgentPlan(
+  plan: AgentPlan,
+  ctx: AgentBackendTransactionInput,
+  storage: AgentStoragePort,
+  idempotencyGuard?: CommandIdempotencyGuard,
+): Promise<ExecutedActionReceipt> {
+  const nowIso = new Date().toISOString();
+  const auditBase = {
+    id: `ai_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    prompt: ctx.rawPrompt,
+    intent: plan.interpretedIntent,
+    actionType: plan.action.type,
+    idempotencyKey: plan.idempotencyKey,
+    targetTable: plan.table ? `Table ${plan.table.number}` : undefined,
+    actorEmail: ctx.actorEmail,
+    actorRole: ctx.actorRole,
+    createdAt: nowIso,
+  };
+
+  if (plan.status === 'denied') {
+    const receipt: ExecutedActionReceipt = {
+      badge: 'PERMISSION DENIED',
+      title: 'Action Restricted by Role',
+      subtitle: plan.reason || 'Insufficient role permissions.',
+      itemsSummary: [],
+      denied: true,
+    };
+    await storage.writeAuditLog({
+      ...auditBase,
+      responseSummary: receipt.subtitle,
+      resultStatus: 'denied',
+    });
+    return receipt;
+  }
+
+  if (plan.status === 'blocked') {
+    const receipt: ExecutedActionReceipt = {
+      badge: 'BLOCKED SAFELY',
+      title: plan.interpretedIntent,
+      subtitle: plan.reason || 'Operation blocked by safety check.',
+      order: plan.activeOrder,
+      itemsSummary: plan.activeOrder
+        ? plan.activeOrder.items.map((l) => `${l.quantity}x ${l.name} — ${formatPkr(l.lineTotalPkr)}`)
+        : [],
+      totalPkr: plan.activeOrder?.totalPkr,
+      blocked: true,
+    };
+    await storage.writeAuditLog({
+      ...auditBase,
+      responseSummary: receipt.subtitle,
+      orderId: plan.activeOrder?.id,
+      orderNumber: plan.activeOrder?.orderNumber,
+      resultStatus: 'blocked',
+    });
+    return receipt;
+  }
+
+  if (plan.status === 'needs_clarification' || plan.status === 'needs_confirmation') {
+    const receipt: ExecutedActionReceipt = {
+      badge: plan.status === 'needs_clarification' ? 'CLARIFICATION NEEDED' : 'CONFIRMATION REQUIRED',
+      title: plan.interpretedIntent,
+      subtitle: plan.confirmationPrompt || plan.reason || 'Operator decision required.',
+      itemsSummary: [],
+    };
+    await storage.writeAuditLog({
+      ...auditBase,
+      responseSummary: receipt.subtitle,
+      resultStatus: 'clarification',
+    });
+    return receipt;
+  }
+
+  // Idempotency protection on state-mutating commands
+  const isMutating = ![
+    'none',
+    'get_table_status',
+    'list_tables',
+    'calculate_bill',
+    'get_kitchen_queue',
+    'search_orders',
+    'get_rider_status',
+    'get_sales_report',
+    'get_inventory_status',
+    'check_menu_price',
+  ].includes(plan.action.type);
+
+  if (isMutating && idempotencyGuard) {
+    const cached = idempotencyGuard.check(plan.idempotencyKey);
+    if (cached) {
+      const deduped: ExecutedActionReceipt = {
+        ...cached,
+        badge: 'DUPLICATE PREVENTED',
+        subtitle: `Already executed moments ago — duplicate skipped (${cached.title})`,
+        duplicatePrevented: true,
+      };
+      await storage.writeAuditLog({
+        ...auditBase,
+        responseSummary: deduped.subtitle,
+        orderId: cached.order?.id,
+        orderNumber: cached.order?.orderNumber,
+        resultStatus: 'blocked',
+      });
+      return deduped;
+    }
+  }
+
+  const finishAndRecord = async (
+    receipt: ExecutedActionReceipt,
+    beforeState?: string,
+    afterState?: string,
+  ): Promise<ExecutedActionReceipt> => {
+    if (isMutating && idempotencyGuard && !receipt.blocked && !receipt.denied) {
+      idempotencyGuard.record(plan.idempotencyKey, receipt);
+    }
+    await storage.writeAuditLog({
+      ...auditBase,
+      responseSummary: `${receipt.title}: ${receipt.subtitle}`,
+      beforeState,
+      afterState,
+      orderId: receipt.order?.id,
+      orderNumber: receipt.order?.orderNumber,
+      resultStatus: receipt.blocked ? 'blocked' : 'executed',
+    });
+    return receipt;
+  };
+
+  const action = plan.action;
+
+  // --- READ / REPORT TOOLS ---
+  if (action.type === 'list_tables') {
+    const summaryLines = ctx.tables.map((t) => {
+      const act = resolveActiveOrderForTable(t, ctx.orders);
+      return `Table ${t.number} (${t.floorName || 'Hall'}, ${t.seats}S): ${
+        act ? `OCCUPIED #${act.orderNumber} (${formatPkr(act.totalPkr)})` : t.status.toUpperCase()
+      }`;
+    });
+    return finishAndRecord({
+      badge: 'LIVE TABLES',
+      title: `${ctx.tables.length} Tables Status`,
+      subtitle: `${ctx.tables.filter((t) => Boolean(resolveActiveOrderForTable(t, ctx.orders)) || t.status === 'occupied').length} Occupied`,
+      itemsSummary: summaryLines,
+    });
+  }
+
+  if (action.type === 'get_table_status' && plan.table) {
+    const act = plan.activeOrder;
+    const recentClosed = !act
+      ? ctx.orders.find(
+          (o) =>
+            (o.tableId === plan.table!.id || o.tableLabel === `Table ${plan.table!.number}`) &&
+            ['completed', 'delivered'].includes(o.status),
+        )
+      : undefined;
+
+    return finishAndRecord({
+      badge: `TABLE ${plan.table.number} · ${act || plan.table.status === 'occupied' ? 'OCCUPIED' : 'FREE'}`,
+      title: `Table ${plan.table.number} (${plan.table.floorName || 'Hall'})`,
+      subtitle: act
+        ? `Active #${act.orderNumber} · ${act.guestCount || plan.table.guestCount || 0} Guests · ${formatKarachiTime(act.createdAt)}`
+        : recentClosed
+          ? `Currently Free · Last Completed #${recentClosed.orderNumber} (${recentClosed.guestCount || 0} Guests · ${formatPkr(recentClosed.totalPkr)})`
+          : `Available (${plan.table.seats} seats)`,
+      order: act || recentClosed,
+      itemsSummary: act
+        ? act.items.map((l) => `${l.quantity}x ${l.name} — ${formatPkr(l.lineTotalPkr)}`)
+        : recentClosed
+          ? recentClosed.items.map((l) => `${l.quantity}x ${l.name} — ${formatPkr(l.lineTotalPkr)}`)
+          : [],
+      totalPkr: act?.totalPkr ?? recentClosed?.totalPkr,
+    });
+  }
+
+  if (action.type === 'check_menu_price') {
+    const matches = suggestClosestMenuItems(action.searchQuery || ctx.rawPrompt, ctx.menuItems, 6);
+    return finishAndRecord({
+      badge: `MENU CATALOG (${matches.length})`,
+      title: `Price Check: ${action.searchQuery || 'Menu Items'}`,
+      subtitle: matches.length > 0 ? 'Live prices from restaurant catalog' : 'No matching menu item found',
+      itemsSummary: matches.map((m) => {
+        const varTxt =
+          m.variants && m.variants.length > 0
+            ? ` [${m.variants.map((v) => `${v.name}: ${formatPkr(v.pricePkr ?? m.pricePkr)}`).join(', ')}]`
+            : '';
+        return `${m.name}: ${formatPkr(m.pricePkr)}${varTxt} · ${m.available !== false ? 'Available' : 'Unavailable'}`;
+      }),
+    });
+  }
+
+  if (action.type === 'get_kitchen_queue') {
+    const queue = ctx.orders.filter((o) => ['pending', 'accepted', 'preparing', 'ready'].includes(o.status));
+    return finishAndRecord({
+      badge: `KITCHEN QUEUE (${queue.length})`,
+      title: `${queue.length} Active Kitchen Order(s)`,
+      subtitle: queue.length === 0 ? 'Kitchen queue is clear' : 'Live pending / preparing tickets',
+      itemsSummary: queue
+        .slice(0, 12)
+        .map(
+          (o) =>
+            `#${o.orderNumber} [${o.status.toUpperCase()}] ${o.tableLabel || o.orderType.toUpperCase()}: ${o.items
+              .map((i) => `${i.quantity}x ${i.name}`)
+              .join(', ')}`,
+        ),
+    });
+  }
+
+  if (action.type === 'search_orders') {
+    const q = normalizeText(action.searchQuery || '');
+    const found = ctx.orders
+      .filter(
+        (o) =>
+          normalizeText(o.orderNumber).includes(q) ||
+          normalizeText(o.customerName || '').includes(q) ||
+          normalizeText(o.customerPhone || '').includes(q) ||
+          normalizeText(o.tableLabel || '').includes(q),
+      )
+      .slice(0, 8);
+    return finishAndRecord({
+      badge: `SEARCH (${found.length})`,
+      title: `Orders matching "${action.searchQuery || ''}"`,
+      subtitle: found.length ? `Top ${found.length} matching records` : 'No matching orders found',
+      order: found[0],
+      itemsSummary: found.map(
+        (o) => `#${o.orderNumber} · ${o.status.toUpperCase()} · ${o.paymentStatus.toUpperCase()} · ${formatPkr(o.totalPkr)}`,
+      ),
+    });
+  }
+
+  if (action.type === 'get_rider_status') {
+    const q = normalizeText(action.riderName || '');
+    const list = q ? ctx.riders.filter((r) => normalizeText(r.name).includes(q)) : ctx.riders;
+    return finishAndRecord({
+      badge: `RIDERS (${list.length})`,
+      title: 'Live Delivery Riders',
+      subtitle: `${list.filter((r) => r.isOnline).length} Online · ${list.length} Total`,
+      itemsSummary: list.map(
+        (r) =>
+          `${r.name} (${r.phone}) — ${r.isOnline ? 'ONLINE' : 'Offline'}${
+            r.activeOrderId ? ` · Active Order` : ' · Available'
+          }`,
+      ),
+    });
+  }
+
+  if (action.type === 'get_inventory_status') {
+    const low = ctx.inventoryItems.filter((i) => i.currentStock <= i.minThreshold);
+    return finishAndRecord({
+      badge: low.length > 0 ? `LOW STOCK (${low.length})` : 'STOCK HEALTHY',
+      title: `Inventory Status (${ctx.inventoryItems.length} items)`,
+      subtitle: low.length > 0 ? `${low.length} item(s) at or below minimum threshold` : 'All tracked items above minimum stock',
+      itemsSummary: (low.length > 0 ? low : ctx.inventoryItems.slice(0, 8)).map(
+        (i) => `${i.name}: ${i.currentStock} ${i.unit} (Min: ${i.minThreshold})`,
+      ),
+    });
+  }
+
+  if (action.type === 'get_sales_report') {
+    const todayKey = getKarachiDateKey();
+    const startKey = action.dateRange === 'week' ? getKarachiDateKey(new Date(Date.now() - 6 * 86_400_000)) : todayKey;
+    const cycleStart = ctx.businessCycle?.effectiveStartIso;
+    const periodOrders = ctx.orders.filter((o) => {
+      if (action.dateRange !== 'week' && cycleStart) {
+        return Boolean(o.createdAt) && o.createdAt >= cycleStart;
+      }
+      const dk = getKarachiDateKey(o.createdAt);
+      return Boolean(dk) && dk >= startKey && dk <= todayKey;
+    });
+    const periodExpenses = ctx.expenses.filter((e) => e.dateKey >= startKey && e.dateKey <= todayKey);
+    const summary = computeCashDrawerSummary({
+      orders: periodOrders,
+      expenses: periodExpenses,
+      openingCashPkr: ctx.settings.openingCashPkr || 0,
+    });
+    const paidOrders = periodOrders.filter((o) => o.status !== 'cancelled' && o.paymentStatus === 'paid');
+    const unpaidOrders = periodOrders.filter((o) => o.status !== 'cancelled' && o.paymentStatus !== 'paid');
+    const paidTotal = paidOrders.reduce((s, o) => s + (o.paidPkr || o.totalPkr), 0);
+    const pendingTotal = unpaidOrders.reduce((s, o) => s + Math.max(0, o.totalPkr - (o.paidPkr || 0)), 0);
+
+    // Profit honesty check: never invent missing COGS
+    const valid = periodOrders.filter((o) => o.status !== 'cancelled');
+    const costMap = new Map(ctx.menuItems.map((m) => [m.id, m.costPricePkr]));
+    let hasAllCogs = valid.length > 0;
+    for (const o of valid) {
+      for (const li of o.items) {
+        if (typeof costMap.get(li.itemId) !== 'number') {
+          hasAllCogs = false;
+          break;
+        }
+      }
+      if (!hasAllCogs) break;
+    }
+
+    return finishAndRecord({
+      badge: action.dateRange === 'week' ? '7-DAY SALES REPORT' : 'TODAY BUSINESS DAY SALES',
+      title: `Net Sales: ${formatPkr(summary.netSalesPkr)}`,
+      subtitle: `${summary.validOrdersCount} valid order(s) · ${summary.cancelledOrdersCount} cancelled`,
+      totalPkr: summary.netSalesPkr,
+      itemsSummary: [
+        `Gross Item Sales: ${formatPkr(summary.grossSalesPkr)}`,
+        `Paid Collected: ${formatPkr(paidTotal)} (${paidOrders.length} orders)`,
+        `Pending / Unpaid: ${formatPkr(pendingTotal)} (${unpaidOrders.length} orders)`,
+        `Discounts Given: ${formatPkr(summary.discountsPkr)}`,
+        `Cancelled Orders: ${summary.cancelledOrdersCount}`,
+        `Expenses Recorded: ${formatPkr(summary.totalExpensesPkr)}`,
+        hasAllCogs
+          ? 'Cost Data: Complete COGS configured'
+          : 'Profit Note: Exact net profit unavailable (missing dish costPricePkr on menu items)',
+      ],
+    });
+  }
+
+  if (action.type === 'calculate_bill' && plan.table) {
+    const act = plan.activeOrder;
+    if (!act) {
+      return finishAndRecord({
+        badge: `TABLE ${plan.table.number} · FREE`,
+        title: `No Active Order on Table ${plan.table.number}`,
+        subtitle: 'Table currently has no unpaid bill.',
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    let printOutcome: PrintOutcome | undefined;
+    if (action.printMode && action.printMode !== 'none') {
+      printOutcome = await storage.printOrder(act, 'customer');
+    }
+    return finishAndRecord({
+      badge: `BILL · TABLE ${plan.table.number}`,
+      title: `Table ${plan.table.number} · #${act.orderNumber}`,
+      subtitle: `${act.paymentStatus.toUpperCase()} · Total ${formatPkr(act.totalPkr)}`,
+      order: act,
+      totalPkr: act.totalPkr,
+      printOutcome,
+      itemsSummary: [
+        ...act.items.map((l) => `${l.quantity}x ${l.name} — ${formatPkr(l.lineTotalPkr)}`),
+        `Subtotal: ${formatPkr(act.subtotalPkr)}${act.taxPkr ? ` · Tax: ${formatPkr(act.taxPkr)}` : ''}${
+          act.discountPkr ? ` · Discount: -${formatPkr(act.discountPkr)}` : ''
+        }`,
+      ],
+    });
+  }
+
+  // --- TRANSACTIONAL WRITE TOOLS ---
+
+  // 1. Occupy Table (no items)
+  if (action.type === 'occupy_table' && plan.table) {
+    const guestCount = Math.max(1, Math.round(Number(action.guestCount) || 2));
+    const txRes = await storage.occupyTableTx({tableId: plan.table.id, guestCount});
+    if (!txRes.ok) {
+      return finishAndRecord({
+        badge: 'BLOCKED',
+        title: `Cannot Occupy Table ${plan.table.number}`,
+        subtitle: txRes.error,
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    return finishAndRecord(
+      {
+        badge: `TABLE ${plan.table.number} OCCUPIED`,
+        title: `Table ${plan.table.number} Marked Occupied`,
+        subtitle: `${guestCount} Guests seated on Dashboard`,
+        itemsSummary: [`Table ${plan.table.number} (${plan.table.floorName || 'Hall'}) · ${guestCount} Guests`],
+        undo: {
+          kind: 'unoccupy_empty_table',
+          tableId: plan.table.id,
+          tableNumber: plan.table.number,
+          previousGuestCount: txRes.previousGuestCount,
+          label: `Release empty Table ${plan.table.number}`,
+        },
+      },
+      `status=${plan.table.status}`,
+      `status=occupied,guests=${guestCount}`,
+    );
+  }
+
+  // 2. Create Dine-In Table Order (atomic runTransaction + print ONLY after save succeeds!)
+  if (action.type === 'create_table_order' && plan.table) {
+    const guestCount = Math.max(1, Math.round(Number(action.guestCount) || 2));
+    const subtotal = plan.matchedLines.reduce((s, l) => s + l.lineTotalPkr, 0);
+    const taxPercent = Math.max(0, Number(ctx.settings.taxPercent) || 0);
+    const taxPkr = taxPercent > 0 ? Math.round((subtotal * taxPercent) / 100) : 0;
+    const totalPkr = subtotal + taxPkr;
+    const orderId = `ord_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const orderNumber = generateOrderNumber();
+
+    const newOrder: OrderRecord = {
+      id: orderId,
+      idempotencyKey: plan.idempotencyKey,
+      orderNumber,
+      channel: 'pos_walkin',
+      orderType: 'dine_in',
+      status: 'preparing',
+      tableId: plan.table.id,
+      tableLabel: `Table ${plan.table.number}`,
+      guestCount,
+      customerName: `Table ${plan.table.number} (${guestCount}G)`,
+      items: plan.matchedLines,
+      subtotalPkr: subtotal,
+      discountPkr: 0,
+      taxPkr,
+      deliveryFeePkr: 0,
+      extraChargesPkr: 0,
+      totalPkr,
+      paidPkr: 0,
+      paymentMethod: action.paymentMethod || 'Cash',
+      paymentStatus: 'unpaid',
+      notes: action.notes || 'Created by AI Operations Agent',
+      preparationStartedAt: nowIso,
+      preparationTargetMinutes: ctx.settings.prepTargetMinutes || 20,
+      createdBy: ctx.actorEmail,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const txRes = await storage.createTableOrderTx({
+      tableId: plan.table.id,
+      order: newOrder,
+      guestCount,
+      actorEmail: ctx.actorEmail,
+      eventNote: `AI Agent opened Table ${plan.table.number} (${guestCount}G)`,
+    });
+
+    if (!txRes.ok) {
+      return finishAndRecord({
+        badge: 'CONFLICT DETECTED',
+        title: `Table ${plan.table.number} Write Conflict`,
+        subtitle: txRes.error,
+        order: txRes.conflictOrder,
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+
+    // Print kitchen ticket strictly AFTER backend/Firestore transaction succeeds!
+    let printOutcome: PrintOutcome | undefined;
+    if (action.printMode !== 'none') {
+      const pm = action.printMode === 'customer' || action.printMode === 'both' ? action.printMode : 'kitchen';
+      printOutcome = await storage.printOrder(txRes.order, pm);
+    }
+
+    return finishAndRecord(
+      {
+        badge: `TABLE ${plan.table.number} OCCUPIED`,
+        title: `Table ${plan.table.number} · ${txRes.order.orderNumber}`,
+        subtitle: `${guestCount} Guests · Preparing${printOutcome ? ` · ${printOutcome.message}` : ''}`,
+        order: txRes.order,
+        itemsSummary: txRes.order.items.map((l) => `${l.quantity}x ${l.name} — ${formatPkr(l.lineTotalPkr)}`),
+        totalPkr: txRes.order.totalPkr,
+        printOutcome,
+        idempotencyKey: plan.idempotencyKey,
+        undo: {
+          kind: 'cancel_new_order',
+          tableId: plan.table.id,
+          tableNumber: plan.table.number,
+          orderId: txRes.order.id,
+          label: `Cancel ${txRes.order.orderNumber} & Free T${plan.table.number}`,
+        },
+      },
+      `table=${plan.table.status}`,
+      `order=${txRes.order.orderNumber},total=${txRes.order.totalPkr}`,
+    );
+  }
+
+  // 3. Add Items to Existing Table Order (or open if free & explicit add-on)
+  if (action.type === 'add_items_to_table' && plan.table) {
+    if (!plan.activeOrder) {
+      // Delegate safely to create_table_order if table is free
+      return executeAgentPlan(
+        {...plan, action: {...action, type: 'create_table_order'}},
+        ctx,
+        storage,
+        idempotencyGuard,
+      );
+    }
+
+    const txRes = await storage.addItemsToTableTx({
+      tableId: plan.table.id,
+      orderId: plan.activeOrder.id,
+      addedLines: plan.matchedLines,
+      guestCount: action.guestCount,
+      actorEmail: ctx.actorEmail,
+      taxPercent: Math.max(0, Number(ctx.settings.taxPercent) || 0),
+    });
+
+    if (!txRes.ok) {
+      return finishAndRecord({
+        badge: 'UPDATE BLOCKED',
+        title: `Table ${plan.table.number} Add-On Failed`,
+        subtitle: txRes.error,
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+
+    let printOutcome: PrintOutcome | undefined;
+    if (action.printMode !== 'none') {
+      printOutcome = await storage.printOrder(txRes.order, 'kitchen_addon');
+    }
+
+    return finishAndRecord(
+      {
+        badge: `TABLE ${plan.table.number} UPDATED`,
+        title: `Table ${plan.table.number} · ${txRes.order.orderNumber}`,
+        subtitle: `Added to active order${printOutcome ? ` · ${printOutcome.message}` : ''}`,
+        order: txRes.order,
+        itemsSummary: plan.matchedLines.map((l) => `+ ${l.quantity}x ${l.name} (${formatPkr(l.lineTotalPkr)})`),
+        totalPkr: txRes.order.totalPkr,
+        printOutcome,
+        idempotencyKey: plan.idempotencyKey,
+        undo: {
+          kind: 'revert_added_items',
+          tableId: plan.table.id,
+          tableNumber: plan.table.number,
+          orderId: txRes.order.id,
+          addedLineIds: plan.matchedLines.map((l) => l.lineId),
+          label: `Remove added items from ${txRes.order.orderNumber}`,
+        },
+      },
+      `total=${plan.activeOrder.totalPkr}`,
+      `total=${txRes.order.totalPkr}`,
+    );
+  }
+
+  // 4. Remove Items from Table
+  if (action.type === 'remove_items_from_table' && plan.table) {
+    if (!plan.activeOrder) {
+      return finishAndRecord({
+        badge: 'NO ORDER',
+        title: `Table ${plan.table.number} has no active order`,
+        subtitle: 'Cannot remove items because no active order exists.',
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    const txRes = await storage.updateOrRemoveTableItemsTx({
+      tableId: plan.table.id,
+      orderId: plan.activeOrder.id,
+      itemsToRemove: action.items || [],
+      actorEmail: ctx.actorEmail,
+      taxPercent: Math.max(0, Number(ctx.settings.taxPercent) || 0),
+    });
+    if (!txRes.ok) {
+      return finishAndRecord({
+        badge: 'REMOVE FAILED',
+        title: `Table ${plan.table.number}`,
+        subtitle: txRes.error,
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    return finishAndRecord(
+      {
+        badge: `TABLE ${plan.table.number} EDITED`,
+        title: `Table ${plan.table.number} · ${txRes.order.orderNumber}`,
+        subtitle: `Items updated · New Total ${formatPkr(txRes.order.totalPkr)}`,
+        order: txRes.order,
+        itemsSummary: txRes.removedLabels,
+        totalPkr: txRes.order.totalPkr,
+      },
+      `total=${plan.activeOrder.totalPkr}`,
+      `total=${txRes.order.totalPkr}`,
+    );
+  }
+
+  // 5. Free Table Only (Strictly blocks if unpaid/active order exists)
+  if (action.type === 'free_table_only' && plan.table) {
+    const txRes = await storage.freeTableOnlyTx({tableId: plan.table.id});
+    if (!txRes.ok) {
+      return finishAndRecord({
+        badge: 'BLOCKED — UNPAID BILL',
+        title: `Table ${plan.table.number} Not Freed`,
+        subtitle: txRes.error,
+        order: txRes.unpaidOrder,
+        itemsSummary: txRes.unpaidOrder
+          ? txRes.unpaidOrder.items.map((l) => `${l.quantity}x ${l.name} — ${formatPkr(l.lineTotalPkr)}`)
+          : [],
+        totalPkr: txRes.unpaidOrder?.totalPkr,
+        blocked: true,
+      });
+    }
+    return finishAndRecord(
+      {
+        badge: `TABLE ${plan.table.number} FREE`,
+        title: `Table ${plan.table.number} Marked Free`,
+        subtitle: 'Eligible to vacate · All historical order records preserved',
+        itemsSummary: [`Table ${plan.table.number} is now Available`],
+      },
+      `status=${plan.table.status}`,
+      `status=free`,
+    );
+  }
+
+  // 6. Settle & Free Table (Explicitly confirmed payment settlement + preserve history)
+  if (action.type === 'settle_free_table' && plan.table) {
+    const paymentMethod = action.paymentMethod || 'Cash';
+    const txRes = await storage.settleAndFreeTableTx({
+      tableId: plan.table.id,
+      orderId: plan.activeOrder?.id,
+      paymentMethod,
+      actorEmail: ctx.actorEmail,
+    });
+    if (!txRes.ok) {
+      return finishAndRecord({
+        badge: 'SETTLE FAILED',
+        title: `Table ${plan.table.number}`,
+        subtitle: txRes.error,
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    let printOutcome: PrintOutcome | undefined;
+    if (txRes.settledOrder && action.printMode !== 'none') {
+      printOutcome = await storage.printOrder(
+        txRes.settledOrder,
+        action.printMode === 'kitchen' ? 'kitchen' : 'customer',
+      );
+    }
+    return finishAndRecord(
+      {
+        badge: `TABLE ${plan.table.number} FREE`,
+        title: `Table ${plan.table.number} Settled & Freed`,
+        subtitle: txRes.settledOrder
+          ? `${txRes.settledOrder.orderNumber} · Paid ${formatPkr(txRes.settledOrder.totalPkr)} (${paymentMethod})`
+          : 'Table marked Free on Dashboard',
+        order: txRes.settledOrder,
+        itemsSummary: txRes.settledOrder
+          ? txRes.settledOrder.items.map((l) => `${l.quantity}x ${l.name} — ${formatPkr(l.lineTotalPkr)}`)
+          : ['Table is now available'],
+        totalPkr: txRes.settledOrder?.totalPkr,
+        printOutcome,
+      },
+      `status=${plan.table.status}`,
+      `status=free,paid=${txRes.settledOrder?.totalPkr ?? 0}`,
+    );
+  }
+
+  // 7. Shift Table
+  if (action.type === 'shift_table' && plan.table && plan.targetTable) {
+    const txRes = await storage.shiftTableTx({
+      fromTableId: plan.table.id,
+      toTableId: plan.targetTable.id,
+      actorEmail: ctx.actorEmail,
+    });
+    if (!txRes.ok) {
+      return finishAndRecord({
+        badge: 'SHIFT BLOCKED',
+        title: `Cannot Shift T${plan.table.number} -> T${plan.targetTable.number}`,
+        subtitle: txRes.error,
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    return finishAndRecord(
+      {
+        badge: `SHIFTED T${plan.table.number} → T${plan.targetTable.number}`,
+        title: txRes.shiftedOrder
+          ? `${txRes.shiftedOrder.orderNumber} Moved to Table ${plan.targetTable.number}`
+          : `Guests Moved to Table ${plan.targetTable.number}`,
+        subtitle: `Table ${plan.table.number} is now Free`,
+        order: txRes.shiftedOrder,
+        itemsSummary: txRes.shiftedOrder ? txRes.shiftedOrder.items.map((l) => `${l.quantity}x ${l.name}`) : [],
+        totalPkr: txRes.shiftedOrder?.totalPkr,
+      },
+      `table=T${plan.table.number}`,
+      `table=T${plan.targetTable.number}`,
+    );
+  }
+
+  // 8. Print Table Kitchen / Bill directly
+  if ((action.type === 'print_table_kitchen' || action.type === 'print_table_bill') && plan.table) {
+    const targetOrder =
+      plan.activeOrder ||
+      ctx.orders.find((o) => o.tableId === plan.table!.id || o.tableLabel === `Table ${plan.table!.number}`);
+    if (!targetOrder) {
+      return finishAndRecord({
+        badge: 'NO ORDER TO PRINT',
+        title: `Table ${plan.table.number}`,
+        subtitle: 'No order found for this table.',
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    const pm = action.type === 'print_table_kitchen' ? 'kitchen' : 'customer';
+    const printOutcome = await storage.printOrder(targetOrder, pm);
+    return finishAndRecord({
+      badge: pm === 'kitchen' ? 'KITCHEN PARCHI' : 'CUSTOMER BILL',
+      title: `Print · Table ${plan.table.number} (${targetOrder.orderNumber})`,
+      subtitle: printOutcome.message,
+      order: targetOrder,
+      itemsSummary: targetOrder.items.map((l) => `${l.quantity}x ${l.name} — ${formatPkr(l.lineTotalPkr)}`),
+      totalPkr: targetOrder.totalPkr,
+      printOutcome,
+    });
+  }
+
+  // 9. Assign Rider
+  if (action.type === 'assign_rider') {
+    const rider = plan.riderMatches[0];
+    const order = plan.orderMatches[0];
+    if (!rider || !order) {
+      return finishAndRecord({
+        badge: 'ASSIGNMENT BLOCKED',
+        title: 'Rider or Order unresolved',
+        subtitle: 'Select an approved rider and active delivery order.',
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    const assignRes = await storage.assignRiderAndNotify({
+      order,
+      rider,
+      actorEmail: ctx.actorEmail,
+    });
+    if (!assignRes.ok) {
+      return finishAndRecord({
+        badge: 'ASSIGNMENT FAILED',
+        title: `Could not assign ${rider.name}`,
+        subtitle: assignRes.error,
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    return finishAndRecord(
+      {
+        badge: 'RIDER ASSIGNED',
+        title: `${rider.name} Assigned -> #${order.orderNumber}`,
+        subtitle: assignRes.notified
+          ? `Order dispatched · Rider notified live`
+          : `Order dispatched · Rider app synced`,
+        order: {...order, riderId: rider.id, riderName: rider.name, riderPhone: rider.phone, status: 'dispatched'},
+        itemsSummary: [
+          `Rider: ${rider.name} (${rider.phone})`,
+          `Customer: ${order.customerName} · ${order.deliveryAddress || 'Address check'}`,
+          `Collect: ${formatPkr(order.totalPkr)} (${order.paymentStatus})`,
+        ],
+        totalPkr: order.totalPkr,
+      },
+      `rider=unassigned`,
+      `rider=${rider.name},order=${order.orderNumber}`,
+    );
+  }
+
+  // 10. Takeaway / Delivery Order
+  if (action.type === 'create_takeaway_order' || action.type === 'create_delivery_order') {
+    if (plan.matchedLines.length === 0) {
+      return finishAndRecord({
+        badge: 'ITEMS REQUIRED',
+        title: 'No menu items matched',
+        subtitle: 'Please specify valid menu dishes for the order.',
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    const isDelivery = action.type === 'create_delivery_order';
+    const subtotal = plan.matchedLines.reduce((s, l) => s + l.lineTotalPkr, 0);
+    const deliveryFee = isDelivery ? ctx.settings.defaultDeliveryFeePkr || 0 : 0;
+    const totalPkr = subtotal + deliveryFee;
+    const orderId = `ord_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const orderNumber = generateOrderNumber();
+
+    const newOrder: OrderRecord = {
+      id: orderId,
+      idempotencyKey: plan.idempotencyKey,
+      orderNumber,
+      channel: 'pos_walkin',
+      orderType: isDelivery ? 'delivery' : 'takeaway',
+      status: 'preparing',
+      customerName: action.customerName || (isDelivery ? 'Delivery Customer' : 'Takeaway Customer'),
+      customerPhone: action.customerPhone || '',
+      deliveryAddress: isDelivery ? action.deliveryAddress || '' : undefined,
+      items: plan.matchedLines,
+      subtotalPkr: subtotal,
+      discountPkr: 0,
+      taxPkr: 0,
+      deliveryFeePkr: deliveryFee,
+      extraChargesPkr: 0,
+      totalPkr,
+      paidPkr: 0,
+      paymentMethod: action.paymentMethod || 'Cash',
+      paymentStatus: 'unpaid',
+      notes: action.notes || 'Created by AI Operations Agent',
+      preparationStartedAt: nowIso,
+      preparationTargetMinutes: ctx.settings.prepTargetMinutes || 20,
+      createdBy: ctx.actorEmail,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    await storage.createWalkinOrder(newOrder, ctx.actorEmail);
+    let printOutcome: PrintOutcome | undefined;
+    if (action.printMode !== 'none') {
+      printOutcome = await storage.printOrder(newOrder, action.printMode || 'both');
+    }
+    return finishAndRecord(
+      {
+        badge: isDelivery ? 'DELIVERY ORDER' : 'TAKEAWAY ORDER',
+        title: `${orderNumber} · ${newOrder.customerName}`,
+        subtitle: `Saved to POS${printOutcome ? ` · ${printOutcome.message}` : ''}`,
+        order: newOrder,
+        itemsSummary: newOrder.items.map((l) => `${l.quantity}x ${l.name} — ${formatPkr(l.lineTotalPkr)}`),
+        totalPkr,
+        printOutcome,
+        idempotencyKey: plan.idempotencyKey,
+      },
+      'none',
+      `order=${orderNumber},total=${totalPkr}`,
+    );
+  }
+
+  return finishAndRecord({
+    badge: 'INFO',
+    title: 'Command Processed',
+    subtitle: 'No database changes required.',
+    itemsSummary: [],
+  });
+}

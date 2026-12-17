@@ -1,0 +1,15 @@
+{
+  "appId": "com.derashanwari.waiter",
+  "appName": "Dera Shanwari Waiter",
+  "webDir": "www",
+  "bundledWebRuntime": false,
+  "android": {
+    "backgroundColor": "#0f172a",
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

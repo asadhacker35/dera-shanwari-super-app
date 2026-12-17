@@ -1,0 +1,130 @@
+export interface SafeApiResult<T> {
+  ok: boolean;
+  data?: T;
+  error?: string;
+  isStaticHost?: boolean;
+  statusCode?: number;
+}
+
+export function isStaticHostEnvironment(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = (window.location.hostname || '').toLowerCase();
+  return (
+    window.location.protocol === 'file:' ||
+    host.endsWith('.github.io') ||
+    host === 'github.io' ||
+    host.endsWith('.netlify.app') ||
+    host.endsWith('.pages.dev')
+  );
+}
+
+export async function safeApiJsonFetch<T>(
+  url: string,
+  options?: RequestInit,
+): Promise<SafeApiResult<T>> {
+  try {
+    const resp = await fetch(url, options);
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+
+    if (!contentType.includes('application/json')) {
+      return {
+        ok: false,
+        statusCode: resp.status,
+        isStaticHost: true,
+        error:
+          'Server AI endpoint is only available when the Node.js server is running. Local POS commands, tables, KDS, printing, reports, and Firebase live sync work directly in static GitHub Pages mode.',
+      };
+    }
+
+    const parsed = (await resp.json()) as T & {error?: string};
+    if (!resp.ok) {
+      return {
+        ok: false,
+        statusCode: resp.status,
+        error: parsed?.error || `Request failed with HTTP ${resp.status}`,
+      };
+    }
+
+    return {ok: true, data: parsed, statusCode: resp.status};
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network error',
+    };
+  }
+}
+
+export const PRINT_BRIDGE_MJS_SCRIPT = `// Dera Shanwari Local Thermal Print Bridge (Windows / macOS / Linux)
+// Run with Node.js 18+: node dera-print-bridge.mjs
+import http from 'http';
+import { execFile } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
+const PORT = 18080;
+const PRINTER_SHARE = process.env.THERMAL_PRINTER_NAME || 'POS80';
+
+const server = http.createServer((req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
+
+  if (req.method === 'GET' && req.url === '/status') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, printer: PRINTER_SHARE, platform: os.platform() }));
+    return;
+  }
+
+  if (req.method === 'POST' && req.url === '/print') {
+    let body = '';
+    req.on('data', chunk => { body += chunk; });
+    req.on('end', () => {
+      try {
+        const { text } = JSON.parse(body || '{}');
+        const tmpFile = path.join(os.tmpdir(), 'dera_receipt_' + Date.now() + '.txt');
+        const escPos = '\\x1B\\x40' + String(text || '') + '\\n\\n\\n\\x1D\\x56\\x00';
+        fs.writeFileSync(tmpFile, escPos, 'binary');
+
+        if (os.platform() === 'win32') {
+          execFile('cmd', ['/c', 'copy', '/b', tmpFile, '\\\\\\\\localhost\\\\' + PRINTER_SHARE], (err) => {
+            try { fs.unlinkSync(tmpFile); } catch {}
+            res.writeHead(err ? 500 : 200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: !err, error: err?.message }));
+          });
+        } else {
+          execFile('lp', ['-d', PRINTER_SHARE, '-o', 'raw', tmpFile], (err) => {
+            try { fs.unlinkSync(tmpFile); } catch {}
+            res.writeHead(err ? 500 : 200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: !err, error: err?.message }));
+          });
+        }
+      } catch (e) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      }
+    });
+    return;
+  }
+
+  res.writeHead(404);
+  res.end('Not found');
+});
+
+server.listen(PORT, '127.0.0.1', () => {
+  console.log('Dera Shanwari Print Bridge listening on http://127.0.0.1:' + PORT + ' -> ' + PRINTER_SHARE);
+});
+`;
+
+export function downloadPrintBridgeScript(): void {
+  const blob = new Blob([PRINT_BRIDGE_MJS_SCRIPT], {type: 'application/javascript;charset=utf-8'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'dera-print-bridge.mjs';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

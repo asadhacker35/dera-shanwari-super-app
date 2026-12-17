@@ -1,0 +1,1179 @@
+import React, {useMemo, useState} from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  Bell,
+  CheckCircle2,
+  ChefHat,
+  Clock,
+  CreditCard,
+  Monitor,
+  Printer,
+  RefreshCw,
+  Smartphone,
+  Truck,
+  Users,
+  Wallet,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
+import {useAdminData} from '../context/AdminDataContext';
+import {formatKarachiTime, formatPkr, toSafeDate} from '../lib/format';
+import {resolveCounterBoardStage} from '../lib/orderStateMachine';
+import type {AdminTab, OrderRecord} from '../types';
+
+type MonitorSection = 'counter' | 'waiter' | 'rider' | 'kitchen_print' | 'payments';
+
+interface OperationsMonitoringViewProps {
+  initialSection?: MonitorSection;
+  onNavigate?: (tab: AdminTab) => void;
+}
+
+function isCounterManagedOrder(o: OrderRecord): boolean {
+  return (
+    o.channel === 'counter_app' ||
+    o.channel === 'pos_walkin' ||
+    o.channel === 'phone_call' ||
+    Boolean(o.acceptedBy) ||
+    Boolean(o.completedBy)
+  );
+}
+
+function isDeviceFresh(lastSeenAt?: string, maxMinutes = 5): boolean {
+  const dt = toSafeDate(lastSeenAt);
+  if (!dt) return false;
+  return Date.now() - dt.getTime() <= maxMinutes * 60_000;
+}
+
+function minutesAgoLabel(iso?: string): string {
+  const dt = toSafeDate(iso);
+  if (!dt) return 'Never';
+  const diffMin = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 60_000));
+  if (diffMin < 1) return 'Just now';
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const hrs = Math.floor(diffMin / 60);
+  return `${hrs}h ${diffMin % 60}m ago`;
+}
+
+export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> = ({
+  initialSection = 'counter',
+  onNavigate,
+}) => {
+  const {
+    orders,
+    tables,
+    waiters,
+    riders,
+    riderAssignments,
+    riderDevices,
+    authorizedEmails,
+    deviceSyncStates,
+    printJobs,
+    notifications,
+    businessCycle,
+    settings,
+  } = useAdminData();
+
+  const [section, setSection] = useState<MonitorSection>(initialSection);
+  const [scope, setScope] = useState<'today' | 'all'>('today');
+  const [expandedWaiter, setExpandedWaiter] = useState<string | null>(null);
+
+  const cycleStartMs = useMemo(() => {
+    return toSafeDate(businessCycle.effectiveStartIso)?.getTime() ?? 0;
+  }, [businessCycle.effectiveStartIso]);
+
+  const scopedOrders = useMemo(() => {
+    if (scope === 'all') return orders;
+    return orders.filter((o) => {
+      const ms = toSafeDate(o.createdAt)?.getTime() ?? 0;
+      return ms >= cycleStartMs;
+    });
+  }, [orders, scope, cycleStartMs]);
+
+  // Counter App Metrics
+  const counterMetrics = useMemo(() => {
+    const counterCreated = scopedOrders.filter(
+      (o) => o.channel === 'counter_app' || o.channel === 'pos_walkin' || o.channel === 'phone_call',
+    );
+    const counterManaged = scopedOrders.filter(isCounterManagedOrder);
+    const byStage = {new: 0, preparing: 0, ready: 0, delivery: 0, completed: 0};
+    let bumped = 0;
+    let totalPkr = 0;
+    const perStaff = new Map<
+      string,
+      {actor: string; created: number; accepted: number; completed: number; revenuePkr: number}
+    >();
+
+    const touchStaff = (email: string) => {
+      const key = email.toLowerCase();
+      if (!perStaff.has(key)) {
+        perStaff.set(key, {actor: email, created: 0, accepted: 0, completed: 0, revenuePkr: 0});
+      }
+      return perStaff.get(key)!;
+    };
+
+    for (const o of scopedOrders) {
+      const stage = resolveCounterBoardStage(o);
+      if (stage !== 'exception') byStage[stage] += 1;
+      if (o.bumpedIncomplete) bumped += 1;
+      if (isCounterManagedOrder(o) && o.status !== 'cancelled') {
+        totalPkr += Number(o.totalPkr) || 0;
+      }
+      if (
+        (o.channel === 'counter_app' || o.channel === 'pos_walkin' || o.channel === 'phone_call') &&
+        o.createdBy
+      ) {
+        const s = touchStaff(o.createdBy);
+        s.created += 1;
+        if (o.status !== 'cancelled') s.revenuePkr += Number(o.totalPkr) || 0;
+      }
+      if (o.acceptedBy) {
+        touchStaff(o.acceptedBy).accepted += 1;
+      }
+      if (o.completedBy) {
+        touchStaff(o.completedBy).completed += 1;
+      }
+    }
+
+    const counterDevices = deviceSyncStates.filter((d) => d.appRole === 'counter');
+    const counterStaffEmails = authorizedEmails.filter((e) => e.role === 'counter');
+    const unprintedActive = scopedOrders.filter(
+      (o) =>
+        !['completed', 'cancelled'].includes(o.status) &&
+        (!o.kitchenPrintCount || o.kitchenPrintCount === 0) &&
+        o.lastPrintStatus !== 'printed',
+    );
+    const failedPrints = printJobs.filter((j) => j.status === 'failed');
+
+    return {
+      counterCreated,
+      counterManaged,
+      byStage,
+      bumped,
+      totalPkr,
+      perStaff: Array.from(perStaff.values()).sort((a, b) => b.created + b.accepted - (a.created + a.accepted)),
+      counterDevices,
+      counterStaffEmails,
+      unprintedActive,
+      failedPrints,
+    };
+  }, [scopedOrders, deviceSyncStates, authorizedEmails, printJobs]);
+
+  // Waiter App Metrics
+  const waiterMetrics = useMemo(() => {
+    const waiterOrders = scopedOrders.filter((o) => o.channel === 'waiter_app');
+    const activeWaiterOrders = waiterOrders.filter(
+      (o) => !['completed', 'cancelled'].includes(o.status),
+    );
+    const completedWaiterOrders = waiterOrders.filter((o) => o.status === 'completed');
+    const pendingSyncWaiterOrders = waiterOrders.filter((o) => o.pendingSync);
+    const totalPkr = waiterOrders
+      .filter((o) => o.status !== 'cancelled')
+      .reduce((s, o) => s + (Number(o.totalPkr) || 0), 0);
+
+    const occupiedTables = tables.filter((t) => t.status === 'occupied');
+    const waiterDevices = deviceSyncStates.filter((d) => d.appRole === 'waiter');
+
+    const perWaiter = new Map<
+      string,
+      {
+        key: string;
+        name: string;
+        email: string;
+        totalOrders: number;
+        activeOrders: number;
+        completedOrders: number;
+        revenuePkr: number;
+        activeTables: string[];
+        orders: OrderRecord[];
+      }
+    >();
+
+    for (const w of waiters) {
+      const k = (w.email || w.name || w.id).toLowerCase();
+      perWaiter.set(k, {
+        key: k,
+        name: w.name,
+        email: w.email || '',
+        totalOrders: 0,
+        activeOrders: 0,
+        completedOrders: 0,
+        revenuePkr: 0,
+        activeTables: [],
+        orders: [],
+      });
+    }
+
+    for (const o of waiterOrders) {
+      const rawKey = (o.createdBy || o.serverName || 'Unknown Waiter').toLowerCase();
+      if (!perWaiter.has(rawKey)) {
+        perWaiter.set(rawKey, {
+          key: rawKey,
+          name: o.serverName || o.createdBy || 'Waiter',
+          email: o.createdBy || '',
+          totalOrders: 0,
+          activeOrders: 0,
+          completedOrders: 0,
+          revenuePkr: 0,
+          activeTables: [],
+          orders: [],
+        });
+      }
+      const entry = perWaiter.get(rawKey)!;
+      entry.totalOrders += 1;
+      entry.orders.push(o);
+      if (o.status === 'completed') entry.completedOrders += 1;
+      else if (o.status !== 'cancelled') entry.activeOrders += 1;
+      if (o.status !== 'cancelled') entry.revenuePkr += Number(o.totalPkr) || 0;
+      if (o.tableLabel && !['completed', 'cancelled'].includes(o.status) && !entry.activeTables.includes(o.tableLabel)) {
+        entry.activeTables.push(o.tableLabel);
+      }
+    }
+
+    return {
+      waiterOrders,
+      activeWaiterOrders,
+      completedWaiterOrders,
+      pendingSyncWaiterOrders,
+      totalPkr,
+      occupiedTables,
+      waiterDevices,
+      perWaiter: Array.from(perWaiter.values()).sort((a, b) => b.totalOrders - a.totalOrders),
+    };
+  }, [scopedOrders, tables, deviceSyncStates, waiters]);
+
+  // Rider & Push Metrics
+  const riderMetrics = useMemo(() => {
+    const activeAssignments = riderAssignments.filter((a) =>
+      ['assigned', 'accepted', 'arrived_restaurant', 'picked_up', 'arrived_customer'].includes(a.status),
+    );
+    const codPendingHandover = riderAssignments.filter(
+      (a) =>
+        a.cashHandoverStatus === 'with_rider' ||
+        a.cashHandoverStatus === 'submitted_by_rider' ||
+        a.cashHandoverStatus === 'disputed',
+    );
+    const codCollectedTotal = codPendingHandover.reduce(
+      (s, a) => s + (Number(a.collectedCashPkr ?? a.totalPkr) || 0),
+      0,
+    );
+    const codDiscrepancies = riderAssignments.filter(
+      (a) => a.cashHandoverStatus === 'disputed' || (Number(a.cashShortagePkr) || 0) > 0,
+    );
+    const riderPushLogs = notifications.filter(
+      (n) => n.type === 'rider_assignment' || n.channel === 'rider_push' || Boolean(n.riderId),
+    );
+    const pushFcmCount = riderPushLogs.filter((n) => n.deliveryMode === 'fcm_push').length;
+    const pushFallbackCount = riderPushLogs.filter((n) => n.deliveryMode === 'realtime_fallback').length;
+    const pushFailedCount = riderPushLogs.filter((n) => n.status === 'failed').length;
+
+    const perRiderDueMap = new Map<
+      string,
+      {
+        riderId: string;
+        riderName: string;
+        totalDuePkr: number;
+        orders: {orderNumber: string; amountPkr: number; status: string}[];
+      }
+    >();
+    for (const a of codPendingHandover) {
+      const key = a.riderId || a.riderName || 'rider';
+      const amt = Math.round(Number(a.collectedCashPkr ?? a.totalPkr) || 0);
+      const cur = perRiderDueMap.get(key) || {
+        riderId: key,
+        riderName: a.riderName || 'Rider',
+        totalDuePkr: 0,
+        orders: [],
+      };
+      cur.totalDuePkr += amt;
+      cur.orders.push({
+        orderNumber: a.orderNumber || a.orderId,
+        amountPkr: amt,
+        status: a.cashHandoverStatus || 'with_rider',
+      });
+      perRiderDueMap.set(key, cur);
+    }
+
+    return {
+      onlineRiders: riders.filter((r) => r.isOnline).length,
+      activeAssignments,
+      codPendingHandover,
+      codCollectedTotal,
+      codDiscrepancies,
+      perRiderCashDue: Array.from(perRiderDueMap.values()).sort((a, b) => b.totalDuePkr - a.totalDuePkr),
+      riderPushLogs,
+      pushFcmCount,
+      pushFallbackCount,
+      pushFailedCount,
+    };
+  }, [riders, riderAssignments, notifications]);
+
+  // Kitchen & Printing Metrics
+  const kitchenMetrics = useMemo(() => {
+    const targetMin = settings.prepTargetMinutes || 20;
+    const preparing = scopedOrders.filter((o) => o.status === 'preparing' || o.status === 'accepted');
+    const ready = scopedOrders.filter((o) => o.status === 'ready');
+    const overdue = preparing.filter((o) => {
+      const startMs = toSafeDate(o.preparationStartedAt || o.createdAt)?.getTime() ?? Date.now();
+      return (Date.now() - startMs) / 60_000 >= targetMin;
+    });
+    const failedPrintJobs = printJobs.filter((j) => j.status === 'failed');
+    const printedJobs = printJobs.filter((j) => j.status === 'printed' || j.status === 'sent_to_rawbt' || j.status === 'sent');
+    return {preparing, ready, overdue, failedPrintJobs, printedJobs};
+  }, [scopedOrders, printJobs, settings.prepTargetMinutes]);
+
+  // Payments, Cash & Udhaar Separation Metrics
+  const paymentMetrics = useMemo(() => {
+    let cashPkr = 0;
+    let onlineVerifiedPkr = 0;
+    let onlinePendingPkr = 0;
+    let codTotalPkr = 0;
+    let codHandedOverPkr = 0;
+    let codPendingPkr = 0;
+    let udhaarDuePkr = 0;
+    let completedUdhaarDueCount = 0;
+    let needsReviewCount = 0;
+    const pendingVerifyOrders: OrderRecord[] = [];
+    const udhaarOrders: OrderRecord[] = [];
+
+    for (const o of scopedOrders) {
+      if (o.status === 'cancelled') continue;
+      if (o.needsAdminReview) needsReviewCount += 1;
+
+      const amt = Math.round(Number(o.totalPkr) || 0);
+      const creditMoved = Math.max(0, Math.round(Number(o.creditTransferredPkr) || 0));
+      const paidNow = Math.max(
+        0,
+        Math.round(typeof o.paidPkr === 'number' ? o.paidPkr : o.paymentStatus === 'paid' ? amt : 0),
+      );
+      const unpaidRem = Math.max(
+        0,
+        Math.round(
+          typeof o.remainingBalancePkr === 'number' ? o.remainingBalancePkr : amt - paidNow - creditMoved,
+        ),
+      );
+      const method = (o.paymentMethod || 'Cash').toLowerCase();
+      const isUdhaarMethod = method.includes('khata') || method.includes('udhaar') || method.includes('credit');
+      const isCod = o.orderType === 'delivery' && !isUdhaarMethod && (method.includes('cash') || method.includes('cod'));
+      const isOnline =
+        method.includes('easypaisa') ||
+        method.includes('jazzcash') ||
+        method.includes('bank') ||
+        method.includes('card') ||
+        method.includes('online');
+
+      // Keep Udhaar / Khata credit strictly separated from collected cash!
+      if (creditMoved > 0 || (isUdhaarMethod && o.paymentStatus !== 'paid')) {
+        const dueOnOrder = creditMoved > 0 ? creditMoved : Math.max(unpaidRem, amt - paidNow);
+        udhaarDuePkr += dueOnOrder;
+        udhaarOrders.push(o);
+        if (o.status === 'completed' || o.operationalState === 'COMPLETED') {
+          completedUdhaarDueCount += 1;
+        }
+        // Only count actually collected upfront cash portion toward Cash/Online
+        if (paidNow > 0) {
+          if (isOnline) onlineVerifiedPkr += paidNow;
+          else cashPkr += paidNow;
+        }
+        continue;
+      }
+
+      if (isOnline) {
+        if (o.paymentStatus === 'paid' || o.paymentVerificationStatus === 'verified') {
+          onlineVerifiedPkr += amt;
+        } else {
+          onlinePendingPkr += amt;
+          pendingVerifyOrders.push(o);
+        }
+      } else if (isCod) {
+        codTotalPkr += amt;
+        if (o.codCollectionStatus === 'received_at_counter' || o.paymentStatus === 'paid') {
+          codHandedOverPkr += amt;
+        } else {
+          codPendingPkr += amt;
+        }
+      } else {
+        cashPkr += o.paymentStatus === 'paid' ? amt : paidNow;
+      }
+    }
+
+    return {
+      cashPkr,
+      onlineVerifiedPkr,
+      onlinePendingPkr,
+      codTotalPkr,
+      codHandedOverPkr,
+      codPendingPkr,
+      udhaarDuePkr,
+      completedUdhaarDueCount,
+      needsReviewCount,
+      pendingVerifyOrders,
+      udhaarOrders,
+    };
+  }, [scopedOrders]);
+
+  const tabs: {id: MonitorSection; label: string; icon: React.ReactNode; badge?: number}[] = [
+    {
+      id: 'counter',
+      label: 'Counter App',
+      icon: <Monitor className="w-3.5 h-3.5" />,
+      badge: counterMetrics.counterCreated.length,
+    },
+    {
+      id: 'waiter',
+      label: 'Waiter App',
+      icon: <Users className="w-3.5 h-3.5" />,
+      badge: waiterMetrics.waiterOrders.length,
+    },
+    {
+      id: 'rider',
+      label: 'Riders & Push',
+      icon: <Truck className="w-3.5 h-3.5" />,
+      badge: riderMetrics.activeAssignments.length || undefined,
+    },
+    {
+      id: 'kitchen_print',
+      label: 'Kitchen & Print',
+      icon: <Printer className="w-3.5 h-3.5" />,
+      badge: kitchenMetrics.failedPrintJobs.length || undefined,
+    },
+    {
+      id: 'payments',
+      label: 'Payments & Cash',
+      icon: <Wallet className="w-3.5 h-3.5" />,
+      badge: paymentMetrics.pendingVerifyOrders.length || undefined,
+    },
+  ];
+
+  return (
+    <div className="space-y-4">
+      {/* Monitoring Mode Banner & Scope Switch */}
+      <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-4 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <Activity className="w-4 h-4 text-[#2563EB]" />
+            <h2 className="text-base font-bold text-[#172033] dark:text-white">
+              Live Operations Monitoring (Read-Only Oversight)
+            </h2>
+          </div>
+          <p className="text-xs text-[#667085] dark:text-slate-400 mt-0.5">
+            Track Counter App orders &amp; printing, Waiter App orders &amp; tables, Riders &amp; FCM push logs, and Cash/Online payments with zero operational conflict.
+          </p>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="inline-flex rounded-lg border border-[#E5E7EB] dark:border-slate-700 p-0.5 bg-[#F8FAFC] dark:bg-slate-800 text-xs">
+            <button
+              type="button"
+              onClick={() => setScope('today')}
+              className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer transition ${
+                scope === 'today'
+                  ? 'bg-[#2563EB] text-white'
+                  : 'text-[#667085] dark:text-slate-300'
+              }`}
+            >
+              Today ({businessCycle.cycleLabel})
+            </button>
+            <button
+              type="button"
+              onClick={() => setScope('all')}
+              className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer transition ${
+                scope === 'all'
+                  ? 'bg-[#2563EB] text-white'
+                  : 'text-[#667085] dark:text-slate-300'
+              }`}
+            >
+              All Loaded ({orders.length})
+            </button>
+          </div>
+          {onNavigate && (
+            <button
+              type="button"
+              onClick={() => onNavigate('orders')}
+              className="h-8 px-3 rounded-lg bg-[#172033] hover:bg-slate-800 dark:bg-blue-600 text-white text-xs font-semibold cursor-pointer"
+            >
+              Inspect Orders
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Sub-Navigation Pills */}
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        {tabs.map((tab) => {
+          const active = section === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSection(tab.id)}
+              className={`h-9 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition cursor-pointer ${
+                active
+                  ? 'bg-[#2563EB] text-white border-[#2563EB]'
+                  : 'bg-white dark:bg-slate-900 border-[#E5E7EB] dark:border-slate-800 text-[#344054] dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              {tab.icon}
+              <span>{tab.label}</span>
+              {tab.badge !== undefined && (
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums ${
+                    active ? 'bg-white/20 text-white' : 'bg-slate-100 dark:bg-slate-800 text-[#667085] dark:text-slate-300'
+                  }`}
+                >
+                  {tab.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* SECTION A: COUNTER APP MONITORING */}
+      {section === 'counter' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            {[
+              {label: 'Counter POS Orders', value: counterMetrics.counterCreated.length, tone: 'text-[#2563EB]'},
+              {label: 'Total Managed Orders', value: counterMetrics.counterManaged.length, tone: 'text-[#172033] dark:text-white'},
+              {label: 'NEW / PREPARING', value: `${counterMetrics.byStage.new} / ${counterMetrics.byStage.preparing}`, tone: 'text-[#D97706]'},
+              {label: 'READY / DELIVERY', value: `${counterMetrics.byStage.ready} / ${counterMetrics.byStage.delivery}`, tone: 'text-indigo-600 dark:text-indigo-400'},
+              {label: 'COMPLETED', value: counterMetrics.byStage.completed, tone: 'text-[#16A34A]'},
+              {label: 'Counter Managed PKR', value: formatPkr(counterMetrics.totalPkr), tone: 'text-[#172033] dark:text-white'},
+            ].map((k) => (
+              <div
+                key={k.label}
+                className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-3 shadow-xs"
+              >
+                <div className="text-[11px] font-medium text-[#667085] dark:text-slate-400">{k.label}</div>
+                <div className={`text-lg font-bold tabular-nums mt-0.5 ${k.tone}`}>{k.value}</div>
+              </div>
+            ))}
+          </div>
+
+          {/* Counter Devices & Active Staff */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[#172033] dark:text-white flex items-center gap-1.5">
+                  <Smartphone className="w-4 h-4 text-[#2563EB]" />
+                  <span>Active Counter Devices &amp; Sync Heartbeats</span>
+                </h3>
+                <span className="text-[11px] text-[#667085]">{counterMetrics.counterDevices.length} device(s)</span>
+              </div>
+              {counterMetrics.counterDevices.length === 0 ? (
+                <div className="text-xs text-[#667085] py-4 text-center">
+                  No Counter device heartbeats received yet. Open the Counter App to stream live sync status here.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {counterMetrics.counterDevices.map((dev) => {
+                    const fresh = dev.isOnline && isDeviceFresh(dev.lastSeenAt, 5);
+                    return (
+                      <div
+                        key={dev.id}
+                        className="p-2.5 rounded-lg border border-[#E5E7EB] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-800/50 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[#172033] dark:text-white truncate">
+                            {dev.userEmail || dev.userName || dev.deviceId}
+                          </div>
+                          <div className="text-[11px] text-[#667085] dark:text-slate-400">
+                            Device: {dev.deviceId.slice(0, 14)} · Seen {minutesAgoLabel(dev.lastSeenAt)}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {dev.pendingOpsCount > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[10px]">
+                              {dev.pendingOpsCount} pending sync
+                            </span>
+                          )}
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                              fresh
+                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {fresh ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
+                            {fresh ? 'Online' : 'Offline'}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[#172033] dark:text-white">
+                  Per-Staff Counter Activity
+                </h3>
+                <span className="text-[11px] text-[#667085]">
+                  {counterMetrics.counterStaffEmails.length} authorized Counter Gmail(s)
+                </span>
+              </div>
+              {counterMetrics.perStaff.length === 0 ? (
+                <div className="text-xs text-[#667085] py-4 text-center">
+                  No staff order activity in this period yet.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-left text-[10px] uppercase text-[#667085] border-b border-[#E5E7EB] dark:border-slate-800">
+                        <th className="py-1.5">Staff Email</th>
+                        <th className="py-1.5 text-right">Created</th>
+                        <th className="py-1.5 text-right">Accepted</th>
+                        <th className="py-1.5 text-right">Completed</th>
+                        <th className="py-1.5 text-right">POS Sales</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E5E7EB] dark:divide-slate-800">
+                      {counterMetrics.perStaff.map((row) => (
+                        <tr key={row.actor}>
+                          <td className="py-2 font-mono text-[11px] text-[#172033] dark:text-white truncate max-w-[180px]">
+                            {row.actor}
+                          </td>
+                          <td className="py-2 text-right font-semibold tabular-nums">{row.created}</td>
+                          <td className="py-2 text-right font-semibold tabular-nums text-[#2563EB]">{row.accepted}</td>
+                          <td className="py-2 text-right font-semibold tabular-nums text-[#16A34A]">{row.completed}</td>
+                          <td className="py-2 text-right font-mono font-bold tabular-nums">{formatPkr(row.revenuePkr)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Unprinted / Failed Print Alert */}
+          {(counterMetrics.unprintedActive.length > 0 || counterMetrics.failedPrints.length > 0) && (
+            <div className="bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-500/40 rounded-xl p-3.5 text-xs text-amber-900 dark:text-amber-100 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0" />
+                <span>
+                  <strong>Printing Attention:</strong> {counterMetrics.unprintedActive.length} active order(s) have no logged KOT print yet;{' '}
+                  {counterMetrics.failedPrints.length} failed print job(s) recorded.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSection('kitchen_print')}
+                className="h-7 px-2.5 rounded-lg bg-[#D97706] text-white font-semibold cursor-pointer"
+              >
+                Inspect Print Logs
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SECTION B: WAITER APP MONITORING */}
+      {section === 'waiter' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+            {[
+              {label: 'Total Waiter Orders', value: waiterMetrics.waiterOrders.length, tone: 'text-[#2563EB]'},
+              {label: 'Active Dine-In', value: waiterMetrics.activeWaiterOrders.length, tone: 'text-[#D97706]'},
+              {label: 'Completed Waiter Orders', value: waiterMetrics.completedWaiterOrders.length, tone: 'text-[#16A34A]'},
+              {label: 'Occupied Tables Now', value: `${waiterMetrics.occupiedTables.length} / ${tables.length}`, tone: 'text-[#172033] dark:text-white'},
+              {label: 'Waiter Order Value', value: formatPkr(waiterMetrics.totalPkr), tone: 'text-[#172033] dark:text-white'},
+            ].map((k) => (
+              <div
+                key={k.label}
+                className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-3 shadow-xs"
+              >
+                <div className="text-[11px] font-medium text-[#667085] dark:text-slate-400">{k.label}</div>
+                <div className={`text-lg font-bold tabular-nums mt-0.5 ${k.tone}`}>{k.value}</div>
+              </div>
+            ))}
+          </div>
+
+          {waiterMetrics.pendingSyncWaiterOrders.length > 0 && (
+            <div className="bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-500/40 rounded-xl p-3 text-xs text-amber-900 dark:text-amber-100 flex items-center gap-2">
+              <RefreshCw className="w-4 h-4 shrink-0" />
+              <span>
+                {waiterMetrics.pendingSyncWaiterOrders.length} Waiter order(s) have pending offline sync status.
+              </span>
+            </div>
+          )}
+
+          {/* Per-Waiter Breakdown */}
+          <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
+            <div className="p-3.5 border-b border-[#E5E7EB] dark:border-slate-800 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#172033] dark:text-white">
+                Waiter-by-Waiter Order Monitor
+              </h3>
+              <span className="text-[11px] text-[#667085]">
+                {waiterMetrics.waiterDevices.filter((d) => d.isOnline && isDeviceFresh(d.lastSeenAt)).length} waiter device(s) online
+              </span>
+            </div>
+            {waiterMetrics.perWaiter.length === 0 ? (
+              <div className="p-8 text-center text-xs text-[#667085]">
+                No Waiter App orders recorded in this period yet.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#E5E7EB] dark:divide-slate-800">
+                {waiterMetrics.perWaiter.map((w) => {
+                  const isOpen = expandedWaiter === w.key;
+                  const device = waiterMetrics.waiterDevices.find(
+                    (d) =>
+                      (d.userEmail && w.email && d.userEmail.toLowerCase() === w.email.toLowerCase()) ||
+                      (d.userName && d.userName.toLowerCase() === w.name.toLowerCase()),
+                  );
+                  const online = device ? device.isOnline && isDeviceFresh(device.lastSeenAt, 5) : false;
+                  return (
+                    <div key={w.key} className="p-3.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-sm text-[#172033] dark:text-white">{w.name}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                online
+                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                              }`}
+                            >
+                              {online ? 'Online' : 'Offline'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[#667085] dark:text-slate-400">
+                            {w.email || 'Waiter account'}
+                            {w.activeTables.length > 0 ? ` · Active Tables: ${w.activeTables.join(', ')}` : ''}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-4 text-xs">
+                          <div className="text-right">
+                            <div className="text-[10px] text-[#667085]">Total / Active / Done</div>
+                            <div className="font-bold tabular-nums text-[#172033] dark:text-white">
+                              {w.totalOrders} / <span className="text-[#D97706]">{w.activeOrders}</span> /{' '}
+                              <span className="text-[#16A34A]">{w.completedOrders}</span>
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <div className="text-[10px] text-[#667085]">Sales Value</div>
+                            <div className="font-mono font-bold text-[#172033] dark:text-white">
+                              {formatPkr(w.revenuePkr)}
+                            </div>
+                          </div>
+                          {w.orders.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setExpandedWaiter(isOpen ? null : w.key)}
+                              className="h-7 px-2.5 rounded-lg border border-[#E5E7EB] dark:border-slate-700 text-[11px] font-semibold text-[#2563EB] cursor-pointer"
+                            >
+                              {isOpen ? 'Hide Orders' : 'View History'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {isOpen && (
+                        <div className="pt-2 border-t border-[#E5E7EB] dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                          {w.orders.slice(0, 12).map((o) => (
+                            <div
+                              key={o.id}
+                              className="p-2.5 rounded-lg bg-[#F8FAFC] dark:bg-slate-800/60 border border-[#E5E7EB] dark:border-slate-700 text-xs flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-mono font-bold text-[#172033] dark:text-white">
+                                  {o.orderNumber} · {o.tableLabel || 'Table'}
+                                </div>
+                                <div className="text-[11px] text-[#667085]">
+                                  {formatKarachiTime(o.createdAt)} · {o.items.length} item(s) · {o.status}
+                                </div>
+                              </div>
+                              <div className="font-mono font-bold text-[#172033] dark:text-white shrink-0">
+                                {formatPkr(o.totalPkr)}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SECTION C: RIDER & PUSH MONITORING */}
+      {section === 'rider' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            {[
+              {label: 'Online Riders', value: `${riderMetrics.onlineRiders} / ${riders.length}`, tone: 'text-[#16A34A]'},
+              {label: 'Active Deliveries', value: riderMetrics.activeAssignments.length, tone: 'text-[#2563EB]'},
+              {label: 'COD Pending Handover', value: formatPkr(riderMetrics.codCollectedTotal), tone: 'text-[#D97706]'},
+              {label: 'COD Discrepancies', value: riderMetrics.codDiscrepancies.length, tone: 'text-[#DC2626]'},
+              {label: 'Registered FCM Devices', value: riderDevices.filter((d) => d.active).length, tone: 'text-[#172033] dark:text-white'},
+              {label: 'Push FCM / Fallback', value: `${riderMetrics.pushFcmCount} / ${riderMetrics.pushFallbackCount}`, tone: 'text-indigo-600 dark:text-indigo-400'},
+            ].map((k) => (
+              <div
+                key={k.label}
+                className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-3 shadow-xs"
+              >
+                <div className="text-[11px] font-medium text-[#667085] dark:text-slate-400">{k.label}</div>
+                <div className={`text-lg font-bold tabular-nums mt-0.5 ${k.tone}`}>{k.value}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Live Rider Roster & GPS Freshness */}
+            <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-2.5">
+              <h3 className="text-sm font-bold text-[#172033] dark:text-white">Rider Roster, GPS Freshness &amp; Stage</h3>
+              {riders.length === 0 ? (
+                <div className="text-xs text-[#667085] py-4 text-center">No riders registered yet.</div>
+              ) : (
+                <div className="space-y-2 max-h-80 overflow-y-auto">
+                  {riders.map((r) => {
+                    const activeJob = riderMetrics.activeAssignments.find((a) => a.riderId === r.id);
+                    const deviceCount = riderDevices.filter((d) => d.riderId === r.id && d.active).length;
+                    return (
+                      <div
+                        key={r.id}
+                        className="p-2.5 rounded-lg border border-[#E5E7EB] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-800/50 text-xs flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[#172033] dark:text-white flex items-center gap-1.5">
+                            <span>{r.name}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                r.isOnline
+                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                  : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
+                              }`}
+                            >
+                              {r.isOnline ? 'Online' : 'Offline'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[#667085]">
+                            GPS: {r.lastLat && r.lastLng ? `${minutesAgoLabel(r.lastSeenAt)}` : 'No GPS yet'} ·{' '}
+                            {deviceCount > 0 ? `${deviceCount} Push Device(s)` : 'No FCM Token'}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          {activeJob ? (
+                            <>
+                              <div className="font-mono font-bold text-[#2563EB]">{activeJob.orderNumber}</div>
+                              <div className="text-[10px] uppercase font-bold text-amber-700 dark:text-amber-300">
+                                {activeJob.status.replace(/_/g, ' ')}
+                              </div>
+                            </>
+                          ) : (
+                            <span className="text-[11px] text-[#667085]">Idle</span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Push Delivery Logs */}
+            <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[#172033] dark:text-white flex items-center gap-1.5">
+                  <Bell className="w-4 h-4 text-[#2563EB]" />
+                  <span>Rider Push Notification Logs</span>
+                </h3>
+                {riderMetrics.pushFailedCount > 0 && (
+                  <span className="text-[11px] font-bold text-[#DC2626]">
+                    {riderMetrics.pushFailedCount} failed
+                  </span>
+                )}
+              </div>
+              {riderMetrics.riderPushLogs.length === 0 ? (
+                <div className="text-xs text-[#667085] py-4 text-center">No rider push notifications logged yet.</div>
+              ) : (
+                <div className="space-y-2 max-h-80 overflow-y-auto">
+                  {riderMetrics.riderPushLogs.slice(0, 25).map((n) => (
+                    <div
+                      key={n.id}
+                      className="p-2.5 rounded-lg border border-[#E5E7EB] dark:border-slate-800 text-xs space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#172033] dark:text-white truncate">{n.title}</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase shrink-0 ${
+                            n.deliveryMode === 'fcm_push' && n.status === 'sent'
+                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                              : n.status === 'failed'
+                                ? 'bg-red-50 text-[#DC2626] dark:bg-rose-500/15 dark:text-rose-300'
+                                : 'bg-amber-50 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'
+                          }`}
+                        >
+                          {n.deliveryMode || n.status}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[#667085] dark:text-slate-400">{n.message}</div>
+                      {n.deliveryError && (
+                        <div className="text-[10px] text-[#DC2626] dark:text-rose-300">Note: {n.deliveryError}</div>
+                      )}
+                      <div className="text-[10px] text-[#667085]">{formatKarachiTime(n.createdAt)}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Per-Rider COD Cash Due & Underlying Orders Breakdown */}
+          <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-[#172033] dark:text-white flex items-center gap-1.5">
+                <Wallet className="w-4 h-4 text-[#D97706]" />
+                <span>Per-Rider COD Cash Due &amp; Underlying Orders</span>
+              </h3>
+              {onNavigate && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('riders')}
+                  className="text-xs font-semibold text-[#2563EB] hover:underline cursor-pointer"
+                >
+                  Open Cash Handover Ledger →
+                </button>
+              )}
+            </div>
+            {riderMetrics.perRiderCashDue.length === 0 ? (
+              <div className="text-xs text-[#667085] py-3 flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-[#16A34A]" />
+                <span>All delivered COD orders have been settled at Counter. Zero cash due with riders.</span>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {riderMetrics.perRiderCashDue.map((row) => (
+                  <div
+                    key={row.riderId}
+                    className="rounded-xl border border-amber-200 dark:border-amber-500/35 bg-amber-50/40 dark:bg-amber-950/20 p-3 space-y-2 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-[#172033] dark:text-white">{row.riderName}</span>
+                      <span className="font-mono font-extrabold text-[#D97706] dark:text-amber-300">
+                        Due: {formatPkr(row.totalDuePkr)}
+                      </span>
+                    </div>
+                    <div className="space-y-1 border-t border-amber-200/70 dark:border-amber-500/25 pt-1.5">
+                      {row.orders.map((ord) => (
+                        <div key={`${row.riderId}_${ord.orderNumber}`} className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="font-mono font-semibold text-[#344054] dark:text-slate-200">
+                            #{ord.orderNumber}
+                          </span>
+                          <span className="text-[#667085] dark:text-slate-400 uppercase text-[10px]">
+                            {ord.status.replace(/_/g, ' ')}
+                          </span>
+                          <span className="font-mono font-bold text-[#172033] dark:text-white">
+                            {formatPkr(ord.amountPkr)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SECTION D: KITCHEN & PRINTING MONITORING */}
+      {section === 'kitchen_print' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            {[
+              {label: 'In Kitchen (Preparing)', value: kitchenMetrics.preparing.length, tone: 'text-[#2563EB]'},
+              {label: 'Ready for Pickup/Dispatch', value: kitchenMetrics.ready.length, tone: 'text-[#16A34A]'},
+              {label: `Overdue (${settings.prepTargetMinutes || 20}m+)`, value: kitchenMetrics.overdue.length, tone: 'text-[#DC2626]'},
+              {label: 'Failed Print Jobs', value: kitchenMetrics.failedPrintJobs.length, tone: 'text-[#D97706]'},
+            ].map((k) => (
+              <div
+                key={k.label}
+                className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-3 shadow-xs"
+              >
+                <div className="text-[11px] font-medium text-[#667085] dark:text-slate-400">{k.label}</div>
+                <div className={`text-xl font-bold tabular-nums mt-0.5 ${k.tone}`}>{k.value}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
+            <div className="p-3.5 border-b border-[#E5E7EB] dark:border-slate-800 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#172033] dark:text-white flex items-center gap-1.5">
+                <Printer className="w-4 h-4 text-[#2563EB]" />
+                <span>KOT &amp; Bill Print Job History</span>
+              </h3>
+              <span className="text-[11px] text-[#667085]">
+                {kitchenMetrics.printedJobs.length} sent/printed · {kitchenMetrics.failedPrintJobs.length} failed
+              </span>
+            </div>
+            {printJobs.length === 0 ? (
+              <div className="p-8 text-center text-xs text-[#667085]">No print jobs recorded yet.</div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-left text-[11px] uppercase text-[#667085] border-b border-[#E5E7EB] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-800/60">
+                      <th className="py-2 px-3">Order #</th>
+                      <th className="py-2 px-3">Ticket Type</th>
+                      <th className="py-2 px-3">Channel</th>
+                      <th className="py-2 px-3">Requested By</th>
+                      <th className="py-2 px-3">Status</th>
+                      <th className="py-2 px-3 text-right">Time</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E5E7EB] dark:divide-slate-800">
+                    {printJobs.slice(0, 40).map((job) => (
+                      <tr key={job.id}>
+                        <td className="py-2 px-3 font-mono font-bold text-[#172033] dark:text-white">
+                          {job.orderNumber}
+                          {job.isDuplicate && (
+                            <span className="ms-1.5 text-[10px] font-sans px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[#667085]">
+                              Reprint
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 capitalize">{job.jobType.replace(/_/g, ' ')}</td>
+                        <td className="py-2 px-3 uppercase text-[11px] text-[#667085]">{job.channel || job.printerTarget}</td>
+                        <td className="py-2 px-3 text-[11px] text-[#667085] truncate max-w-[150px]">
+                          {job.requestedByEmail || job.requestedByRole || 'counter'}
+                        </td>
+                        <td className="py-2 px-3">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                              job.status === 'failed'
+                                ? 'bg-red-50 text-[#DC2626] dark:bg-rose-500/15 dark:text-rose-300'
+                                : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                            }`}
+                          >
+                            {job.status}
+                          </span>
+                          {job.lastError && (
+                            <div className="text-[10px] text-[#DC2626] mt-0.5">{job.lastError}</div>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 text-right text-[11px] text-[#667085] whitespace-nowrap">
+                          {formatKarachiTime(job.createdAt)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SECTION E: PAYMENTS & CASH MONITORING */}
+      {section === 'payments' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            {[
+              {label: 'Collected Cash (Counter)', value: formatPkr(paymentMetrics.cashPkr), tone: 'text-[#172033] dark:text-white'},
+              {label: 'Online Paid (Verified)', value: formatPkr(paymentMetrics.onlineVerifiedPkr), tone: 'text-[#16A34A]'},
+              {label: 'Online Pending Verify', value: formatPkr(paymentMetrics.onlinePendingPkr), tone: 'text-[#2563EB]'},
+              {label: 'COD Received at Counter', value: formatPkr(paymentMetrics.codHandedOverPkr), tone: 'text-emerald-700 dark:text-emerald-300'},
+              {label: 'COD Pending / With Rider', value: formatPkr(paymentMetrics.codPendingPkr), tone: 'text-[#D97706]'},
+              {label: 'Udhaar / Khata Due (Sep.)', value: formatPkr(paymentMetrics.udhaarDuePkr), tone: 'text-[#DC2626]'},
+            ].map((k) => (
+              <div
+                key={k.label}
+                className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-3 shadow-xs"
+              >
+                <div className="text-[11px] font-medium text-[#667085] dark:text-slate-400">{k.label}</div>
+                <div className={`text-lg font-bold font-mono tabular-nums mt-0.5 ${k.tone}`}>{k.value}</div>
+              </div>
+            ))}
+          </div>
+
+          {(paymentMetrics.completedUdhaarDueCount > 0 || paymentMetrics.needsReviewCount > 0) && (
+            <div className="bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-500/35 rounded-xl p-3.5 text-xs flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5 text-rose-950 dark:text-rose-100">
+                <div className="font-bold">
+                  Udhaar &amp; Audit Separation Active
+                </div>
+                <div>
+                  <strong>{paymentMetrics.completedUdhaarDueCount}</strong> order(s) marked{' '}
+                  <strong>&ldquo;Completed — Udhaar Due&rdquo;</strong> ({formatPkr(paymentMetrics.udhaarDuePkr)} kept separate from cash drawer).{' '}
+                  {paymentMetrics.needsReviewCount > 0 && (
+                    <span>
+                      <strong>{paymentMetrics.needsReviewCount}</strong> order(s) flagged in Admin Review Queue.
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {onNavigate && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('customers')}
+                      className="h-7 px-2.5 rounded-lg bg-[#DC2626] text-white font-semibold cursor-pointer"
+                    >
+                      Open Khata Ledger
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('orders')}
+                      className="h-7 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-500/40 text-[#DC2626] dark:text-rose-200 font-semibold cursor-pointer"
+                    >
+                      Review Orders
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#172033] dark:text-white flex items-center gap-1.5">
+                <CreditCard className="w-4 h-4 text-[#2563EB]" />
+                <span>Online Payment Proofs Pending Verification ({paymentMetrics.pendingVerifyOrders.length})</span>
+              </h3>
+              {onNavigate && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('orders')}
+                  className="text-xs font-semibold text-[#2563EB] hover:underline cursor-pointer"
+                >
+                  Verify in Orders →
+                </button>
+              )}
+            </div>
+            {paymentMetrics.pendingVerifyOrders.length === 0 ? (
+              <div className="text-xs text-[#667085] py-3 flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 text-[#16A34A]" />
+                <span>All online payments in this period are verified.</span>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {paymentMetrics.pendingVerifyOrders.map((o) => (
+                  <div
+                    key={o.id}
+                    className="p-2.5 rounded-lg border border-blue-200 dark:border-blue-500/40 bg-blue-50/40 dark:bg-blue-500/10 text-xs flex items-center justify-between gap-2"
+                  >
+                    <div>
+                      <div className="font-mono font-bold text-[#172033] dark:text-white">{o.orderNumber}</div>
+                      <div className="text-[11px] text-[#667085]">
+                        {o.paymentMethod} · Ref: {o.transactionId || 'No TID'}
+                      </div>
+                    </div>
+                    <div className="font-mono font-bold text-[#2563EB]">{formatPkr(o.totalPkr)}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

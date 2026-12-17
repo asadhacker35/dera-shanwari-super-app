@@ -1,0 +1,1433 @@
+{
+  "sourceUrl": "https://dera-shanwari.cartline.pk/catalog",
+  "extractedAt": "2026-12-09T12:51:23.671Z",
+  "brandLogoUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/brand/logo-512.png",
+  "categories": [
+    {
+      "id": "deals",
+      "name": "Deals",
+      "sortOrder": 1,
+      "active": true
+    },
+    {
+      "id": "bar-b-q",
+      "name": "Bar B Q",
+      "sortOrder": 2,
+      "active": true
+    },
+    {
+      "id": "chicken-karahi",
+      "name": "Chicken Karahi",
+      "sortOrder": 3,
+      "active": true
+    },
+    {
+      "id": "mutton-karahi",
+      "name": "Mutton Karahi",
+      "sortOrder": 4,
+      "active": true
+    },
+    {
+      "id": "beef-karahi",
+      "name": "Beef Karahi",
+      "sortOrder": 5,
+      "active": true
+    },
+    {
+      "id": "handi",
+      "name": "Handi",
+      "sortOrder": 6,
+      "active": true
+    },
+    {
+      "id": "daal-sabzi",
+      "name": "Daal & Sabzi",
+      "sortOrder": 7,
+      "active": true
+    },
+    {
+      "id": "rice",
+      "name": "Rice",
+      "sortOrder": 8,
+      "active": true
+    },
+    {
+      "id": "naan-roti",
+      "name": "Naan-Roti",
+      "sortOrder": 9,
+      "active": true
+    },
+    {
+      "id": "salad-raita",
+      "name": "Salad & Raita",
+      "sortOrder": 10,
+      "active": true
+    },
+    {
+      "id": "pizza",
+      "name": "Pizza",
+      "sortOrder": 11,
+      "active": true
+    },
+    {
+      "id": "special-pizza",
+      "name": "Special Pizza",
+      "sortOrder": 12,
+      "active": true
+    },
+    {
+      "id": "burgers",
+      "name": "Burgers",
+      "sortOrder": 13,
+      "active": true
+    },
+    {
+      "id": "rolls-shawarma",
+      "name": "Rolls & Shawarma",
+      "sortOrder": 14,
+      "active": true
+    },
+    {
+      "id": "wings-fries",
+      "name": "Wings & Fries",
+      "sortOrder": 15,
+      "active": true
+    },
+    {
+      "id": "pasta",
+      "name": "Pasta",
+      "sortOrder": 16,
+      "active": true
+    },
+    {
+      "id": "sweets",
+      "name": "Sweets",
+      "sortOrder": 17,
+      "active": true
+    },
+    {
+      "id": "chai",
+      "name": "Chai",
+      "sortOrder": 18,
+      "active": true
+    },
+    {
+      "id": "drinks",
+      "name": "Drinks",
+      "sortOrder": 19,
+      "active": true
+    }
+  ],
+  "items": [
+    {
+      "id": "78cbedb4-b818-4499-9ad2-ba9f0886be50",
+      "slug": "deal-1",
+      "categoryId": "deals",
+      "categoryName": "Deals",
+      "name": "Deal 1",
+      "description": "5 Zinger Burgers + 1 Litre Drink",
+      "pricePkr": 1930,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/4afc0044-652e-45a3-a5ce-e9ac9190837e.png",
+      "available": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "edfcf4d9-8271-46a9-8aa6-223535c3d940",
+      "slug": "deal-2",
+      "categoryId": "deals",
+      "categoryName": "Deals",
+      "name": "Deal 2",
+      "description": "1 Large Pizza + 1 Zinger Burger + 1 Roll Shawarma + 6 Hot Wings + 1.5 Litre Drink",
+      "pricePkr": 2300,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/fb7a7c49-653f-4f2c-a2a7-0a3f35f9f46a.png",
+      "available": true,
+      "sortOrder": 2
+    },
+    {
+      "id": "9c3ddd03-1ff5-4e7a-84e4-f82c08c8b2c0",
+      "slug": "family-deal",
+      "categoryId": "deals",
+      "categoryName": "Deals",
+      "name": "Family Deal",
+      "description": "1 Large Pizza + 1 Small Pizza + 1 Zinger Burger + 1 Chicken Burger + 1 Paratha Roll + 1 Regular Fries + 1.5 Litre Cold Drink",
+      "pricePkr": 3150,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/864cd7a3-def2-4b25-bc2b-866da3b29f7b.png",
+      "available": true,
+      "sortOrder": 3
+    },
+    {
+      "id": "68ceaab8-a7c9-4529-922c-f399cbf3a035",
+      "slug": "mid-night-deal",
+      "categoryId": "deals",
+      "categoryName": "Deals",
+      "name": "Mid Night Deal",
+      "description": "2 Large Pizzas + 1.5 Litre Drink",
+      "pricePkr": 2800,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/8aad8fc5-2b52-4b7c-82a3-0078e10ef190.png",
+      "available": true,
+      "sortOrder": 4
+    },
+    {
+      "id": "0f8b8d26-afb1-431d-87fe-32629b6ccd51",
+      "slug": "evening-deal",
+      "categoryId": "deals",
+      "categoryName": "Deals",
+      "name": "Evening Deal",
+      "description": "1 Large Pizza + 1 Litre Cold Drink",
+      "pricePkr": 1450,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/3995df48-ae5d-4f6d-b8ee-8ee2bf7bb7e2.png",
+      "available": true,
+      "sortOrder": 5
+    },
+    {
+      "id": "71a5215a-da09-41e4-bdd4-77351dbff654",
+      "slug": "student-deal",
+      "categoryId": "deals",
+      "categoryName": "Deals",
+      "name": "Student Deal",
+      "description": "1 Small Pizza + 1 Zinger Burger + 1 500ml Drink",
+      "pricePkr": 1000,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/77903dcc-0d27-4e71-bd3c-15edee5f570a.png",
+      "available": true,
+      "sortOrder": 6
+    },
+    {
+      "id": "150e5e86-2dec-4e23-a0d5-54986cb9d124",
+      "slug": "leg-piece",
+      "categoryId": "bar-b-q",
+      "categoryName": "Bar B Q",
+      "name": "Leg Piece",
+      "description": "Charcoal-grilled chicken leg quarter marinated in traditional Shanwari spices, lemon & herbs.",
+      "pricePkr": 400,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/1fbad481-ddd6-4f95-bb65-f7829354080b.png",
+      "available": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "c8f82ce6-5866-44ff-9972-cb5119a0d7d4",
+      "slug": "chest-piece",
+      "categoryId": "bar-b-q",
+      "categoryName": "Bar B Q",
+      "name": "Chest Piece",
+      "description": "Tender juicy chicken chest piece flame-grilled over live charcoal with mint chutney.",
+      "pricePkr": 450,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/4e54c62a-4015-41ba-bb8e-733f4731ddd4.png",
+      "available": true,
+      "sortOrder": 2
+    },
+    {
+      "id": "2f379d99-2ccd-4471-8ed7-bad06e134899",
+      "slug": "chicken-tikka-boti",
+      "categoryId": "bar-b-q",
+      "categoryName": "Bar B Q",
+      "name": "Chicken Tikka Boti",
+      "description": "One skewer",
+      "pricePkr": 170,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/390dc1ce-d6e2-4d30-aad3-902c7643a24a.png",
+      "available": true,
+      "sortOrder": 3
+    },
+    {
+      "id": "912c8e4f-6694-4f5c-af1a-a97003ecf4eb",
+      "slug": "malai-boti",
+      "categoryId": "bar-b-q",
+      "categoryName": "Bar B Q",
+      "name": "Malai Boti",
+      "description": "One skewer",
+      "pricePkr": 240,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/40741c1b-4074-488e-b809-ccbfdab13af7.png",
+      "available": true,
+      "sortOrder": 4
+    },
+    {
+      "id": "94fa7dfd-e72f-46e6-991e-86647b45843a",
+      "slug": "chicken-kabab",
+      "categoryId": "bar-b-q",
+      "categoryName": "Bar B Q",
+      "name": "Chicken Kabab",
+      "description": "Freshly minced spiced chicken kababs char-grilled on skewers (2 pieces per serving).",
+      "pricePkr": 170,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/a3c0f51e-c1e8-40ce-86df-0bd2def08470.png",
+      "available": true,
+      "sortOrder": 5
+    },
+    {
+      "id": "09b0946c-60bf-4d41-a0f2-94a0c1940828",
+      "slug": "beef-kabab",
+      "categoryId": "bar-b-q",
+      "categoryName": "Bar B Q",
+      "name": "Beef Kabab",
+      "description": "4 pieces",
+      "pricePkr": 900,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/e8b0b17c-fd6e-41a8-86c4-e77f9eed8f61.png",
+      "available": true,
+      "sortOrder": 6
+    },
+    {
+      "id": "ea1cc4f2-5dd4-440c-b20c-cea089be57eb",
+      "slug": "reshmi-kabab",
+      "categoryId": "bar-b-q",
+      "categoryName": "Bar B Q",
+      "name": "Reshmi Kabab",
+      "description": "4 pieces",
+      "pricePkr": 1000,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/206cb609-0764-4618-a274-23f10712cf34.png",
+      "available": true,
+      "sortOrder": 7
+    },
+    {
+      "id": "2eb81b9a-2e0a-4f3f-851a-6a5e767e85f6",
+      "slug": "chicken-karahi",
+      "categoryId": "chicken-karahi",
+      "categoryName": "Chicken Karahi",
+      "name": "Chicken Karahi",
+      "description": "Classic wok-cooked chicken simmered with fresh tomatoes, crushed garlic, ginger & green chilies.",
+      "pricePkr": 1000,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/869593e7-89e4-4fce-a09a-17e598526672.png",
+      "available": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "56f463fa-d8ba-447d-89b7-18a4351324dd",
+      "slug": "chicken-achari-karahi",
+      "categoryId": "chicken-karahi",
+      "categoryName": "Chicken Karahi",
+      "name": "Chicken Achari Karahi",
+      "description": "Tangy chicken karahi infused with aromatic pickling spices, kalonji & whole green chilies.",
+      "pricePkr": 1050,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/695caafc-f7d6-4ee7-a484-349f35007f7c.png",
+      "available": true,
+      "sortOrder": 2
+    },
+    {
+      "id": "672ae722-4391-4666-af51-634be2dfd4c8",
+      "slug": "chicken-black-pepper-karahi",
+      "categoryId": "chicken-karahi",
+      "categoryName": "Chicken Karahi",
+      "name": "Chicken Black Pepper Karahi",
+      "description": "Rich chicken karahi seasoned with freshly cracked black peppercorn, butter & ginger.",
+      "pricePkr": 1070,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/73a646e0-f651-4908-a399-6bfb8649c187.png",
+      "available": true,
+      "sortOrder": 3
+    },
+    {
+      "id": "f7052b13-a104-43f3-820a-1b6557feb8b1",
+      "slug": "chicken-white-karahi",
+      "categoryId": "chicken-karahi",
+      "categoryName": "Chicken Karahi",
+      "name": "Chicken White Karahi",
+      "description": "Velvety creamy white chicken karahi slow-cooked with yogurt, cream, white pepper & almonds.",
+      "pricePkr": 1150,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/33f5205c-b36d-413a-96c8-9cbc202d9caa.png",
+      "available": true,
+      "sortOrder": 4
+    },
+    {
+      "id": "fbba1b67-12b3-4b21-abd6-76ce5a4fba49",
+      "slug": "shanwari-special-chicken-karahi",
+      "categoryId": "chicken-karahi",
+      "categoryName": "Chicken Karahi",
+      "name": "Shanwari Special Chicken Karahi",
+      "description": "Signature Dera Shanwari chicken karahi cooked in traditional Peshawar style with vine tomatoes.",
+      "pricePkr": 1170,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/4cae38f6-440a-4df1-9c4e-934c4622bc2a.png",
+      "available": true,
+      "sortOrder": 5
+    },
+    {
+      "id": "48b9de9d-6614-4ab7-bf91-51633ed2f2b7",
+      "slug": "chicken-malai-boti-karahi",
+      "categoryId": "chicken-karahi",
+      "categoryName": "Chicken Karahi",
+      "name": "Chicken Malai Boti Karahi",
+      "description": "Charcoal-smoked chicken malai boti folded into a rich, creamy mild-spiced karahi gravy.",
+      "pricePkr": 1200,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/fac5a968-57fb-49cb-900c-e09d7385b533.png",
+      "available": true,
+      "sortOrder": 6
+    },
+    {
+      "id": "7638944d-73ba-45e5-a2d6-ee5198060a66",
+      "slug": "chicken-tikka-karahi",
+      "categoryId": "chicken-karahi",
+      "categoryName": "Chicken Karahi",
+      "name": "Chicken Tikka Karahi",
+      "description": "3 skewers",
+      "pricePkr": 800,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/134d1215-ec4a-4123-8658-b013d5894350.png",
+      "available": true,
+      "sortOrder": 7
+    },
+    {
+      "id": "8a15ee3a-5821-494a-a425-aaa9b65b20f4",
+      "slug": "chicken-kabab-karahi",
+      "categoryId": "chicken-karahi",
+      "categoryName": "Chicken Karahi",
+      "name": "Chicken Kabab Karahi",
+      "description": "3 skewers",
+      "pricePkr": 800,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/4f69ca91-6d92-404c-80ae-2be2ddb93d5d.png",
+      "available": true,
+      "sortOrder": 8
+    },
+    {
+      "id": "49b191cc-f9c9-42a0-8976-01b73b8c8512",
+      "slug": "mutton-sada-karahi",
+      "categoryId": "mutton-karahi",
+      "categoryName": "Mutton Karahi",
+      "name": "Mutton Sada Karahi",
+      "description": "Authentic bone-in mutton slow-cooked in a blazing iron karahi with tomatoes & rock salt.",
+      "pricePkr": 2100,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/4b4fd4f7-df66-4496-afa7-36d3eba0d379.png",
+      "available": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "c8a2c62d-1d9f-4071-be39-c3b9e5f7ab5c",
+      "slug": "mutton-achari-karahi",
+      "categoryId": "mutton-karahi",
+      "categoryName": "Mutton Karahi",
+      "name": "Mutton Achari Karahi",
+      "description": "Tender mutton karahi cooked with traditional achari masala, fennel & tangy pickled chilies.",
+      "pricePkr": 2150,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/fd3e9846-5f0b-4566-a5e4-0c017594e7bf.png",
+      "available": true,
+      "sortOrder": 2
+    },
+    {
+      "id": "25e3967c-e86a-44e4-b39d-d4f0545c4681",
+      "slug": "mutton-black-pepper-karahi",
+      "categoryId": "mutton-karahi",
+      "categoryName": "Mutton Karahi",
+      "name": "Mutton Black Pepper Karahi",
+      "description": "Savory mutton karahi finished with coarsely crushed black pepper, cream & julienned ginger.",
+      "pricePkr": 2150,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/118a47cb-b12a-48c2-991d-d819f1cc2c82.png",
+      "available": true,
+      "sortOrder": 3
+    },
+    {
+      "id": "d46304b9-927f-44bf-8342-bb6bff0bac1e",
+      "slug": "mutton-peshawari-karahi",
+      "categoryId": "mutton-karahi",
+      "categoryName": "Mutton Karahi",
+      "name": "Mutton Peshawari Karahi",
+      "description": "Traditional Peshawari-style mutton karahi simmered in pure desi flavors with fresh tomatoes.",
+      "pricePkr": 2150,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/04117cbf-bffa-4f09-aaf7-7bfb8445211e.png",
+      "available": true,
+      "sortOrder": 4
+    },
+    {
+      "id": "39915ea8-6d26-44d2-98b0-aba98604a7c3",
+      "slug": "mutton-white-karahi",
+      "categoryId": "mutton-karahi",
+      "categoryName": "Mutton Karahi",
+      "name": "Mutton White Karahi",
+      "description": "Silky white mutton karahi enriched with fresh cream, yogurt, black pepper & green coriander.",
+      "pricePkr": 2250,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/cda2dcaa-214a-4c52-9414-36b2f18e064e.png",
+      "available": true,
+      "sortOrder": 5
+    },
+    {
+      "id": "ca7fe268-d783-42ec-9394-a20c2747f9d5",
+      "slug": "mutton-zaitoon-karahi",
+      "categoryId": "mutton-karahi",
+      "categoryName": "Mutton Karahi",
+      "name": "Mutton Zaitoon Karahi",
+      "description": "Succulent mutton karahi prepared in pure extra-virgin olive oil (Zaitoon) & mild herbs.",
+      "pricePkr": 2300,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/2c5fb187-eafe-4fca-91b2-c4b78bf61300.png",
+      "available": true,
+      "sortOrder": 6
+    },
+    {
+      "id": "f3f2e769-35b5-4893-b1ed-633ba748bbff",
+      "slug": "shanwari-special-mutton-karahi",
+      "categoryId": "mutton-karahi",
+      "categoryName": "Mutton Karahi",
+      "name": "Shanwari Special Mutton Karahi",
+      "description": "Chef’s signature Shanwari mutton karahi garnished with butter, ginger & whole green chilies.",
+      "pricePkr": 2350,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/bce6caf8-b183-4726-b909-dfb554bd1ee7.png",
+      "available": true,
+      "sortOrder": 7
+    },
+    {
+      "id": "f5c866eb-cfd2-478e-bb96-656493747b6f",
+      "slug": "mutton-namkeen-karahi",
+      "categoryId": "mutton-karahi",
+      "categoryName": "Mutton Karahi",
+      "name": "Mutton Namkeen Karahi",
+      "description": "Traditional salted Namkeen mutton karahi cooked in natural juices with minimal spice.",
+      "pricePkr": 2100,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/b22718c7-9d6c-4562-a204-1feab6ffcf48.png",
+      "available": true,
+      "sortOrder": 8
+    },
+    {
+      "id": "95ca9352-3e75-457c-b107-f510a4292482",
+      "slug": "dera-special-mutton-khana",
+      "categoryId": "mutton-karahi",
+      "categoryName": "Mutton Karahi",
+      "name": "Dera Special Mutton Khana",
+      "description": "Royal Dera Special mutton platter cooked to tender perfection with house aromatic spices.",
+      "pricePkr": 2300,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/84ec48b6-b3b0-4702-9302-30b017612629.png",
+      "available": true,
+      "sortOrder": 9
+    },
+    {
+      "id": "3ac112d9-80a8-4aad-bb1f-a38fa810e580",
+      "slug": "beef-sada-karahi",
+      "categoryId": "beef-karahi",
+      "categoryName": "Beef Karahi",
+      "name": "Beef Sada Karahi",
+      "description": "Boneless tender beef wok-seared in fresh tomato base with garlic, ginger & rock salt.",
+      "pricePkr": 1150,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/b58b6af1-c0db-49e8-ae86-750c4ea233e9.png",
+      "available": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "1340a11e-e495-4dad-91e2-6cdac55c0eef",
+      "slug": "beef-achari-karahi",
+      "categoryId": "beef-karahi",
+      "categoryName": "Beef Karahi",
+      "name": "Beef Achari Karahi",
+      "description": "Rich beef karahi tossed with aromatic pickling spices & stuffed green chilies.",
+      "pricePkr": 1170,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/65b5ee2b-fdc5-4423-890b-f9b36b501664.png",
+      "available": true,
+      "sortOrder": 2
+    },
+    {
+      "id": "8930694a-6e37-4836-b1ce-a819281b6315",
+      "slug": "beef-black-pepper-karahi",
+      "categoryId": "beef-karahi",
+      "categoryName": "Beef Karahi",
+      "name": "Beef Black Pepper Karahi",
+      "description": "Hearty beef karahi finished with crushed black peppercorn, butter & fresh coriander.",
+      "pricePkr": 1250,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/b34fc29a-cf32-4f23-849b-8597271c5c86.png",
+      "available": true,
+      "sortOrder": 3
+    },
+    {
+      "id": "06ee7bfb-6ccd-4e4d-a385-615108d0ca44",
+      "slug": "special-shanwari-beef-karahi",
+      "categoryId": "beef-karahi",
+      "categoryName": "Beef Karahi",
+      "name": "Special Shanwari Beef Karahi",
+      "description": "House specialty Shanwari beef karahi cooked in traditional style with rich caramelized tomatoes.",
+      "pricePkr": 1250,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/9c44e329-969b-41dc-957c-7362bad28817.png",
+      "available": true,
+      "sortOrder": 4
+    },
+    {
+      "id": "12739d89-8918-40f2-8660-556cb033c340",
+      "slug": "beef-white-karahi",
+      "categoryId": "beef-karahi",
+      "categoryName": "Beef Karahi",
+      "name": "Beef White Karahi",
+      "description": "Creamy white-gravy beef karahi seasoned with white pepper, yogurt & fresh cream.",
+      "pricePkr": 1300,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/5c296cea-ca9d-479c-8d43-4c90e22f66a4.png",
+      "available": true,
+      "sortOrder": 5
+    },
+    {
+      "id": "e1a994b5-97b1-4d50-adc0-0b3c163cfa84",
+      "slug": "beef-zaitoon-karahi",
+      "categoryId": "beef-karahi",
+      "categoryName": "Beef Karahi",
+      "name": "Beef Zaitoon Karahi",
+      "description": "Slow-cooked boneless beef karahi prepared in pure olive oil (Zaitoon) & mild herbs.",
+      "pricePkr": 1350,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/3304cdf6-4d8f-4e18-a9f1-edbc05512d92.png",
+      "available": true,
+      "sortOrder": 6
+    },
+    {
+      "id": "8ab481c7-852f-4f6f-8422-b3cce8432e13",
+      "slug": "chicken-achari-handi",
+      "categoryId": "handi",
+      "categoryName": "Handi",
+      "name": "Chicken Achari Handi",
+      "description": "Boneless chicken handi simmered in clay pot with rich achari spices & creamy tomato gravy.",
+      "pricePkr": 1150,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/e642c1ec-41ab-4ec8-86d8-a107fa265027.png",
+      "available": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "34db532d-092a-455e-9ea7-abac959c41a3",
+      "slug": "chicken-white-handi",
+      "categoryId": "handi",
+      "categoryName": "Handi",
+      "name": "Chicken White Handi",
+      "description": "Boneless chicken cubes cooked in velvety white cream sauce with mild aromatic spices.",
+      "pricePkr": 1250,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/871eeda4-0452-4767-b903-69c3a557ec00.png",
+      "available": true,
+      "sortOrder": 2
+    },
+    {
+      "id": "ce301277-6acd-41ec-b343-c7d46eee443a",
+      "slug": "creamy-jalfrezi-handi",
+      "categoryId": "handi",
+      "categoryName": "Handi",
+      "name": "Creamy Jalfrezi Handi",
+      "description": "Stir-fried boneless chicken strips with bell peppers & onions in a creamy tomato glaze.",
+      "pricePkr": 900,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/49129a82-57f6-40c4-aa0f-ad4927be5f87.png",
+      "available": true,
+      "sortOrder": 3
+    },
+    {
+      "id": "dc02ef0f-d610-4e61-a3ce-3c9bc089ebf5",
+      "slug": "daal-chana-sada",
+      "categoryId": "daal-sabzi",
+      "categoryName": "Daal & Sabzi",
+      "name": "Daal Chana Sada",
+      "description": "Slow-simmered split chickpeas tempered with desi tadka of garlic, cumin & red chilies.",
+      "pricePkr": 250,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/fe4e3410-41ee-4652-b524-19de00fe18bc.png",
+      "available": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "35fb737b-536c-4eff-9fe7-c20ba2973b96",
+      "slug": "mix-sabzi",
+      "categoryId": "daal-sabzi",
+      "categoryName": "Daal & Sabzi",
+      "name": "Mix Sabzi",
+      "description": "Fresh seasonal vegetables sautéed with homestyle spices, ginger & coriander.",
+      "pricePkr": 200,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/a56e7456-f128-4d40-ac26-958696e97d81.png",
+      "available": true,
+      "sortOrder": 2
+    },
+    {
+      "id": "8ca72c61-4b47-40f3-9720-1aae1a8f9b2a",
+      "slug": "daal-maash",
+      "categoryId": "daal-sabzi",
+      "categoryName": "Daal & Sabzi",
+      "name": "Daal Maash",
+      "description": "Creamy white urad lentils fried with butter, crushed garlic & green chili tadka.",
+      "pricePkr": 350,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/f4852480-8b5e-4367-8615-0554dcdae2da.png",
+      "available": true,
+      "sortOrder": 3
+    },
+    {
+      "id": "5a464221-910b-4754-8bb2-293cf9adea6a",
+      "slug": "shahi-daal",
+      "categoryId": "daal-sabzi",
+      "categoryName": "Daal & Sabzi",
+      "name": "Shahi Daal",
+      "description": "Rich royal lentil medley slow-cooked with butter, cream & aromatic house masala.",
+      "pricePkr": 600,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/de0827dc-36db-4429-bbf4-aa8e33974271.png",
+      "available": true,
+      "sortOrder": 4
+    },
+    {
+      "id": "2afd55c7-15ad-41a6-a8fd-79293ba83198",
+      "slug": "chicken-biryani",
+      "categoryId": "rice",
+      "categoryName": "Rice",
+      "name": "Chicken Biryani",
+      "description": "Fragrant layered basmati rice cooked with spiced chicken, saffron & caramelized onions.",
+      "pricePkr": 350,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/7eb6f1c0-6011-400d-b306-3a9cecaa4b60.png",
+      "available": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "08148960-ac58-4bce-bee7-275da1d38c04",
+      "slug": "chicken-kabuli-pulao",
+      "categoryId": "rice",
+      "categoryName": "Rice",
+      "name": "Chicken Kabuli Pulao",
+      "description": "Authentic Afghani Kabuli Pulao with tender chicken, sweet raisins & roasted carrots.",
+      "pricePkr": 650,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/f30e7678-1784-4d5c-a0e8-f9a93b1091d0.png",
+      "available": true,
+      "sortOrder": 2
+    },
+    {
+      "id": "6e7f4fd0-8e69-447d-8877-5bf8da8949a4",
+      "slug": "naan-roti",
+      "categoryId": "naan-roti",
+      "categoryName": "Naan-Roti",
+      "name": "Naan / Roti",
+      "description": "Fresh clay-tandoor baked Roti, Sada Naan, Roghni Naan, Garlic Naan & Kalwanji Naan.",
+      "pricePkr": 20,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/39f602b3-fb51-404d-b571-7089813b2a43.png",
+      "available": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "c923ea1e-435d-4ddc-b2fc-462550dd1e03",
+      "slug": "fresh-salad",
+      "categoryId": "salad-raita",
+      "categoryName": "Salad & Raita",
+      "name": "Fresh Salad",
+      "description": "Crisp sliced cucumbers, tomatoes, onions & lemon wedges served chilled.",
+      "pricePkr": 100,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/c12b858a-8237-4cc0-9695-421d4f9e270f.png",
+      "available": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "39d4676e-7967-4d8d-8f48-297cdd92a4d6",
+      "slug": "kachumar-salad",
+      "categoryId": "salad-raita",
+      "categoryName": "Salad & Raita",
+      "name": "Kachumar Salad",
+      "description": "Finely diced cucumbers, tomatoes, onions & fresh coriander tossed in lemon dressing.",
+      "pricePkr": 150,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/5835d757-bff6-4f58-9ce9-ac8651cdb2d6.png",
+      "available": true,
+      "sortOrder": 2
+    },
+    {
+      "id": "6cb6083d-a06b-422a-8234-a4e0f573ba74",
+      "slug": "russian-salad",
+      "categoryId": "salad-raita",
+      "categoryName": "Salad & Raita",
+      "name": "Russian Salad",
+      "description": "Chilled creamy fruit & vegetable salad tossed with pineapple, apples & sweet mayo.",
+      "pricePkr": 400,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/3c15a23f-f1bd-4e3e-8ffc-374423a1e25d.png",
+      "available": true,
+      "sortOrder": 3
+    },
+    {
+      "id": "081f6064-1a4a-43d4-bccd-e6245f2831ed",
+      "slug": "raita",
+      "categoryId": "salad-raita",
+      "categoryName": "Salad & Raita",
+      "name": "Raita",
+      "description": "Chilled whipped yogurt blended with fresh mint, coriander & roasted cumin.",
+      "pricePkr": 60,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/7b3fd033-da4c-4e29-b463-7c3ce299a38f.png",
+      "available": true,
+      "sortOrder": 4
+    },
+    {
+      "id": "1202852f-f8ea-4069-a29e-cd7770cce29b",
+      "slug": "chicken-supreme-pizza",
+      "categoryId": "pizza",
+      "categoryName": "Pizza",
+      "name": "Chicken Supreme Pizza",
+      "description": "Spicy chicken, onions, tomatoes, green pepper, olives and a double topping of cheese",
+      "pricePkr": 550,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/3e3ed5e5-fa86-4a02-96a8-3b612da55f0d.png",
+      "available": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "61ff22ac-7d50-445a-8925-6522f47cd558",
+      "slug": "chicken-fajita-pizza",
+      "categoryId": "pizza",
+      "categoryName": "Pizza",
+      "name": "Chicken Fajita Pizza",
+      "description": "Chicken, onions, bell peppers and olives",
+      "pricePkr": 550,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/a21ca80b-5b6d-4f00-a634-e966f55b2f2d.png",
+      "available": true,
+      "sortOrder": 2
+    },
+    {
+      "id": "e8ceaa49-8991-4e4a-a293-01eb26c2c5b3",
+      "slug": "chicken-bar-b-q-pizza",
+      "categoryId": "pizza",
+      "categoryName": "Pizza",
+      "name": "Chicken Bar B.Q Pizza",
+      "description": "Chicken boti, onions, tomatoes and bell peppers",
+      "pricePkr": 550,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/d03ae756-0734-47e7-9b3f-b4b540d67eee.png",
+      "available": true,
+      "sortOrder": 3
+    },
+    {
+      "id": "252dd32e-6fa9-4865-83d6-370dc0b14585",
+      "slug": "achari-pizza",
+      "categoryId": "pizza",
+      "categoryName": "Pizza",
+      "name": "Achari Pizza",
+      "description": "Chicken achari, onions, bell peppers, olives and special sauce",
+      "pricePkr": 550,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/972152f6-7934-419d-a0cd-3a04048931c8.png",
+      "available": true,
+      "sortOrder": 4
+    },
+    {
+      "id": "b0f465ca-403e-49d8-b67c-503928c8e7ae",
+      "slug": "chicken-tikka-pizza",
+      "categoryId": "pizza",
+      "categoryName": "Pizza",
+      "name": "Chicken Tikka Pizza",
+      "description": "Chicken, onions, bell peppers and olives",
+      "pricePkr": 550,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/3632cce0-16cd-4f45-b367-3ba374b87dbe.png",
+      "available": true,
+      "sortOrder": 5
+    },
+    {
+      "id": "4d7b0ff8-f0eb-4721-981b-44ef2bee79c2",
+      "slug": "cheese-lovers-pizza",
+      "categoryId": "pizza",
+      "categoryName": "Pizza",
+      "name": "Cheese Lovers Pizza",
+      "description": "A melted layer of cheese and special sauce",
+      "pricePkr": 550,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/e3578770-91a7-45a6-bdf3-7b0d9c3aaf53.png",
+      "available": true,
+      "sortOrder": 6
+    },
+    {
+      "id": "087c0f18-2960-470a-bed1-a32180ad7d3e",
+      "slug": "vegetarian-pizza",
+      "categoryId": "pizza",
+      "categoryName": "Pizza",
+      "name": "Vegetarian Pizza",
+      "description": "Veggie sauce, onion, tomatoes, sweet corn and mushrooms",
+      "pricePkr": 550,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/fc2c51a4-4826-4d35-b610-7add46048851.png",
+      "available": true,
+      "sortOrder": 7
+    },
+    {
+      "id": "09681d7e-971b-4b1a-96a1-66cda9a3da76",
+      "slug": "hot-spicy-pizza",
+      "categoryId": "pizza",
+      "categoryName": "Pizza",
+      "name": "Hot & Spicy Pizza",
+      "description": "Spicy beef or spicy chicken, onions, tomatoes and mixed peppers",
+      "pricePkr": 550,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/f9999dd2-b6a1-404a-ba5f-81149e0ca65d.png",
+      "available": true,
+      "sortOrder": 8
+    },
+    {
+      "id": "4a4f1621-2219-47f2-83c1-19facf2a4548",
+      "slug": "kabab-crust-pizza",
+      "categoryId": "special-pizza",
+      "categoryName": "Special Pizza",
+      "name": "Kabab Crust Pizza",
+      "description": "Dera Shanwari special pizza",
+      "pricePkr": 1250,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/96cb981d-bb22-4597-b720-a17e3652716e.png",
+      "available": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "3e140029-a0f7-49b0-9d38-ca074f7e7153",
+      "slug": "stuff-crust-pizza",
+      "categoryId": "special-pizza",
+      "categoryName": "Special Pizza",
+      "name": "Stuff Crust Pizza",
+      "description": "Dera Shanwari special pizza",
+      "pricePkr": 1250,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/1b23e212-86d8-4f39-a5b1-93566e13eefe.png",
+      "available": true,
+      "sortOrder": 2
+    },
+    {
+      "id": "a179c544-3fa1-4615-96a3-baaf11f0dacc",
+      "slug": "crown-crust-pizza",
+      "categoryId": "special-pizza",
+      "categoryName": "Special Pizza",
+      "name": "Crown Crust Pizza",
+      "description": "Dera Shanwari special pizza",
+      "pricePkr": 1250,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/3f81c8dc-1029-4856-a566-ccba2e0155ef.png",
+      "available": true,
+      "sortOrder": 3
+    },
+    {
+      "id": "a86132d1-1f6d-480d-895a-0ebe2168f4d6",
+      "slug": "stuff-crust-kabab-pizza",
+      "categoryId": "special-pizza",
+      "categoryName": "Special Pizza",
+      "name": "Stuff Crust Kabab Pizza",
+      "description": "Dera Shanwari special pizza",
+      "pricePkr": 1250,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/e190cc63-73c4-48c2-8cb3-99db8040cefd.png",
+      "available": true,
+      "sortOrder": 4
+    },
+    {
+      "id": "c2014444-120f-4f8b-8bb6-30bc91f5079b",
+      "slug": "malai-botti-pizza",
+      "categoryId": "special-pizza",
+      "categoryName": "Special Pizza",
+      "name": "Malai Botti Pizza",
+      "description": "Dera Shanwari special pizza",
+      "pricePkr": 1250,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/6c5372a7-c821-4bd0-8fca-e3f2dc79f60f.png",
+      "available": true,
+      "sortOrder": 5
+    },
+    {
+      "id": "7ec43adb-b709-4742-8978-844dd47db7ca",
+      "slug": "extra-topping",
+      "categoryId": "special-pizza",
+      "categoryName": "Special Pizza",
+      "name": "Extra Topping",
+      "description": "Add an extra topping to any pizza",
+      "pricePkr": 100,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/cde5292d-22cb-46a2-a792-8d4484fa7e1c.png",
+      "available": true,
+      "sortOrder": 6
+    },
+    {
+      "id": "628fbfec-ee0d-4804-a5b9-c5331c1d8ab0",
+      "slug": "zinger-burger",
+      "categoryId": "burgers",
+      "categoryName": "Burgers",
+      "name": "Zinger Burger",
+      "description": "Crispy golden fried chicken fillet topped with lettuce & signature garlic mayo in a toasted bun.",
+      "pricePkr": 380,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/7b808cb2-c1ba-43ec-a862-4cc649f04db6.png",
+      "available": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "7fbe11b9-646c-4b07-b452-eb6c36e83467",
+      "slug": "zinger-with-cheese",
+      "categoryId": "burgers",
+      "categoryName": "Burgers",
+      "name": "Zinger with Cheese",
+      "description": "Crunchy zinger fillet layered with melted cheddar cheese, crisp lettuce & special sauce.",
+      "pricePkr": 430,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/c022db6a-67d9-437e-950b-228dbcf8aec1.png",
+      "available": true,
+      "sortOrder": 2
+    },
+    {
+      "id": "47a9a93f-6877-442d-8101-3ce6ffcd03af",
+      "slug": "chicken-petty-burger",
+      "categoryId": "burgers",
+      "categoryName": "Burgers",
+      "name": "Chicken Petty Burger",
+      "description": "Juicy grilled chicken patty served with fresh lettuce, tomato & creamy burger sauce.",
+      "pricePkr": 300,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/74dc0d1b-2a46-41aa-8529-12aa95c93bae.png",
+      "available": true,
+      "sortOrder": 3
+    },
+    {
+      "id": "10564386-7112-4d77-966b-4dc97b512822",
+      "slug": "chicken-burger-with-cheese",
+      "categoryId": "burgers",
+      "categoryName": "Burgers",
+      "name": "Chicken Burger with Cheese",
+      "description": "Grilled chicken patty topped with a melted cheese slice, crisp veggies & house dressing.",
+      "pricePkr": 330,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/56250f44-854e-4131-887d-f70cd0422159.png",
+      "available": true,
+      "sortOrder": 4
+    },
+    {
+      "id": "12b03816-440f-4577-a0f5-5ba0d977ef6f",
+      "slug": "tower-burger",
+      "categoryId": "burgers",
+      "categoryName": "Burgers",
+      "name": "Tower Burger",
+      "description": "Double-layered crispy zinger & hashbrown tower stacked with cheese & signature sauces.",
+      "pricePkr": 450,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/c251ee0f-1965-4c21-9066-04006f16d52f.png",
+      "available": true,
+      "sortOrder": 5
+    },
+    {
+      "id": "a3ca3de4-aaf3-4255-bb80-8c9ccd9739de",
+      "slug": "double-decker-burger",
+      "categoryId": "burgers",
+      "categoryName": "Burgers",
+      "name": "Double Decker Burger",
+      "description": "Two crispy fried chicken fillets stacked with double cheddar cheese & smoky house sauce.",
+      "pricePkr": 550,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/c6d23f71-443b-4f90-bddd-41caf6ea04aa.png",
+      "available": true,
+      "sortOrder": 6
+    },
+    {
+      "id": "a0a0cb9c-b239-4708-aa2f-7822d1797390",
+      "slug": "chicken-paratha-roll",
+      "categoryId": "rolls-shawarma",
+      "categoryName": "Rolls & Shawarma",
+      "name": "Chicken Paratha Roll",
+      "description": "Flaky golden paratha wrapped around smoky grilled chicken boti, onions & garlic chutney.",
+      "pricePkr": 240,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/10e24d62-5be7-4424-9541-0f393a25c4cf.png",
+      "available": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "4293bd3c-f774-4c13-90aa-d3bf49a491a2",
+      "slug": "chicken-cheese-paratha-roll",
+      "categoryId": "rolls-shawarma",
+      "categoryName": "Rolls & Shawarma",
+      "name": "Chicken Cheese Paratha Roll",
+      "description": "Crispy flaky paratha roll stuffed with grilled chicken boti, melted cheese & mint mayo.",
+      "pricePkr": 290,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/6e61ccbd-1ba3-47d0-bb85-8a5ca35bcd7f.png",
+      "available": true,
+      "sortOrder": 2
+    },
+    {
+      "id": "c105b7a5-7285-4630-9033-c456f4e5d598",
+      "slug": "zinger-paratha-roll",
+      "categoryId": "rolls-shawarma",
+      "categoryName": "Rolls & Shawarma",
+      "name": "Zinger Paratha Roll",
+      "description": "Crunchy zinger strips wrapped in a warm flaky paratha with coleslaw & house garlic sauce.",
+      "pricePkr": 350,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/2a25a866-805f-4074-8edd-1a6e358a749b.png",
+      "available": true,
+      "sortOrder": 3
+    },
+    {
+      "id": "e5d9f860-56eb-4bac-8f8b-c9a9efd17571",
+      "slug": "zinger-cheese-paratha-roll",
+      "categoryId": "rolls-shawarma",
+      "categoryName": "Rolls & Shawarma",
+      "name": "Zinger Cheese Paratha Roll",
+      "description": "Crispy zinger fillet, melted cheese & tangy sauces rolled inside a flaky golden paratha.",
+      "pricePkr": 390,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/1adb7af6-67cc-4660-8dc8-81b9f4c48ef7.png",
+      "available": true,
+      "sortOrder": 4
+    },
+    {
+      "id": "14108232-ac0c-429d-b07f-965d0dc00ca2",
+      "slug": "chicken-shawarma",
+      "categoryId": "rolls-shawarma",
+      "categoryName": "Rolls & Shawarma",
+      "name": "Chicken Shawarma",
+      "description": "Warm pita bread filled with spiced roasted chicken, pickled veggies & creamy tahini sauce.",
+      "pricePkr": 200,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/a13c1b7c-9001-449f-b76a-6537b3db1011.png",
+      "available": true,
+      "sortOrder": 5
+    },
+    {
+      "id": "444a9069-cbe5-4f74-9d14-d1adab9134a6",
+      "slug": "chicken-cheese-shawarma",
+      "categoryId": "rolls-shawarma",
+      "categoryName": "Rolls & Shawarma",
+      "name": "Chicken Cheese Shawarma",
+      "description": "Roasted chicken shawarma layered with melted cheese, pickles & garlic mayo in soft pita.",
+      "pricePkr": 250,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/52a6b62f-64b8-467f-a0fa-f9fd68a8a478.png",
+      "available": true,
+      "sortOrder": 6
+    },
+    {
+      "id": "97a785e4-603b-49e1-a90c-c3ebd966e1b2",
+      "slug": "zinger-shawarma",
+      "categoryId": "rolls-shawarma",
+      "categoryName": "Rolls & Shawarma",
+      "name": "Zinger Shawarma",
+      "description": "Crispy zinger chicken wrapped in toasted pita bread with iceberg lettuce & garlic sauce.",
+      "pricePkr": 320,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/bdc8c46e-9e58-419c-bd8a-1377df95c135.png",
+      "available": true,
+      "sortOrder": 7
+    },
+    {
+      "id": "8d970237-78bb-4b4a-96ac-490a9feb643a",
+      "slug": "zinger-cheese-shawarma",
+      "categoryId": "rolls-shawarma",
+      "categoryName": "Rolls & Shawarma",
+      "name": "Zinger Cheese Shawarma",
+      "description": "Crunchy zinger shawarma loaded with melted cheddar cheese & signature spicy garlic mayo.",
+      "pricePkr": 370,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/613eb19f-f547-42f2-90b8-1bafef093eee.png",
+      "available": true,
+      "sortOrder": 8
+    },
+    {
+      "id": "ab5f92ba-ed6b-4f4f-8e9a-3fea4134cc8d",
+      "slug": "b-b-q-wings",
+      "categoryId": "wings-fries",
+      "categoryName": "Wings & Fries",
+      "name": "B.B.Q Wings (6)",
+      "description": "6 juicy chicken wings glazed in smoky sweet-and-tangy barbecue sauce.",
+      "pricePkr": 350,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/711844da-7fba-42cb-bedc-02db54b3dadc.png",
+      "available": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "44dd7165-d20b-4600-b2b9-04d7297127d5",
+      "slug": "hot-wings",
+      "categoryId": "wings-fries",
+      "categoryName": "Wings & Fries",
+      "name": "Hot Wings (6)",
+      "description": "6 crispy fried wings tossed in fiery spicy buffalo seasoning & served with dip.",
+      "pricePkr": 350,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/453b4e06-a420-42de-83ac-9fa96413abe4.png",
+      "available": true,
+      "sortOrder": 2
+    },
+    {
+      "id": "f841c472-e57a-4f8b-affa-cf40dc9d3949",
+      "slug": "nuggets",
+      "categoryId": "wings-fries",
+      "categoryName": "Wings & Fries",
+      "name": "Nuggets",
+      "description": "Golden crispy bite-sized chicken nuggets served hot with tomato ketchup & garlic dip.",
+      "pricePkr": 350,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/c31db058-bf93-469a-bbae-e1aa56c8d552.png",
+      "available": true,
+      "sortOrder": 3
+    },
+    {
+      "id": "4254da2c-8fe6-4bba-85c9-13f6a4801a1f",
+      "slug": "fries",
+      "categoryId": "wings-fries",
+      "categoryName": "Wings & Fries",
+      "name": "Fries",
+      "description": "Crispy golden potato fries lightly dusted with masala seasoning & served with dip.",
+      "pricePkr": 250,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/3c1ffdde-3e6e-4e83-832a-1ad78c6dcc38.png",
+      "available": true,
+      "sortOrder": 4
+    },
+    {
+      "id": "0fcf9d8e-86d4-440a-9f83-2c6f06552d4c",
+      "slug": "loaded-fries",
+      "categoryId": "wings-fries",
+      "categoryName": "Wings & Fries",
+      "name": "Loaded Fries",
+      "description": "Crispy fries loaded with diced chicken, melted cheese sauce, jalapenos, olives & smoky mayo.",
+      "pricePkr": 650,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/05aca9b6-d8ae-40fb-a9f4-35af4c3b2e86.png",
+      "available": true,
+      "sortOrder": 5
+    },
+    {
+      "id": "20442745-f3fb-49a6-bba0-5ff81cb4ea06",
+      "slug": "dera-special-pasta",
+      "categoryId": "pasta",
+      "categoryName": "Pasta",
+      "name": "Dera Special Pasta",
+      "description": "Large",
+      "pricePkr": 800,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/8ac37ba1-44a5-40b8-8c38-29c221ccb038.png",
+      "available": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "1498a666-1250-41f5-9d25-1fea2a090e75",
+      "slug": "crunchy-pasta",
+      "categoryId": "pasta",
+      "categoryName": "Pasta",
+      "name": "Crunchy Pasta",
+      "description": "Large",
+      "pricePkr": 700,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/0009e25e-4466-4196-9e4a-51dff9d77df0.webp",
+      "available": true,
+      "sortOrder": 2
+    },
+    {
+      "id": "05119725-572d-41e1-9242-d0aa07a2b528",
+      "slug": "kheer-special",
+      "categoryId": "sweets",
+      "categoryName": "Sweets",
+      "name": "Kheer Special",
+      "description": "Slow-simmered creamy rice pudding flavored with cardamom & garnished with pistachios and almonds.",
+      "pricePkr": 300,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/a8c5bdaf-dc98-43d4-9cda-e58cf1c33a44.png",
+      "available": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "89651f8e-6fc8-487e-ac3a-e26986767268",
+      "slug": "gajar-halwa",
+      "categoryId": "sweets",
+      "categoryName": "Sweets",
+      "name": "Gajar Halwa",
+      "description": "Rich winter delicacy of grated red carrots slow-cooked in pure khoya, ghee & roasted nuts.",
+      "pricePkr": 400,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/812ee795-ba07-45e8-a951-3bb45b7c7a8c.png",
+      "available": true,
+      "sortOrder": 2
+    },
+    {
+      "id": "efb7651c-5a2f-4611-a6ff-b711ed0e90e2",
+      "slug": "karak-chai",
+      "categoryId": "chai",
+      "categoryName": "Chai",
+      "name": "Karak Chai",
+      "description": "Strong aromatic boiled Pakistani milk tea simmered with crushed green cardamom.",
+      "pricePkr": 70,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/c9613b9b-d964-4f93-9ea5-bc30795d483b.png",
+      "available": true,
+      "sortOrder": 1
+    },
+    {
+      "id": "70cd5906-9ce4-4d0e-ae28-ca554f88d8b4",
+      "slug": "gur-wali-chai",
+      "categoryId": "chai",
+      "categoryName": "Chai",
+      "name": "Gur Wali Chai",
+      "description": "Traditional tea sweetened with rich organic jaggery (gur) & fresh milk.",
+      "pricePkr": 80,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/ccea1024-72cb-4706-b720-398bf5276f0f.png",
+      "available": true,
+      "sortOrder": 2
+    },
+    {
+      "id": "46f586f7-2eed-4c87-88c1-2f61deb4f0e7",
+      "slug": "doodh-patti",
+      "categoryId": "chai",
+      "categoryName": "Chai",
+      "name": "Doodh Patti",
+      "description": "Thick slow-brewed pure milk tea with rich tea leaves & creamy froth.",
+      "pricePkr": 100,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/888a0928-1765-4e97-a836-47540583157c.png",
+      "available": true,
+      "sortOrder": 3
+    },
+    {
+      "id": "a6153491-4bb0-4bc3-9c25-b8a23b7be9af",
+      "slug": "dera-special-chai",
+      "categoryId": "chai",
+      "categoryName": "Chai",
+      "name": "Dera Special Chai",
+      "description": "Signature Dera Shanwari creamy masala chai topped with crushed pistachios & cardamom.",
+      "pricePkr": 150,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/277443a8-1797-4ba1-adb8-7e82236eb2ea.png",
+      "available": true,
+      "sortOrder": 4
+    },
+    {
+      "id": "36f69a48-bda7-4d34-8efd-53532b386c0a",
+      "slug": "drinks",
+      "categoryId": "drinks",
+      "categoryName": "Drinks",
+      "name": "Cold Drinks & Water",
+      "description": "All Cold Drinks & Mineral Water (Regular, 500ml, 1 Liter, 1.5 Liter, 2.25 Liter)",
+      "pricePkr": 60,
+      "imageUrl": "https://botline-media.s3.ap-southeast-1.amazonaws.com/13f22484-af5c-4bed-bb19-f452fd39b8c9/inventory/b876d884-1708-4859-911d-27e805036c3a.png",
+      "available": true,
+      "sortOrder": 1,
+      "variants": [
+        {
+          "id": "var_water_small",
+          "name": "Mineral Water Small (500ml)",
+          "pricePkr": 60,
+          "priceDeltaPkr": 0
+        },
+        {
+          "id": "var_water_large",
+          "name": "Mineral Water Large (1.5 Liter)",
+          "pricePkr": 120,
+          "priceDeltaPkr": 60
+        },
+        {
+          "id": "var_pepsi_300",
+          "name": "Pepsi Regular (300ml)",
+          "pricePkr": 100,
+          "priceDeltaPkr": 40
+        },
+        {
+          "id": "var_pepsi_500",
+          "name": "Pepsi 500ml",
+          "pricePkr": 140,
+          "priceDeltaPkr": 80
+        },
+        {
+          "id": "var_pepsi_1l",
+          "name": "Pepsi 1 Liter",
+          "pricePkr": 220,
+          "priceDeltaPkr": 160
+        },
+        {
+          "id": "var_pepsi_1_5l",
+          "name": "Pepsi 1.5 Liter",
+          "pricePkr": 280,
+          "priceDeltaPkr": 220
+        },
+        {
+          "id": "var_pepsi_2_25l",
+          "name": "Pepsi 2.25 Liter (Jumbo)",
+          "pricePkr": 350,
+          "priceDeltaPkr": 290
+        },
+        {
+          "id": "var_coke_300",
+          "name": "Coca-Cola Regular (300ml)",
+          "pricePkr": 100,
+          "priceDeltaPkr": 40
+        },
+        {
+          "id": "var_coke_500",
+          "name": "Coca-Cola 500ml",
+          "pricePkr": 140,
+          "priceDeltaPkr": 80
+        },
+        {
+          "id": "var_coke_1l",
+          "name": "Coca-Cola 1 Liter",
+          "pricePkr": 220,
+          "priceDeltaPkr": 160
+        },
+        {
+          "id": "var_coke_1_5l",
+          "name": "Coca-Cola 1.5 Liter",
+          "pricePkr": 280,
+          "priceDeltaPkr": 220
+        },
+        {
+          "id": "var_coke_2_25l",
+          "name": "Coca-Cola 2.25 Liter (Jumbo)",
+          "pricePkr": 350,
+          "priceDeltaPkr": 290
+        },
+        {
+          "id": "var_7up_300",
+          "name": "7Up Regular (300ml)",
+          "pricePkr": 100,
+          "priceDeltaPkr": 40
+        },
+        {
+          "id": "var_7up_500",
+          "name": "7Up 500ml",
+          "pricePkr": 140,
+          "priceDeltaPkr": 80
+        },
+        {
+          "id": "var_7up_1l",
+          "name": "7Up 1 Liter",
+          "pricePkr": 220,
+          "priceDeltaPkr": 160
+        },
+        {
+          "id": "var_7up_1_5l",
+          "name": "7Up 1.5 Liter",
+          "pricePkr": 280,
+          "priceDeltaPkr": 220
+        },
+        {
+          "id": "var_7up_2_25l",
+          "name": "7Up 2.25 Liter (Jumbo)",
+          "pricePkr": 350,
+          "priceDeltaPkr": 290
+        },
+        {
+          "id": "var_sprite_300",
+          "name": "Sprite Regular (300ml)",
+          "pricePkr": 100,
+          "priceDeltaPkr": 40
+        },
+        {
+          "id": "var_sprite_500",
+          "name": "Sprite 500ml",
+          "pricePkr": 140,
+          "priceDeltaPkr": 80
+        },
+        {
+          "id": "var_sprite_1l",
+          "name": "Sprite 1 Liter",
+          "pricePkr": 220,
+          "priceDeltaPkr": 160
+        },
+        {
+          "id": "var_sprite_1_5l",
+          "name": "Sprite 1.5 Liter",
+          "pricePkr": 280,
+          "priceDeltaPkr": 220
+        },
+        {
+          "id": "var_sprite_2_25l",
+          "name": "Sprite 2.25 Liter (Jumbo)",
+          "pricePkr": 350,
+          "priceDeltaPkr": 290
+        },
+        {
+          "id": "var_dew_300",
+          "name": "Mountain Dew Regular (300ml)",
+          "pricePkr": 100,
+          "priceDeltaPkr": 40
+        },
+        {
+          "id": "var_dew_500",
+          "name": "Mountain Dew 500ml",
+          "pricePkr": 140,
+          "priceDeltaPkr": 80
+        },
+        {
+          "id": "var_dew_1l",
+          "name": "Mountain Dew 1 Liter",
+          "pricePkr": 220,
+          "priceDeltaPkr": 160
+        },
+        {
+          "id": "var_dew_1_5l",
+          "name": "Mountain Dew 1.5 Liter",
+          "pricePkr": 280,
+          "priceDeltaPkr": 220
+        },
+        {
+          "id": "var_mirinda_300",
+          "name": "Mirinda Regular (300ml)",
+          "pricePkr": 100,
+          "priceDeltaPkr": 40
+        },
+        {
+          "id": "var_mirinda_1_5l",
+          "name": "Mirinda 1.5 Liter",
+          "pricePkr": 280,
+          "priceDeltaPkr": 220
+        },
+        {
+          "id": "var_fanta_300",
+          "name": "Fanta Regular (300ml)",
+          "pricePkr": 100,
+          "priceDeltaPkr": 40
+        },
+        {
+          "id": "var_fanta_1_5l",
+          "name": "Fanta 1.5 Liter",
+          "pricePkr": 280,
+          "priceDeltaPkr": 220
+        },
+        {
+          "id": "var_sting_300",
+          "name": "Sting Energy (300ml)",
+          "pricePkr": 120,
+          "priceDeltaPkr": 60
+        },
+        {
+          "id": "var_sting_500",
+          "name": "Sting Energy (500ml)",
+          "pricePkr": 160,
+          "priceDeltaPkr": 100
+        },
+        {
+          "id": "var_pakola_300",
+          "name": "Pakola Ice Cream Soda (300ml)",
+          "pricePkr": 100,
+          "priceDeltaPkr": 40
+        },
+        {
+          "id": "var_pakola_1_5l",
+          "name": "Pakola Ice Cream Soda (1.5 Liter)",
+          "pricePkr": 280,
+          "priceDeltaPkr": 220
+        }
+      ]
+    }
+  ]
+}

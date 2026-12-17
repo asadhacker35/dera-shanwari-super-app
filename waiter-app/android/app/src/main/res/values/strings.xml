@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Dera Shanwari Waiter</string>
+    <string name="title_activity_main">Dera Shanwari Waiter</string>
+    <string name="package_name">com.derashanwari.waiter</string>
+    <string name="custom_url_scheme">com.derashanwari.waiter</string>
+</resources>

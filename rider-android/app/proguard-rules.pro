@@ -1,0 +1,6 @@
+-keepclassmembers class com.shanwari.rider.model.** { *; }
+-keepnames class com.shanwari.rider.model.**
+-keepclassmembers class com.shanwari.rider.data.** { *; }
+-keepnames class com.shanwari.rider.data.**
+-dontwarn com.google.firebase.**
+-dontwarn com.google.android.gms.**

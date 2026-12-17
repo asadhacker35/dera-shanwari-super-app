@@ -1,0 +1,1426 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Helpers (Eight Pillars + Strict Role Separation)
+    // ---------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailId(id) {
+      return id is string && id.size() >= 5 && id.size() <= 200 && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function authEmailLower() {
+      return isVerifiedUser() && request.auth.token.email is string
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
+    function isOwnerEmail() {
+      return isVerifiedUser() && (
+        authEmailLower() == 'derashanwariresturantfastfood@gmail.com' ||
+        authEmailLower() == 'derashanwarirestaurantfastfood@gmail.com'
+      );
+    }
+
+    function hasActiveEmailRole(allowedRoles) {
+      return isVerifiedUser() &&
+        authEmailLower() != '' &&
+        exists(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())) &&
+        get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.active == true &&
+        get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.status == 'active' &&
+        get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.role in allowedRoles;
+    }
+
+    // Full Admin/Owner/Manager/Accountant/Cashier/Kitchen (excludes restricted Counter-only staff)
+    function isAdmin() {
+      return isOwnerEmail() ||
+        hasActiveEmailRole(['owner', 'manager', 'accountant', 'cashier', 'kitchen']) || (
+          isVerifiedUser() &&
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true &&
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role != 'counter'
+        );
+    }
+
+    // Counter Staff: Operational order taking, 5-stage board, table-freeing, RawBT printing, rider assignment, COD handover confirmation.
+    // Explicitly BLOCKED from owner-only financial configuration, expenses, cash sessions, payroll, customer history, menu edits, permission management, or order deletion.
+    function isCounterStaff() {
+      return hasActiveEmailRole(['counter']) || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'counter'
+      );
+    }
+
+    function isAdminOrCounter() {
+      return isAdmin() || isCounterStaff();
+    }
+
+    function isApprovedRider() {
+      return isVerifiedUser() && (
+        (exists(/databases/$(database)/documents/riders/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/riders/$(request.auth.uid)).data.status == 'approved') ||
+        hasActiveEmailRole(['rider'])
+      );
+    }
+
+    function isApprovedWaiter() {
+      return isVerifiedUser() && (
+        (exists(/databases/$(database)/documents/waiters/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/waiters/$(request.auth.uid)).data.status == 'approved') ||
+        hasActiveEmailRole(['waiter'])
+      );
+    }
+
+    function isOperationalStaff() {
+      return isAdminOrCounter() || isApprovedWaiter();
+    }
+
+    function isAssignedRiderForOrder(orderId) {
+      return isApprovedRider() && (
+        (exists(/databases/$(database)/documents/orders/$(orderId)) &&
+          get(/databases/$(database)/documents/orders/$(orderId)).data.riderId == request.auth.uid) ||
+        (exists(/databases/$(database)/documents/riderAssignments/$('assign_' + orderId)) &&
+          get(/databases/$(database)/documents/riderAssignments/$('assign_' + orderId)).data.riderId == request.auth.uid)
+      );
+    }
+
+    function isValidString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isNullableString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isNullableDate(val) {
+      return val == null || val is timestamp || (val is string && val.size() <= 64);
+    }
+
+    function isNullableNumber(val, minVal, maxVal) {
+      return val == null || (val is number && val >= minVal && val <= maxVal);
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    // ---------------------------------------------------------
+    // Validation Blueprints
+    // ---------------------------------------------------------
+    function isValidSettings(data) {
+      return data.keys().hasAll(['name']) &&
+        isNonEmptyString(data.name, 120) &&
+        (!('urduName' in data) || isValidString(data.urduName, 120)) &&
+        (!('descriptor' in data) || isValidString(data.descriptor, 160)) &&
+        (!('logoUrl' in data) || isValidString(data.logoUrl, 1000)) &&
+        (!('officialWhatsApp' in data) || isValidString(data.officialWhatsApp, 32)) &&
+        (!('phone' in data) || isValidString(data.phone, 32)) &&
+        (!('address' in data) || isValidString(data.address, 300)) &&
+        (!('openingHours' in data) || isValidString(data.openingHours, 160)) &&
+        (!('deliveryAreas' in data) || isValidString(data.deliveryAreas, 500)) &&
+        (!('receiptFooter' in data) || isValidString(data.receiptFooter, 300)) &&
+        (!('easypaisaNumber' in data) || isValidString(data.easypaisaNumber, 32)) &&
+        (!('easypaisaTitle' in data) || isValidString(data.easypaisaTitle, 120)) &&
+        (!('jazzcashNumber' in data) || isValidString(data.jazzcashNumber, 32)) &&
+        (!('jazzcashTitle' in data) || isValidString(data.jazzcashTitle, 120)) &&
+        (!('taxPercent' in data) || (data.taxPercent is number && data.taxPercent >= 0 && data.taxPercent <= 100)) &&
+        (!('defaultDeliveryFeePkr' in data) || (data.defaultDeliveryFeePkr is number && data.defaultDeliveryFeePkr >= 0)) &&
+        (!('prepTargetMinutes' in data) || (data.prepTargetMinutes is number && data.prepTargetMinutes >= 1 && data.prepTargetMinutes <= 180)) &&
+        (!('autoPrintWebOrders' in data) || data.autoPrintWebOrders is bool) &&
+        (!('dailyClosingTime' in data) || isValidString(data.dailyClosingTime, 10)) &&
+        (!('deletePinCode' in data) || isValidString(data.deletePinCode, 16)) &&
+        (!('autoGenerateDailyPdf' in data) || data.autoGenerateDailyPdf is bool) &&
+        (!('lastDayClosedAt' in data) || isValidString(data.lastDayClosedAt, 64)) &&
+        (!('openingCashPkr' in data) || (data.openingCashPkr is number && data.openingCashPkr >= 0)) &&
+        (!('customerWebUrl' in data) || isValidString(data.customerWebUrl, 500)) &&
+        (!('riderCanAcceptDecline' in data) || data.riderCanAcceptDecline is bool) &&
+        (!('riderCommissionText' in data) || isValidString(data.riderCommissionText, 200)) &&
+        (!('receiptTemplate' in data) || data.receiptTemplate is map);
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'role', 'active']) &&
+        data.keys().hasOnly(['uid', 'email', 'name', 'role', 'active', 'permissions', 'createdAt', 'updatedAt']) &&
+        isNonEmptyString(data.email, 200) &&
+        data.role in ['owner', 'manager', 'cashier', 'counter', 'waiter', 'kitchen', 'accountant'] &&
+        data.active is bool;
+    }
+
+    function isValidAuthorizedStaffEmail(data) {
+      return data.keys().hasAll(['email', 'name', 'role', 'status', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'email', 'name', 'role', 'status', 'active', 'uid', 'photoUrl', 'notes',
+          'createdBy', 'createdAt', 'updatedAt', 'lastLoginAt', 'lastActivityAt'
+        ]) &&
+        isNonEmptyString(data.email, 200) &&
+        isNonEmptyString(data.name, 120) &&
+        data.role in ['owner', 'manager', 'cashier', 'counter', 'waiter', 'kitchen', 'accountant', 'rider'] &&
+        data.status in ['active', 'suspended', 'revoked'] &&
+        data.active is bool &&
+        isNonEmptyString(data.createdBy, 200) &&
+        isNullableDate(data.createdAt) &&
+        isNullableDate(data.updatedAt) &&
+        (!('id' in data) || isNullableString(data.id, 200)) &&
+        (!('uid' in data) || isNullableString(data.uid, 128)) &&
+        (!('photoUrl' in data) || isNullableString(data.photoUrl, 1000)) &&
+        (!('notes' in data) || isNullableString(data.notes, 300)) &&
+        (!('lastLoginAt' in data) || isNullableDate(data.lastLoginAt)) &&
+        (!('lastActivityAt' in data) || isNullableDate(data.lastActivityAt));
+    }
+
+    function isValidPermissionAuditLog(data) {
+      return data.keys().hasAll(['action', 'targetEmail', 'actorEmail', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'action', 'targetEmail', 'targetName', 'previousRole', 'newRole',
+          'previousStatus', 'newStatus', 'reason', 'actorEmail', 'actorUid', 'createdAt'
+        ]) &&
+        data.action in ['grant', 'activate', 'deactivate', 'suspend', 'revoke', 'role_change', 'delete'] &&
+        isNonEmptyString(data.targetEmail, 200) &&
+        isNonEmptyString(data.actorEmail, 200) &&
+        isNullableDate(data.createdAt) &&
+        (!('id' in data) || isNullableString(data.id, 128)) &&
+        (!('targetName' in data) || isNullableString(data.targetName, 120)) &&
+        (!('previousRole' in data) || isNullableString(data.previousRole, 40)) &&
+        (!('newRole' in data) || isNullableString(data.newRole, 40)) &&
+        (!('previousStatus' in data) || isNullableString(data.previousStatus, 40)) &&
+        (!('newStatus' in data) || isNullableString(data.newStatus, 40)) &&
+        (!('reason' in data) || isNullableString(data.reason, 400)) &&
+        (!('actorUid' in data) || isNullableString(data.actorUid, 128));
+    }
+
+    function isValidRiderDevice(data) {
+      return data.keys().hasAll(['deviceId', 'riderId', 'fcmToken', 'platform', 'active', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'deviceId', 'riderId', 'riderEmail', 'fcmToken', 'platform',
+          'active', 'permissionStatus', 'lastRefreshedAt', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.deviceId, 128) &&
+        isNonEmptyString(data.riderId, 128) &&
+        isValidString(data.fcmToken, 512) &&
+        data.platform in ['android', 'web_pwa'] &&
+        data.active is bool &&
+        isNullableDate(data.updatedAt) &&
+        (!('id' in data) || isNullableString(data.id, 128)) &&
+        (!('riderEmail' in data) || isNullableString(data.riderEmail, 200)) &&
+        (!('permissionStatus' in data) || isNullableString(data.permissionStatus, 40)) &&
+        (!('lastRefreshedAt' in data) || isNullableDate(data.lastRefreshedAt));
+    }
+
+    function isValidMenuCategory(data) {
+      return data.keys().hasAll(['name', 'sortOrder', 'active']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'urduName', 'primaryCategory', 'subcategory',
+          'imageUrl', 'storagePath', 'sortOrder', 'active', 'sourceId', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.name, 120) &&
+        data.sortOrder is number &&
+        data.active is bool &&
+        (!('id' in data) || isValidString(data.id, 128)) &&
+        (!('sourceId' in data) || isValidString(data.sourceId, 128)) &&
+        (!('urduName' in data) || isValidString(data.urduName, 120)) &&
+        (!('primaryCategory' in data) || isNullableString(data.primaryCategory, 40)) &&
+        (!('subcategory' in data) || isNullableString(data.subcategory, 60)) &&
+        (!('imageUrl' in data) || isValidString(data.imageUrl, 450000)) &&
+        (!('storagePath' in data) || isValidString(data.storagePath, 500));
+    }
+
+    function isValidMenuItem(data) {
+      return data.keys().hasAll(['categoryId', 'name', 'pricePkr', 'available']) &&
+        data.keys().hasOnly([
+          'id', 'slug', 'categoryId', 'categoryName', 'name', 'urduName', 'description',
+          'pricePkr', 'costPricePkr', 'imageUrl', 'storagePath', 'available',
+          'department', 'primaryCategory', 'subcategory', 'categoryNeedsReview', 'classificationConfidence',
+          'prepStation', 'variants', 'modifiers', 'tags', 'sortOrder', 'sourceId', 'orderCount', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.categoryId, 128) &&
+        isNonEmptyString(data.name, 160) &&
+        data.pricePkr is number && data.pricePkr >= 0 &&
+        data.available is bool &&
+        (!('id' in data) || isValidString(data.id, 128)) &&
+        (!('slug' in data) || isValidString(data.slug, 200)) &&
+        (!('sourceId' in data) || isValidString(data.sourceId, 128)) &&
+        (!('categoryName' in data) || isValidString(data.categoryName, 120)) &&
+        (!('urduName' in data) || isValidString(data.urduName, 160)) &&
+        (!('department' in data) || isValidString(data.department, 40)) &&
+        (!('primaryCategory' in data) || isNullableString(data.primaryCategory, 40)) &&
+        (!('subcategory' in data) || isNullableString(data.subcategory, 60)) &&
+        (!('categoryNeedsReview' in data) || data.categoryNeedsReview is bool) &&
+        (!('classificationConfidence' in data) || isNullableNumber(data.classificationConfidence, 0, 1)) &&
+        (!('prepStation' in data) || isValidString(data.prepStation, 80)) &&
+        (!('costPricePkr' in data) || (data.costPricePkr is number && data.costPricePkr >= 0)) &&
+        (!('sortOrder' in data) || data.sortOrder is number) &&
+        (!('orderCount' in data) || data.orderCount is number) &&
+        (!('description' in data) || isValidString(data.description, 600)) &&
+        (!('imageUrl' in data) || isValidString(data.imageUrl, 450000)) &&
+        (!('storagePath' in data) || isValidString(data.storagePath, 500)) &&
+        (!('variants' in data) || (data.variants is list && data.variants.size() <= 60)) &&
+        (!('modifiers' in data) || (data.modifiers is list && data.modifiers.size() <= 30)) &&
+        (!('tags' in data) || (data.tags is list && data.tags.size() <= 15));
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll(['orderNumber', 'channel', 'orderType', 'status', 'items', 'totalPkr']) &&
+        isNonEmptyString(data.orderNumber, 40) &&
+        data.channel in ['pos_walkin', 'counter_app', 'whatsapp', 'customer_web', 'phone_call', 'waiter_app'] &&
+        data.orderType in ['dine_in', 'takeaway', 'delivery'] &&
+        data.status in ['pending', 'accepted', 'preparing', 'ready', 'dispatched', 'delivered', 'completed', 'cancelled'] &&
+        data.items is list && data.items.size() <= 100 &&
+        data.totalPkr is number && data.totalPkr >= 0 && data.totalPkr <= 1000000 &&
+        (!('customerPhone' in data) || isNullableString(data.customerPhone, 32)) &&
+        (!('customerName' in data) || isNullableString(data.customerName, 120)) &&
+        (!('deliveryAddress' in data) || isNullableString(data.deliveryAddress, 400)) &&
+        (!('deliveryAddressLabel' in data) || isNullableString(data.deliveryAddressLabel, 80)) &&
+        (!('locationMapUrl' in data) || isNullableString(data.locationMapUrl, 300)) &&
+        (!('deliveryInstructions' in data) || isNullableString(data.deliveryInstructions, 300)) &&
+        (!('transactionId' in data) || isNullableString(data.transactionId, 80)) &&
+        (!('paymentProofDataUrl' in data) || isNullableString(data.paymentProofDataUrl, 450000)) &&
+        (!('operationalState' in data) || data.operationalState == null || data.operationalState in [
+          'NEW', 'CONFIRMED', 'PREPARING', 'READY', 'ASSIGNED_TO_RIDER',
+          'PICKED_UP', 'OUT_FOR_DELIVERY', 'DELIVERED_PENDING_HANDOVER',
+          'COMPLETED', 'BUMPED_INCOMPLETE', 'CANCELLED', 'ABANDONED'
+        ]) &&
+        (!('paymentState' in data) || data.paymentState == null || data.paymentState in [
+          'UNPAID', 'ONLINE_PAID_PENDING_VERIFY', 'ONLINE_PAID_VERIFIED',
+          'COD_PENDING_COLLECTION', 'COD_COLLECTED_BY_RIDER', 'COD_HANDED_TO_COUNTER',
+          'PAID_COMPLETE', 'PAYMENT_ISSUE', 'REFUNDED'
+        ]) &&
+        (!('orderRevision' in data) || isNullableNumber(data.orderRevision, 1, 1000)) &&
+        (!('offlinePriceSnapshot' in data) || data.offlinePriceSnapshot is bool) &&
+        (!('paymentStatus' in data) || data.paymentStatus in ['unpaid', 'partial', 'paid', 'refunded']) &&
+        (!('remainingBalancePkr' in data) || isNullableNumber(data.remainingBalancePkr, 0, 1000000)) &&
+        (!('refundedPkr' in data) || isNullableNumber(data.refundedPkr, 0, 1000000)) &&
+        (!('creditTransferredPkr' in data) || isNullableNumber(data.creditTransferredPkr, 0, 1000000)) &&
+        (!('paymentStateNormalized' in data) || data.paymentStateNormalized == null || data.paymentStateNormalized in [
+          'UNPAID', 'PARTIALLY_PAID', 'PAID', 'REFUNDED', 'PARTIALLY_REFUNDED'
+        ]) &&
+        (!('paymentLedger' in data) || (data.paymentLedger is list && data.paymentLedger.size() <= 100)) &&
+        (!('khataTransactionIds' in data) || (data.khataTransactionIds is list && data.khataTransactionIds.size() <= 50)) &&
+        (!('bumpReason' in data) || isNullableString(data.bumpReason, 80)) &&
+        (!('bumpNotes' in data) || isNullableString(data.bumpNotes, 400)) &&
+        (!('bumpResolutionNote' in data) || isNullableString(data.bumpResolutionNote, 400)) &&
+        (!('codReconciliationNote' in data) || isNullableString(data.codReconciliationNote, 400)) &&
+        (!('isServed' in data) || data.isServed is bool) &&
+        (!('servedAt' in data) || isNullableDate(data.servedAt)) &&
+        (!('servedBy' in data) || isNullableString(data.servedBy, 200)) &&
+        (!('lastEditedAt' in data) || isNullableDate(data.lastEditedAt)) &&
+        (!('lastEditedBy' in data) || isNullableString(data.lastEditedBy, 200)) &&
+        (!('lastEditReason' in data) || isNullableString(data.lastEditReason, 300)) &&
+        (!('needsAdminReview' in data) || data.needsAdminReview is bool) &&
+        (!('legacyMigratedAt' in data) || isNullableDate(data.legacyMigratedAt));
+    }
+
+    function isValidCustomerWebOrder(data) {
+      return data.keys().hasAll([
+          'id', 'orderNumber', 'channel', 'orderType', 'status',
+          'customerName', 'customerPhone', 'items',
+          'subtotalPkr', 'discountPkr', 'taxPkr', 'deliveryFeePkr', 'extraChargesPkr', 'totalPkr', 'paidPkr',
+          'paymentMethod', 'paymentStatus', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'orderNumber', 'idempotencyKey', 'channel', 'orderType', 'status',
+          'operationalState', 'paymentState', 'orderRevision',
+          'tableId', 'tableLabel', 'guestCount', 'qrVerifiedTable', 'customerName', 'customerPhone',
+          'deliveryAddress', 'deliveryLat', 'deliveryLng', 'deliveryAddressLabel', 'locationMapUrl', 'deliveryInstructions',
+          'items', 'subtotalPkr', 'discountPkr', 'taxPkr', 'deliveryFeePkr', 'extraChargesPkr', 'totalPkr', 'paidPkr',
+          'paymentMethod', 'paymentStatus', 'paymentVerificationStatus', 'codCollectionStatus',
+          'transactionId', 'paymentProofDataUrl', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.id, 128) &&
+        isNonEmptyString(data.orderNumber, 40) &&
+        data.channel == 'customer_web' &&
+        data.orderType in ['dine_in', 'takeaway', 'delivery'] &&
+        data.status == 'pending' &&
+        isNonEmptyString(data.customerName, 120) &&
+        isNonEmptyString(data.customerPhone, 32) &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 60 &&
+        data.subtotalPkr is number && data.subtotalPkr >= 0 && data.subtotalPkr <= 500000 &&
+        data.discountPkr is number && data.discountPkr == 0 &&
+        data.taxPkr is number && data.taxPkr >= 0 && data.taxPkr <= 100000 &&
+        data.deliveryFeePkr is number && data.deliveryFeePkr >= 0 && data.deliveryFeePkr <= 10000 &&
+        data.extraChargesPkr is number && data.extraChargesPkr == 0 &&
+        data.totalPkr is number && data.totalPkr >= 0 && data.totalPkr <= 600000 &&
+        data.paidPkr is number && data.paidPkr == 0 &&
+        data.paymentMethod in ['Cash on Delivery', 'EasyPaisa', 'JazzCash', 'Cash'] &&
+        data.paymentStatus in ['unpaid', 'partial'] &&
+        (!('paymentVerificationStatus' in data) || data.paymentVerificationStatus in ['not_required', 'pending_verification']) &&
+        (!('codCollectionStatus' in data) || data.codCollectionStatus in ['not_applicable', 'pending']) &&
+        (!('operationalState' in data) || data.operationalState == 'NEW') &&
+        (!('paymentState' in data) || data.paymentState in ['UNPAID', 'ONLINE_PAID_PENDING_VERIFY', 'COD_PENDING_COLLECTION']) &&
+        (!('orderRevision' in data) || data.orderRevision == 1) &&
+        isNonEmptyString(data.createdAt, 64) &&
+        isNonEmptyString(data.updatedAt, 64) &&
+        (!('idempotencyKey' in data) || isValidString(data.idempotencyKey, 128)) &&
+        (!('tableId' in data) || isValidString(data.tableId, 128)) &&
+        (!('tableLabel' in data) || isValidString(data.tableLabel, 40)) &&
+        (!('qrVerifiedTable' in data) || data.qrVerifiedTable is bool) &&
+        (!('guestCount' in data) || (data.guestCount is number && data.guestCount >= 1 && data.guestCount <= 40)) &&
+        (!('deliveryAddress' in data) || isValidString(data.deliveryAddress, 400)) &&
+        (!('deliveryLat' in data) || (data.deliveryLat is number && data.deliveryLat >= -90 && data.deliveryLat <= 90)) &&
+        (!('deliveryLng' in data) || (data.deliveryLng is number && data.deliveryLng >= -180 && data.deliveryLng <= 180)) &&
+        (!('deliveryAddressLabel' in data) || isValidString(data.deliveryAddressLabel, 80)) &&
+        (!('locationMapUrl' in data) || isValidString(data.locationMapUrl, 300)) &&
+        (!('deliveryInstructions' in data) || isValidString(data.deliveryInstructions, 300)) &&
+        (!('transactionId' in data) || isValidString(data.transactionId, 80)) &&
+        (!('paymentProofDataUrl' in data) || isValidString(data.paymentProofDataUrl, 450000)) &&
+        (!('notes' in data) || isValidString(data.notes, 300));
+    }
+
+    function isValidPublicTracking(data) {
+      return data.keys().hasAll(['id', 'orderNumber', 'orderType', 'status', 'paymentMethod', 'paymentStatus', 'totalPkr', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'orderNumber', 'orderType', 'status', 'paymentMethod', 'paymentStatus', 'paymentStateNormalized',
+          'paymentVerificationStatus', 'paymentRejectedReason', 'paidPkr', 'remainingBalancePkr',
+          'tableId', 'tableLabel', 'guestCount',
+          'totalPkr', 'preparationStartedAt', 'preparationTargetMinutes', 'readyAt', 'completedAt',
+          'riderId', 'riderName', 'riderPhone', 'riderLat', 'riderLng', 'riderLocationUpdatedAt',
+          'deliveryLat', 'deliveryLng', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.id, 128) &&
+        isNonEmptyString(data.orderNumber, 40) &&
+        data.orderType in ['dine_in', 'takeaway', 'delivery'] &&
+        data.status in ['pending', 'accepted', 'preparing', 'ready', 'dispatched', 'delivered', 'completed', 'cancelled'] &&
+        isNonEmptyString(data.paymentMethod, 60) &&
+        data.paymentStatus in ['unpaid', 'partial', 'paid', 'refunded'] &&
+        (!('paymentStateNormalized' in data) || data.paymentStateNormalized == null || data.paymentStateNormalized in [
+          'UNPAID', 'PARTIALLY_PAID', 'PAID', 'REFUNDED', 'PARTIALLY_REFUNDED'
+        ]) &&
+        (!('paymentVerificationStatus' in data) || data.paymentVerificationStatus == null || data.paymentVerificationStatus in ['not_required', 'pending_verification', 'verified', 'rejected']) &&
+        (!('paymentRejectedReason' in data) || isNullableString(data.paymentRejectedReason, 300)) &&
+        (!('paidPkr' in data) || isNullableNumber(data.paidPkr, 0, 600000)) &&
+        (!('remainingBalancePkr' in data) || isNullableNumber(data.remainingBalancePkr, 0, 600000)) &&
+        (!('tableId' in data) || isNullableString(data.tableId, 128)) &&
+        (!('tableLabel' in data) || isNullableString(data.tableLabel, 40)) &&
+        (!('guestCount' in data) || isNullableNumber(data.guestCount, 1, 40)) &&
+        data.totalPkr is number && data.totalPkr >= 0 && data.totalPkr <= 600000 &&
+        isNullableDate(data.updatedAt) &&
+        (!('preparationStartedAt' in data) || isNullableDate(data.preparationStartedAt)) &&
+        (!('preparationTargetMinutes' in data) || isNullableNumber(data.preparationTargetMinutes, 1, 180)) &&
+        (!('readyAt' in data) || isNullableDate(data.readyAt)) &&
+        (!('completedAt' in data) || isNullableDate(data.completedAt)) &&
+        (!('riderId' in data) || isNullableString(data.riderId, 128)) &&
+        (!('riderName' in data) || isNullableString(data.riderName, 120)) &&
+        (!('riderPhone' in data) || isNullableString(data.riderPhone, 32)) &&
+        (!('riderLat' in data) || isNullableNumber(data.riderLat, -90, 90)) &&
+        (!('riderLng' in data) || isNullableNumber(data.riderLng, -180, 180)) &&
+        (!('riderLocationUpdatedAt' in data) || isNullableDate(data.riderLocationUpdatedAt)) &&
+        (!('deliveryLat' in data) || isNullableNumber(data.deliveryLat, -90, 90)) &&
+        (!('deliveryLng' in data) || isNullableNumber(data.deliveryLng, -180, 180));
+    }
+
+    function isValidFloor(data) {
+      return data.keys().hasAll(['name', 'sortOrder', 'active']) &&
+        isNonEmptyString(data.name, 80) &&
+        data.sortOrder is number &&
+        data.active is bool;
+    }
+
+    function isValidTable(data) {
+      return data.keys().hasAll(['floorId', 'number', 'seats', 'status']) &&
+        isNonEmptyString(data.floorId, 128) &&
+        isNonEmptyString(data.number, 32) &&
+        data.seats is number && data.seats >= 1 && data.seats <= 40 &&
+        data.status in ['free', 'occupied', 'reserved'];
+    }
+
+    function isValidPrintJob(data) {
+      return data.keys().hasAll(['orderId', 'jobType', 'paperWidth', 'status']) &&
+        isNonEmptyString(data.orderId, 128) &&
+        data.jobType in ['customer_receipt', 'kitchen_ticket', 'kitchen_addon_ticket', 'duplicate_receipt'] &&
+        data.paperWidth in ['58mm', '80mm'] &&
+        data.status in ['queued', 'sent', 'sent_to_rawbt', 'printed', 'failed'] &&
+        (!('orderNumber' in data) || isNullableString(data.orderNumber, 40)) &&
+        (!('channel' in data) || isNullableString(data.channel, 32)) &&
+        (!('printerTarget' in data) || isNullableString(data.printerTarget, 120)) &&
+        (!('requestedByRole' in data) || isNullableString(data.requestedByRole, 40)) &&
+        (!('requestedByUserId' in data) || isNullableString(data.requestedByUserId, 128)) &&
+        (!('requestedByName' in data) || isNullableString(data.requestedByName, 120)) &&
+        (!('deviceId' in data) || isNullableString(data.deviceId, 128)) &&
+        (!('lastError' in data) || isNullableString(data.lastError, 400)) &&
+        (!('payloadText' in data) || isNullableString(data.payloadText, 20000));
+    }
+
+    function isValidDeviceSync(data) {
+      return data.keys().hasAll(['deviceId', 'appRole', 'isOnline', 'lastSeenAt']) &&
+        data.keys().hasOnly([
+          'id', 'deviceId', 'appRole', 'userId', 'userEmail', 'userName',
+          'isOnline', 'pendingOpsCount', 'lastSyncedAt', 'lastSeenAt', 'appVersion'
+        ]) &&
+        isNonEmptyString(data.deviceId, 128) &&
+        data.appRole in ['counter', 'waiter', 'rider', 'admin'] &&
+        data.isOnline is bool &&
+        isNullableDate(data.lastSeenAt) &&
+        (!('id' in data) || isNullableString(data.id, 128)) &&
+        (!('userId' in data) || isNullableString(data.userId, 128)) &&
+        (!('userEmail' in data) || isNullableString(data.userEmail, 200)) &&
+        (!('userName' in data) || isNullableString(data.userName, 120)) &&
+        (!('pendingOpsCount' in data) || isNullableNumber(data.pendingOpsCount, 0, 10000)) &&
+        (!('lastSyncedAt' in data) || isNullableDate(data.lastSyncedAt)) &&
+        (!('appVersion' in data) || isNullableString(data.appVersion, 40));
+    }
+
+    function isValidHeldSale(data) {
+      return data.keys().hasAll(['label', 'orderType', 'items', 'subtotalPkr']) &&
+        isNonEmptyString(data.label, 160) &&
+        data.orderType in ['dine_in', 'takeaway', 'delivery'] &&
+        data.items is list && data.items.size() <= 100 &&
+        data.subtotalPkr is number && data.subtotalPkr >= 0;
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll(['phone', 'name']) &&
+        data.keys().hasOnly([
+          'id', 'phone', 'name', 'address', 'deliveryInstructions', 'addressLabel',
+          'lastLat', 'lastLng', 'locationMapUrl', 'locationUpdatedAt',
+          'websiteLoggedIn', 'loggedInAt', 'source',
+          'totalOrders', 'khataBalancePkr', 'creditLimitPkr', 'totalCreditGivenPkr',
+          'totalRepaidPkr', 'lastKhataAt', 'creditStatus', 'lastOrderAt', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.phone, 32) &&
+        isNonEmptyString(data.name, 120) &&
+        (!('id' in data) || isValidString(data.id, 128)) &&
+        (!('address' in data) || isValidString(data.address, 400)) &&
+        (!('deliveryInstructions' in data) || isValidString(data.deliveryInstructions, 300)) &&
+        (!('addressLabel' in data) || data.addressLabel in ['Home', 'Office', 'Other']) &&
+        (!('lastLat' in data) || (data.lastLat is number && data.lastLat >= -90 && data.lastLat <= 90)) &&
+        (!('lastLng' in data) || (data.lastLng is number && data.lastLng >= -180 && data.lastLng <= 180)) &&
+        (!('locationMapUrl' in data) || isValidString(data.locationMapUrl, 300)) &&
+        (!('locationUpdatedAt' in data) || isValidString(data.locationUpdatedAt, 64)) &&
+        (!('websiteLoggedIn' in data) || data.websiteLoggedIn is bool) &&
+        (!('loggedInAt' in data) || isValidString(data.loggedInAt, 64)) &&
+        (!('source' in data) || data.source in ['customer_web', 'pos', 'admin']) &&
+        (!('totalOrders' in data) || (data.totalOrders is number && data.totalOrders >= 0)) &&
+        (!('khataBalancePkr' in data) || (data.khataBalancePkr is number && data.khataBalancePkr >= 0)) &&
+        (!('creditLimitPkr' in data) || isNullableNumber(data.creditLimitPkr, 0, 5000000)) &&
+        (!('totalCreditGivenPkr' in data) || isNullableNumber(data.totalCreditGivenPkr, 0, 50000000)) &&
+        (!('totalRepaidPkr' in data) || isNullableNumber(data.totalRepaidPkr, 0, 50000000)) &&
+        (!('lastKhataAt' in data) || isNullableDate(data.lastKhataAt)) &&
+        (!('creditStatus' in data) || data.creditStatus == null || data.creditStatus in ['good', 'near_limit', 'over_limit', 'suspended']) &&
+        (!('lastOrderAt' in data) || isValidString(data.lastOrderAt, 64)) &&
+        (!('updatedAt' in data) || isValidString(data.updatedAt, 64));
+    }
+
+    function isValidCustomerWebProfile(data) {
+      return isValidCustomer(data) &&
+        data.keys().hasAll(['id', 'phone', 'name', 'source', 'updatedAt']) &&
+        data.source == 'customer_web' &&
+        (!('totalOrders' in data) || data.totalOrders == 0) &&
+        (!('khataBalancePkr' in data) || data.khataBalancePkr == 0) &&
+        (!('creditLimitPkr' in data) || data.creditLimitPkr == 0) &&
+        (!('totalCreditGivenPkr' in data) || data.totalCreditGivenPkr == 0) &&
+        (!('totalRepaidPkr' in data) || data.totalRepaidPkr == 0);
+    }
+
+    function isValidKhataTransaction(data) {
+      return data.keys().hasAll([
+          'id', 'idempotencyKey', 'customerId', 'customerName', 'customerPhone',
+          'type', 'amountPkr', 'signedDeltaPkr', 'balanceBeforePkr', 'balanceAfterPkr',
+          'createdBy', 'createdByRole', 'deviceId', 'dateKey', 'monthKey', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'idempotencyKey', 'customerId', 'customerName', 'customerPhone',
+          'type', 'amountPkr', 'signedDeltaPkr', 'balanceBeforePkr', 'balanceAfterPkr',
+          'orderId', 'orderNumber', 'paymentMethod', 'referenceNote',
+          'approvedByAdmin', 'adminOverrideUsed', 'createdBy', 'createdByRole',
+          'deviceId', 'dateKey', 'monthKey', 'createdAt'
+        ]) &&
+        isNonEmptyString(data.id, 128) &&
+        isNonEmptyString(data.idempotencyKey, 160) &&
+        isNonEmptyString(data.customerId, 128) &&
+        isNonEmptyString(data.customerName, 120) &&
+        isNonEmptyString(data.customerPhone, 32) &&
+        data.type in ['credit_charge', 'repayment', 'adjustment', 'reversal'] &&
+        data.amountPkr is number && data.amountPkr >= 0 && data.amountPkr <= 5000000 &&
+        data.signedDeltaPkr is number && data.signedDeltaPkr >= -5000000 && data.signedDeltaPkr <= 5000000 &&
+        data.balanceBeforePkr is number && data.balanceBeforePkr >= 0 &&
+        data.balanceAfterPkr is number && data.balanceAfterPkr >= 0 &&
+        isNonEmptyString(data.createdBy, 200) &&
+        data.createdByRole in ['owner', 'manager', 'cashier', 'counter', 'waiter', 'kitchen', 'accountant', 'system'] &&
+        isNonEmptyString(data.deviceId, 128) &&
+        isNonEmptyString(data.dateKey, 20) &&
+        isNonEmptyString(data.monthKey, 20) &&
+        isNullableDate(data.createdAt) &&
+        (!('orderId' in data) || isNullableString(data.orderId, 128)) &&
+        (!('orderNumber' in data) || isNullableString(data.orderNumber, 40)) &&
+        (!('paymentMethod' in data) || isNullableString(data.paymentMethod, 60)) &&
+        (!('referenceNote' in data) || isNullableString(data.referenceNote, 400)) &&
+        (!('approvedByAdmin' in data) || isNullableString(data.approvedByAdmin, 200)) &&
+        (!('adminOverrideUsed' in data) || data.adminOverrideUsed is bool);
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll(['id', 'orderId', 'orderNumber', 'customerName', 'itemRating', 'itemIds', 'itemNames', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'orderId', 'orderNumber', 'customerName',
+          'itemRating', 'itemComment', 'itemIds', 'itemNames',
+          'riderId', 'riderName', 'riderRating', 'riderTags', 'riderComment',
+          'viaWhatsApp', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.id, 128) &&
+        isNonEmptyString(data.orderId, 128) &&
+        isNonEmptyString(data.orderNumber, 40) &&
+        isNonEmptyString(data.customerName, 80) &&
+        data.itemRating is number && data.itemRating >= 1 && data.itemRating <= 5 &&
+        data.itemIds is list && data.itemIds.size() >= 1 && data.itemIds.size() <= 60 && data.itemIds[0] is string &&
+        data.itemNames is list && data.itemNames.size() >= 1 && data.itemNames.size() <= 60 && data.itemNames[0] is string &&
+        isNonEmptyString(data.createdAt, 64) &&
+        (!('itemComment' in data) || isValidString(data.itemComment, 500)) &&
+        (!('riderId' in data) || isValidString(data.riderId, 128)) &&
+        (!('riderName' in data) || isValidString(data.riderName, 120)) &&
+        (!('riderRating' in data) || (data.riderRating is number && data.riderRating >= 1 && data.riderRating <= 5)) &&
+        (!('riderTags' in data) || (data.riderTags is list && data.riderTags.size() <= 10 && (data.riderTags.size() == 0 || data.riderTags[0] is string))) &&
+        (!('riderComment' in data) || isValidString(data.riderComment, 500)) &&
+        (!('viaWhatsApp' in data) || data.viaWhatsApp is bool) &&
+        (!('updatedAt' in data) || isValidString(data.updatedAt, 64));
+    }
+
+    function isValidInventoryItem(data) {
+      return data.keys().hasAll(['name', 'unit', 'currentStock']) &&
+        isNonEmptyString(data.name, 140) &&
+        isNonEmptyString(data.unit, 40) &&
+        data.currentStock is number;
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll(['category', 'title', 'amountPkr', 'dateKey']) &&
+        isNonEmptyString(data.category, 80) &&
+        isNonEmptyString(data.title, 160) &&
+        data.amountPkr is number && data.amountPkr >= 0 &&
+        isNonEmptyString(data.dateKey, 20);
+    }
+
+    function isValidRider(data) {
+      return data.keys().hasAll(['name', 'status', 'isOnline']) &&
+        isNonEmptyString(data.name, 120) &&
+        (!('phone' in data) || isNullableString(data.phone, 32)) &&
+        data.status in ['pending', 'approved', 'suspended'] &&
+        data.isOnline is bool &&
+        (!('id' in data) || isNullableString(data.id, 128)) &&
+        (!('uid' in data) || isNullableString(data.uid, 128)) &&
+        (!('email' in data) || isNullableString(data.email, 200)) &&
+        (!('photoUrl' in data) || isNullableString(data.photoUrl, 1000)) &&
+        (!('vehicleType' in data) || isNullableString(data.vehicleType, 60)) &&
+        (!('plateNumber' in data) || isNullableString(data.plateNumber, 40)) &&
+        (!('activeOrderId' in data) || isNullableString(data.activeOrderId, 128)) &&
+        (!('lastLat' in data) || isNullableNumber(data.lastLat, -90, 90)) &&
+        (!('lastLng' in data) || isNullableNumber(data.lastLng, -180, 180)) &&
+        (!('locationAccuracyMeters' in data) || isNullableNumber(data.locationAccuracyMeters, 0, 50000)) &&
+        (!('lastSeenAt' in data) || isNullableDate(data.lastSeenAt)) &&
+        (!('fcmToken' in data) || isNullableString(data.fcmToken, 512)) &&
+        (!('totalDeliveries' in data) || isNullableNumber(data.totalDeliveries, 0, 1000000)) &&
+        (!('createdAt' in data) || isNullableDate(data.createdAt)) &&
+        (!('updatedAt' in data) || isNullableDate(data.updatedAt));
+    }
+
+    function isValidWaiter(data) {
+      return data.keys().hasAll(['name', 'status']) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'email', 'photoUrl', 'name', 'phone',
+          'status', 'approvedBy', 'approvedAt', 'lastSeenAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.name, 120) &&
+        data.status in ['pending', 'approved', 'suspended'] &&
+        (!('id' in data) || isNullableString(data.id, 128)) &&
+        (!('uid' in data) || isNullableString(data.uid, 128)) &&
+        (!('email' in data) || isNullableString(data.email, 200)) &&
+        (!('photoUrl' in data) || isNullableString(data.photoUrl, 1000)) &&
+        (!('phone' in data) || isNullableString(data.phone, 32)) &&
+        (!('approvedBy' in data) || isNullableString(data.approvedBy, 200)) &&
+        (!('approvedAt' in data) || isNullableDate(data.approvedAt)) &&
+        (!('lastSeenAt' in data) || isNullableDate(data.lastSeenAt)) &&
+        (!('createdAt' in data) || isNullableDate(data.createdAt)) &&
+        (!('updatedAt' in data) || isNullableDate(data.updatedAt));
+    }
+
+    function isValidRiderAssignment(data) {
+      return data.keys().hasAll(['orderId', 'riderId', 'status']) &&
+        isNonEmptyString(data.orderId, 128) &&
+        isNonEmptyString(data.riderId, 128) &&
+        data.status in [
+          'assigned', 'accepted', 'arrived_restaurant', 'picked_up',
+          'arrived_customer', 'delivered', 'failed', 'declined', 'cancelled'
+        ] &&
+        (!('id' in data) || isNullableString(data.id, 128)) &&
+        (!('orderNumber' in data) || isNullableString(data.orderNumber, 40)) &&
+        (!('riderName' in data) || isNullableString(data.riderName, 120)) &&
+        (!('riderPhone' in data) || isNullableString(data.riderPhone, 32)) &&
+        (!('customerName' in data) || isNullableString(data.customerName, 120)) &&
+        (!('customerPhone' in data) || isNullableString(data.customerPhone, 32)) &&
+        (!('deliveryAddress' in data) || isNullableString(data.deliveryAddress, 500)) &&
+        (!('deliveryLat' in data) || isNullableNumber(data.deliveryLat, -90, 90)) &&
+        (!('deliveryLng' in data) || isNullableNumber(data.deliveryLng, -180, 180)) &&
+        (!('deliveryInstructions' in data) || isNullableString(data.deliveryInstructions, 400)) &&
+        (!('itemsSummary' in data) || isNullableString(data.itemsSummary, 2000)) &&
+        (!('riderLat' in data) || isNullableNumber(data.riderLat, -90, 90)) &&
+        (!('riderLng' in data) || isNullableNumber(data.riderLng, -180, 180)) &&
+        (!('riderLocationUpdatedAt' in data) || isNullableDate(data.riderLocationUpdatedAt)) &&
+        (!('paymentMethod' in data) || isNullableString(data.paymentMethod, 60)) &&
+        (!('paymentStatus' in data) || data.paymentStatus == null || data.paymentStatus in ['unpaid', 'partial', 'paid', '']) &&
+        (!('totalPkr' in data) || isNullableNumber(data.totalPkr, 0, 600000)) &&
+        (!('failureReason' in data) || isNullableString(data.failureReason, 300)) &&
+        (!('declineReason' in data) || isNullableString(data.declineReason, 300)) &&
+        (!('collectedCashPkr' in data) || isNullableNumber(data.collectedCashPkr, 0, 600000)) &&
+        (!('cashConfirmedPkr' in data) || isNullableNumber(data.cashConfirmedPkr, 0, 600000)) &&
+        (!('cashShortagePkr' in data) || isNullableNumber(data.cashShortagePkr, 0, 600000)) &&
+        (!('cashMismatchNote' in data) || isNullableString(data.cashMismatchNote, 300)) &&
+        (!('cashHandoverNote' in data) || isNullableString(data.cashHandoverNote, 300)) &&
+        (!('cashHandoverEventId' in data) || isNullableString(data.cashHandoverEventId, 128)) &&
+        (!('cashHandoverStatus' in data) || data.cashHandoverStatus == null || data.cashHandoverStatus in ['not_applicable', 'pending_collection', 'with_rider', 'submitted_by_rider', 'received_at_counter', 'disputed']) &&
+        (!('cashCollectedAt' in data) || isNullableDate(data.cashCollectedAt)) &&
+        (!('cashSubmittedAt' in data) || isNullableDate(data.cashSubmittedAt)) &&
+        (!('cashReceivedAtCounterAt' in data) || isNullableDate(data.cashReceivedAtCounterAt)) &&
+        (!('cashReceivedByAdmin' in data) || isNullableString(data.cashReceivedByAdmin, 200)) &&
+        (!('lastEventId' in data) || isNullableString(data.lastEventId, 128)) &&
+        (!('assignedAt' in data) || isNullableDate(data.assignedAt)) &&
+        (!('acceptedAt' in data) || isNullableDate(data.acceptedAt)) &&
+        (!('arrivedRestaurantAt' in data) || isNullableDate(data.arrivedRestaurantAt)) &&
+        (!('pickedUpAt' in data) || isNullableDate(data.pickedUpAt)) &&
+        (!('arrivedCustomerAt' in data) || isNullableDate(data.arrivedCustomerAt)) &&
+        (!('deliveredAt' in data) || isNullableDate(data.deliveredAt)) &&
+        (!('failedAt' in data) || isNullableDate(data.failedAt)) &&
+        (!('declinedAt' in data) || isNullableDate(data.declinedAt)) &&
+        (!('updatedAt' in data) || isNullableDate(data.updatedAt));
+    }
+
+    function isValidRiderSos(data) {
+      return data.keys().hasAll(['riderId', 'reason', 'status']) &&
+        isNonEmptyString(data.riderId, 128) &&
+        isNonEmptyString(data.reason, 160) &&
+        data.status in ['open', 'acknowledged', 'resolved'] &&
+        (!('id' in data) || isNullableString(data.id, 128)) &&
+        (!('riderName' in data) || isNullableString(data.riderName, 120)) &&
+        (!('riderPhone' in data) || isNullableString(data.riderPhone, 32)) &&
+        (!('orderId' in data) || isNullableString(data.orderId, 128)) &&
+        (!('message' in data) || isNullableString(data.message, 500)) &&
+        (!('lat' in data) || isNullableNumber(data.lat, -90, 90)) &&
+        (!('lng' in data) || isNullableNumber(data.lng, -180, 180)) &&
+        (!('resolvedBy' in data) || isNullableString(data.resolvedBy, 200)) &&
+        (!('resolvedReason' in data) || isNullableString(data.resolvedReason, 300)) &&
+        (!('createdAt' in data) || isNullableDate(data.createdAt)) &&
+        (!('updatedAt' in data) || isNullableDate(data.updatedAt));
+    }
+
+    function isValidOrderEvent(data) {
+      return data.keys().hasAll(['action', 'actorEmail']) &&
+        isNonEmptyString(data.action, 80) &&
+        isNonEmptyString(data.actorEmail, 200) &&
+        (!('id' in data) || isNullableString(data.id, 128)) &&
+        (!('fromStatus' in data) || isNullableString(data.fromStatus, 40)) &&
+        (!('toStatus' in data) || isNullableString(data.toStatus, 40)) &&
+        (!('note' in data) || isNullableString(data.note, 400)) &&
+        (!('riderId' in data) || isNullableString(data.riderId, 128)) &&
+        (!('orderId' in data) || isNullableString(data.orderId, 128)) &&
+        (!('eventId' in data) || isNullableString(data.eventId, 128)) &&
+        (!('createdAt' in data) || isNullableDate(data.createdAt));
+    }
+
+    function isValidRiderNotification(data) {
+      return data.keys().hasAll(['type', 'title', 'status', 'riderId']) &&
+        data.type in [
+          'order_assigned', 'rider_accepted', 'rider_declined', 'rider_arrived_restaurant',
+          'rider_picked_up', 'rider_arrived_customer', 'rider_delivered',
+          'rider_delivery_issue', 'rider_sos', 'rider_cash_submitted'
+        ] &&
+        isNonEmptyString(data.title, 160) &&
+        isNonEmptyString(data.riderId, 128) &&
+        data.status in ['logged', 'sent', 'pending_manual', 'failed'] &&
+        (!('id' in data) || isNullableString(data.id, 128)) &&
+        (!('message' in data) || isNullableString(data.message, 1000)) &&
+        (!('channel' in data) || isNullableString(data.channel, 40)) &&
+        (!('orderId' in data) || isNullableString(data.orderId, 128)) &&
+        (!('recipientPhone' in data) || isNullableString(data.recipientPhone, 32)) &&
+        (!('targetAudience' in data) || isNullableString(data.targetAudience, 32)) &&
+        (!('idempotencyKey' in data) || isNullableString(data.idempotencyKey, 160)) &&
+        (!('deliveryMode' in data) || isNullableString(data.deliveryMode, 40)) &&
+        (!('deliveryError' in data) || isNullableString(data.deliveryError, 400)) &&
+        (!('attempts' in data) || isNullableNumber(data.attempts, 0, 50)) &&
+        (!('read' in data) || data.read is bool) &&
+        (!('createdAt' in data) || isNullableDate(data.createdAt)) &&
+        (!('updatedAt' in data) || isNullableDate(data.updatedAt));
+    }
+
+    // ---------------------------------------------------------
+    // Collection Rules
+    // ---------------------------------------------------------
+    match /test/connection {
+      allow get: if true;
+    }
+
+    match /restaurantSettings/{settingId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(settingId) && isAdmin() && isValidSettings(incoming());
+      allow delete: if isValidId(settingId) && isOwnerEmail();
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(uid) && isOwnerEmail() && isValidAdminUser(incoming());
+      allow delete: if isValidId(uid) && isOwnerEmail();
+    }
+
+    match /authorizedEmails/{emailKey} {
+      allow get: if isValidEmailId(emailKey) && (
+        isAdmin() ||
+        (isVerifiedUser() && authEmailLower() == emailKey)
+      );
+      allow list: if isAdmin();
+      allow create, update: if isValidEmailId(emailKey) && (
+        (isAdmin() && isValidAuthorizedStaffEmail(incoming())) ||
+        // Verified user may ONLY record their own login/activity timestamp & UID binding when active (NEVER alter role/status/active)
+        (isVerifiedUser() &&
+          authEmailLower() == emailKey &&
+          existing().active == true &&
+          existing().status == 'active' &&
+          incoming().email == existing().email &&
+          incoming().role == existing().role &&
+          incoming().status == existing().status &&
+          incoming().active == existing().active &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'photoUrl', 'lastLoginAt', 'lastActivityAt', 'updatedAt']))
+      );
+      allow delete: if isValidEmailId(emailKey) && isOwnerEmail();
+    }
+
+    match /permissionAuditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() && isValidPermissionAuditLog(incoming());
+      allow update, delete: if false;
+    }
+
+    match /riderDevices/{deviceId} {
+      allow get, list: if isAdminOrCounter() || (isVerifiedUser() && resource.data.riderId == request.auth.uid);
+      allow create, update: if isValidId(deviceId) && isValidRiderDevice(incoming()) && (
+        isAdmin() || (isVerifiedUser() && incoming().riderId == request.auth.uid)
+      );
+      allow delete: if isValidId(deviceId) && (isAdmin() || (isVerifiedUser() && existing().riderId == request.auth.uid));
+    }
+
+    match /menuCategories/{categoryId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(categoryId) && isAdmin() && isValidMenuCategory(incoming());
+      allow delete: if isValidId(categoryId) && isAdmin();
+    }
+
+    match /menuItems/{itemId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(itemId) && isAdmin() && isValidMenuItem(incoming());
+      allow delete: if isValidId(itemId) && isAdmin();
+    }
+
+    // Legacy menu collections (scoped cleanup support when owner runs reset)
+    match /categories/{docId} {
+      allow get, list: if isAdmin();
+      allow delete: if isValidId(docId) && isOwnerEmail();
+    }
+    match /items/{docId} {
+      allow get, list: if isAdmin();
+      allow delete: if isValidId(docId) && isOwnerEmail();
+    }
+    match /menu/{docId} {
+      allow get, list: if isAdmin();
+      allow delete: if isValidId(docId) && isOwnerEmail();
+    }
+    match /products/{docId} {
+      allow get, list: if isAdmin();
+      allow delete: if isValidId(docId) && isOwnerEmail();
+    }
+
+    match /menuImageReview/{reviewId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if isValidId(reviewId) && isAdmin();
+    }
+
+    match /floors/{floorId} {
+      allow get, list: if isOperationalStaff();
+      allow create, update: if isValidId(floorId) && isAdmin() && isValidFloor(incoming());
+      allow delete: if isValidId(floorId) && isAdmin();
+    }
+
+    match /tables/{tableId} {
+      // Single-doc get allowed by valid tableId for QR table validation; list restricted to operational staff
+      allow get: if isValidId(tableId);
+      allow list: if isOperationalStaff();
+      // Only Admin or Counter can create tables (or Waiter creating occupied table slot with status == 'occupied')
+      allow create: if isValidId(tableId) && isValidTable(incoming()) && (
+        isAdminOrCounter() || (isApprovedWaiter() && incoming().status == 'occupied')
+      );
+      allow update: if isValidId(tableId) && isValidTable(incoming()) && (
+        // ONLY Counter or Full Admin can free tables (status == 'free') or change table layout
+        isAdminOrCounter() ||
+        // STRICT ENFORCEMENT: Waiter can ONLY occupy a table (NEVER free a table!)
+        (isApprovedWaiter() &&
+          incoming().status == 'occupied' &&
+          incoming().floorId == existing().floorId &&
+          incoming().number == existing().number &&
+          incoming().seats == existing().seats &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'activeOrderId', 'guestCount', 'serverName', 'updatedAt'])) ||
+        // Customer QR dine-in order atomic table occupancy
+        (incoming().floorId == existing().floorId &&
+          incoming().number == existing().number &&
+          incoming().seats == existing().seats &&
+          incoming().status == 'occupied' &&
+          isNonEmptyString(incoming().activeOrderId, 128) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'activeOrderId', 'guestCount', 'updatedAt']) &&
+          (!('guestCount' in incoming()) || (incoming().guestCount is number && incoming().guestCount >= 1 && incoming().guestCount <= 40)) &&
+          (!('updatedAt' in incoming()) || isNullableDate(incoming().updatedAt)) &&
+          existsAfter(/databases/$(database)/documents/orders/$(incoming().activeOrderId)))
+      );
+      allow delete: if isValidId(tableId) && isAdmin();
+    }
+
+    match /heldSales/{holdId} {
+      allow get, list: if isAdminOrCounter();
+      allow create, update: if isValidId(holdId) && isAdminOrCounter() && isValidHeldSale(incoming());
+      allow delete: if isValidId(holdId) && isAdminOrCounter();
+    }
+
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && (
+        isAdminOrCounter() ||
+        (isApprovedWaiter() && existing().orderType == 'dine_in') ||
+        (isSignedIn() && existing().riderId == request.auth.uid) ||
+        isAssignedRiderForOrder(orderId) ||
+        (isSignedIn() && existing().customerUid == request.auth.uid) ||
+        // Allow active QR dine-in order lookup by exact activeOrderId so add-on orders can merge cleanly
+        (existing().orderType == 'dine_in' && !(existing().status in ['completed', 'cancelled']) && existing().paymentStatus != 'paid')
+      );
+      allow list: if isAdminOrCounter() ||
+        (isApprovedWaiter() && resource.data.orderType == 'dine_in') ||
+        (isSignedIn() && resource.data.riderId == request.auth.uid) ||
+        (isSignedIn() && resource.data.customerUid == request.auth.uid);
+      allow create: if isValidId(orderId) && (
+        (isAdminOrCounter() && isValidOrder(incoming())) ||
+        // STRICT ENFORCEMENT: Waiter can ONLY create dine_in orders (never takeaway/delivery, never pre-completed)
+        (isApprovedWaiter() &&
+          isValidOrder(incoming()) &&
+          incoming().orderType == 'dine_in' &&
+          incoming().channel == 'waiter_app' &&
+          !(incoming().status in ['completed', 'cancelled']) &&
+          incoming().paymentStatus != 'paid') ||
+        isValidCustomerWebOrder(incoming())
+      );
+      allow update: if isValidId(orderId) && (
+        // Full Admin may update any order (including audited post-completion overrides & legacy backfill)
+        (isAdmin() && isValidOrder(incoming())) ||
+        // Counter staff may update active orders only; completed & cancelled orders are read-only for Counter
+        (isCounterStaff() &&
+          isValidOrder(incoming()) &&
+          !(existing().status in ['completed', 'cancelled'])) ||
+        // STRICT ENFORCEMENT: Waiter can ONLY append items/notes or mark served on active dine_in orders;
+        // CANNOT remove/shrink items, reduce totals, apply discounts, alter credit/payment, revert kitchen progress, complete, or cancel.
+        (isApprovedWaiter() &&
+          isValidOrder(incoming()) &&
+          existing().orderType == 'dine_in' &&
+          incoming().orderType == 'dine_in' &&
+          !(existing().status in ['completed', 'cancelled']) &&
+          !(incoming().status in ['completed', 'cancelled']) &&
+          incoming().paymentStatus == existing().paymentStatus &&
+          incoming().paidPkr == existing().paidPkr &&
+          ((!('discountPkr' in existing()) && (!('discountPkr' in incoming()) || incoming().discountPkr == 0)) ||
+            (('discountPkr' in existing()) && incoming().discountPkr == existing().discountPkr)) &&
+          ((!('creditTransferredPkr' in existing()) && (!('creditTransferredPkr' in incoming()) || incoming().creditTransferredPkr == 0)) ||
+            (('creditTransferredPkr' in existing()) && incoming().creditTransferredPkr == existing().creditTransferredPkr)) &&
+          (!('paymentMethod' in existing()) || incoming().paymentMethod == existing().paymentMethod) &&
+          incoming().items.size() >= existing().items.size() &&
+          incoming().subtotalPkr >= existing().subtotalPkr &&
+          incoming().totalPkr >= existing().totalPkr &&
+          (!(existing().status in ['preparing', 'ready', 'dispatched', 'delivered']) || !(incoming().status in ['pending', 'accepted'])) &&
+          (!('operationalState' in incoming()) || !(incoming().operationalState in ['COMPLETED', 'CANCELLED', 'ABANDONED', 'BUMPED_INCOMPLETE'])) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'items', 'subtotalPkr', 'taxPkr', 'totalPkr', 'guestCount', 'serverName',
+            'tableId', 'tableLabel', 'notes', 'channel', 'status', 'operationalState',
+            'orderRevision', 'offlinePriceSnapshot', 'lastAddOnId', 'lastAddOnAt',
+            'lastAddOnItems', 'isServed', 'servedAt', 'servedBy', 'updatedBy', 'updatedAt'
+          ])) ||
+        // STRICT ENFORCEMENT: Rider can ONLY update delivery progress, collected cash, or delivery_failed escalation;
+        // CANNOT confirm counter handover or tamper with total/items.
+        // Rider MAY complete an online-paid delivery ONLY when payment is already verified paid; COD orders MUST remain delivered pending Counter handover
+        (isAssignedRiderForOrder(orderId) &&
+          !(existing().status in ['completed', 'cancelled']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'operationalState', 'paymentState', 'codCollectionStatus',
+            'codCollectedByRiderPkr', 'riderId', 'riderName', 'riderPhone',
+            'dispatchedAt', 'deliveredAt', 'completedAt',
+            'incompleteReason', 'incompleteNote', 'bumpedIncomplete', 'updatedAt'
+          ]) &&
+          (
+            (incoming().status in ['dispatched', 'delivered'] &&
+              (!('riderId' in incoming()) || incoming().riderId == existing().riderId)) ||
+            // Online-paid delivery completion without COD handover
+            (incoming().status == 'completed' &&
+              (existing().paymentStatus == 'paid' || existing().paymentState == 'ONLINE_PAID_VERIFIED') &&
+              incoming().riderId == existing().riderId) ||
+            // Rider declined assignment -> cleanly return order to READY for Counter reassignment
+            (incoming().status == 'ready' &&
+              incoming().operationalState == 'READY' &&
+              incoming().riderId == '' &&
+              !('incompleteReason' in incoming())) ||
+            // Rider failed delivery -> escalate to Counter/Admin with delivery_failed & PAYMENT_ISSUE and release riderId
+            (incoming().status == 'ready' &&
+              incoming().operationalState == 'READY' &&
+              incoming().incompleteReason == 'delivery_failed' &&
+              incoming().paymentState == 'PAYMENT_ISSUE' &&
+              incoming().riderId == '')
+          ) &&
+          (!('operationalState' in incoming()) || incoming().operationalState in ['READY', 'ASSIGNED_TO_RIDER', 'PICKED_UP', 'OUT_FOR_DELIVERY', 'DELIVERED_PENDING_HANDOVER', 'COMPLETED']) &&
+          (!('paymentState' in incoming()) ||
+            incoming().paymentState in ['ONLINE_PAID_VERIFIED', 'COD_COLLECTED_BY_RIDER', 'PAID_COMPLETE', 'COD_PENDING_COLLECTION'] ||
+            (incoming().paymentState == 'PAYMENT_ISSUE' && incoming().incompleteReason == 'delivery_failed')) &&
+          (!('codCollectionStatus' in incoming()) || incoming().codCollectionStatus in ['not_applicable', 'pending', 'collected_by_rider', 'submitted_to_counter']) &&
+          (!('codCollectedByRiderPkr' in incoming()) || isNullableNumber(incoming().codCollectedByRiderPkr, 0, 600000)) &&
+          (!('incompleteReason' in incoming()) || incoming().incompleteReason == 'delivery_failed') &&
+          (!('incompleteNote' in incoming()) || isNullableString(incoming().incompleteNote, 300)) &&
+          (!('bumpedIncomplete' in incoming()) || incoming().bumpedIncomplete is bool) &&
+          (!('dispatchedAt' in incoming()) || isNullableDate(incoming().dispatchedAt)) &&
+          (!('deliveredAt' in incoming()) || isNullableDate(incoming().deliveredAt)) &&
+          (!('completedAt' in incoming()) || isNullableDate(incoming().completedAt)) &&
+          (!('updatedAt' in incoming()) || isNullableDate(incoming().updatedAt))) ||
+        // Customer QR dine-in add-on append to active unsettled table order (append-only, cannot reduce totals or tamper with payment)
+        (existing().orderType == 'dine_in' &&
+          !(existing().status in ['completed', 'cancelled']) &&
+          existing().paymentStatus != 'paid' &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'items', 'subtotalPkr', 'taxPkr', 'totalPkr', 'guestCount', 'notes',
+            'updatedAt', 'lastAddOnId', 'lastAddOnAt', 'lastAddOnItems', 'orderRevision'
+          ]) &&
+          incoming().items is list && incoming().items.size() > existing().items.size() && incoming().items.size() <= 100 &&
+          incoming().subtotalPkr is number && incoming().subtotalPkr >= existing().subtotalPkr && incoming().subtotalPkr <= 500000 &&
+          incoming().taxPkr is number && incoming().taxPkr >= 0 && incoming().taxPkr <= 100000 &&
+          incoming().totalPkr is number && incoming().totalPkr >= existing().totalPkr && incoming().totalPkr <= 600000 &&
+          incoming().paidPkr == existing().paidPkr &&
+          incoming().paymentStatus == existing().paymentStatus &&
+          (!('guestCount' in incoming()) || (incoming().guestCount is number && incoming().guestCount >= 1 && incoming().guestCount <= 40)) &&
+          (!('notes' in incoming()) || isValidString(incoming().notes, 300)) &&
+          (!('lastAddOnId' in incoming()) || isValidString(incoming().lastAddOnId, 128)) &&
+          (!('lastAddOnAt' in incoming()) || isNullableDate(incoming().lastAddOnAt)) &&
+          (!('lastAddOnItems' in incoming()) || (incoming().lastAddOnItems is list && incoming().lastAddOnItems.size() >= 1 && incoming().lastAddOnItems.size() <= 40)) &&
+          isNullableDate(incoming().updatedAt)) ||
+        // Customer resubmission of rejected EasyPaisa / JazzCash payment proof
+        (existing().paymentVerificationStatus == 'rejected' &&
+          existing().paymentStatus != 'paid' &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'transactionId', 'paymentProofDataUrl', 'paymentVerificationStatus',
+            'paymentRejectedReason', 'paymentStatus', 'updatedAt'
+          ]) &&
+          incoming().paymentVerificationStatus == 'pending_verification' &&
+          incoming().paymentStatus == 'partial' &&
+          incoming().paidPkr == existing().paidPkr &&
+          (!('transactionId' in incoming()) || isValidString(incoming().transactionId, 80)) &&
+          (!('paymentProofDataUrl' in incoming()) || isValidString(incoming().paymentProofDataUrl, 450000)) &&
+          (!('paymentRejectedReason' in incoming()) || isValidString(incoming().paymentRejectedReason, 300)) &&
+          isNullableDate(incoming().updatedAt))
+      );
+      // STRICT ENFORCEMENT: Counter and Waiter CANNOT delete orders. Only Full Admin/Owner can delete.
+      allow delete: if isValidId(orderId) && isAdmin();
+
+      match /events/{eventId} {
+        allow get, list: if isOperationalStaff() || isAssignedRiderForOrder(orderId);
+        allow create: if isValidId(orderId) && isValidId(eventId) && isValidOrderEvent(incoming()) && (
+          isOperationalStaff() || (
+            isAssignedRiderForOrder(orderId) &&
+            incoming().riderId == request.auth.uid
+          ) || (
+            incoming().action in ['customer_qr_order_created', 'customer_qr_addon_added', 'customer_payment_proof_resubmitted']
+          )
+        );
+      }
+    }
+
+    match /publicOrderTracking/{orderId} {
+      allow get: if isValidId(orderId);
+      allow list: if false;
+      allow create: if isValidId(orderId) && isValidPublicTracking(incoming()) && (
+        isOperationalStaff() || (incoming().status == 'pending' && incoming().paymentStatus in ['unpaid', 'partial'])
+      );
+      allow update: if isValidId(orderId) && (
+        (isAdminOrCounter() && isValidPublicTracking(incoming())) || (
+          isApprovedWaiter() &&
+          isValidPublicTracking(incoming()) &&
+          existing().orderType == 'dine_in' &&
+          !(incoming().status in ['completed', 'cancelled']) &&
+          incoming().paymentStatus == existing().paymentStatus
+        ) || (
+          isAssignedRiderForOrder(orderId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'completedAt', 'riderId', 'riderName', 'riderPhone',
+            'riderLat', 'riderLng', 'riderLocationUpdatedAt', 'updatedAt'
+          ]) &&
+          (
+            incoming().status == existing().status ||
+            incoming().status in ['dispatched', 'delivered'] ||
+            (incoming().status == 'completed' && existing().paymentStatus == 'paid') ||
+            (incoming().status == 'ready' && incoming().riderId == '')
+          ) &&
+          (!('completedAt' in incoming()) || isNullableDate(incoming().completedAt)) &&
+          (!('riderId' in incoming()) || isNullableString(incoming().riderId, 128)) &&
+          (!('riderName' in incoming()) || isNullableString(incoming().riderName, 120)) &&
+          (!('riderPhone' in incoming()) || isNullableString(incoming().riderPhone, 32)) &&
+          (!('riderLat' in incoming()) || isNullableNumber(incoming().riderLat, -90, 90)) &&
+          (!('riderLng' in incoming()) || isNullableNumber(incoming().riderLng, -180, 180)) &&
+          (!('riderLocationUpdatedAt' in incoming()) || isNullableDate(incoming().riderLocationUpdatedAt)) &&
+          (!('updatedAt' in incoming()) || isNullableDate(incoming().updatedAt))
+        ) || (
+          // Customer QR dine-in add-on tracking update (cannot mark paid or change order status)
+          existing().orderType == 'dine_in' &&
+          !(existing().status in ['completed', 'cancelled']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['totalPkr', 'guestCount', 'updatedAt']) &&
+          incoming().totalPkr is number && incoming().totalPkr >= existing().totalPkr && incoming().totalPkr <= 600000 &&
+          (!('guestCount' in incoming()) || isNullableNumber(incoming().guestCount, 1, 40)) &&
+          isNullableDate(incoming().updatedAt)
+        ) || (
+          // Customer resubmission of rejected digital payment proof
+          existing().paymentVerificationStatus == 'rejected' &&
+          existing().paymentStatus != 'paid' &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'paymentVerificationStatus', 'paymentRejectedReason', 'paymentStatus', 'updatedAt'
+          ]) &&
+          incoming().paymentVerificationStatus == 'pending_verification' &&
+          incoming().paymentStatus == 'partial' &&
+          (!('paymentRejectedReason' in incoming()) || isNullableString(incoming().paymentRejectedReason, 300)) &&
+          isNullableDate(incoming().updatedAt)
+        )
+      );
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    match /printJobs/{jobId} {
+      allow get, list: if isOperationalStaff();
+      allow create, update: if isValidId(jobId) && isOperationalStaff() && isValidPrintJob(incoming());
+      allow delete: if isValidId(jobId) && isAdmin();
+    }
+
+    match /deviceSyncState/{deviceId} {
+      allow get: if isValidId(deviceId) && (isAdminOrCounter() || (isVerifiedUser() && existing().userId == request.auth.uid));
+      allow list: if isAdminOrCounter();
+      allow create, update: if isValidId(deviceId) && isValidDeviceSync(incoming()) && (
+        isAdminOrCounter() || (
+          (isApprovedWaiter() || isApprovedRider()) &&
+          incoming().userId == request.auth.uid
+        )
+      );
+      allow delete: if isValidId(deviceId) && isAdmin();
+    }
+
+    match /customers/{customerId} {
+      allow get, list: if isAdminOrCounter();
+      allow create: if isValidId(customerId) && (
+        (isAdmin() && isValidCustomer(incoming())) ||
+        (isCounterStaff() &&
+          isValidCustomer(incoming()) &&
+          (!('creditLimitPkr' in incoming()) || incoming().creditLimitPkr == 0)) ||
+        isValidCustomerWebProfile(incoming())
+      );
+      allow update: if isValidId(customerId) && (
+        (isAdmin() && isValidCustomer(incoming())) ||
+        (
+          isCounterStaff() &&
+          isValidCustomer(incoming()) &&
+          (
+            (!('creditLimitPkr' in existing()) && (!('creditLimitPkr' in incoming()) || incoming().creditLimitPkr == 0)) ||
+            (('creditLimitPkr' in existing()) && incoming().creditLimitPkr == existing().creditLimitPkr)
+          ) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'address', 'deliveryInstructions', 'totalOrders',
+            'khataBalancePkr', 'totalCreditGivenPkr', 'totalRepaidPkr',
+            'lastKhataAt', 'creditStatus', 'lastOrderAt', 'updatedAt'
+          ])
+        ) ||
+        (
+          isValidCustomer(incoming()) &&
+          incoming().source == 'customer_web' &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'id', 'phone', 'name', 'address', 'deliveryInstructions', 'addressLabel',
+            'lastLat', 'lastLng', 'locationMapUrl', 'locationUpdatedAt',
+            'websiteLoggedIn', 'loggedInAt', 'source', 'lastOrderAt', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidId(customerId) && isOwnerEmail();
+    }
+
+    match /khataTransactions/{txId} {
+      allow get, list: if isAdminOrCounter();
+      allow create: if isValidId(txId) && isAdminOrCounter() && isValidKhataTransaction(incoming());
+      allow update, delete: if false;
+    }
+
+    match /reviews/{reviewId} {
+      allow get, list: if true;
+      allow create: if isValidId(reviewId) && isValidReview(incoming()) && (
+        isAdmin() || (
+          exists(/databases/$(database)/documents/publicOrderTracking/$(incoming().orderId)) &&
+          get(/databases/$(database)/documents/publicOrderTracking/$(incoming().orderId)).data.status in ['delivered', 'completed']
+        )
+      );
+      allow update: if isValidId(reviewId) && isValidReview(incoming()) && (
+        isAdmin() || (
+          incoming().orderId == existing().orderId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'itemRating', 'itemComment', 'riderRating', 'riderTags', 'riderComment',
+            'viaWhatsApp', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidId(reviewId) && isAdmin();
+    }
+
+    match /waiters/{waiterId} {
+      allow get: if isValidId(waiterId) && (isAdminOrCounter() || (isVerifiedUser() && request.auth.uid == waiterId));
+      allow list: if isAdminOrCounter();
+      allow create: if isValidId(waiterId) && isValidWaiter(incoming()) && (
+        isAdmin() || (
+          isVerifiedUser() &&
+          request.auth.uid == waiterId &&
+          (incoming().status == 'pending' || (incoming().status == 'approved' && hasActiveEmailRole(['waiter']))) &&
+          (!('uid' in incoming()) || incoming().uid == request.auth.uid)
+        )
+      );
+      allow update: if isValidId(waiterId) && isValidWaiter(incoming()) && (
+        isAdmin() || (
+          isVerifiedUser() &&
+          request.auth.uid == waiterId &&
+          incoming().status == existing().status &&
+          (!('uid' in existing()) || incoming().uid == existing().uid) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'phone', 'photoUrl', 'lastSeenAt', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidId(waiterId) && isAdmin();
+    }
+
+    match /riders/{riderId} {
+      allow get: if isValidId(riderId) && (isAdminOrCounter() || (isVerifiedUser() && request.auth.uid == riderId));
+      allow list: if isAdminOrCounter();
+      allow create: if isValidId(riderId) && isValidRider(incoming()) && (
+        isAdmin() || (
+          isVerifiedUser() &&
+          request.auth.uid == riderId &&
+          (incoming().status == 'pending' || (incoming().status == 'approved' && hasActiveEmailRole(['rider']))) &&
+          incoming().isOnline == false &&
+          (!('uid' in incoming()) || incoming().uid == request.auth.uid) &&
+          (!('totalDeliveries' in incoming()) || incoming().totalDeliveries == 0)
+        )
+      );
+      allow update: if isValidId(riderId) && (
+        (isAdmin() && isValidRider(incoming())) ||
+        // Counter can update rider activeOrderId when assigning a rider
+        (isCounterStaff() &&
+          isValidRider(incoming()) &&
+          incoming().status == existing().status &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['activeOrderId', 'updatedAt'])) || (
+          isVerifiedUser() &&
+          request.auth.uid == riderId &&
+          incoming().status == existing().status &&
+          (!('uid' in existing()) || incoming().uid == existing().uid) &&
+          (!('totalDeliveries' in existing()) || incoming().totalDeliveries == existing().totalDeliveries) &&
+          (existing().status == 'approved' || incoming().isOnline == false) &&
+          incoming().isOnline is bool &&
+          (!('lastLat' in incoming()) || isNullableNumber(incoming().lastLat, -90, 90)) &&
+          (!('lastLng' in incoming()) || isNullableNumber(incoming().lastLng, -180, 180)) &&
+          (!('locationAccuracyMeters' in incoming()) || isNullableNumber(incoming().locationAccuracyMeters, 0, 50000)) &&
+          (!('lastSeenAt' in incoming()) || isNullableDate(incoming().lastSeenAt)) &&
+          (!('updatedAt' in incoming()) || isNullableDate(incoming().updatedAt)) &&
+          (!('fcmToken' in incoming()) || isNullableString(incoming().fcmToken, 512)) &&
+          (!('activeOrderId' in incoming()) || isNullableString(incoming().activeOrderId, 128)) &&
+          (!('photoUrl' in incoming()) || isNullableString(incoming().photoUrl, 1000)) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'isOnline', 'lastLat', 'lastLng', 'locationAccuracyMeters',
+              'lastSeenAt', 'fcmToken', 'activeOrderId', 'updatedAt', 'photoUrl'
+            ]) ||
+            (existing().status == 'pending' &&
+              isNonEmptyString(incoming().name, 120) &&
+              (!('phone' in incoming()) || isNullableString(incoming().phone, 32)) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'phone', 'vehicleType', 'plateNumber', 'photoUrl', 'fcmToken', 'updatedAt'
+              ]))
+          )
+        )
+      );
+      allow delete: if isValidId(riderId) && isOwnerEmail();
+    }
+
+    match /riderAssignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && (isAdminOrCounter() || (isVerifiedUser() && existing().riderId == request.auth.uid));
+      allow list: if isAdminOrCounter() || (isVerifiedUser() && resource.data.riderId == request.auth.uid);
+      allow create: if isValidId(assignmentId) && isAdminOrCounter() && isValidRiderAssignment(incoming());
+      allow update: if isValidId(assignmentId) && (
+        (isAdminOrCounter() && isValidRiderAssignment(incoming())) || (
+          isApprovedRider() &&
+          existing().riderId == request.auth.uid &&
+          incoming().riderId == existing().riderId &&
+          incoming().orderId == existing().orderId &&
+          (
+            (
+              !(existing().status in ['delivered', 'cancelled', 'declined']) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'acceptedAt', 'arrivedRestaurantAt', 'pickedUpAt', 'arrivedCustomerAt',
+                'deliveredAt', 'failedAt', 'declinedAt', 'failureReason', 'declineReason',
+                'collectedCashPkr', 'cashMismatchNote', 'cashHandoverStatus', 'cashCollectedAt',
+                'cashSubmittedAt', 'riderLat', 'riderLng', 'riderLocationUpdatedAt',
+                'lastEventId', 'updatedAt'
+              ]) &&
+              (incoming().status == existing().status || incoming().status in [
+                'accepted', 'arrived_restaurant', 'picked_up', 'arrived_customer',
+                'delivered', 'failed', 'declined'
+              ]) &&
+              // STRICT ENFORCEMENT: Rider CANNOT set cashHandoverStatus == 'received_at_counter'
+              (!('cashHandoverStatus' in incoming()) || incoming().cashHandoverStatus == null || incoming().cashHandoverStatus in ['not_applicable', 'pending_collection', 'with_rider', 'submitted_by_rider']) &&
+              (!('collectedCashPkr' in incoming()) || isNullableNumber(incoming().collectedCashPkr, 0, 600000)) &&
+              (!('failureReason' in incoming()) || isNullableString(incoming().failureReason, 300)) &&
+              (!('declineReason' in incoming()) || isNullableString(incoming().declineReason, 300)) &&
+              (!('cashMismatchNote' in incoming()) || isNullableString(incoming().cashMismatchNote, 300)) &&
+              (!('riderLat' in incoming()) || isNullableNumber(incoming().riderLat, -90, 90)) &&
+              (!('riderLng' in incoming()) || isNullableNumber(incoming().riderLng, -180, 180)) &&
+              (!('updatedAt' in incoming()) || isNullableDate(incoming().updatedAt))
+            ) || (
+              existing().status == 'delivered' &&
+              existing().cashHandoverStatus != 'received_at_counter' &&
+              incoming().status == existing().status &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['cashHandoverStatus', 'cashSubmittedAt', 'updatedAt']) &&
+              incoming().cashHandoverStatus == 'submitted_by_rider'
+            )
+          )
+        )
+      );
+      allow delete: if isValidId(assignmentId) && isOwnerEmail();
+    }
+
+    match /riderSOS/{sosId} {
+      allow get, list: if isAdminOrCounter() || (isVerifiedUser() && resource.data.riderId == request.auth.uid);
+      allow create: if isValidId(sosId) && isValidRiderSos(incoming()) && (
+        isAdminOrCounter() || (
+          isVerifiedUser() &&
+          incoming().riderId == request.auth.uid &&
+          incoming().status == 'open'
+        )
+      );
+      allow update: if isValidId(sosId) && isValidRiderSos(incoming()) && (
+        isAdminOrCounter() || (
+          isVerifiedUser() &&
+          existing().riderId == request.auth.uid &&
+          existing().status != 'resolved' &&
+          incoming().riderId == existing().riderId &&
+          incoming().reason == existing().reason &&
+          incoming().status == 'resolved' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolvedReason', 'resolvedBy', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(sosId) && isOwnerEmail();
+    }
+
+    // Admin-only Accounting, Inventory, Staff & Audit Collections (BLOCKED for Counter, Waiter, Rider)
+    match /inventoryItems/{itemId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isValidId(itemId) && isAdmin() && isValidInventoryItem(incoming());
+      allow delete: if isValidId(itemId) && isAdmin();
+    }
+
+    match /stockMovements/{movementId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(movementId) && isAdmin();
+      allow delete: if isValidId(movementId) && isOwnerEmail();
+    }
+
+    match /suppliers/{supplierId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if isValidId(supplierId) && isAdmin();
+    }
+
+    match /expenses/{expenseId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isValidId(expenseId) && isAdmin() && isValidExpense(incoming());
+      allow delete: if isValidId(expenseId) && isAdmin();
+    }
+
+    match /cashSessions/{sessionId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isValidId(sessionId) && isAdmin();
+      allow delete: if isValidId(sessionId) && isOwnerEmail();
+    }
+
+    match /staff/{staffId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if isValidId(staffId) && isAdmin();
+    }
+
+    match /attendance/{attendanceId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if isValidId(attendanceId) && isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && (
+        isAdminOrCounter() || (
+          isVerifiedUser() && (
+            existing().riderId == request.auth.uid ||
+            existing().targetAudience == 'riders'
+          )
+        )
+      );
+      allow list: if isAdminOrCounter() || (
+        isVerifiedUser() && (
+          resource.data.riderId == request.auth.uid ||
+          resource.data.targetAudience == 'riders'
+        )
+      );
+      allow create: if isValidId(notificationId) && (
+        isAdminOrCounter() || (
+          isApprovedRider() &&
+          isValidRiderNotification(incoming()) &&
+          incoming().riderId == request.auth.uid
+        )
+      );
+      allow update: if isValidId(notificationId) && (
+        isAdminOrCounter() || (
+          isVerifiedUser() &&
+          existing().riderId == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']) &&
+          incoming().read is bool
+        )
+      );
+      allow delete: if isValidId(notificationId) && isAdmin();
+    }
+
+    match /backupLogs/{backupId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isValidId(backupId) && isAdmin();
+      allow delete: if isValidId(backupId) && isOwnerEmail();
+    }
+
+    match /aiActionLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin();
+      allow delete: if isValidId(logId) && isOwnerEmail();
+    }
+  }
+}

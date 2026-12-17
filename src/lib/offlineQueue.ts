@@ -1,0 +1,135 @@
+export interface OfflineQueuedOp {
+  id: string;
+  idempotencyKey: string;
+  collectionName: string;
+  docId: string;
+  action: 'set' | 'update' | 'delete' | 'payment_collect' | 'khata_tx';
+  payload?: Record<string, unknown>;
+  createdAt: string;
+  attempts: number;
+  lastError?: string;
+  nextRetryAt?: string;
+}
+
+const DB_NAME = 'dera_shanwari_offline_db';
+const STORE_NAME = 'sync_queue';
+const LS_FALLBACK_KEY = 'dera_shanwari_offline_sync_queue_v2';
+
+function readLsFallback(): OfflineQueuedOp[] {
+  try {
+    const raw = localStorage.getItem(LS_FALLBACK_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as OfflineQueuedOp[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLsFallback(ops: OfflineQueuedOp[]): void {
+  try {
+    localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(ops));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function openDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME, {keyPath: 'id'});
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function enqueueOfflineOp(op: Omit<OfflineQueuedOp, 'attempts'>): Promise<void> {
+  const fullOp: OfflineQueuedOp = {...op, attempts: 0};
+  // Always mirror to localStorage so queued waiter orders/prints survive restricted mobile browsers
+  const existingLs = readLsFallback().filter((item) => item.id !== fullOp.id);
+  writeLsFallback([...existingLs, fullOp]);
+
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(fullOp);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // localStorage mirror already holds the queued operation safely
+  }
+}
+
+export async function updateOfflineOpRetry(id: string, errMsg: string): Promise<void> {
+  const all = await getOfflineOps();
+  const existing = all.find((item) => item.id === id);
+  if (!existing) return;
+  const nextAttempts = (existing.attempts || 0) + 1;
+  const backoffMs = Math.min(60_000, 2000 * Math.pow(2, Math.min(nextAttempts, 5)));
+  const updated: OfflineQueuedOp = {
+    ...existing,
+    attempts: nextAttempts,
+    lastError: errMsg.slice(0, 240),
+    nextRetryAt: new Date(Date.now() + backoffMs).toISOString(),
+  };
+  writeLsFallback(readLsFallback().map((item) => (item.id === id ? updated : item)));
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(updated);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // localStorage mirror updated
+  }
+}
+
+export async function getOfflineOps(): Promise<OfflineQueuedOp[]> {
+  const merged = new Map<string, OfflineQueuedOp>();
+  for (const item of readLsFallback()) {
+    merged.set(item.id, item);
+  }
+  try {
+    const db = await openDb();
+    const idbOps = await new Promise<OfflineQueuedOp[]>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).getAll();
+      req.onsuccess = () => resolve((req.result as OfflineQueuedOp[]) || []);
+      req.onerror = () => reject(req.error);
+    });
+    for (const item of idbOps) {
+      merged.set(item.id, item);
+    }
+  } catch {
+    // rely on localStorage mirror
+  }
+  return Array.from(merged.values());
+}
+
+export async function removeOfflineOp(id: string): Promise<void> {
+  writeLsFallback(readLsFallback().filter((item) => item.id !== id));
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore idb removal errors
+  }
+}

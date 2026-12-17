@@ -1,0 +1,329 @@
+FINAL MASTER PROMPT — DERA SHANWARI COUNTER, WAITER & RIDER SYSTEM UPGRADE
+One-pass implementation brief for Google AI Studio
+
+ROLE
+Act as a senior full-stack engineer, Firebase architect, Android/Capacitor engineer, POS/KDS specialist, and QA lead. Upgrade the EXISTING Dera Shanwari project in-place. Do not create a disconnected demo, duplicate project, or a new parallel database. First inspect the complete current repository and Firebase integration, then implement the requirements below across the Counter app, Waiter app, and Rider app.
+
+PROJECT CONTEXT
+Business: Dera Shanwari (single restaurant).
+Firebase project ID previously used: gen-lang-client-0720723059.
+Previously referenced Hosting site: gen-lang-client-0720723059-d0609.
+Previously referenced Firestore database ID: ai-studio-android-derashan-98dceec4-93fc-4e01-84ca-3f9b56493693.
+These identifiers are historical project context, NOT permission to hardcode them. Verify the actual Firebase config, project ID, database ID, collection paths, authentication providers, rules, indexes, and Cloud Functions in the current source before making changes. Preserve the currently configured valid project and database. Never expose service-account credentials or Admin SDK secrets in client code.
+
+APPS IN SCOPE
+1. Counter app — main order desk, dine-in tables, order lifecycle, dispatch, rider payment reconciliation, printing.
+2. Waiter app — table service, add items to tables, send orders to Counter, permitted printing.
+3. Rider app — assigned deliveries, delivery status, customer contact/address, COD collection and cash handover reporting.
+
+IMPORTANT PRESERVATION RULES
+- Inspect the repository before editing. Identify the actual app boundaries, framework, build commands, package IDs, existing Firebase schema, and working features.
+- Preserve the current project architecture and existing working functionality. Do not rewrite everything just for visual reasons.
+- Do not delete or overwrite the Customer website or Admin portal. Keep them compatible with the shared Firebase data model. Admin must be able to monitor rider assignments, order status, and rider cash handovers.
+- Restore the Waiter app if it is missing from the current repository, using the existing project conventions and shared Firebase backend. Do not merge Waiter into Counter.
+- Do not create duplicate collections, duplicate order records, duplicate screens, duplicate POS modules, or parallel implementations.
+- Avoid unnecessary dependencies and generated build folders. Keep source clean and production maintainable.
+- Before changing any schema, map the current schema and migrate compatibly. Do not silently rename or discard existing fields.
+- Do not claim a task is complete unless the code, rules, and relevant tests/builds confirm it.
+
+PRIMARY UX GOAL
+Create a compact, fast, premium, mobile-first operational interface. Use short labels, compact order cards, clear status colors, and as few screens as practical. Prefer one operational screen with tabs/sections and contextual panels instead of repeatedly navigating through many separate screens.
+
+COUNTER APP — MAIN SCREEN
+The Counter home screen must show:
+- A compact top summary: New, Preparing, Ready, Dispatch, Payment Pending / Rider Cash Due, Completed.
+- A prominent Table icon/button in the top navigation.
+- The dine-in table layout visible directly on the main screen or in a persistent table panel. Do not bury tables inside multiple menus.
+- Each table has a clear status indicator: GREEN = Free; RED = Occupied. Use both color and text/icon so status is not color-only.
+- Show table number/name, guest count, current order total, and elapsed time where available.
+- Tapping a GREEN table opens a compact order composer for that table: guest count, menu categories/items, quantity controls, notes, send to kitchen/Counter, and permitted print actions.
+- Tapping a RED table opens that table's active bill/order in a compact detail panel on the same screen. Include existing items, quantities, prices, total, payment status, add-item action, view bill, print bill, and KOT print.
+- Counter/Admin-authorized users can edit or remove items subject to audit rules. Waiters cannot remove or alter previously added items.
+- Table can only become FREE after the authorized bill-close/payment process is completed. Never free a table merely because a print action occurred.
+- Provide quick guest-count controls 1–6 plus Custom.
+- Keep table selection and order details synchronized in real time across Counter and Waiter apps.
+
+ORDER WORKFLOW — SINGLE SOURCE OF TRUTH
+Implement and enforce this lifecycle. Map existing legacy status values to these canonical states without losing historical data:
+
+1. NEW
+   - New order arrives from Counter, Waiter, Customer website, or manually entered WhatsApp order.
+   - Dine-in orders are associated with a table. Takeaway/delivery orders have the appropriate order type.
+   - Order card shows source, order number, table/customer, item summary, total, and payment method/status.
+   - Counter can open the order and print a customer receipt and/or Kitchen Order Ticket (KOT).
+
+2. PREPARING
+   - When Counter accepts/sends the order to kitchen, status becomes PREPARING.
+   - The order appears in the Preparing section.
+   - Kitchen/Counter can see item details and preparation notes.
+   - Print status must not control or overwrite the order status. A print failure must never delete or lose an order.
+
+3. READY
+   - When an authorized Counter/Kitchen user taps READY, status changes to READY and the order moves out of Preparing into Ready.
+   - Record who marked it Ready and the timestamp.
+   - Waiter can see Ready dine-in orders and mark them SERVED only if permitted by role.
+   - Delivery orders move through the dispatch queue as described below.
+
+4. DISPATCH
+   - Ready online delivery orders from the Customer website must appear in a dedicated Dispatch section.
+   - Counter taps an online order card to open a compact assignment panel.
+   - Show eligible riders and their live availability: ONLINE / OFFLINE / BUSY, last heartbeat/location time, and current active assignment count where available.
+   - Allow an authorized Counter user to assign an eligible rider. Do not assign a rider who is disabled, suspended, or unavailable unless an authorized override is explicitly supported and audited.
+   - After assignment, save rider UID, rider display name, assignment timestamp, assigning staff UID, and order ID atomically.
+   - Rider app receives the assigned order in real time with customer name, phone, delivery address/location, order items, amount due, payment method, and delivery notes.
+   - Customer website and Admin portal receive the rider assignment/status update where existing integrations support it.
+   - If rider is offline, show that clearly. Do not pretend the rider received the order. Permit assignment only according to configured business rules; show pending notification/delivery state.
+   - Prevent two riders from being assigned to the same active order. Use Firestore transactions or trusted backend logic for assignment.
+
+5. DELIVERY / CUSTOMER HANDOFF
+   - Rider can update the assigned order through the permitted rider states: ACCEPTED (if used), PICKED_UP / ON_THE_WAY, ARRIVED (if used), DELIVERED.
+   - Keep the order in the Counter's payment reconciliation queue after delivery if COD/cash is owed to the restaurant.
+   - A rider marking an order DELIVERED does NOT automatically mean the restaurant has received the cash.
+   - For prepaid/online-paid orders, record the verified payment state and do not create a COD cash due amount.
+   - For COD orders, record the amount the rider says was collected from the customer, collection time, and order reference. Treat this as rider-reported collection until the Counter confirms physical handover.
+
+6. RIDER CASH HANDOVER / PAYMENT PENDING
+   - Create a dedicated final operational queue/section named “Rider Cash Due” or “Payment Pending”.
+   - Any delivered COD order whose rider has collected cash from the customer but has NOT handed that cash to the Counter must remain visible here.
+   - Show order number, rider name, customer, collected amount, order total, collection time, delivery time, and handover status.
+   - This queue must be visible in both Counter and Admin monitoring.
+   - Counter staff can open an entry and confirm “Cash Received” only after physically receiving the money. Capture received amount, receiver staff UID/name, timestamp, and optional note/reference.
+   - If the amount differs, do not silently settle it. Record expected amount, received amount, discrepancy amount, reason/note, and flag it for Admin review.
+   - Admin can see per-rider totals: COD collected from customers, cash handed to Counter, outstanding amount, discrepancies, and the underlying order list.
+   - Counter can see the same operational details needed to receive and reconcile cash.
+   - Never allow the Rider app to mark restaurant cash handover as received. Only authorized Counter/Admin staff can confirm receipt.
+   - If the rider reports that the customer did not pay, record failed collection / unpaid reason and escalate according to business rules; do not mark the order financially settled.
+   - If the order was prepaid, its cash handover state must be NOT_APPLICABLE, not pending.
+   - Use immutable financial ledger entries or append-only audit records for cash collection and handover. Corrections must be additional audited entries, not silent edits.
+
+7. COMPLETED
+   - An order becomes COMPLETED only when all required operational and financial conditions are met:
+     a) For dine-in: bill/payment is settled according to the configured payment rules and table closure is authorized.
+     b) For takeaway: payment is settled according to the configured payment rules and handoff is recorded as required.
+     c) For COD delivery: rider delivery is recorded AND Counter confirms the collected cash handover in full, with no unresolved discrepancy.
+     d) For prepaid delivery: delivery is recorded and verified online payment is settled.
+   - Once COMPLETED, remove the order from active Counter queues and active table workload. It must remain available in searchable order history, reports, receipts, and audit records.
+   - Do not physically delete completed orders or financial history.
+   - Completed orders must become read-only for normal Counter, Waiter, and Rider users. Only an explicitly authorized Admin correction workflow may amend a completed order, and every correction must be audited.
+   - If the business needs a short “Delivered but cash not handed over” stage, keep it in Rider Cash Due / Payment Pending, not Completed.
+   - Do not let an order disappear from Counter until the correct completion conditions are met.
+
+CREDIT / UDHAAR KHATA SYSTEM
+Implement a proper customer credit ledger (“Udhaar Khata”) integrated with orders and payments.
+
+Required features:
+- Add a “Udhaar / Credit” payment option for authorized Counter users.
+- Allow credit to be attached to a customer profile with customer name and phone. For a walk-in customer without a registered profile, create a local customer record with a unique ID and phone/name where available.
+- Before approving credit, show customer’s previous balance, proposed new credit, and projected outstanding balance.
+- Support configurable credit limit per customer. Block or require Admin approval if the new balance exceeds the limit.
+- Store each credit transaction as an immutable ledger entry: customer ID, order ID, debit/credit type, amount, timestamp, created-by UID, payment method, note, and running balance or a reliably calculated balance.
+- Customer order charged to Udhaar increases outstanding balance. Receiving a partial/full payment reduces outstanding balance and creates a separate payment ledger entry.
+- Support partial payments, full settlement, multiple payment methods, and payment notes/reference IDs.
+- Provide customer khata statement with date range, opening balance, order debits, payment credits, adjustments, closing balance, and printable receipt/statement.
+- Show customer outstanding balance and credit status when opening a table/customer order.
+- Provide an “Receive Udhaar Payment” action at Counter. Record receiver, timestamp, amount, payment method, and reference.
+- Admin can view/search all customer balances, credit limits, overdue balances, ledger history, and total restaurant receivables.
+- Do not count Udhaar as cash received or sales cash collection. Reports must distinguish gross sales, paid sales, credit sales, credit recovery, and outstanding receivables.
+- Only authorized roles can create credit, approve limit overrides, record adjustments, or forgive/write off balances. Write-offs require Admin approval and reason.
+- Never overwrite or delete historical ledger entries. Use reversals/adjustment entries with audit trail.
+- Credit orders must still follow the same kitchen, ready, dispatch, delivery, and completion workflow. Define completion for credit orders according to restaurant policy: the order can be operationally fulfilled, but its financial balance remains outstanding. Keep operational completion separate from financial settlement. Display “Completed — Udhaar Due” or equivalent in history and receivables; do not falsely mark the debt paid.
+
+WAITER APP
+- Keep Waiter as a separate app, not a Counter mode.
+- Main screen shows table overview with the same table numbers and RED/GREEN status as Counter.
+- Waiter can open a free table, set guest count 1–6 + Custom, add menu items, quantities, and item notes, then tap “Send to Counter”.
+- Waiter can add new items to an occupied table's existing order, but cannot remove old items, change old item quantities/prices, apply discounts, change payment state, receive money, close/free a table, delete/void an order, or edit another staff member's records.
+- Enforce all these permissions in trusted backend rules/functions, not just by hiding buttons.
+- Show current table bill and order status read-only, including New, Preparing, Ready, Served, and Completed where relevant.
+- Show Ready orders clearly so the waiter can serve the correct table.
+- Provide compact same-screen actions for Send to Counter and Print.
+- Waiter printing is limited to permitted customer bill/KOT printing. Printing must not modify the order or payment status.
+- If offline, allow safe local draft/outbox behavior only where implemented with durable local storage. Clearly label local-only items as Pending Sync; do not claim they are visible to Counter/Admin until Firebase confirms successful sync.
+- On reconnection, sync using stable UUID/idempotency keys and prevent duplicate orders or duplicate items.
+- Show sync failures and retry controls without losing the local draft.
+
+RIDER APP
+- Show rider online/offline status and last successful heartbeat.
+- Show only orders assigned to the signed-in rider.
+- Each assignment shows order number, customer name, phone, complete address/map link, amount due, payment method (COD / prepaid / Udhaar where applicable), and delivery notes.
+- Provide clear actions for Accept (if required), Picked Up, On the Way, Delivered, and Report Payment/Collection.
+- For COD, rider can report amount collected from customer and collection timestamp. This is not the same as handing cash to Counter.
+- Rider can see their own outstanding cash-to-handover total and per-order breakdown.
+- Rider cannot confirm Counter received cash, alter order prices/items, change payment type, create fake assignments, or mark an unpaid COD order as financially settled.
+- After cash is physically handed to Counter, Counter confirmation must update Rider's outstanding handover balance.
+- Preserve a clear history of delivered orders and handovers.
+- Prevent duplicate status submissions and duplicate cash collection entries.
+
+ORDER SOURCES
+Support and preserve order sources:
+- Counter / Walk-in
+- Waiter
+- Customer Website
+- WhatsApp / Manual
+Reports and order cards must show the source. Do not merge or lose source attribution.
+
+PRINTING
+- Printing is allowed only in Counter and Waiter apps.
+- Preserve the existing RawBT/native printing integration if present; inspect it before changing.
+- Support configured 58mm and 80mm thermal paper widths, plus custom width only if the actual printer/driver supports it.
+- Provide print preview and clear choices: Customer Bill, Kitchen KOT, or Both.
+- Print actions must be idempotent where practical and maintain print history: order ID, document type, printer, width, timestamp, result/error, and staff UID.
+- Print failure must show a useful error and allow retry. It must never delete an order, duplicate an order, change payment state, or advance order lifecycle.
+- Do not add printing to Customer, Admin, or Rider apps.
+
+ONE-SCREEN / COMPACT UI DETAILS
+- Use a persistent top status strip or compact tabs: New | Preparing | Ready | Dispatch | Rider Cash Due | Completed/History.
+- Main table area stays readily accessible, with red/green table status.
+- Clicking an occupied table opens its bill/order details in an inline panel, drawer, or compact modal on the same screen.
+- Clicking an order card opens the relevant details and only the actions allowed for that status and role.
+- Keep labels short, buttons easy to tap, and critical amounts/statuses readable.
+- Use responsive layout for mobile, tablet, and desktop. Avoid overcrowding; use compact cards and collapsible detail sections.
+- Use consistent visual language across Counter and Waiter, but clearly distinguish app identity and role.
+- Preserve existing branding and working theme unless the current theme is broken.
+
+FIREBASE DATA, SECURITY, AND CONCURRENCY
+- Inspect the current Firestore collections/documents and write a schema map before coding.
+- Reuse existing collections and field conventions where possible. Add only the minimum required fields/collections.
+- Use server timestamps and stable document IDs.
+- Use Firestore transactions or trusted Cloud Functions for critical multi-document operations: rider assignment, cash handover confirmation, credit ledger posting, credit payment, order completion, table closure, and idempotent order creation.
+- Keep operational order state, payment state, rider collection state, and restaurant cash handover state as separate fields/state machines. Do not overload one “status” field to represent all of them.
+- Enforce role-based access on backend: Admin, Counter, Waiter, Rider, Customer (if existing).
+- Waiter permissions must be narrow. Rider can access only their own assignments and permitted delivery/collection fields. Counter can perform operational actions and confirm cash handovers. Admin can monitor and approve privileged exceptions.
+- Validate amount values, order ownership, assigned rider UID, customer ownership, and allowed state transitions server-side.
+- Prevent race conditions, duplicate rider assignments, duplicate credit postings, duplicate handovers, and duplicate status changes.
+- Add/modify Firestore rules, indexes, Cloud Functions, and security tests as required. Do not weaken rules to make the UI work.
+- Never put Firebase Admin SDK service account keys in frontend, APK assets, public repository, or AI Studio output. Use secure backend secrets and trusted functions.
+- Keep an audit trail for sensitive actions: credit approvals, credit limit changes, adjustments/write-offs, rider assignment/reassignment, delivery status, cash collection report, cash handover receipt, discrepancies, order corrections, table closure, role changes.
+
+REPORTING AND ADMIN VISIBILITY
+Ensure Admin portal can monitor:
+- Live order queues by lifecycle and source.
+- Table occupancy and current table totals.
+- Rider online/offline/busy state, assignments, delivery progress.
+- COD collected by each rider, cash handed to Counter, outstanding rider cash, discrepancies.
+- Customer Udhaar balances, credit limits, receivables, overdue balances, ledger statements.
+- Completed orders remain searchable with full audit/financial history.
+Counter must see the same operational rider-cash reconciliation details needed to receive money and close orders. Do not break existing Admin portal; update its data bindings only where needed for compatibility.
+
+MIGRATION AND BACKWARD COMPATIBILITY
+- Create a mapping of old statuses and fields to the new canonical state model.
+- Migrate existing records safely and idempotently. Never overwrite valid historical data.
+- Preserve all existing orders, customers, menu items, tables, riders, staff, payments, receipts, and reports.
+- If old records lack new fields, apply safe defaults or derive values without guessing financial facts.
+- Do not auto-mark old COD orders as cash received. Put uncertain legacy records into an Admin review queue.
+- Provide a reversible migration plan or backup/export before destructive schema changes.
+
+TESTING — REQUIRED BEFORE DECLARING COMPLETE
+Create and run tests for at least these scenarios:
+1. Free table appears GREEN; occupied table appears RED.
+2. Tapping RED table opens correct current order and bill.
+3. Waiter creates an order and Counter receives it once.
+4. Waiter adds items to occupied table without changing/removing old items.
+5. Counter sends NEW order to PREPARING.
+6. READY action moves order to Ready queue and records actor/time.
+7. Online Customer Website delivery order appears in Dispatch.
+8. Counter assigns an ONLINE rider; Rider receives the assignment once.
+9. Offline rider state is shown honestly and no false delivery confirmation occurs.
+10. Rider marks COD order Delivered and reports customer cash collection.
+11. Delivered COD order remains in Rider Cash Due until Counter confirms handover.
+12. Admin and Counter both see the outstanding rider cash.
+13. Counter confirms full cash handover; outstanding balance becomes zero and order can become COMPLETED.
+14. Partial handover or discrepancy remains flagged and does not falsely complete the financial settlement.
+15. Prepaid order does not enter COD cash due.
+16. Customer Udhaar order increases customer receivable balance.
+17. Partial Udhaar payment reduces balance correctly; full payment settles it.
+18. Credit limit is enforced; unauthorized override is denied.
+19. Ledger entries are immutable and adjustments are audited.
+20. Completed order leaves active queue but remains searchable in history.
+21. Completed orders cannot be edited by normal Counter/Waiter/Rider users.
+22. Print failure does not change order/payment status or lose the order.
+23. Repeated clicks/network retries do not create duplicate orders, items, assignments, ledger entries, or handovers.
+24. Unauthorized Waiter/Rider actions are rejected by backend rules/functions.
+25. Existing customer website and Admin portal continue to read/write compatible records.
+
+
+MANDATORY PROJECT CLEANUP — DUPLICATES, JUNK, CACHE & UNUSED FILES
+This cleanup is a required part of the upgrade, not an optional suggestion. The goal is to leave a lean, understandable project containing only files genuinely required to build, run, test, deploy, and maintain the active Counter, Waiter, and Rider apps plus their shared backend.
+
+1. FULL FILE AUDIT BEFORE DELETION
+- Scan the entire repository recursively, including hidden files and nested folders.
+- Create an inventory of every file with path, file type, size, and likely purpose.
+- Identify exact duplicates by file hash, near-duplicate assets, obsolete versions, abandoned experiments, unused components, unused scripts, stale exports, temporary files, and files not referenced by the active project.
+- Trace imports, routes, build configuration, package manifests, Firebase configuration, scripts, asset references, native Android/Capacitor configuration, and deployment workflows before deciding that a file is unused.
+- Do not assume a file is unnecessary merely because its name looks generated, old, or duplicated.
+
+2. REMOVE UNNECESSARY FILES
+After verifying they are not required by any active app, build, deployment, migration, or test:
+- Delete exact duplicate files and redundant copies, retaining one verified canonical copy.
+- Delete obsolete/unused source files, abandoned alternate implementations, unused images/icons/fonts, old exports, temporary files, editor swap files, logs, and test artifacts that are not part of the maintained test suite.
+- Delete cache folders and transient build outputs such as node_modules/.cache, .vite, coverage output, temporary Gradle caches stored inside the repository, debug build outputs, and other reproducible cache/build artifacts.
+- Remove redundant backup copies, old ZIPs, duplicate project folders, and outdated generated bundles from the project repository if they are not required for recovery or deployment.
+- Remove unused dependencies from package manifests and lockfiles only after confirming no active code or build tool needs them; regenerate the correct lockfile using the project's package manager.
+- Remove stale source maps, duplicate minified bundles, and old compiled assets only when the active build/deployment process regenerates them and does not require them as committed runtime files.
+- Keep the project free of unnecessary files that inflate its size or confuse Google AI Studio.
+
+3. DO NOT DELETE REQUIRED GENERATED OR CONFIGURATION FILES
+- Do not blindly delete every generated file. Keep any generated file that is required by the current framework, Firebase, Android/Gradle, Capacitor, deployment, or build process.
+- Preserve required files such as package manifests and lockfiles, Firebase config/rules/indexes, required environment templates, Android Gradle wrapper/configuration, Capacitor config, app icons/splash assets, required native bridge files, signing configuration references, and required generated source that is not reproducible in the current environment.
+- Never delete credentials, private keys, keystores, signing files, environment files, or user data as part of cleanup. Never copy secrets into reports or prompts.
+- Do not delete Firestore data, Firebase Storage data, customer/order history, source assets, or user-created content.
+- Do not remove files merely to achieve a smaller ZIP. Correctness and buildability take priority over size.
+
+4. SAFE DELETION PROCESS
+- Before deleting, create a cleanup manifest listing each proposed deletion and its reason.
+- Check references and build/deployment dependencies for every candidate.
+- Make a recoverable Git checkpoint or backup of the original project before cleanup. Do not include the backup inside the final clean project ZIP.
+- Delete only files proven unnecessary. If uncertain whether a file is required, keep it and flag it for review rather than guessing.
+- After cleanup, search the whole repository for broken imports, missing asset paths, missing scripts, unresolved routes, and references to deleted files.
+- Reinstall dependencies from the cleaned manifest/lockfile where possible, then run all available lint, tests, and builds for every app.
+- If cleanup causes a build or test failure, restore the required file or fix the dependency correctly. Do not leave the project broken.
+
+5. FINAL CLEAN PROJECT STRUCTURE
+- Keep only the active source and required configuration for Counter, Waiter, Rider, shared backend/functions, Firebase rules/indexes, tests, and deployment.
+- Keep each app's files in a clear, separate folder and shared code in one intentional shared location where the current architecture supports it.
+- Do not create duplicate copies of the same app or the same component in multiple folders.
+- Do not retain obsolete versions such as app-old, app-final, app-final2, backup-copy, duplicate-assets, or similar abandoned folders unless they are explicitly required and documented.
+- Do not commit or package cache folders, node_modules, .git, local IDE caches, temporary logs, or reproducible build outputs in the final source ZIP. Include only what the project needs for the intended handoff and build process.
+- Produce a clean ZIP of the verified source project, excluding caches and unnecessary duplicates.
+
+6. CLEANUP REPORT — REQUIRED
+At the end, provide:
+- Original repository size and final cleaned repository/ZIP size.
+- Total files before and after cleanup.
+- Number of exact duplicates removed.
+- Number of unused/obsolete files removed.
+- Cache/build folders removed.
+- Dependencies removed, if any.
+- A list of important files deliberately retained because they are required.
+- A cleanup manifest with deleted paths and reasons.
+- Confirmation of import/reference scan results and build/test results for Counter, Waiter, Rider, and backend.
+- Any uncertain files intentionally retained for safety.
+
+Do not claim the repository is clean until the cleanup report and post-cleanup build checks are complete.
+
+BUILD AND DELIVERY REQUIREMENTS
+- Implement the changes in the existing project files, not as a written proposal only.
+- Inspect all relevant source files and update every affected app, shared service, Firebase rule, Cloud Function, model, UI component, and test.
+- Do not leave TODO placeholders, fake buttons, mock-only data, or nonfunctional controls.
+- Run lint/type checks/tests and all available web/Android builds. Fix errors caused by your changes.
+- If a physical printer, device, Firebase deployment permission, or live credential is unavailable, state that exact limitation. Do not claim physical end-to-end verification.
+- Provide a concise change report listing files/modules changed, schema/rules/functions changed, migration steps, tests/builds run and results, and any remaining manual setup.
+- Provide exact commands for building each app and deploying Firebase rules/functions.
+- Preserve the existing app IDs/package IDs and signing configuration. Do not generate or expose signing keys.
+- Make a backup or Git checkpoint before large edits. Do not delete source files just because they appear duplicated; verify imports/references first.
+- Do not stop after UI changes. The complete data flow, permissions, financial ledger, and status transitions must work end-to-end.
+
+FINAL ACCEPTANCE CRITERIA
+The upgrade is complete only when:
+A. Counter has compact one-screen table/order workflow with red/green tables and all required order queues.
+B. Orders move correctly NEW → PREPARING → READY → DISPATCH / SERVED as appropriate → delivery/collection → COMPLETED under the correct business rules.
+C. COD rider cash remains outstanding until Counter confirms physical handover; both Counter and Admin can see it.
+D. Customer Udhaar is a proper auditable ledger with partial/full payments and accurate receivables.
+E. Waiter can add and send table items but cannot perform restricted financial/destructive actions.
+F. Rider can update only assigned deliveries and report customer collection, but cannot self-confirm cash handover.
+G. Completed orders disappear from active workload but remain immutable/searchable in history.
+H. Printing works through the existing supported integration and never controls order state.
+I. Firebase security, concurrency, migration, and automated tests support the above behavior.
+J. Existing Customer website and Admin portal remain compatible and are not unintentionally redesigned or broken.
+
+Start by auditing the repository and Firebase schema. Then implement the complete upgrade in a controlled sequence: schema/state model → trusted backend operations/security → Counter UI → Waiter UI → Rider UI → Admin compatibility → migration → tests/builds. Make sensible decisions from the existing codebase without asking for information already present in the project. If a truly blocking secret or deployment permission is missing, implement the code safely and clearly identify the exact manual step required.

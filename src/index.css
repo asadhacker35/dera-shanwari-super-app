@@ -1,0 +1,388 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', 'Noto Sans Arabic', system-ui, sans-serif;
+    --font-body: 'DM Sans', 'Noto Sans Arabic', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Modern Light Restaurant ERP Design Tokens */
+    --surface-canvas: #F5F7FA;
+    --surface-panel: #FFFFFF;
+    --surface-card: #FFFFFF;
+    --surface-elevated: #F8FAFC;
+    --surface-border: #E5E7EB;
+    --surface-shadow: 0 1px 2px rgba(16, 24, 40, 0.05);
+    --text-primary: #172033;
+    --text-secondary: #667085;
+    --accent-primary: #2563EB;
+    --accent-success: #16A34A;
+    --accent-warning: #D97706;
+    --accent-danger: #DC2626;
+    --scroll-track: #F1F5F9;
+    --scroll-thumb: #CBD5E1;
+    --scroll-thumb-hover: #94A3B8;
+  }
+
+  .dark {
+    /* Balanced Dark Mode Surfaces */
+    --surface-canvas: #0B1120;
+    --surface-panel: #111827;
+    --surface-card: #111827;
+    --surface-elevated: #1E293B;
+    --surface-border: #1F2937;
+    --surface-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    --text-primary: #F1F5F9;
+    --text-secondary: #94A3B8;
+    --accent-primary: #3B82F6;
+    --accent-success: #22C55E;
+    --accent-warning: #F59E0B;
+    --accent-danger: #EF4444;
+    --scroll-track: rgba(15, 23, 42, 0.45);
+    --scroll-thumb: rgba(148, 163, 184, 0.25);
+    --scroll-thumb-hover: rgba(59, 130, 246, 0.5);
+  }
+
+  body {
+    font-family: var(--font-body);
+    background-color: var(--surface-canvas);
+    color: var(--text-primary);
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Crisp ERP Surface Tokens — clean white cards in Light mode, balanced dark panels in Dark mode */
+.glass-panel {
+  background: var(--surface-panel);
+  border: 1px solid var(--surface-border);
+  box-shadow: var(--surface-shadow);
+}
+
+.clay-card {
+  background: var(--surface-card);
+  border: 1px solid var(--surface-border);
+  box-shadow: var(--surface-shadow);
+}
+
+.surface-box {
+  background: var(--surface-card);
+  border: 1px solid var(--surface-border);
+  border-radius: 0.75rem;
+  box-shadow: var(--surface-shadow);
+}
+
+.erp-card {
+  background: var(--surface-card);
+  border: 1px solid var(--surface-border);
+  border-radius: 0.75rem;
+  box-shadow: var(--surface-shadow);
+}
+
+/* Light-mode semantic compatibility for Admin pages */
+html:not(.dark) .admin-surface .text-white {
+  color: #172033;
+}
+html:not(.dark) .admin-surface .text-slate-100,
+html:not(.dark) .admin-surface .text-slate-200 {
+  color: #172033;
+}
+html:not(.dark) .admin-surface .text-slate-300 {
+  color: #344054;
+}
+html:not(.dark) .admin-surface .text-slate-400,
+html:not(.dark) .admin-surface .text-slate-500 {
+  color: #667085;
+}
+html:not(.dark) .admin-surface .text-cyan-300,
+html:not(.dark) .admin-surface .text-cyan-200,
+html:not(.dark) .admin-surface .text-cyan-400 {
+  color: #2563EB;
+}
+html:not(.dark) .admin-surface .text-emerald-300,
+html:not(.dark) .admin-surface .text-emerald-200 {
+  color: #15803D;
+}
+html:not(.dark) .admin-surface .text-amber-300,
+html:not(.dark) .admin-surface .text-amber-200,
+html:not(.dark) .admin-surface .text-amber-100 {
+  color: #B45309;
+}
+html:not(.dark) .admin-surface .text-rose-300,
+html:not(.dark) .admin-surface .text-rose-200,
+html:not(.dark) .admin-surface .text-rose-100 {
+  color: #B91C1C;
+}
+html:not(.dark) .admin-surface .bg-slate-950,
+html:not(.dark) .admin-surface .bg-slate-950\/90,
+html:not(.dark) .admin-surface .bg-slate-950\/80,
+html:not(.dark) .admin-surface .bg-slate-950\/75,
+html:not(.dark) .admin-surface .bg-slate-950\/70,
+html:not(.dark) .admin-surface .bg-slate-950\/60,
+html:not(.dark) .admin-surface .bg-slate-900,
+html:not(.dark) .admin-surface .bg-slate-900\/95,
+html:not(.dark) .admin-surface .bg-slate-900\/90,
+html:not(.dark) .admin-surface .bg-slate-900\/80,
+html:not(.dark) .admin-surface .bg-slate-900\/70,
+html:not(.dark) .admin-surface .bg-slate-900\/60,
+html:not(.dark) .admin-surface .bg-slate-800,
+html:not(.dark) .admin-surface .bg-slate-800\/90,
+html:not(.dark) .admin-surface .bg-slate-800\/80 {
+  background-color: #F8FAFC;
+}
+html:not(.dark) .admin-surface .border-slate-800,
+html:not(.dark) .admin-surface .border-slate-800\/90,
+html:not(.dark) .admin-surface .border-slate-800\/80,
+html:not(.dark) .admin-surface .border-slate-800\/70,
+html:not(.dark) .admin-surface .border-slate-700,
+html:not(.dark) .admin-surface .border-slate-700\/80,
+html:not(.dark) .admin-surface .border-slate-700\/70 {
+  border-color: #E5E7EB;
+}
+html:not(.dark) .admin-surface .divide-slate-800\/70 > :not(:last-child),
+html:not(.dark) .admin-surface .divide-slate-800 > :not(:last-child) {
+  border-color: #E5E7EB;
+}
+html:not(.dark) .admin-surface .bg-cyan-400,
+html:not(.dark) .admin-surface .bg-cyan-500 {
+  background-color: #2563EB;
+  color: #FFFFFF;
+}
+html:not(.dark) .admin-surface .bg-cyan-400:hover,
+html:not(.dark) .admin-surface .bg-cyan-500:hover {
+  background-color: #1D4ED8;
+}
+html:not(.dark) .admin-surface .bg-cyan-500\/15,
+html:not(.dark) .admin-surface .bg-cyan-500\/10,
+html:not(.dark) .admin-surface .bg-cyan-400\/15 {
+  background-color: #EFF6FF;
+}
+html:not(.dark) .admin-surface .border-cyan-400\/30,
+html:not(.dark) .admin-surface .border-cyan-400\/35,
+html:not(.dark) .admin-surface .border-cyan-400\/40,
+html:not(.dark) .admin-surface .border-cyan-400\/50 {
+  border-color: #BFDBFE;
+}
+html:not(.dark) .admin-surface .bg-emerald-400,
+html:not(.dark) .admin-surface .bg-emerald-500,
+html:not(.dark) .admin-surface .bg-emerald-600 {
+  background-color: #16A34A;
+  color: #FFFFFF;
+}
+html:not(.dark) .admin-surface .bg-amber-400,
+html:not(.dark) .admin-surface .bg-amber-500 {
+  background-color: #D97706;
+  color: #FFFFFF;
+}
+html:not(.dark) .admin-surface .bg-rose-500,
+html:not(.dark) .admin-surface .bg-rose-600,
+html:not(.dark) .admin-surface .bg-red-600 {
+  background-color: #DC2626;
+  color: #FFFFFF;
+}
+/* Guarantee crisp white text on solid colored ERP CTA buttons and badges */
+html:not(.dark) .admin-surface .bg-\[\#2563EB\],
+html:not(.dark) .admin-surface .bg-blue-600,
+html:not(.dark) .admin-surface .bg-blue-700,
+html:not(.dark) .admin-surface .bg-\[\#16A34A\],
+html:not(.dark) .admin-surface .bg-green-600,
+html:not(.dark) .admin-surface .bg-\[\#D97706\],
+html:not(.dark) .admin-surface .bg-\[\#DC2626\],
+html:not(.dark) .admin-surface .bg-indigo-600,
+html:not(.dark) .admin-surface .bg-violet-600 {
+  color: #FFFFFF;
+}
+html:not(.dark) .admin-surface .bg-\[\#2563EB\] .text-white,
+html:not(.dark) .admin-surface .bg-blue-600 .text-white,
+html:not(.dark) .admin-surface .bg-emerald-600 .text-white,
+html:not(.dark) .admin-surface .bg-rose-600 .text-white,
+html:not(.dark) .admin-surface .bg-red-600 .text-white,
+html:not(.dark) .admin-surface .bg-amber-500 .text-white,
+html:not(.dark) .admin-surface .bg-amber-600 .text-white {
+  color: #FFFFFF;
+}
+
+/* Dark-mode semantic readability for Customer storefront cards written with warm light surfaces */
+html.dark .customer-surface {
+  background: #070b14;
+  color: #f1f5f9;
+}
+html.dark .customer-surface .bg-white,
+html.dark .customer-surface .bg-white\/95,
+html.dark .customer-surface .bg-white\/90 {
+  background-color: #0f172a;
+}
+html.dark .customer-surface .bg-stone-50,
+html.dark .customer-surface .bg-stone-50\/90,
+html.dark .customer-surface .bg-stone-100 {
+  background-color: #162033;
+}
+html.dark .customer-surface .border-stone-200,
+html.dark .customer-surface .border-stone-200\/90,
+html.dark .customer-surface .border-stone-200\/80,
+html.dark .customer-surface .border-stone-200\/70,
+html.dark .customer-surface .border-stone-300 {
+  border-color: #293548;
+}
+html.dark .customer-surface .text-stone-950,
+html.dark .customer-surface .text-stone-900 {
+  color: #f8fafc;
+}
+html.dark .customer-surface .text-stone-800,
+html.dark .customer-surface .text-stone-700 {
+  color: #e2e8f0;
+}
+html.dark .customer-surface .text-stone-600,
+html.dark .customer-surface .text-stone-500 {
+  color: #94a3b8;
+}
+html.dark .customer-surface .bg-stone-950,
+html.dark .customer-surface .bg-stone-900 {
+  background-color: #ea580c;
+  color: #ffffff;
+}
+html.dark .customer-surface .from-\[\#FFE7D6\] {
+  background-image: linear-gradient(135deg, #131c31 0%, #0f172a 55%, #0c1926 100%);
+  border-color: #293548;
+}
+html.dark .customer-surface .from-emerald-50 {
+  background-image: linear-gradient(135deg, rgba(6, 78, 59, 0.35) 0%, rgba(15, 23, 42, 0.9) 100%);
+  border-color: rgba(16, 185, 129, 0.4);
+}
+html.dark .customer-surface .from-rose-50 {
+  background-image: linear-gradient(135deg, rgba(136, 19, 55, 0.35) 0%, rgba(15, 23, 42, 0.9) 100%);
+  border-color: rgba(244, 63, 94, 0.4);
+}
+html.dark .customer-surface .bg-emerald-50 {
+  background-color: rgba(6, 78, 59, 0.35);
+}
+html.dark .customer-surface .bg-orange-50 {
+  background-color: rgba(154, 52, 18, 0.35);
+}
+html.dark .customer-surface .bg-amber-50 {
+  background-color: rgba(120, 53, 15, 0.35);
+}
+html.dark .customer-surface .bg-rose-50 {
+  background-color: rgba(136, 19, 55, 0.35);
+}
+html.dark .customer-surface .text-emerald-900,
+html.dark .customer-surface .text-emerald-800,
+html.dark .customer-surface .text-emerald-700 {
+  color: #6ee7b7;
+}
+html.dark .customer-surface .text-orange-900,
+html.dark .customer-surface .text-orange-800,
+html.dark .customer-surface .text-orange-700 {
+  color: #fdba74;
+}
+html.dark .customer-surface .text-amber-900,
+html.dark .customer-surface .text-amber-800,
+html.dark .customer-surface .text-amber-700 {
+  color: #fcd34d;
+}
+html.dark .customer-surface .text-rose-700,
+html.dark .customer-surface .text-rose-800 {
+  color: #fda4af;
+}
+
+.clay-button {
+  box-shadow: 0 6px 16px -6px rgba(6, 182, 212, 0.4);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), opacity 150ms ease;
+}
+
+.clay-button:active {
+  transform: scale(0.98);
+}
+
+/* Custom scrollbar matching active Light / Dark theme */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--scroll-track);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-thumb-hover);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  body {
+    background: #ffffff;
+    color: #000000;
+  }
+  .no-print {
+    display: none;
+  }
+  .print-only {
+    display: block;
+  }
+}
+
+/* Tactile 3D Buttons & Tactile Cards */
+.btn-3d {
+  position: relative;
+  transition: all 0.12s cubic-bezier(0.4, 0, 0.2, 1);
+  box-shadow: 0 4px 0 rgba(0, 0, 0, 0.25), 0 6px 12px rgba(0, 0, 0, 0.15);
+}
+
+.btn-3d:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 5px 0 rgba(0, 0, 0, 0.25), 0 8px 16px rgba(0, 0, 0, 0.2);
+}
+
+.btn-3d:active {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.25), 0 2px 4px rgba(0, 0, 0, 0.15);
+}
+
+.glass-3d {
+  background: rgba(255, 255, 255, 0.05);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37), inset 0 1px 0 0 rgba(255, 255, 255, 0.15);
+}
+
+/* RTL & Multilingual Typography */
+[dir="rtl"] {
+  font-family: 'Noto Sans Arabic', 'Plus Jakarta Sans', system-ui, sans-serif;
+  letter-spacing: 0;
+  text-align: right;
+}
+
+[dir="rtl"] .tabular-nums {
+  direction: ltr;
+  display: inline-block;
+}
+

@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="waiterBg" cx="50%" cy="42%" r="60%">
+      <stop offset="0%" stop-color="#191311"/>
+      <stop offset="100%" stop-color="#070709"/>
+    </radialGradient>
+    <linearGradient id="waiterGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FDE047"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+    <linearGradient id="waiterRed" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#EF4444"/>
+      <stop offset="100%" stop-color="#B91C1C"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer Rounded App Tile with Red Brand Border -->
+  <rect x="8" y="8" width="496" height="496" rx="108" fill="url(#waiterBg)" stroke="url(#waiterRed)" stroke-width="18"/>
+  <rect x="28" y="28" width="456" height="456" rx="90" fill="none" stroke="#FACC15" stroke-opacity="0.28" stroke-width="3"/>
+
+  <!-- Hot Steam Lines -->
+  <g stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" fill="none">
+    <path d="M214,96 C202,76 226,64 214,44"/>
+    <path d="M256,88 C244,68 268,54 256,34" stroke="#FACC15"/>
+    <path d="M298,96 C286,76 310,64 298,44"/>
+  </g>
+
+  <!-- Serving Cloche / Tray Dome Emblem -->
+  <g transform="translate(256, 206)">
+    <!-- Top Knob -->
+    <circle cx="0" cy="-86" r="14" fill="#DC2626" stroke="#FACC15" stroke-width="5"/>
+    <!-- Cloche Dome -->
+    <path d="M-112,8 C-112,-54 -62,-78 0,-78 C62,-78 112,-54 112,8 Z" fill="url(#waiterGold)" stroke="#FFFFFF" stroke-width="6" stroke-linejoin="round"/>
+    <!-- Highlight Arc -->
+    <path d="M-74,-22 C-66,-48 -38,-60 -12,-62" fill="none" stroke="#FFFFFF" stroke-opacity="0.8" stroke-width="8" stroke-linecap="round"/>
+    <!-- Serving Platter Base -->
+    <rect x="-132" y="14" width="264" height="20" rx="10" fill="#FFFFFF"/>
+    <!-- Order Pad / Table Check Badge -->
+    <rect x="-68" y="42" width="136" height="24" rx="12" fill="#18181B" stroke="#FACC15" stroke-width="3"/>
+    <text x="0" y="59" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-weight="800" font-size="14" letter-spacing="1.2" fill="#FACC15">TABLE KOT</text>
+  </g>
+
+  <!-- Brand Name: Dera Shanwari -->
+  <text x="256" y="346" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-weight="900" font-size="44" letter-spacing="0.5" fill="#FACC15">DERA SHANWARI</text>
+
+  <!-- Distinctive Waiter Role Ribbon -->
+  <rect x="100" y="376" width="312" height="66" rx="18" fill="url(#waiterRed)" stroke="#FACC15" stroke-width="4"/>
+  <text x="256" y="421" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-weight="900" font-size="36" letter-spacing="5" fill="#FFFFFF">WAITER</text>
+</svg>

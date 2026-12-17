@@ -1,0 +1,2420 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import React, {useEffect, useMemo, useState} from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  ChefHat,
+  ChevronDown,
+  ChevronUp,
+  ClipboardList,
+  Clock,
+  Cloud,
+  CloudOff,
+  Copy,
+  Download,
+  Edit3,
+  ExternalLink,
+  Eye,
+  LogIn,
+  LogOut,
+  Minus,
+  Phone,
+  Plus,
+  Printer,
+  RefreshCw,
+  Search,
+  Send,
+  Settings2,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  User,
+  Users,
+  UtensilsCrossed,
+  Wifi,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import {deleteUser} from 'firebase/auth';
+import {deleteDoc, doc, runTransaction} from 'firebase/firestore';
+import {useAdminData} from '../context/AdminDataContext';
+import {auth, db, firebaseConfig} from '../firebase';
+import {usePWAInstall} from '../hooks/usePWA';
+import {resolveDishDisplayImage, resolveDishFallbackImage} from '../lib/dishAssets';
+import {formatKarachiTime, formatPkr} from '../lib/format';
+import {generateIdempotentOrderId} from '../lib/offlineOutbox';
+import {getOrCreateDeviceId} from '../lib/orderStateMachine';
+import {computeOrderPaymentSummary} from '../lib/paymentLedger';
+import {
+  checkRawBtAvailability,
+  dispatchRawBtPrint,
+  dispatchRawBtTestPrint,
+  formatThermalCustomerReceipt,
+  formatThermalKitchenTicket,
+  getPaperWidthSetting,
+  setPaperWidthSetting,
+  type RawBtAvailabilityStatus,
+} from '../lib/rawbtPrint';
+import {
+  getItemStartingPricePkr,
+  getSelectableDishOptions,
+  MENU_PRIMARY_CATEGORIES,
+  resolveFoodDepartment,
+  resolveMenuClassification,
+  resolveVariantPricePkr,
+  type DiningTable,
+  type MenuItem,
+  type MenuModifierOption,
+  type MenuPrimaryCategory,
+  type OrderLineItem,
+  type OrderRecord,
+} from '../types';
+
+interface WaiterAppProps {
+  onBackToAdmin?: () => void;
+  onOpenCustomerMenu?: () => void;
+  embedded?: boolean;
+}
+
+export const WaiterApp: React.FC<WaiterAppProps> = ({
+  onBackToAdmin,
+  onOpenCustomerMenu,
+  embedded = false,
+}) => {
+  const {
+    authReady,
+    user,
+    waiterProfile,
+    waiterProfileLoaded,
+    isApprovedWaiter,
+    isAuthorizedAdmin,
+    menuItems,
+    tables,
+    orders,
+    printJobs,
+    settings,
+    isOnline,
+    isSyncing,
+    pendingSyncCount,
+    flushSyncQueue,
+    reportDeviceSyncHeartbeat,
+    authError,
+    signInWithGoogle,
+    signInWithGoogleRedirect,
+    submitWaiterProfileUpdate,
+    logout,
+    safeSetDoc,
+    safeUpdateDoc,
+    markDineInOrderServed,
+    pushToast,
+    toasts,
+    dismissToast,
+  } = useAdminData();
+
+  const {isInstallable, isInstalled, isIOS, install} = usePWAInstall();
+  const [showIOSInstall, setShowIOSInstall] = useState(false);
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [domainCopied, setDomainCopied] = useState(false);
+  const [reqName, setReqName] = useState('');
+  const [reqPhone, setReqPhone] = useState('');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+
+  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const firebaseAuthSettingsUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+
+  const handleWaiterSignIn = async () => {
+    setIsSigningIn(true);
+    try {
+      await signInWithGoogle();
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleCopyHost = async () => {
+    if (!currentHostname) return;
+    try {
+      await navigator.clipboard.writeText(currentHostname);
+      setDomainCopied(true);
+      pushToast('success', `Copied "${currentHostname}" — paste it into Firebase Authorized Domains.`);
+      setTimeout(() => setDomainCopied(false), 3000);
+    } catch {
+      pushToast('info', `Domain to add: ${currentHostname}`);
+    }
+  };
+
+  const [activeView, setActiveView] = useState<'menu' | 'orders'>('menu');
+  const [waiterName, setWaiterName] = useState<string>(() => {
+    try {
+      return localStorage.getItem('dera_waiter_name_v1') || 'Waiter';
+    } catch {
+      return 'Waiter';
+    }
+  });
+  const [editingWaiter, setEditingWaiter] = useState(false);
+  const [selectedTableNumber, setSelectedTableNumber] = useState<string>('1');
+  const [guestCount, setGuestCount] = useState<number>(4);
+  const [customGuestInput, setCustomGuestInput] = useState<string>('');
+  const [selectedDept, setSelectedDept] = useState<'All' | MenuPrimaryCategory | 'Karahi'>('All');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [paperWidth, setPaperWidth] = useState<'58mm' | '80mm'>(() => getPaperWidthSetting());
+  const [previewModal, setPreviewModal] = useState<{
+    order: OrderRecord;
+    tab: 'kot' | 'bill';
+  } | null>(null);
+  const [printerModalOpen, setPrinterModalOpen] = useState(false);
+  const [rawbtStatus, setRawbtStatus] = useState<RawBtAvailabilityStatus | null>(null);
+  const [testingPrint, setTestingPrint] = useState(false);
+
+  // Sync waiter display name & pending request form from approved/pending profile
+  useEffect(() => {
+    const resolvedName = waiterProfile?.name || user?.displayName || '';
+    if (resolvedName) {
+      setWaiterName(resolvedName);
+      setReqName((prev) => prev || resolvedName);
+    }
+    if (waiterProfile?.phone) {
+      setReqPhone((prev) => prev || waiterProfile.phone || '');
+    }
+  }, [waiterProfile?.name, waiterProfile?.phone, user?.displayName]);
+
+  // Device sync freshness heartbeat for Admin Oversight
+  useEffect(() => {
+    if (!isApprovedWaiter) return;
+    void reportDeviceSyncHeartbeat('waiter', pendingSyncCount);
+    const interval = window.setInterval(() => {
+      void reportDeviceSyncHeartbeat('waiter', pendingSyncCount);
+    }, 45_000);
+    return () => window.clearInterval(interval);
+  }, [isApprovedWaiter, pendingSyncCount, reportDeviceSyncHeartbeat]);
+
+  const handleSaveWaiterDetails = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reqName.trim()) {
+      pushToast('warning', 'Please enter your name.');
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      await submitWaiterProfileUpdate(reqName, reqPhone);
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Unable to save waiter details.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  // Cart / Tray state
+  const [cart, setCart] = useState<OrderLineItem[]>([]);
+  const [spiceLevel, setSpiceLevel] = useState<'Normal' | 'Medium' | 'Spicy'>('Medium');
+  const [tableNote, setTableNote] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [orderSentSuccess, setOrderSentSuccess] = useState<{
+    orderNumber: string;
+    table: string;
+    guests: number;
+    total: number;
+    isRound: boolean;
+    printedLocally: boolean;
+  } | null>(null);
+
+  // Modals & sheets
+  const [variantModalItem, setVariantModalItem] = useState<MenuItem | null>(null);
+  const [trayExpanded, setTrayExpanded] = useState(false);
+
+  // True when offline OR cloud auth token is temporarily absent while using cached approved offline session
+  const isLocalOfflineMode = !isOnline || !user || !user.emailVerified;
+
+  const openPrinterModal = async () => {
+    setPrinterModalOpen(true);
+    const st = await checkRawBtAvailability();
+    setRawbtStatus(st);
+  };
+
+  const togglePaperWidth = () => {
+    const next = paperWidth === '80mm' ? '58mm' : '80mm';
+    setPaperWidth(next);
+    setPaperWidthSetting(next);
+    pushToast('info', `Printer width set to ${next}`);
+  };
+
+  const handleRunTestPrint = async () => {
+    setTestingPrint(true);
+    try {
+      const res = await dispatchRawBtTestPrint({
+        paperWidth,
+        settings,
+        appLabel: 'Dera Waiter Terminal',
+      });
+      pushToast(res.ok ? 'success' : 'error', res.message);
+    } finally {
+      setTestingPrint(false);
+    }
+  };
+
+  // Merge configured tables + ensure at least Tables 1..15 are selectable
+  const selectableTables = useMemo(() => {
+    const byNum = new Map<string, DiningTable>();
+    for (const t of tables) {
+      byNum.set(String(t.number), t);
+    }
+    const list: DiningTable[] = [];
+    for (let i = 1; i <= 15; i++) {
+      const num = String(i);
+      const existing = byNum.get(num);
+      if (existing) {
+        list.push(existing);
+        byNum.delete(num);
+      } else {
+        list.push({
+          id: `table_${num}`,
+          floorId: i <= 6 ? 'hall' : 'second_floor',
+          floorName: i <= 6 ? 'Hall' : '2nd Floor',
+          number: num,
+          shape: 'square',
+          seats: 4,
+          status: 'free',
+        });
+      }
+    }
+    for (const extra of byNum.values()) {
+      list.push(extra);
+    }
+    return list;
+  }, [tables]);
+
+  const activeTable = useMemo(
+    () => selectableTables.find((t) => String(t.number) === String(selectedTableNumber)) || selectableTables[0],
+    [selectableTables, selectedTableNumber],
+  );
+
+  const activeRunningOrder = useMemo(() => {
+    if (!activeTable) return null;
+    return (
+      orders.find(
+        (o) =>
+          (o.tableId === activeTable.id || o.tableLabel === `Table ${activeTable.number}`) &&
+          o.orderType === 'dine_in' &&
+          o.status !== 'completed' &&
+          o.status !== 'cancelled' &&
+          o.paymentStatus !== 'paid',
+      ) || null
+    );
+  }, [orders, activeTable]);
+
+  // Active dine-in table orders ONLY (Waiter app has zero completed history or accounting)
+  const activeDineInOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          (o.channel === 'waiter_app' || o.orderType === 'dine_in') &&
+          o.status !== 'completed' &&
+          o.status !== 'cancelled' &&
+          !o.bumpedIncomplete,
+      ),
+    [orders],
+  );
+
+  const printedOrderIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const pj of printJobs) {
+      if (pj.orderId) set.add(pj.orderId);
+    }
+    return set;
+  }, [printJobs]);
+
+  const occupiedCount = useMemo(
+    () => selectableTables.filter((t) => t.status === 'occupied').length,
+    [selectableTables],
+  );
+
+  const visibleItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return menuItems.filter((item) => {
+      if (item.available === false) return false;
+      const cls = resolveMenuClassification(item);
+      if (selectedDept === 'Karahi') {
+        if (cls.primaryCategory !== 'Pakistani Food' || cls.subcategory !== 'Karahi') return false;
+      } else if (selectedDept !== 'All' && cls.primaryCategory !== selectedDept) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        (item.urduName || '').toLowerCase().includes(q) ||
+        (item.categoryName || '').toLowerCase().includes(q) ||
+        cls.primaryCategory.toLowerCase().includes(q) ||
+        (cls.subcategory || '').toLowerCase().includes(q)
+      );
+    });
+  }, [menuItems, selectedDept, searchQuery]);
+
+  const cartTotalPkr = useMemo(
+    () => cart.reduce((sum, item) => sum + item.lineTotalPkr, 0),
+    [cart],
+  );
+
+  const totalLines = useMemo(
+    () => cart.reduce((sum, item) => sum + item.quantity, 0),
+    [cart],
+  );
+
+  const handleSelectTable = (table: DiningTable) => {
+    setSelectedTableNumber(String(table.number));
+    if (table.guestCount && table.guestCount > 0) {
+      setGuestCount(table.guestCount);
+    }
+    setOrderSentSuccess(null);
+  };
+
+  const handleAddItem = (item: MenuItem, variant?: MenuModifierOption) => {
+    const unitPrice = variant ? resolveVariantPricePkr(item.pricePkr, variant) : item.pricePkr;
+    const variantSuffix = variant ? ` (${variant.name})` : '';
+    const lineId = `${item.id}_${variant ? variant.name : 'std'}`;
+    const dept = resolveFoodDepartment(item);
+
+    setCart((prev) => {
+      const existing = prev.find((li) => li.lineId === lineId);
+      if (existing) {
+        return prev.map((li) =>
+          li.lineId === lineId
+            ? {
+                ...li,
+                quantity: li.quantity + 1,
+                lineTotalPkr: (li.quantity + 1) * li.unitPricePkr,
+              }
+            : li,
+        );
+      }
+      return [
+        ...prev,
+        {
+          lineId,
+          itemId: item.id,
+          name: `${item.name}${variantSuffix}`,
+          unitPricePkr: unitPrice,
+          quantity: 1,
+          department: dept,
+          lineTotalPkr: unitPrice,
+          addedAt: new Date().toISOString(),
+        },
+      ];
+    });
+
+    setVariantModalItem(null);
+  };
+
+  const updateQuantity = (lineId: string, delta: number) => {
+    setCart((prev) =>
+      prev
+        .map((li) => {
+          if (li.lineId !== lineId) return li;
+          const nextQty = li.quantity + delta;
+          if (nextQty <= 0) return null;
+          return {
+            ...li,
+            quantity: nextQty,
+            lineTotalPkr: nextQty * li.unitPricePkr,
+          };
+        })
+        .filter((li): li is OrderLineItem => li !== null),
+    );
+  };
+
+  const handleDirectPrintOrder = async (
+    order: OrderRecord,
+    explicitReprint = false,
+  ) => {
+    setBusyOrderId(order.id);
+    try {
+      const actor = user?.email || waiterName || 'waiter';
+      const res = await dispatchRawBtPrint({
+        order,
+        settings,
+        jobType: 'kitchen_ticket',
+        paperWidth,
+        requestedByRole: 'waiter',
+        requestedByEmail: actor,
+        deviceId: getOrCreateDeviceId(),
+        explicitReprint,
+      });
+
+      if (res.duplicateBlocked) {
+        pushToast(
+          'info',
+          `Kitchen ticket already printed for #${order.orderNumber} (rev ${res.job.orderRevision || 1}). Tap Reprint KOT to print again.`,
+        );
+        return;
+      }
+
+      void safeSetDoc('printJobs', res.job.id, res.job as unknown as Record<string, unknown>);
+
+      if (res.ok) {
+        pushToast(
+          'success',
+          isLocalOfflineMode
+            ? `Kitchen Ticket ${res.honestStatus === 'sent_to_rawbt' ? 'sent to RawBT' : 'printed'} offline (#${order.orderNumber}) — queued for sync.`
+            : `Kitchen Ticket ${res.honestStatus === 'sent_to_rawbt' ? 'sent to RawBT' : 'printed'} (#${order.orderNumber}).`,
+        );
+      } else {
+        pushToast('error', res.message || 'Kitchen print failed.');
+      }
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Print failed.');
+    } finally {
+      setBusyOrderId(null);
+    }
+  };
+
+  const handleSendOrderToAdmin = async () => {
+    if (cart.length === 0) {
+      pushToast('warning', 'Please add at least one item before sending order.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const targetTable: DiningTable = activeTable || {
+        id: `table_${selectedTableNumber}`,
+        number: selectedTableNumber,
+        floorId: 'hall',
+        floorName: 'Hall',
+        shape: 'square',
+        seats: Math.max(4, guestCount),
+        status: 'occupied',
+      };
+
+      const tableLabel = `Table ${targetTable.number}`;
+      const cleanWaiter = waiterName.trim() || 'Waiter';
+      const safeSeats = Math.min(40, Math.max(1, targetTable.seats || guestCount || 4));
+      const nextStatus: OrderRecord['status'] = isLocalOfflineMode ? 'preparing' : 'pending';
+
+      const occupyTableImmediately = async (orderId: string, requireFreeAtomic: boolean): Promise<boolean> => {
+        const occupiedTableDoc: DiningTable = {
+          id: targetTable.id,
+          floorId: targetTable.floorId || 'hall',
+          floorName: targetTable.floorName || 'Hall',
+          number: String(targetTable.number),
+          shape: targetTable.shape || 'square',
+          seats: safeSeats,
+          status: 'occupied',
+          activeOrderId: orderId,
+          guestCount,
+          serverName: cleanWaiter,
+        };
+
+        if (requireFreeAtomic && !isLocalOfflineMode && user?.emailVerified) {
+          const claim = await runTransaction(db, async (tx) => {
+            const ref = doc(db, 'tables', targetTable.id);
+            const snap = await tx.get(ref);
+            const existing = snap.exists() ? (snap.data() as DiningTable) : null;
+            if (existing && existing.status === 'occupied' && existing.activeOrderId && existing.activeOrderId !== orderId) {
+              return {conflict: true as const, existingOrderId: existing.activeOrderId};
+            }
+            tx.set(ref, {...occupiedTableDoc, updatedAt: nowIso}, {merge: true});
+            return {conflict: false as const};
+          });
+          if (claim.conflict) {
+            pushToast(
+              'warning',
+              `${tableLabel} was just taken by another waiter! Refreshing live table order so you can add items instead.`,
+            );
+            return false;
+          }
+          return true;
+        }
+
+        await safeSetDoc('tables', targetTable.id, {
+          ...(occupiedTableDoc as unknown as Record<string, unknown>),
+          updatedAt: nowIso,
+        });
+        return true;
+      };
+
+      if (activeRunningOrder) {
+        const nextRevision = (activeRunningOrder.orderRevision || 1) + 1;
+        const roundItems: OrderLineItem[] = cart.map((c) => ({
+          ...c,
+          isAddOn: true,
+          addedAt: nowIso,
+          source: 'waiter',
+        }));
+        const updatedItems = [...activeRunningOrder.items, ...roundItems];
+        const newSubtotal = updatedItems.reduce((s, i) => s + i.lineTotalPkr, 0);
+        const newTotal = Math.max(
+          0,
+          newSubtotal -
+            (activeRunningOrder.discountPkr || 0) +
+            (activeRunningOrder.taxPkr || 0) +
+            (activeRunningOrder.extraChargesPkr || 0),
+        );
+        const paySummary = computeOrderPaymentSummary({
+          ...activeRunningOrder,
+          totalPkr: newTotal,
+        });
+        const roundNote = tableNote.trim()
+          ? `${activeRunningOrder.notes ? `${activeRunningOrder.notes} | ` : ''}[Round · Spice: ${spiceLevel}] ${tableNote.trim()}`
+          : activeRunningOrder.notes || `[Spice: ${spiceLevel}]`;
+        // Append-only round add-on MUST NEVER revert kitchen preparing/ready back to pending
+        const preservedStatus = activeRunningOrder.status;
+        const addOnId = `addon_${Date.now()}`;
+
+        const updatedOrderDoc: OrderRecord = {
+          ...activeRunningOrder,
+          items: updatedItems,
+          lastAddOnId: addOnId,
+          lastAddOnItems: roundItems,
+          lastAddOnAt: nowIso,
+          subtotalPkr: newSubtotal,
+          totalPkr: newTotal,
+          paidPkr: paySummary.totalValidPaidPkr,
+          remainingBalancePkr: paySummary.remainingBalancePkr,
+          paymentStatus: paySummary.legacyPaymentStatus,
+          paymentStateNormalized: paySummary.paymentStatusNormalized,
+          guestCount,
+          serverName: cleanWaiter,
+          tableId: targetTable.id,
+          tableLabel,
+          notes: roundNote,
+          channel: activeRunningOrder.channel || 'waiter_app',
+          status: preservedStatus,
+          orderRevision: nextRevision,
+          offlinePriceSnapshot: isLocalOfflineMode,
+          updatedBy: cleanWaiter || user?.email || 'waiter',
+          updatedAt: nowIso,
+        };
+
+        await occupyTableImmediately(activeRunningOrder.id, false);
+
+        if (isLocalOfflineMode) {
+          await safeSetDoc(
+            'orders',
+            activeRunningOrder.id,
+            updatedOrderDoc as unknown as Record<string, unknown>,
+          );
+        } else {
+          await safeUpdateDoc('orders', activeRunningOrder.id, {
+            items: updatedItems,
+            lastAddOnId: addOnId,
+            lastAddOnItems: roundItems,
+            lastAddOnAt: nowIso,
+            subtotalPkr: newSubtotal,
+            totalPkr: newTotal,
+            paidPkr: paySummary.totalValidPaidPkr,
+            remainingBalancePkr: paySummary.remainingBalancePkr,
+            paymentStatus: paySummary.legacyPaymentStatus,
+            paymentStateNormalized: paySummary.paymentStatusNormalized,
+            guestCount,
+            serverName: cleanWaiter,
+            tableId: targetTable.id,
+            tableLabel,
+            notes: roundNote,
+            orderRevision: nextRevision,
+            updatedBy: cleanWaiter || user?.email || 'waiter',
+            updatedAt: nowIso,
+          });
+        }
+
+        await safeSetDoc(`orders/${activeRunningOrder.id}/events`, `evt_${Date.now()}`, {
+          action: isLocalOfflineMode ? 'waiter_items_added_offline' : 'waiter_items_added',
+          note: `Waiter ${cleanWaiter} added ${cart.length} round item(s) for ${guestCount} guests at ${tableLabel} (kept ${preservedStatus})`,
+          actorEmail: cleanWaiter,
+          createdAt: nowIso,
+        });
+
+        await handleDirectPrintOrder(updatedOrderDoc, false);
+
+        setOrderSentSuccess({
+          orderNumber: activeRunningOrder.orderNumber,
+          table: tableLabel,
+          guests: guestCount,
+          total: newTotal,
+          isRound: true,
+          printedLocally: isLocalOfflineMode,
+        });
+      } else {
+        const orderId = generateIdempotentOrderId('wtr');
+        const orderNumber = `DS-${Date.now().toString().slice(-4)}-${orderId.slice(-3).toUpperCase()}`;
+        const claimed = await occupyTableImmediately(orderId, true);
+        if (!claimed) {
+          setIsSubmitting(false);
+          return;
+        }
+
+        const newOrder: OrderRecord = {
+          id: orderId,
+          firestoreDocId: orderId,
+          orderNumber,
+          channel: 'waiter_app',
+          orderType: 'dine_in',
+          status: nextStatus,
+          operationalState: isLocalOfflineMode ? 'PREPARING' : 'NEW',
+          paymentState: 'UNPAID',
+          orderRevision: 1,
+          tableId: targetTable.id,
+          tableLabel,
+          guestCount,
+          serverName: cleanWaiter,
+          items: cart,
+          subtotalPkr: cartTotalPkr,
+          discountPkr: 0,
+          taxPkr: 0,
+          deliveryFeePkr: 0,
+          extraChargesPkr: 0,
+          totalPkr: cartTotalPkr,
+          paidPkr: 0,
+          paymentMethod: 'Cash',
+          paymentStatus: 'unpaid',
+          notes: tableNote.trim() ? `[Spice: ${spiceLevel}] ${tableNote.trim()}` : `[Spice: ${spiceLevel}]`,
+          preparationStartedAt: nowIso,
+          preparationTargetMinutes: settings.prepTargetMinutes || 20,
+          offlinePriceSnapshot: isLocalOfflineMode,
+          createdByRole: 'waiter',
+          createdDeviceId: getOrCreateDeviceId(),
+          createdBy: cleanWaiter || user?.email || 'waiter',
+          updatedBy: cleanWaiter || user?.email || 'waiter',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+
+        void safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
+          awaitCloud: false,
+        });
+
+        void safeSetDoc(`orders/${orderId}/events`, `evt_${Date.now()}`, {
+          action: isLocalOfflineMode ? 'waiter_order_created_offline' : 'waiter_order_created',
+          note: `Order taken by ${cleanWaiter} for ${guestCount} guests at ${tableLabel}${isLocalOfflineMode ? ' (Offline)' : ''}`,
+          actorEmail: cleanWaiter,
+          createdAt: nowIso,
+        });
+
+        void handleDirectPrintOrder(newOrder, false);
+
+        setOrderSentSuccess({
+          orderNumber,
+          table: tableLabel,
+          guests: guestCount,
+          total: cartTotalPkr,
+          isRound: false,
+          printedLocally: isLocalOfflineMode,
+        });
+      }
+
+      setCart([]);
+      setTableNote('');
+      setTrayExpanded(false);
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to send order.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const getDeptIcon = (dept: string) => {
+    switch (dept) {
+      case 'Pakistani Food':
+        return '🇵🇰';
+      case 'Karahi':
+        return '🍲';
+      case 'BBQ':
+        return '🔥';
+      case 'Tandoor':
+        return '🫓';
+      case 'Bar Food':
+        return '🥤';
+      case 'Fast Food':
+        return '🍔';
+      default:
+        return '🍽️';
+    }
+  };
+
+  // ------------------------------------------------------------------
+  // Standalone Waiter Access Gate: Google Sign-In + Admin Approval Only
+  // (Approved waiters stay unlocked offline via cached session)
+  // ------------------------------------------------------------------
+  const hasWaiterAccess = embedded || isApprovedWaiter || isAuthorizedAdmin;
+
+  if (!embedded && !hasWaiterAccess) {
+    // 1. Brief auth initialization check (skipped instantly for cached approved waiters)
+    if (!authReady) {
+      return (
+        <div className="min-h-screen bg-[#070b14] text-slate-200 flex items-center justify-center p-5">
+          <div className="w-full max-w-sm rounded-3xl bg-[#0e172a] border border-cyan-500/25 p-6 text-center space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 flex items-center justify-center mx-auto">
+              <RefreshCw className="w-5 h-5 animate-spin" />
+            </div>
+            <div className="text-sm font-bold text-white">Opening Dera Shanwari Waiter Portal...</div>
+          </div>
+        </div>
+      );
+    }
+
+    // 2. Signed in with Google — check Pending vs Suspended vs Loading
+    if (user && user.emailVerified) {
+      if (!waiterProfileLoaded) {
+        return (
+          <div className="min-h-screen bg-[#070b14] text-slate-200 flex items-center justify-center p-5">
+            <div className="w-full max-w-sm rounded-3xl bg-[#0e172a] border border-cyan-500/25 p-6 text-center space-y-3">
+              <div className="w-12 h-12 rounded-2xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 flex items-center justify-center mx-auto">
+                <RefreshCw className="w-5 h-5 animate-spin" />
+              </div>
+              <div className="text-base font-extrabold text-white">Verifying Admin Approval...</div>
+              <p className="text-xs text-slate-400">
+                Checking your waiter access status with Dera Shanwari Admin.
+              </p>
+            </div>
+          </div>
+        );
+      }
+
+      const isSuspended = waiterProfile?.status === 'suspended';
+
+      return (
+        <div className="min-h-screen bg-[#070b14] text-slate-100 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-3xl bg-[#0d1629] border border-slate-800 shadow-2xl p-5 sm:p-6 space-y-5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                {user.photoURL ? (
+                  <img
+                    src={user.photoURL}
+                    alt={user.displayName || 'Waiter'}
+                    referrerPolicy="no-referrer"
+                    className="w-12 h-12 rounded-2xl object-cover border border-cyan-400/35 shrink-0"
+                  />
+                ) : (
+                  <div className="w-12 h-12 rounded-2xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 flex items-center justify-center font-extrabold text-lg shrink-0">
+                    {(user.displayName || user.email || 'W')[0].toUpperCase()}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="text-sm font-extrabold text-white truncate">
+                    {waiterProfile?.name || user.displayName || 'Waiter Account'}
+                  </div>
+                  <div className="text-xs text-slate-400 truncate">{user.email}</div>
+                </div>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold border shrink-0 flex items-center gap-1 ${
+                  isSuspended
+                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                    : 'bg-amber-500/15 text-amber-300 border-amber-400/40'
+                }`}
+              >
+                {isSuspended ? <ShieldAlert className="w-3.5 h-3.5" /> : <Clock className="w-3.5 h-3.5" />}
+                <span>{isSuspended ? 'Suspended' : 'Pending'}</span>
+              </span>
+            </div>
+
+            {isSuspended ? (
+              <div className="rounded-2xl bg-rose-500/10 border border-rose-500/35 p-4 space-y-2">
+                <div className="text-sm font-extrabold text-rose-200">Waiter Access Suspended</div>
+                <p className="text-xs text-rose-100/85 leading-relaxed">
+                  Your waiter account has been suspended by Dera Shanwari Admin. Contact the restaurant
+                  manager to restore access.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="rounded-2xl bg-amber-500/10 border border-amber-400/35 p-4 space-y-2">
+                  <div className="flex items-center gap-2 text-sm font-extrabold text-amber-200">
+                    <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                    <span>Approval Request Sent to Admin</span>
+                  </div>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Your access request is now live in the Admin Portal under{' '}
+                    <strong className="text-white">Waiter Staff</strong>. Only Admin-approved waiters can
+                    enter this terminal. This screen will unlock automatically as soon as Admin approves you.
+                  </p>
+                </div>
+
+                <form onSubmit={(e) => void handleSaveWaiterDetails(e)} className="space-y-3">
+                  <div className="text-xs font-bold text-slate-300">
+                    Optional: Add your Name &amp; Phone so Admin can recognize you fast
+                  </div>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={reqName}
+                      onChange={(e) => setReqName(e.target.value)}
+                      placeholder="Full Name (e.g. Ali Hassan)"
+                      className="w-full h-11 pl-10 pr-3 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                    />
+                  </div>
+                  <div className="relative">
+                    <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="tel"
+                      value={reqPhone}
+                      onChange={(e) => setReqPhone(e.target.value)}
+                      placeholder="Phone Number (e.g. 0300-1234567)"
+                      className="w-full h-11 pl-10 pr-3 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingProfile || !isOnline}
+                    className="w-full h-11 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    {savingProfile ? (
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4" />
+                    )}
+                    <span>{savingProfile ? 'Saving...' : 'Save Waiter Details'}</span>
+                  </button>
+                </form>
+              </>
+            )}
+
+            {authError && (
+              <div className="rounded-2xl bg-rose-500/12 border border-rose-500/40 p-3 text-xs text-rose-100">
+                {authError}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="w-full h-11 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Sign Out / Switch Google Account</span>
+            </button>
+          </div>
+        </div>
+      );
+    }
+
+    // 3. Not Signed In — Strict Google Sign-In Gate
+    return (
+      <div className="min-h-screen bg-[#070b14] text-slate-100 flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-3xl bg-[#0d1629] border border-cyan-500/25 shadow-2xl p-6 space-y-5">
+          <div className="text-center space-y-2.5">
+            <img
+              src="./branding/waiter/waiter-logo.svg"
+              alt="Dera Waiter"
+              onError={(e) => {
+                const target = e.currentTarget;
+                if (!target.dataset.fallbackUsed) {
+                  target.dataset.fallbackUsed = '1';
+                  target.src = './branding/waiter/waiter-icon-192.png';
+                }
+              }}
+              className="w-16 h-16 rounded-2xl object-cover border border-red-500/40 bg-zinc-950 mx-auto shadow-lg"
+            />
+            <div>
+              <h1 className="text-xl font-extrabold text-white tracking-tight">
+                {settings.name || 'Dera Shanwari'}
+              </h1>
+              <div className="text-xs font-bold text-cyan-300 mt-0.5">
+                Waiter Ordering Terminal · Staff Access Only
+              </div>
+            </div>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Sign in with Google to send your approval request to Admin. Once approved, you can take
+              table orders both <strong className="text-slate-200">Online &amp; Offline</strong> with
+              instant auto-sync.
+            </p>
+          </div>
+
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              disabled={isSigningIn || !isOnline}
+              onClick={() => void handleWaiterSignIn()}
+              className="w-full h-12 rounded-2xl bg-white hover:bg-slate-100 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2.5 shadow-md cursor-pointer disabled:opacity-50 transition"
+            >
+              {isSigningIn ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <LogIn className="w-4 h-4 text-cyan-700" />
+              )}
+              <span>{isSigningIn ? 'Signing in...' : 'Sign in with Google'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isSigningIn || !isOnline}
+              onClick={() => void signInWithGoogleRedirect()}
+              className="w-full h-10 rounded-xl bg-slate-800/90 hover:bg-slate-800 border border-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              <ExternalLink className="w-3.5 h-3.5 text-cyan-300" />
+              <span>Try Redirect Login (Mobile Backup)</span>
+            </button>
+
+            {!isInstalled && (isInstallable || isIOS) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isInstallable) {
+                    void install();
+                  } else {
+                    setShowIOSInstall(true);
+                  }
+                }}
+                className="w-full h-10 rounded-xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Install Waiter App on Phone</span>
+              </button>
+            )}
+          </div>
+
+          {!isOnline && (
+            <div className="rounded-2xl bg-amber-500/12 border border-amber-400/40 p-3 text-xs text-amber-100 flex items-center gap-2">
+              <WifiOff className="w-4 h-4 text-amber-300 shrink-0" />
+              <span>Connect to internet once to sign in and receive Admin approval.</span>
+            </div>
+          )}
+
+          {authError && (
+            <div className="rounded-2xl bg-rose-500/12 border border-rose-500/40 p-3.5 text-xs text-rose-100 space-y-2.5">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+                <div className="min-w-0 flex-1 leading-relaxed break-words">
+                  <div className="font-bold text-rose-200 mb-0.5">Sign-In Attention Required</div>
+                  <div>{authError}</div>
+                </div>
+              </div>
+              {currentHostname && (
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyHost()}
+                    className="h-8 px-3 rounded-xl bg-slate-800 border border-slate-700 text-white font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5 text-cyan-300" />
+                    <span>{domainCopied ? 'Copied!' : `Copy "${currentHostname}"`}</span>
+                  </button>
+                  <a
+                    href={firebaseAuthSettingsUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="h-8 px-3 rounded-xl bg-rose-500/20 border border-rose-400/40 text-rose-100 font-bold flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Firebase Authorized Domains</span>
+                  </a>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="pt-2 border-t border-slate-800/90 flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span>Protected by Dera Shanwari Admin Approval</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`w-full max-w-full min-w-0 overflow-x-clip flex flex-col font-sans text-slate-100 ${
+        embedded ? 'pb-28' : 'min-h-screen bg-[#070b14] pb-28'
+      }`}
+    >
+      {/* Standalone Compact Top Bar (Hidden when embedded inside AdminLayout to avoid double sticky headers) */}
+      {!embedded && (
+        <header className="sticky top-0 z-30 w-full bg-[#0c1427]/95 backdrop-blur-md border-b border-cyan-500/25 px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            {onBackToAdmin && (
+              <button
+                type="button"
+                onClick={onBackToAdmin}
+                className="w-9 h-9 rounded-xl bg-slate-800/90 border border-slate-700 text-slate-200 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
+                title="Back to Admin Dashboard"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
+            <img
+              src="./branding/waiter/waiter-logo.svg"
+              alt="Dera Waiter"
+              onError={(e) => {
+                const target = e.currentTarget;
+                if (!target.dataset.fallbackUsed) {
+                  target.dataset.fallbackUsed = '1';
+                  target.src = './branding/waiter/waiter-icon-192.png';
+                }
+              }}
+              className="w-9 h-9 rounded-xl object-cover border border-red-500/40 bg-zinc-950 shrink-0"
+            />
+            <div className="min-w-0">
+              <div className="font-extrabold text-sm text-white truncate leading-tight">
+                {settings.name || 'Dera Shanwari'}
+              </div>
+              <div className="text-[11px] text-cyan-300 font-semibold truncate leading-tight">
+                {waiterName} · T{selectedTableNumber} ({guestCount}g)
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {!isInstalled && (isInstallable || isIOS) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isInstallable) {
+                    void install();
+                  } else {
+                    setShowIOSInstall(true);
+                  }
+                }}
+                className="h-9 px-2.5 rounded-xl bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                title="Install Waiter App for instant offline launch"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden min-[380px]:inline">Install</span>
+              </button>
+            )}
+            {onOpenCustomerMenu && (
+              <button
+                type="button"
+                onClick={onOpenCustomerMenu}
+                className="h-9 px-2.5 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                title="Customer Menu"
+              >
+                <UtensilsCrossed className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Menu</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void openPrinterModal()}
+              className="h-9 px-2.5 rounded-xl bg-slate-800/90 border border-slate-700 text-slate-200 hover:border-cyan-400 text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+              title="RawBT Printer Settings & Test Print"
+            >
+              <Settings2 className="w-3.5 h-3.5 text-cyan-300" />
+              <span>{paperWidth}</span>
+            </button>
+            <div
+              className={`h-9 px-2 rounded-xl border flex items-center justify-center gap-1 shrink-0 text-[11px] font-bold ${
+                isOnline
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40'
+                  : 'bg-amber-500/20 text-amber-300 border-amber-400/50'
+              }`}
+              title={isOnline ? 'Online — Approved Waiter Live Sync' : 'Offline Mode — Printing & Completing Locally'}
+            >
+              {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+              <span className="hidden min-[400px]:inline">{isOnline ? 'Online' : 'Offline'}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmDeleteAccount(false);
+                setProfileModalOpen(true);
+              }}
+              className="h-9 px-2.5 rounded-xl bg-slate-800/90 border border-slate-700 text-slate-200 hover:border-cyan-400 text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+              title="Waiter Profile & Account"
+            >
+              <User className="w-3.5 h-3.5 text-cyan-300" />
+              <span className="hidden sm:inline">Profile</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="w-9 h-9 rounded-xl bg-slate-800/90 border border-slate-700 text-slate-300 hover:text-rose-300 flex items-center justify-center shrink-0 cursor-pointer"
+              title="Sign Out"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        </header>
+      )}
+
+      {/* Main Responsive Content */}
+      <main
+        className={`w-full max-w-7xl min-w-0 mx-auto space-y-3 ${
+          embedded ? 'pt-0.5' : 'px-3 sm:px-5 pt-3'
+        }`}
+      >
+        {/* Top Mode Switcher: Take Order (Menu) vs Active & Completed Orders (Offline Print + Complete) */}
+        <div className="w-full min-w-0 grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#0d1629] border border-slate-800">
+          <button
+            type="button"
+            onClick={() => setActiveView('menu')}
+            className={`h-10 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              activeView === 'menu'
+                ? 'bg-cyan-400 text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <UtensilsCrossed className="w-3.5 h-3.5 shrink-0" />
+            <span>Menu & Order</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView('orders')}
+            className={`h-10 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              activeView === 'orders'
+                ? 'bg-cyan-400 text-slate-950 shadow-sm'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+            <span>Orders ({activeDineInOrders.length})</span>
+            {pendingSyncCount > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold ${
+                  activeView === 'orders'
+                    ? 'bg-slate-950 text-amber-300'
+                    : 'bg-amber-500/25 text-amber-200 border border-amber-400/40'
+                }`}
+              >
+                {pendingSyncCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {/* Offline / Auto-Sync Status Strip (Shown when offline, syncing, or records queued) */}
+        {(!isOnline || pendingSyncCount > 0 || isSyncing) && (
+          <div
+            className={`w-full min-w-0 px-3 py-2.5 rounded-2xl border flex items-center justify-between gap-2 text-xs ${
+              !isOnline
+                ? 'bg-amber-500/12 border-amber-400/40 text-amber-100'
+                : 'bg-cyan-500/12 border-cyan-400/40 text-cyan-100'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {!isOnline ? (
+                <CloudOff className="w-4 h-4 text-amber-300 shrink-0" />
+              ) : isSyncing ? (
+                <RefreshCw className="w-4 h-4 text-cyan-300 animate-spin shrink-0" />
+              ) : (
+                <Cloud className="w-4 h-4 text-cyan-300 shrink-0" />
+              )}
+              <div className="min-w-0 leading-snug">
+                {!isOnline ? (
+                  <span>
+                    <strong className="text-amber-200">Offline Mode:</strong> Print kitchen tickets locally.{' '}
+                    {pendingSyncCount > 0
+                      ? `${pendingSyncCount} table order(s) pending sync to Counter.`
+                      : 'All orders auto-sync to Counter when network returns.'}
+                  </span>
+                ) : !user || !user.emailVerified ? (
+                  <span>
+                    <strong className="text-cyan-200">{pendingSyncCount} offline record(s) ready</strong> — Sign in once to auto-upload to Counter.
+                  </span>
+                ) : (
+                  <span>
+                    <strong className="text-cyan-200">Syncing to Counter:</strong> {pendingSyncCount} queued record(s)...
+                  </span>
+                )}
+              </div>
+            </div>
+            {isOnline && user && user.emailVerified && pendingSyncCount > 0 && (
+              <button
+                type="button"
+                onClick={() => void flushSyncQueue()}
+                className="h-8 px-3 rounded-xl bg-cyan-400 text-slate-950 text-[11px] font-extrabold shrink-0 cursor-pointer"
+              >
+                Retry Sync
+              </button>
+            )}
+            {isOnline && (!user || !user.emailVerified) && (
+              <button
+                type="button"
+                disabled={isSigningIn}
+                onClick={() => void handleWaiterSignIn()}
+                className="h-8 px-3 rounded-xl bg-cyan-400 text-slate-950 text-[11px] font-extrabold shrink-0 cursor-pointer disabled:opacity-60"
+              >
+                {isSigningIn ? 'Signing...' : 'Sign In'}
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Visible Google Sign-In Error & Firebase Domain Fix Guide (Never fails silently!) */}
+        {authError && (!user || !user.emailVerified) && (
+          <div className="w-full min-w-0 p-3 rounded-2xl bg-rose-500/12 border border-rose-500/40 text-rose-100 space-y-2.5 text-xs">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1 leading-relaxed break-words">
+                <div className="font-bold text-rose-200 mb-0.5">Sign-In Attention Required</div>
+                <div>{authError}</div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {currentHostname && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopyHost()}
+                  className="h-9 px-3 rounded-xl bg-slate-900 border border-rose-400/40 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5 text-cyan-300" />
+                  <span>{domainCopied ? 'Copied!' : `Copy ${currentHostname}`}</span>
+                </button>
+              )}
+              <a
+                href={firebaseAuthSettingsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="h-9 px-3 rounded-xl bg-cyan-400 text-slate-950 text-[11px] font-extrabold flex items-center gap-1.5"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Add Domain in Firebase</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => void signInWithGoogleRedirect()}
+                className="h-9 px-3 rounded-xl bg-amber-400/20 border border-amber-400/45 text-amber-200 text-[11px] font-bold cursor-pointer"
+              >
+                Try Redirect Login
+              </button>
+            </div>
+          </div>
+        )}
+
+        {activeView === 'orders' ? (
+          /* ===================== ACTIVE TABLE ORDERS ONLY (NO COMPLETE/TABLE-FREE, NO HISTORY) ===================== */
+          <div className="w-full min-w-0 space-y-4">
+            <div className="rounded-2xl bg-[#1E3A8A]/30 border border-[#3B82F6]/35 px-3.5 py-2.5 text-xs text-blue-100">
+              <strong className="text-white">Table Ordering Role:</strong> Waiters add items and
+              print Kitchen Tickets. Only <strong className="text-white">Counter App</strong> can
+              settle bills and free occupied tables.
+            </div>
+
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-extrabold text-white">
+                  Active Table Orders ({activeDineInOrders.length})
+                </h2>
+                <span className="text-[11px] text-slate-400">Live sync with Counter &amp; Kitchen</span>
+              </div>
+
+              {activeDineInOrders.length === 0 ? (
+                <div className="rounded-2xl bg-[#0d1629] border border-slate-800 p-6 text-center space-y-2">
+                  <div className="text-sm font-bold text-slate-200">No active table orders right now</div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('menu')}
+                    className="h-11 px-4 rounded-xl bg-[#2563EB] text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    Take Table Order
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {activeDineInOrders.map((ord) => {
+                    const isBusy = busyOrderId === ord.id;
+                    const tableNum = (ord.tableLabel || '').replace(/^Table\s*/i, '').trim() || '1';
+                    const isPrinted = printedOrderIds.has(ord.id) || (ord.kitchenPrintCount || 0) > 0;
+                    const isReadyToServe = ord.status === 'ready' && !ord.isServed;
+
+                    return (
+                      <div
+                        key={ord.id}
+                        className={`min-w-0 rounded-2xl p-3.5 space-y-3 border ${
+                          isReadyToServe
+                            ? 'bg-emerald-950/35 border-emerald-400/70 shadow-lg shadow-emerald-950/30'
+                            : 'bg-[#0d1629] border-slate-800'
+                        }`}
+                      >
+                        {isReadyToServe && (
+                          <div className="rounded-xl bg-emerald-500/20 border border-emerald-400/50 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] font-extrabold text-emerald-200">
+                            <span className="flex items-center gap-1.5">
+                              <ChefHat className="w-3.5 h-3.5 text-emerald-300" />
+                              <span>FOOD READY — SERVE TO TABLE</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void markDineInOrderServed(ord)}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-400 text-slate-950 text-[10px] font-black cursor-pointer"
+                            >
+                              Mark Served
+                            </button>
+                          </div>
+                        )}
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-sm font-extrabold text-white">
+                                {ord.tableLabel || 'Dine-In'}
+                              </span>
+                              {ord.guestCount ? (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-800 text-cyan-300 border border-slate-700">
+                                  {ord.guestCount} Guests
+                                </span>
+                              ) : null}
+                              <span
+                                className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-md border ${
+                                  ord.status === 'ready'
+                                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50'
+                                    : 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                                }`}
+                              >
+                                {ord.status}
+                              </span>
+                              {ord.isServed && (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                                  Served ✓
+                                </span>
+                              )}
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                                  ord.pendingSync
+                                    ? 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                                    : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                                }`}
+                              >
+                                {ord.pendingSync ? 'Pending Sync' : 'Synced'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-400 mt-0.5 font-mono">
+                              #{ord.orderNumber} · {formatKarachiTime(ord.createdAt)}
+                              {isPrinted ? ' · KOT Sent' : ''}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="font-mono font-extrabold text-base text-emerald-300 tabular-nums">
+                              {formatPkr(ord.totalPkr)}
+                            </div>
+                            <div className="text-[10px] text-slate-400">{ord.items.length} line(s)</div>
+                          </div>
+                        </div>
+
+                        {/* Items summary (read-only) */}
+                        <div className="rounded-xl bg-slate-900/80 border border-slate-800/80 p-2.5 space-y-1 text-xs">
+                          {ord.items.map((li, idx) => (
+                            <div key={`${li.lineId}_${idx}`} className="flex items-center justify-between gap-2">
+                              <span className="text-slate-200 truncate">
+                                <strong className="text-cyan-300">{li.quantity}×</strong> {li.name}
+                              </span>
+                              <span className="font-mono text-slate-400 shrink-0 tabular-nums">
+                                {formatPkr(li.lineTotalPkr)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+
+                        {/* Waiter Actions ONLY: Add Items + Print KOT + Read-Only Preview (NO Complete / Free Table / Edit / Discount) */}
+                        <div className="grid grid-cols-3 gap-1.5">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleDirectPrintOrder(ord, isPrinted)}
+                            className="h-10 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <Printer className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                            <span>{isPrinted ? 'Reprint KOT' : 'Print KOT'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewModal({order: ord, tab: 'kot'})}
+                            className="h-10 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-200 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5 shrink-0" />
+                            <span>Preview</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedTableNumber(tableNum);
+                              if (ord.guestCount) setGuestCount(ord.guestCount);
+                              setActiveView('menu');
+                            }}
+                            className="h-10 px-2 rounded-xl bg-[#2563EB] hover:bg-[#3B82F6] text-white text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5 shrink-0" />
+                            <span>Add Items</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        ) : (
+          /* ===================== MENU & TABLE ORDERING VIEW ===================== */
+          <>
+            {/* Compact Table, Guests & Waiter Control Card (100% fits 320px+ screens) */}
+            <section className="w-full min-w-0 rounded-2xl bg-[#0d1629]/95 border border-cyan-500/25 p-3 space-y-2.5 shadow-sm">
+              {/* Row 1: Table Summary + Guest Counter + Waiter Badge */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  {embedded && onBackToAdmin && (
+                    <button
+                      type="button"
+                      onClick={onBackToAdmin}
+                      className="w-9 h-9 rounded-xl bg-slate-800/90 border border-slate-700 text-slate-300 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
+                      title="Back to Dashboard"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                    </button>
+                  )}
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-sm font-extrabold text-white whitespace-nowrap">
+                        Table {selectedTableNumber}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md border whitespace-nowrap ${
+                          activeTable?.status === 'occupied'
+                            ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                            : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                        }`}
+                      >
+                        {activeTable?.status === 'occupied' ? 'Occupied' : 'Free'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setEditingWaiter((prev) => !prev)}
+                      className="text-[11px] text-slate-400 hover:text-cyan-300 flex items-center gap-1 mt-0.5 cursor-pointer"
+                    >
+                      <span className="truncate max-w-[140px]">{waiterName}</span>
+                      <Edit3 className="w-3 h-3 shrink-0" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* 1-6 + Custom Guest Count Quick Selector */}
+                <div className="flex flex-wrap items-center gap-1.5 bg-slate-900/95 border border-slate-700/80 rounded-xl px-2 py-1 shrink-0">
+                  <Users className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  {[1, 2, 3, 4, 5, 6].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => {
+                        setGuestCount(n);
+                        setCustomGuestInput('');
+                      }}
+                      className={`w-7 h-7 rounded-lg text-xs font-extrabold cursor-pointer transition ${
+                        guestCount === n && !customGuestInput
+                          ? 'bg-cyan-400 text-slate-950'
+                          : 'bg-slate-800 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                  <input
+                    type="number"
+                    min={1}
+                    max={40}
+                    value={customGuestInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCustomGuestInput(val);
+                      const parsed = Math.max(1, Math.min(40, Math.round(Number(val) || 0)));
+                      if (val) setGuestCount(parsed);
+                    }}
+                    placeholder="Custom"
+                    aria-label="Custom guest count"
+                    className="w-16 h-7 rounded-lg bg-slate-800 border border-slate-700 px-1.5 text-[11px] font-bold text-white text-center placeholder:text-slate-400"
+                  />
+                </div>
+              </div>
+
+              {/* Optional inline Waiter Name editor */}
+              {editingWaiter && (
+                <div className="flex items-center gap-2 pt-0.5">
+                  <input
+                    type="text"
+                    value={waiterName}
+                    onChange={(e) => {
+                      setWaiterName(e.target.value);
+                      try {
+                        localStorage.setItem('dera_waiter_name_v1', e.target.value);
+                      } catch {
+                        // ignore storage errors
+                      }
+                    }}
+                    placeholder="Enter waiter name..."
+                    className="flex-1 min-w-0 h-10 px-3 text-xs rounded-xl bg-slate-900 border border-cyan-500/40 text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setEditingWaiter(false)}
+                    className="h-10 px-3 rounded-xl bg-cyan-400 text-slate-950 text-xs font-bold shrink-0 cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </div>
+              )}
+
+              {/* Row 2: 1-Tap Horizontal Table Selector Strip (RED = Occupied, GREEN = Free) */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                  <span className="font-semibold">Select Table ({selectableTables.length})</span>
+                  <span className="tabular-nums">
+                    <span className="text-rose-300 font-bold">RED: {occupiedCount} Occupied</span>
+                    {' · '}
+                    <span className="text-emerald-300 font-bold">
+                      GREEN: {selectableTables.length - occupiedCount} Free
+                    </span>
+                  </span>
+                </div>
+                <div className="w-full min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                  {selectableTables.map((tb) => {
+                    const isSelected = String(tb.number) === String(selectedTableNumber);
+                    const isOcc = tb.status === 'occupied';
+                    return (
+                      <button
+                        key={tb.id}
+                        type="button"
+                        onClick={() => handleSelectTable(tb)}
+                        className={`shrink-0 min-w-[58px] h-11 px-2.5 rounded-xl border flex flex-col items-center justify-center transition cursor-pointer ${
+                          isSelected
+                            ? 'bg-cyan-400 text-slate-950 border-cyan-200 shadow-sm ring-2 ring-cyan-300/60'
+                            : isOcc
+                              ? 'bg-rose-950/70 text-rose-100 border-rose-500/70 hover:border-rose-400'
+                              : 'bg-emerald-950/60 text-emerald-100 border-emerald-500/60 hover:border-emerald-400'
+                        }`}
+                      >
+                        <span className="text-xs font-extrabold leading-none">T{tb.number}</span>
+                        <span
+                          className={`text-[9px] font-bold leading-tight mt-0.5 ${
+                            isSelected
+                              ? 'text-slate-900'
+                              : isOcc
+                                ? 'text-rose-300'
+                                : 'text-emerald-300'
+                          }`}
+                        >
+                          {isOcc ? `${tb.guestCount || tb.seats}g RED` : 'GREEN'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Active Running Tab Card with Instant Print, Read-Only Bill Preview & Mark Served */}
+              {activeRunningOrder && (
+                <div
+                  className={`p-2.5 rounded-xl border space-y-2 text-xs ${
+                    activeRunningOrder.status === 'ready' && !activeRunningOrder.isServed
+                      ? 'bg-emerald-950/40 border-emerald-400/70'
+                      : 'bg-rose-500/12 border-rose-500/35'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-bold text-white truncate">
+                        Active Tab ·{' '}
+                        <span className="font-mono text-cyan-300">{activeRunningOrder.orderNumber}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-300 truncate">
+                        {activeRunningOrder.items.length} items ·{' '}
+                        <span
+                          className={`uppercase font-bold ${
+                            activeRunningOrder.status === 'ready' ? 'text-emerald-300' : 'text-amber-300'
+                          }`}
+                        >
+                          {activeRunningOrder.status}
+                        </span>
+                        {activeRunningOrder.isServed ? ' · Served ✓' : ''}
+                        {activeRunningOrder.pendingSync ? ' · Offline Queue' : ''}
+                      </div>
+                    </div>
+                    <div className="font-mono font-extrabold text-emerald-300 text-sm shrink-0 tabular-nums">
+                      {formatPkr(activeRunningOrder.totalPkr)}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busyOrderId === activeRunningOrder.id}
+                      onClick={() => void handleDirectPrintOrder(activeRunningOrder, true)}
+                      className="h-9 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                      <span>Reprint KOT</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewModal({order: activeRunningOrder, tab: 'bill'})}
+                      className="h-9 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-200 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5 shrink-0" />
+                      <span>View Bill</span>
+                    </button>
+                    {activeRunningOrder.status === 'ready' && !activeRunningOrder.isServed && (
+                      <button
+                        type="button"
+                        onClick={() => void markDineInOrderServed(activeRunningOrder)}
+                        className="h-9 px-3 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Mark Served</span>
+                      </button>
+                    )}
+                    <span className="text-[11px] text-slate-300 font-medium ms-auto">
+                      Counter settles &amp; frees table
+                    </span>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Order Sent & Auto-Print Confirmation Banner */}
+            {orderSentSuccess && (
+              <div className="w-full min-w-0 p-3 rounded-2xl bg-emerald-500/15 border border-emerald-400/45 text-emerald-100 flex items-start sm:items-center justify-between gap-2.5">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="font-bold text-xs sm:text-sm text-white break-words">
+                      {orderSentSuccess.isRound ? 'Round Added' : 'Order Saved'} ·{' '}
+                      <span className="font-mono text-emerald-300">{orderSentSuccess.orderNumber}</span>
+                    </div>
+                    <div className="text-[11px] text-emerald-200 flex items-center gap-1 flex-wrap mt-0.5">
+                      <span>
+                        {orderSentSuccess.table} ({orderSentSuccess.guests} Guests) Occupied
+                      </span>
+                      <span>·</span>
+                      <span className="inline-flex items-center gap-1 font-semibold text-white">
+                        <Printer className="w-3 h-3" />
+                        {orderSentSuccess.printedLocally
+                          ? 'Printed Offline (Auto-syncs to Admin)'
+                          : 'Auto-Printing at Admin'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOrderSentSuccess(null)}
+                  className="p-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 shrink-0 cursor-pointer"
+                  aria-label="Dismiss"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {/* 5 Primary Food Categories + Karahi Subcategory Filter Strip */}
+            <div className="w-full min-w-0 flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
+              <button
+                type="button"
+                onClick={() => setSelectedDept('All')}
+                className={`h-10 px-3.5 rounded-xl text-xs font-bold whitespace-nowrap flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
+                  selectedDept === 'All'
+                    ? 'bg-cyan-400 text-slate-950 shadow-sm font-extrabold'
+                    : 'bg-[#0d1629] text-slate-300 border border-slate-700/80 hover:border-slate-600'
+                }`}
+              >
+                <span>🍽️</span>
+                <span>All Menu</span>
+              </button>
+
+              {MENU_PRIMARY_CATEGORIES.map((dept) => {
+                const isSel = selectedDept === dept;
+                return (
+                  <button
+                    key={dept}
+                    type="button"
+                    onClick={() => setSelectedDept(dept)}
+                    className={`h-10 px-3.5 rounded-xl text-xs font-bold whitespace-nowrap flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
+                      isSel
+                        ? 'bg-cyan-400 text-slate-950 shadow-sm font-extrabold'
+                        : 'bg-[#0d1629] text-slate-300 border border-slate-700/80 hover:border-slate-600'
+                    }`}
+                  >
+                    <span>{getDeptIcon(dept)}</span>
+                    <span>{dept}</span>
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={() => setSelectedDept('Karahi')}
+                className={`h-10 px-3.5 rounded-xl text-xs font-bold whitespace-nowrap flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
+                  selectedDept === 'Karahi'
+                    ? 'bg-amber-400 text-slate-950 shadow-sm font-extrabold'
+                    : 'bg-[#0d1629] text-amber-300 border border-amber-500/35 hover:border-amber-400'
+                }`}
+              >
+                <span>🍲</span>
+                <span>Karahi</span>
+              </button>
+            </div>
+
+            {/* Search Input (Never auto-focuses; clear button when populated) */}
+            <div className="relative w-full min-w-0">
+              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search Karahi, BBQ, Biryani, Naan, Drinks..."
+                className="w-full h-11 bg-[#0d1629] border border-slate-700/80 rounded-2xl pl-10 pr-10 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+                  aria-label="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Universal Mobile-Compatible Dish Cards Grid */}
+            {visibleItems.length === 0 ? (
+              <div className="w-full rounded-2xl bg-[#0d1629] border border-slate-800 p-8 text-center space-y-2">
+                <div className="text-sm font-bold text-white">No dishes match your search</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSelectedDept('All');
+                  }}
+                  className="px-4 h-9 rounded-xl bg-cyan-400 text-slate-950 text-xs font-bold cursor-pointer"
+                >
+                  Show All Menu
+                </button>
+              </div>
+            ) : (
+              <div className="w-full min-w-0 grid grid-cols-1 min-[340px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3.5">
+                {visibleItems.map((item) => {
+                  const startingPrice = getItemStartingPricePkr(item);
+                  const selectableOptions = getSelectableDishOptions(item);
+                  const hasVariants = selectableOptions.length > 0;
+                  const dept = resolveFoodDepartment(item);
+                  const matchingLines = cart.filter((li) => li.itemId === item.id);
+                  const totalItemQty = matchingLines.reduce((sum, li) => sum + li.quantity, 0);
+                  const singleCartLine = !hasVariants ? matchingLines[0] : undefined;
+                  const imgUrl = resolveDishDisplayImage(item);
+                  const fallbackImg = resolveDishFallbackImage(item);
+
+                  return (
+                    <div
+                      key={item.id}
+                      className={`min-w-0 w-full overflow-hidden rounded-2xl bg-[#0d1629] border transition-all flex flex-col ${
+                        totalItemQty > 0
+                          ? 'border-cyan-400/60 shadow-md shadow-cyan-500/10'
+                          : 'border-slate-800 hover:border-cyan-500/35'
+                      }`}
+                    >
+                      {/* Dish Image */}
+                      <div className="relative w-full h-28 sm:h-36 bg-slate-900 overflow-hidden shrink-0">
+                        <img
+                          src={imgUrl}
+                          alt={item.name}
+                          referrerPolicy="no-referrer"
+                          loading="lazy"
+                          onError={(e) => {
+                            const target = e.currentTarget;
+                            if (target.src !== fallbackImg) target.src = fallbackImg;
+                          }}
+                          className="w-full h-full object-cover"
+                        />
+                        <div className="absolute top-1.5 left-1.5 max-w-[75%] px-2 py-0.5 rounded-lg bg-slate-950/85 text-[10px] font-bold text-cyan-300 border border-cyan-400/25 truncate">
+                          {getDeptIcon(dept)} {dept}
+                        </div>
+                        {totalItemQty > 0 && (
+                          <div className="absolute top-1.5 right-1.5 min-w-[24px] h-6 px-1.5 rounded-lg bg-cyan-400 text-slate-950 text-xs font-extrabold font-mono flex items-center justify-center shadow">
+                            {totalItemQty}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Card Body + Full-Width Add Control */}
+                      <div className="p-2.5 flex-1 flex flex-col justify-between gap-2 min-w-0">
+                        <div className="min-w-0">
+                          <h3 className="font-bold text-xs sm:text-sm text-white line-clamp-2 leading-snug">
+                            {item.name}
+                          </h3>
+                          {item.urduName && (
+                            <div className="text-[11px] text-slate-400 font-urdu truncate mt-0.5">
+                              {item.urduName}
+                            </div>
+                          )}
+                          <div className="text-xs sm:text-sm font-extrabold text-cyan-300 font-mono tabular-nums mt-1">
+                            {hasVariants ? `From ${formatPkr(startingPrice)}` : formatPkr(item.pricePkr)}
+                          </div>
+                        </div>
+
+                        {/* Full-width action button — guaranteed visible on every screen */}
+                        <div className="w-full pt-1">
+                          {singleCartLine ? (
+                            <div className="w-full h-10 rounded-xl bg-cyan-500/15 border border-cyan-400/50 px-1.5 flex items-center justify-between gap-1">
+                              <button
+                                type="button"
+                                aria-label={`Remove one ${item.name}`}
+                                onClick={() => updateQuantity(singleCartLine.lineId, -1)}
+                                className="w-8 h-8 rounded-lg bg-slate-900 text-white hover:bg-slate-800 flex items-center justify-center cursor-pointer shrink-0"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="font-mono font-extrabold text-sm text-white tabular-nums">
+                                {singleCartLine.quantity}
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={`Add one ${item.name}`}
+                                onClick={() => updateQuantity(singleCartLine.lineId, 1)}
+                                className="w-8 h-8 rounded-lg bg-cyan-400 text-slate-950 hover:bg-cyan-300 flex items-center justify-center cursor-pointer shrink-0"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (hasVariants) {
+                                  setVariantModalItem(item);
+                                } else {
+                                  handleAddItem(item);
+                                }
+                              }}
+                              className="w-full h-10 px-2.5 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.98] text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1 cursor-pointer shadow-sm transition"
+                            >
+                              <Plus className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">
+                                {hasVariants
+                                  ? totalItemQty > 0
+                                    ? `Add More (${totalItemQty})`
+                                    : 'Select Size'
+                                  : 'Add'}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Compact Sticky Bottom Order Tray Bar (Shown on Menu tab when cart has items) */}
+      {activeView === 'menu' && cart.length > 0 && (
+        <div className="fixed bottom-0 inset-x-0 z-40 bg-[#0b1324]/98 backdrop-blur-lg border-t border-cyan-400/40 shadow-2xl">
+          {/* Expandable Tray Sheet */}
+          {trayExpanded && (
+            <div className="max-w-7xl mx-auto px-3 sm:px-5 pt-3 pb-2 border-b border-slate-800 space-y-3 max-h-[55vh] overflow-y-auto">
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-bold text-white">
+                  Table {selectedTableNumber} · {guestCount} Guests ({totalLines} items)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCart([])}
+                  className="text-[11px] font-semibold text-rose-400 hover:text-rose-300 cursor-pointer"
+                >
+                  Clear Tray
+                </button>
+              </div>
+
+              <div className="divide-y divide-slate-800/80 bg-slate-900/70 rounded-xl border border-slate-800">
+                {cart.map((line) => (
+                  <div
+                    key={line.lineId}
+                    className="p-2.5 flex items-center justify-between gap-2 text-xs min-w-0"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-white truncate">{line.name}</div>
+                      <div className="text-[11px] text-slate-400 tabular-nums">
+                        {formatPkr(line.unitPricePkr)} × {line.quantity} ={' '}
+                        <span className="text-cyan-300 font-bold">{formatPkr(line.lineTotalPkr)}</span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1 bg-slate-800 p-1 rounded-lg">
+                        <button
+                          type="button"
+                          onClick={() => updateQuantity(line.lineId, -1)}
+                          className="w-7 h-7 rounded-md bg-slate-700 text-white font-bold flex items-center justify-center cursor-pointer"
+                        >
+                          <Minus className="w-3 h-3" />
+                        </button>
+                        <span className="font-mono font-bold px-1.5 text-white tabular-nums">
+                          {line.quantity}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => updateQuantity(line.lineId, 1)}
+                          className="w-7 h-7 rounded-md bg-cyan-400 text-slate-950 font-bold flex items-center justify-center cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => updateQuantity(line.lineId, -line.quantity)}
+                        className="w-7 h-7 rounded-lg text-slate-400 hover:text-rose-400 flex items-center justify-center cursor-pointer"
+                        aria-label={`Remove ${line.name}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Spice & Kitchen Note */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs pb-1">
+                <div>
+                  <label className="text-slate-400 font-semibold mb-1 block">Spice Level:</label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(['Normal', 'Medium', 'Spicy'] as const).map((sp) => (
+                      <button
+                        key={sp}
+                        type="button"
+                        onClick={() => setSpiceLevel(sp)}
+                        className={`h-9 rounded-xl font-bold border transition cursor-pointer ${
+                          spiceLevel === sp
+                            ? 'bg-cyan-400 text-slate-950 border-cyan-400'
+                            : 'bg-slate-900 text-slate-300 border-slate-700'
+                        }`}
+                      >
+                        {sp}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-slate-400 font-semibold mb-1 block">Kitchen Note:</label>
+                  <input
+                    type="text"
+                    value={tableNote}
+                    onChange={(e) => setTableNote(e.target.value)}
+                    placeholder="e.g. Less oil, spicy, salad on side"
+                    className="w-full h-9 bg-slate-900 border border-slate-700 rounded-xl px-3 text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Always-Visible Compact Action Bar */}
+          <div className="max-w-7xl mx-auto px-3 sm:px-5 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-2.5">
+            <button
+              type="button"
+              onClick={() => setTrayExpanded((prev) => !prev)}
+              className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
+            >
+              <div className="w-10 h-10 rounded-xl bg-cyan-400 text-slate-950 flex items-center justify-center font-extrabold font-mono text-sm shrink-0">
+                {totalLines}
+              </div>
+              <div className="min-w-0">
+                <div className="font-bold text-xs text-white flex items-center gap-1 truncate">
+                  <span>
+                    T{selectedTableNumber} · {guestCount}g
+                  </span>
+                  {trayExpanded ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                  ) : (
+                    <ChevronUp className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                  )}
+                </div>
+                <div className="font-mono font-extrabold text-sm text-emerald-400 tabular-nums truncate">
+                  {formatPkr(cartTotalPkr)}
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={handleSendOrderToAdmin}
+              className="h-11 px-4 sm:px-6 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 text-slate-950 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-pointer shadow-lg disabled:opacity-50 shrink-0 whitespace-nowrap"
+            >
+              {isSubmitting ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : isLocalOfflineMode ? (
+                <Printer className="w-4 h-4" />
+              ) : (
+                <Send className="w-4 h-4" />
+              )}
+              <span>
+                {isLocalOfflineMode
+                  ? activeRunningOrder
+                    ? 'Print Round (Offline)'
+                    : 'Save & Print (Offline)'
+                  : activeRunningOrder
+                    ? 'Add Round & Print'
+                    : 'Send & Print'}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Portion / Variant Selector Modal */}
+      {variantModalItem && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/80 backdrop-blur-sm">
+          <div className="bg-[#0c1427] border-t sm:border border-cyan-500/30 rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 space-y-4 shadow-2xl max-h-[85vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-800 pb-3">
+              <div className="min-w-0">
+                <h3 className="font-bold text-white text-base truncate">{variantModalItem.name}</h3>
+                <p className="text-xs text-slate-400">Choose portion size / variant</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVariantModalItem(null)}
+                className="w-9 h-9 rounded-xl bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2 pb-2">
+              {getSelectableDishOptions(variantModalItem).map((opt) => {
+                const vObj: MenuModifierOption = opt.variant || {
+                  id: opt.key,
+                  name: opt.label,
+                  priceDeltaPkr: 0,
+                  pricePkr: opt.pricePkr,
+                };
+                const lineId = `${variantModalItem.id}_${opt.label}`;
+                const existing = cart.find((li) => li.lineId === lineId);
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => handleAddItem(variantModalItem, vObj)}
+                    className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-cyan-400/50 flex items-center justify-between gap-3 cursor-pointer transition"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-white text-sm font-bold truncate">{opt.label}</span>
+                      {existing && (
+                        <span className="px-2 py-0.5 rounded-md bg-cyan-400 text-slate-950 text-[11px] font-extrabold font-mono shrink-0">
+                          ×{existing.quantity}
+                        </span>
+                      )}
+                    </div>
+                    <span className="font-mono font-bold text-cyan-300 text-sm shrink-0 tabular-nums">
+                      {formatPkr(opt.pricePkr)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Waiter Profile & Delete Account Modal */}
+      {profileModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={() => setProfileModalOpen(false)}
+        >
+          <div
+            className="bg-[#0c1427] border border-cyan-500/35 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 flex items-center justify-center shrink-0">
+                  <User className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-white truncate">Waiter Profile</h3>
+                  <p className="text-[11px] text-slate-400 truncate">
+                    {user?.email || waiterProfile?.email || 'Waiter Account'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProfileModalOpen(false)}
+                className="w-8 h-8 rounded-lg bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+                aria-label="Close profile"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-slate-900/90 border border-slate-800 p-3 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400">Name</span>
+                <span className="font-bold text-white truncate">{waiterProfile?.name || waiterName}</span>
+              </div>
+              {waiterProfile?.phone && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-slate-400">Phone</span>
+                  <span className="font-mono font-semibold text-slate-200">{waiterProfile.phone}</span>
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400">Status</span>
+                <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-bold text-[10px] uppercase">
+                  {waiterProfile?.status || (isAuthorizedAdmin ? 'admin' : 'approved')}
+                </span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setProfileModalOpen(false);
+                void logout();
+              }}
+              className="w-full h-10 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Sign Out</span>
+            </button>
+
+            <div className="pt-2 border-t border-slate-800">
+              {isAuthorizedAdmin ? (
+                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 leading-relaxed">
+                  Admin / Owner accounts are protected and cannot be deleted from Waiter App.
+                </div>
+              ) : !confirmDeleteAccount ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteAccount(true)}
+                  className="w-full h-10 rounded-xl bg-rose-500/15 border border-rose-500/40 hover:bg-rose-500/25 text-rose-300 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Delete Waiter Account</span>
+                </button>
+              ) : (
+                <div className="rounded-xl bg-rose-950/50 border border-rose-500/50 p-3 space-y-2.5 text-xs">
+                  <div className="font-bold text-rose-200">Permanently Delete Waiter Account?</div>
+                  <p className="text-[11px] text-rose-300/85 leading-relaxed">
+                    This permanently deletes your waiter profile from Firestore, clears local Waiter data on this device, and signs you out.
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={deletingAccount}
+                      onClick={() => setConfirmDeleteAccount(false)}
+                      className="h-9 rounded-lg bg-slate-800 text-slate-300 font-bold text-xs cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingAccount}
+                      onClick={async () => {
+                        setDeletingAccount(true);
+                        try {
+                          if (user?.uid) {
+                            await deleteDoc(doc(db, 'waiters', user.uid)).catch(() => {});
+                          }
+                          if (user?.email) {
+                            await deleteDoc(doc(db, 'authorizedEmails', user.email.trim().toLowerCase())).catch(() => {});
+                          }
+                          if (auth.currentUser) {
+                            await deleteUser(auth.currentUser).catch(() => {});
+                          }
+                          try {
+                            localStorage.removeItem('dera_waiter_name_v1');
+                            localStorage.removeItem('dera_waiter_offline_orders_v1');
+                          } catch {}
+                          await logout().catch(() => {});
+                          setConfirmDeleteAccount(false);
+                          setProfileModalOpen(false);
+                          pushToast('success', 'Waiter account permanently deleted.');
+                        } catch (err) {
+                          pushToast(
+                            'error',
+                            `Failed to delete waiter account: ${err instanceof Error ? err.message : String(err)}`,
+                          );
+                        } finally {
+                          setDeletingAccount(false);
+                        }
+                      }}
+                      className="h-9 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs cursor-pointer disabled:opacity-60"
+                    >
+                      {deletingAccount ? 'Deleting...' : 'Confirm Delete'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* iOS Safari Add to Home Screen Guide */}
+      {showIOSInstall && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="bg-[#0c1427] border border-cyan-500/35 rounded-2xl max-w-sm w-full p-5 space-y-3 shadow-2xl">
+            <h3 className="text-base font-bold text-white">Install Waiter App on iPhone / iPad</h3>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              1. Tap the <strong>Share</strong> icon in Safari.
+              <br />
+              2. Scroll down and tap <strong>Add to Home Screen</strong>.
+              <br />
+              3. Open anytime — works instantly even without internet!
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowIOSInstall(false)}
+              className="w-full h-10 rounded-xl bg-cyan-400 text-slate-950 font-extrabold text-xs cursor-pointer"
+            >
+              Got It
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* KOT & Read-Only Active Bill Preview Modal */}
+      {previewModal && (() => {
+        const ord = previewModal.order;
+        const text =
+          previewModal.tab === 'kot'
+            ? formatThermalKitchenTicket(ord, paperWidth, {isReprint: (ord.kitchenPrintCount || 0) > 0})
+            : formatThermalCustomerReceipt(
+                ord,
+                {...settings, printerPaperWidth: paperWidth},
+                {isReprint: (ord.customerPrintCount || 0) > 0},
+              );
+        return (
+          <div className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-3">
+            <div className="w-full max-w-md bg-[#0c1427] border border-cyan-500/35 rounded-2xl p-4 space-y-3 shadow-2xl max-h-[88vh] flex flex-col">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                <div>
+                  <h3 className="text-sm font-extrabold text-white">
+                    {ord.tableLabel || 'Table'} · #{ord.orderNumber}
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Read-only Bill &amp; KOT Preview ({paperWidth})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPreviewModal(null)}
+                  className="w-8 h-8 rounded-lg bg-slate-800 text-slate-300 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setPreviewModal({order: ord, tab: 'kot'})}
+                  className={`h-9 rounded-xl font-bold border cursor-pointer ${
+                    previewModal.tab === 'kot'
+                      ? 'bg-cyan-400 text-slate-950 border-cyan-400'
+                      : 'bg-slate-900 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  Kitchen Ticket (KOT)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewModal({order: ord, tab: 'bill'})}
+                  className={`h-9 rounded-xl font-bold border cursor-pointer ${
+                    previewModal.tab === 'bill'
+                      ? 'bg-cyan-400 text-slate-950 border-cyan-400'
+                      : 'bg-slate-900 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  Active Bill (Read-Only)
+                </button>
+              </div>
+              <pre className="flex-1 overflow-y-auto rounded-xl bg-slate-950 border border-slate-800 p-3 font-mono text-[11px] text-slate-100 whitespace-pre-wrap leading-snug">
+                {text}
+              </pre>
+              <button
+                type="button"
+                onClick={() => void handleDirectPrintOrder(ord, (ord.kitchenPrintCount || 0) > 0)}
+                className="w-full h-11 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Print Kitchen Ticket via RawBT</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Waiter RawBT Printer Settings Modal */}
+      {printerModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-3">
+          <div className="w-full max-w-sm bg-[#0c1427] border border-cyan-500/35 rounded-2xl p-4 space-y-3 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-white">Waiter RawBT Printer Setup</h3>
+              <button
+                type="button"
+                onClick={() => setPrinterModalOpen(false)}
+                className="w-8 h-8 rounded-lg bg-slate-800 text-slate-300 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="rounded-xl bg-slate-900 border border-slate-800 p-3 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">RawBT Bridge:</span>
+                <span className="font-bold text-cyan-300">
+                  {rawbtStatus ? rawbtStatus.summary : 'Checking...'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Thermal Width:</span>
+                <button
+                  type="button"
+                  onClick={togglePaperWidth}
+                  className="px-3 py-1 rounded-lg bg-cyan-400 text-slate-950 font-extrabold cursor-pointer"
+                >
+                  {paperWidth} (Switch)
+                </button>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={testingPrint}
+              onClick={() => void handleRunTestPrint()}
+              className="w-full h-11 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Printer className="w-4 h-4" />
+              <span>{testingPrint ? 'Testing...' : `Send ${paperWidth} RawBT Test Print`}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Standalone Toast Overlay (Ensures offline/print/sign-in messages are always visible on Waiter phone) */}
+      {!embedded && toasts.length > 0 && (
+        <div className="fixed top-16 inset-x-3 sm:inset-x-auto sm:right-4 z-50 space-y-2 sm:max-w-sm sm:w-full pointer-events-none">
+          {toasts.map((toast) => (
+            <div
+              key={toast.id}
+              className={`pointer-events-auto rounded-2xl px-3.5 py-2.5 text-xs font-semibold flex items-center justify-between gap-2.5 border shadow-xl backdrop-blur-md ${
+                toast.type === 'error'
+                  ? 'bg-rose-950/95 border-rose-500/60 text-rose-100'
+                  : toast.type === 'warning'
+                    ? 'bg-amber-950/95 border-amber-500/60 text-amber-100'
+                    : toast.type === 'success'
+                      ? 'bg-emerald-950/95 border-emerald-500/60 text-emerald-100'
+                      : 'bg-slate-900/95 border-cyan-500/50 text-slate-100'
+              }`}
+            >
+              <span className="min-w-0 break-words">{toast.text}</span>
+              <button
+                type="button"
+                onClick={() => dismissToast(toast.id)}
+                className="text-slate-300 hover:text-white shrink-0 cursor-pointer"
+                aria-label="Dismiss notification"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
