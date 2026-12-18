@@ -23,6 +23,7 @@ import {AiManagerView, ReportsView} from './components/ReportsAndAiView';
 import {RiderApp} from './components/RiderApp';
 import {SettingsView} from './components/SettingsView';
 import {StaffAccessView} from './components/StaffAccessView';
+import {StaffPortalGateway} from './components/StaffPortalGateway';
 import {RidersView, StaffView} from './components/StaffAndRidersView';
 import {WaiterApp} from './components/WaiterApp';
 import {WaitersView} from './components/WaitersView';
@@ -30,8 +31,8 @@ import {WhatsAppOrderBotView} from './components/WhatsAppOrderBotView';
 import {AdminDataProvider, useAdminData} from './context/AdminDataContext';
 import type {AdminTab, PortalKey} from './types';
 
-type AppMode = PortalKey;
-type EnvAppMode = AppMode | 'dual';
+type AppMode = PortalKey | 'staff-portal';
+type EnvAppMode = PortalKey | 'dual';
 const ENV_APP_MODE: EnvAppMode =
   import.meta.env.VITE_APP_MODE === 'customer'
     ? 'customer'
@@ -51,6 +52,14 @@ function detectInitialMode(): AppMode {
     const params = new URLSearchParams(window.location.search);
     const modeParam = (params.get('mode') || params.get('app') || '').toLowerCase();
     const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    if (
+      modeParam === 'staff-portal' ||
+      modeParam === 'staff' ||
+      path === '/staff-portal' ||
+      path.endsWith('/staff-portal')
+    ) {
+      return 'staff-portal';
+    }
     if (modeParam === 'counter' || path === '/counter' || path.endsWith('/counter')) {
       return 'counter';
     }
@@ -271,7 +280,9 @@ export default function App() {
     if (ENV_APP_MODE !== 'dual') return;
     setAppMode(nextMode);
     try {
-      const targetPath = nextMode === 'customer' ? '/' : `/${nextMode}`;
+      const rawBase = import.meta.env.BASE_URL || '/';
+      const basePrefix = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+      const targetPath = nextMode === 'customer' ? basePrefix : `${basePrefix}${nextMode}`;
       const url = new URL(window.location.href);
       url.pathname = targetPath;
       url.searchParams.delete('mode');
@@ -307,6 +318,20 @@ export default function App() {
       </button>
     </div>
   ) : null;
+
+  if (appMode === 'staff-portal') {
+    return (
+      <ErrorBoundary>
+        {quotaBanner}
+        <AdminDataProvider disableAutoPrint>
+          <StaffPortalGateway
+            onSelectPortal={(portal) => switchMode(portal)}
+            onBackToCustomer={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
+          />
+        </AdminDataProvider>
+      </ErrorBoundary>
+    );
+  }
 
   if (appMode === 'rider') {
     return (
