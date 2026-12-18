@@ -64,28 +64,38 @@ jobs:
 
   deploy-firebase-hosting:
     needs: test-and-build
-    if: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_GEN_LANG_CLIENT_0720723059 != '' }}
     runs-on: ubuntu-latest
     steps:
+      - name: Check Firebase service account secret
+        id: fb_check
+        env:
+          HAS_FB_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_GEN_LANG_CLIENT_0720723059 != '' }}
+        run: echo "enabled=$HAS_FB_SA" >> "$GITHUB_OUTPUT"
+
       - name: Checkout repository
+        if: steps.fb_check.outputs.enabled == 'true'
         uses: actions/checkout@v4
 
       - name: Setup Node.js 22
+        if: steps.fb_check.outputs.enabled == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
 
       - name: Install dependencies
+        if: steps.fb_check.outputs.enabled == 'true'
         run: npm ci
 
       - name: Build for Firebase Hosting (root base)
+        if: steps.fb_check.outputs.enabled == 'true'
         env:
           VITE_APP_MODE: dual
           VITE_BASE_PATH: /
         run: npm run build
 
       - name: Deploy to Firebase Hosting (gen-lang-client-0720723059-d0609)
+        if: steps.fb_check.outputs.enabled == 'true'
         uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           repoToken: ${{ secrets.GITHUB_TOKEN }}

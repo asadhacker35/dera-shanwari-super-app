@@ -52,6 +52,15 @@ service cloud.firestore {
       return isSuperAdmin();
     }
 
+    function isEmailRevoked() {
+      return isVerifiedUser() &&
+        authEmailLower() != '' &&
+        exists(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())) && (
+          get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.get('active', false) != true ||
+          get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.get('status', '') != 'active'
+        );
+    }
+
     function hasRoleInDoc(docData, allowedRoles, requireStatusActive) {
       return docData.get('active', false) == true &&
         (!requireStatusActive || docData.get('status', '') == 'active') && (
@@ -95,18 +104,18 @@ service cloud.firestore {
     }
 
     function isApprovedRider() {
-      return isVerifiedUser() && (
+      return isVerifiedUser() && !isEmailRevoked() && (
+        hasActiveEmailRole(['rider']) ||
         (exists(/databases/$(database)/documents/riders/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/riders/$(request.auth.uid)).data.get('status', '') == 'approved') ||
-        hasActiveEmailRole(['rider'])
+          get(/databases/$(database)/documents/riders/$(request.auth.uid)).data.get('status', '') == 'approved')
       );
     }
 
     function isApprovedWaiter() {
-      return isVerifiedUser() && (
+      return isVerifiedUser() && !isEmailRevoked() && (
+        hasActiveEmailRole(['waiter']) ||
         (exists(/databases/$(database)/documents/waiters/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/waiters/$(request.auth.uid)).data.get('status', '') == 'approved') ||
-        hasActiveEmailRole(['waiter'])
+          get(/databases/$(database)/documents/waiters/$(request.auth.uid)).data.get('status', '') == 'approved')
       );
     }
 
