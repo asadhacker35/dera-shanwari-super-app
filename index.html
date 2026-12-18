@@ -2,20 +2,23 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Dera Shanwari Admin</title>
-    <meta name="description" content="Restaurant management, POS, KDS, inventory, rider dispatch, and analytics platform for Dera Shanwari Restaurant & Fast Food." />
-    <meta property="og:title" content="Dera Shanwari Admin" />
-    <meta property="og:description" content="Restaurant management, POS, KDS, inventory, rider dispatch, and analytics platform for Dera Shanwari Restaurant & Fast Food." />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Dera Shanwari Super App</title>
+    <meta name="application-name" content="Dera Shanwari Super App" />
+    <meta name="description" content="Unified Dera Shanwari Super App — Online Ordering, Counter POS, Waiter Terminal, Rider Delivery, Daily Offers & Admin Control Center." />
+    <meta property="og:title" content="Dera Shanwari Super App" />
+    <meta property="og:description" content="Unified Dera Shanwari Super App — Online Ordering, Counter POS, Waiter Terminal, Rider Delivery, Daily Offers & Admin Control Center." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#FFFFFF" />
+    <meta name="theme-color" content="#DC2626" />
+    <meta name="msapplication-TileColor" content="#DC2626" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="apple-mobile-web-app-title" content="Dera Admin" />
-    <link rel="apple-touch-icon" href="./branding/admin/apple-touch-icon.png" />
-    <link rel="icon" type="image/png" href="./branding/admin/favicon.png" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Dera Shanwari" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <link rel="apple-touch-startup-image" href="./pwa-512x512.png" />
+    <link rel="icon" type="image/png" href="./pwa-192x192.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+Arabic:wght@400;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
@@ -33,6 +36,14 @@
             document.documentElement.dataset.theme = 'light';
             document.documentElement.style.colorScheme = 'light';
           }
+          // Safe stale-chunk recovery: reload at most once per session if a lazy chunk fails after deploy
+          window.addEventListener('vite:preloadError', function (ev) {
+            if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+            if (!sessionStorage.getItem('dera_chunk_reloaded')) {
+              sessionStorage.setItem('dera_chunk_reloaded', '1');
+              window.location.reload();
+            }
+          });
         } catch (e) {}
       })();
     </script>

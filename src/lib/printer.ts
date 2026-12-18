@@ -3,6 +3,35 @@ import type {OrderRecord, PrintJob, ReceiptSectionKey, ReceiptTemplateConfig, Re
 import {formatKarachiTime, formatPkr} from './format';
 import {computeOrderPaymentSummary} from './paymentLedger';
 
+export type PaperWidthOption = '56mm' | '58mm' | '80mm' | 'custom';
+export type PrinterConnectionMode =
+  | 'rawbt'
+  | 'bluetooth_ble'
+  | 'usb_serial'
+  | 'wifi_lan_tcp'
+  | 'local_bridge'
+  | 'browser';
+
+export const PAPER_WIDTH_COLUMNS: Record<'56mm' | '58mm' | '80mm', number> = {
+  '56mm': 30,
+  '58mm': 32,
+  '80mm': 46,
+};
+
+export function clampCustomPaperCols(customCols?: number): number {
+  const numeric = Number(customCols);
+  if (!Number.isFinite(numeric) || numeric <= 0) return 32;
+  return Math.min(64, Math.max(24, Math.round(numeric)));
+}
+
+export function resolvePaperColumns(paperWidth?: PaperWidthOption | string, customCols?: number): number {
+  if (paperWidth === '56mm') return PAPER_WIDTH_COLUMNS['56mm'];
+  if (paperWidth === '58mm') return PAPER_WIDTH_COLUMNS['58mm'];
+  if (paperWidth === '80mm') return PAPER_WIDTH_COLUMNS['80mm'];
+  if (paperWidth === 'custom') return clampCustomPaperCols(customCols);
+  return PAPER_WIDTH_COLUMNS['80mm'];
+}
+
 export const DEFAULT_RECEIPT_TEMPLATE: ReceiptTemplateConfig = {
   headerTitle: 'DERA SHANWARI',
   headerUrduName: 'دیره شنوار',
@@ -71,9 +100,16 @@ export function formatReceiptText(
   settings: RestaurantSettings,
   jobType: PrintJob['jobType'],
   isDuplicate = false,
+  options?: {
+    paperWidth?: PaperWidthOption;
+    customCols?: number;
+    cashierName?: string;
+    cashReceivedPkr?: number;
+    changePkr?: number;
+  },
 ): string {
   const tpl = mergeReceiptTemplate(settings);
-  const width = settings.printerPaperWidth === '58mm' ? 32 : 46;
+  const width = resolvePaperColumns(options?.paperWidth || settings.printerPaperWidth, options?.customCols);
   const line = '-'.repeat(width);
   const center = (text: string) => {
     const clean = text.slice(0, width);
@@ -89,18 +125,21 @@ export function formatReceiptText(
 
   const isKitchenAddOn = jobType === 'kitchen_addon_ticket';
   const isKitchen = jobType === 'kitchen_ticket' || isKitchenAddOn;
+  const isWaiterOrder = jobType === 'waiter_table_order';
+  const isRiderSlip = jobType === 'rider_delivery_slip';
+  const isCounterPos = jobType === 'counter_pos_receipt';
   const out: string[] = [];
 
   if (tpl.showBrandHeader) {
     if (tpl.headerTitle) out.push(center(tpl.headerTitle.toUpperCase()));
-    if (tpl.headerSubtitle && !isKitchen) out.push(center(tpl.headerSubtitle));
-    if (tpl.headerUrduName && !isKitchen) out.push(center(tpl.headerUrduName));
+    if (tpl.headerSubtitle && !isKitchen && !isWaiterOrder) out.push(center(tpl.headerSubtitle));
+    if (tpl.headerUrduName && !isKitchen && !isWaiterOrder && !isRiderSlip) out.push(center(tpl.headerUrduName));
   }
-  if (tpl.showAddress && settings.address && !isKitchen) {
+  if (tpl.showAddress && settings.address && !isKitchen && !isWaiterOrder) {
     out.push(center(settings.address));
   }
   const phoneToShow = tpl.headerPhone || settings.phone || settings.officialWhatsApp;
-  if (tpl.showPhone && phoneToShow) {
+  if (tpl.showPhone && phoneToShow && !isKitchen) {
     out.push(center(`Tel: ${phoneToShow}`));
   }
 
@@ -110,16 +149,24 @@ export function formatReceiptText(
     out.push(line);
   }
   if (isKitchenAddOn) {
-    out.push(center('*** ADDED ITEMS — KITCHEN TICKET ***'));
+    out.push(center('*** ADDED ITEMS - KITCHEN TICKET ***'));
     out.push(center('NEW ITEMS ONLY (DO NOT RECOOK OLD)'));
+  } else if (isKitchen) {
+    out.push(center(tpl.kitchenHeaderTitle || 'KITCHEN TICKET / TOKEN'));
+  } else if (isWaiterOrder) {
+    out.push(center('WAITER TABLE ORDER'));
+  } else if (isRiderSlip) {
+    out.push(center('RIDER DELIVERY / COD SLIP'));
+  } else if (isCounterPos) {
+    out.push(center('COUNTER POS RECEIPT'));
   } else {
-    out.push(center(isKitchen ? tpl.kitchenHeaderTitle || 'KITCHEN TICKET / TOKEN' : 'CUSTOMER RECEIPT'));
+    out.push(center('CUSTOMER RECEIPT'));
   }
   out.push(line);
 
   const renderSection = (section: ReceiptSectionKey) => {
     if (section === 'topBanner') {
-      if (!isKitchen && tpl.showTopBanner && tpl.topBannerText.trim()) {
+      if (!isKitchen && !isWaiterOrder && !isRiderSlip && tpl.showTopBanner && tpl.topBannerText.trim()) {
         out.push(center(tpl.topBannerText.trim()));
         out.push(line);
       }
@@ -146,6 +193,12 @@ export function formatReceiptText(
         const g = order.guestCount ? ` · ${order.guestCount} Guests` : '';
         metaLines.push(`Table: ${tbl}${g}`);
       }
+      if (isWaiterOrder && order.serverName) {
+        metaLines.push(`Waiter: ${order.serverName}`);
+      }
+      if (isCounterPos && (options?.cashierName || order.serverName)) {
+        metaLines.push(`Cashier: ${options?.cashierName || order.serverName}`);
+      }
       if (metaLines.length > 0) {
         out.push(...metaLines);
         out.push(line);
@@ -154,6 +207,7 @@ export function formatReceiptText(
     }
 
     if (section === 'customerInfo') {
+      if (isKitchen || isWaiterOrder) return;
       const custLines: string[] = [];
       if (tpl.showCustomerName && order.customerName) {
         custLines.push(`Customer: ${order.customerName}`);
@@ -178,7 +232,8 @@ export function formatReceiptText(
       if (tpl.showPreItemsNote && tpl.preItemsNote.trim()) {
         out.push(center(tpl.preItemsNote.trim()));
       }
-      const showPrice = isKitchen ? tpl.showItemPricesOnKitchen : tpl.showItemPricesOnCustomer;
+      // Kitchen tickets and waiter table orders NEVER print prices
+      const showPrice = isKitchen || isWaiterOrder ? false : tpl.showItemPricesOnCustomer;
       const itemsToPrint =
         isKitchenAddOn && order.lastAddOnItems && order.lastAddOnItems.length > 0
           ? order.lastAddOnItems
@@ -205,8 +260,15 @@ export function formatReceiptText(
     }
 
     if (section === 'totals') {
-      if (isKitchen) return;
+      if (isKitchen || isWaiterOrder) return;
       const summary = computeOrderPaymentSummary(order);
+      if (isRiderSlip) {
+        out.push(row('TOTAL BILL', formatPkr(summary.totalBillPkr)));
+        out.push(row('PAID', formatPkr(summary.totalValidPaidPkr)));
+        out.push(row('AMOUNT TO COLLECT', formatPkr(summary.remainingBalancePkr)));
+        out.push(line);
+        return;
+      }
       if (tpl.showSubtotalBreakdown) {
         out.push(row('Subtotal', formatPkr(order.subtotalPkr)));
         if (order.discountPkr > 0) out.push(row('Discount', `-${formatPkr(order.discountPkr)}`));
@@ -216,7 +278,7 @@ export function formatReceiptText(
         out.push(line);
       }
       out.push(row('TOTAL BILL', formatPkr(summary.totalBillPkr)));
-      out.push(row('Amount Received', formatPkr(summary.totalValidPaidPkr)));
+      out.push(row('Amount Received', formatPkr(options?.cashReceivedPkr ?? summary.totalValidPaidPkr)));
       if (summary.methodBreakdown.length > 1) {
         for (const m of summary.methodBreakdown) {
           out.push(row(`  - ${m.method}`, formatPkr(m.amountPkr)));
@@ -228,18 +290,16 @@ export function formatReceiptText(
       if (summary.totalRefundedPkr > 0) {
         out.push(row('Refunded / Reversed', `-${formatPkr(summary.totalRefundedPkr)}`));
       }
-      out.push(
-        row(
-          summary.remainingBalancePkr > 0 ? 'Remaining Balance' : 'Remaining Balance',
-          formatPkr(summary.remainingBalancePkr),
-        ),
-      );
+      if (typeof options?.changePkr === 'number' && options.changePkr > 0) {
+        out.push(row('Change Returned', formatPkr(options.changePkr)));
+      }
+      out.push(row('Remaining Balance', formatPkr(summary.remainingBalancePkr)));
       out.push(line);
       return;
     }
 
     if (section === 'paymentInfo') {
-      if (isKitchen || !tpl.showPaymentMethod) return;
+      if (isKitchen || isWaiterOrder || !tpl.showPaymentMethod) return;
       const summary = computeOrderPaymentSummary(order);
       const statusText = summary.paymentStatusNormalized.replace(/_/g, ' ');
       const methodLabel =
@@ -259,6 +319,7 @@ export function formatReceiptText(
     }
 
     if (section === 'riderInfo') {
+      if (isKitchen || isWaiterOrder) return;
       if (!tpl.showRiderDetails || (!order.riderName && !order.riderPhone)) return;
       out.push(`Rider: ${order.riderName || ''}${order.riderPhone ? ` (${order.riderPhone})` : ''}`.trim());
       out.push(line);
@@ -269,13 +330,13 @@ export function formatReceiptText(
       if (tpl.showPostTotalNote && tpl.postTotalNote.trim()) {
         out.push(center(tpl.postTotalNote.trim()));
       }
-      if (!isKitchen && tpl.showUrduGreeting && tpl.urduGreeting.trim()) {
+      if (!isKitchen && !isWaiterOrder && !isRiderSlip && tpl.showUrduGreeting && tpl.urduGreeting.trim()) {
         out.push(center(tpl.urduGreeting.trim()));
       }
-      if (!isKitchen && tpl.showFooter && (tpl.footerText || settings.receiptFooter)) {
+      if (!isKitchen && !isWaiterOrder && tpl.showFooter && (tpl.footerText || settings.receiptFooter)) {
         out.push(center((tpl.footerText || settings.receiptFooter).trim()));
       }
-      if (!isKitchen) {
+      if (!isKitchen && !isWaiterOrder && !isRiderSlip) {
         out.push(line);
         out.push(center('ONLINE TRACKING & QR DETAILS'));
         out.push(center(`https://derashanwariss.cc.cd/order/${order.id}`));
@@ -328,6 +389,256 @@ export async function sendToLocalPrintBridge(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Wi-Fi / LAN TCP Thermal Printer (Port 9100 via Authenticated /api/print/tcp)
+// ---------------------------------------------------------------------------
+export function isValidLanHost(host: string): boolean {
+  const trimmed = String(host || '').trim();
+  if (!trimmed) return false;
+  if (trimmed === 'localhost' || trimmed === '127.0.0.1') return true;
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(trimmed);
+  if (!match) return false;
+  const parts = match.slice(1).map(Number);
+  if (parts.some((n) => n < 0 || n > 255)) return false;
+  const [a, b] = parts;
+  if (a === 10) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  return false;
+}
+
+export function validatePrinterPort(port: number): boolean {
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+export async function sendToWifiLanPrinter(params: {
+  host: string;
+  port?: number;
+  base64EscPos: string;
+  idToken?: string;
+  apiBaseUrl?: string;
+}): Promise<{ok: boolean; bytesSent?: number; error?: string}> {
+  const host = String(params.host || '').trim();
+  const port = params.port ?? 9100;
+  if (!isValidLanHost(host)) {
+    return {ok: false, error: 'Enter a valid private local Wi-Fi/LAN printer IP (e.g. 192.168.1.100 or 10.x.x.x).'};
+  }
+  if (!validatePrinterPort(port)) {
+    return {ok: false, error: 'Enter a valid TCP printer port (1-65535, default 9100).'};
+  }
+  if (!params.base64EscPos) {
+    return {ok: false, error: 'Missing ESC/POS base64 payload.'};
+  }
+
+  try {
+    const endpoint = `${(params.apiBaseUrl || '').replace(/\/$/, '')}/api/print/tcp`;
+    const headers: Record<string, string> = {'Content-Type': 'application/json'};
+    if (params.idToken) {
+      headers.Authorization = `Bearer ${params.idToken}`;
+    }
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({host, port, payloadBase64: params.base64EscPos}),
+    });
+    const data = (await res.json().catch(() => ({}))) as {ok?: boolean; bytesSent?: number; error?: string};
+    if (!res.ok || !data.ok) {
+      return {
+        ok: false,
+        error: data.error || `Wi-Fi printer unreachable (${host}:${port}, HTTP ${res.status})`,
+      };
+    }
+    return {ok: true, bytesSent: data.bytesSent};
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Wi-Fi printer network error',
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Web Bluetooth BLE Thermal Printer (Ported from Dera-web-counter)
+// ---------------------------------------------------------------------------
+const BLE_PRINTER_SERVICES = [
+  '000018f0-0000-1000-8000-00805f9b34fb',
+  'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
+  '49535343-fe7d-4ae5-8fa9-9fafd205e455',
+  '0000ff00-0000-1000-8000-00805f9b34fb',
+];
+
+const BLE_PRINTER_CHARACTERISTICS = [
+  '00002af1-0000-1000-8000-00805f9b34fb',
+  'bef8d6c9-9c21-4c9e-b632-bd58c1009f9f',
+  '49535343-8841-43f4-a8d4-ecbe34729bb3',
+  '0000ff02-0000-1000-8000-00805f9b34fb',
+];
+
+interface BlePrinterHandle {
+  deviceName: string;
+  characteristic: {
+    writeValue: (data: BufferSource) => Promise<void>;
+    writeValueWithoutResponse?: (data: BufferSource) => Promise<void>;
+  };
+  connected: () => boolean;
+  disconnect: () => void;
+}
+
+let activeBlePrinter: BlePrinterHandle | null = null;
+
+export function supportsWebBluetooth(): boolean {
+  return typeof navigator !== 'undefined' && 'bluetooth' in navigator;
+}
+
+export function getConnectedBluetoothName(): string | null {
+  if (activeBlePrinter && activeBlePrinter.connected()) {
+    return activeBlePrinter.deviceName;
+  }
+  return null;
+}
+
+export function getBluetoothPrinterStatus(): {connected: boolean; name: string | null; supported: boolean} {
+  const connected = Boolean(activeBlePrinter && activeBlePrinter.connected());
+  return {
+    connected,
+    name: connected ? activeBlePrinter!.deviceName : null,
+    supported: supportsWebBluetooth(),
+  };
+}
+
+export function disconnectBluetoothPrinter(): void {
+  if (activeBlePrinter) {
+    try {
+      activeBlePrinter.disconnect();
+    } catch {
+      // ignore disconnect errors
+    }
+    activeBlePrinter = null;
+  }
+}
+
+export async function pairBluetoothPrinter(): Promise<{ok: boolean; deviceName?: string; error?: string}> {
+  if (!supportsWebBluetooth()) {
+    return {
+      ok: false,
+      error: 'Web Bluetooth is not supported in this browser. Use RawBT on Android for Classic Bluetooth thermal printers.',
+    };
+  }
+
+  try {
+    const navBt = (
+      navigator as unknown as {
+        bluetooth: {
+          requestDevice: (opts: unknown) => Promise<{
+            name?: string;
+            gatt?: {
+              connected: boolean;
+              connect: () => Promise<{
+                getPrimaryService: (uuid: string) => Promise<{
+                  getCharacteristic: (uuid: string) => Promise<{
+                    writeValue: (data: BufferSource) => Promise<void>;
+                    writeValueWithoutResponse?: (data: BufferSource) => Promise<void>;
+                  }>;
+                  getCharacteristics: () => Promise<
+                    Array<{
+                      properties?: {write?: boolean; writeWithoutResponse?: boolean};
+                      writeValue: (data: BufferSource) => Promise<void>;
+                      writeValueWithoutResponse?: (data: BufferSource) => Promise<void>;
+                    }>
+                  >;
+                }>;
+              }>;
+              disconnect: () => void;
+            };
+          }>;
+        };
+      }
+    ).bluetooth;
+
+    const device = await navBt.requestDevice({
+      acceptAllDevices: true,
+      optionalServices: BLE_PRINTER_SERVICES,
+    });
+
+    if (!device.gatt) {
+      return {ok: false, error: 'Selected Bluetooth device does not expose GATT.'};
+    }
+
+    const server = await device.gatt.connect();
+    let writableChar: BlePrinterHandle['characteristic'] | null = null;
+
+    for (const serviceUuid of BLE_PRINTER_SERVICES) {
+      try {
+        const service = await server.getPrimaryService(serviceUuid);
+        for (const charUuid of BLE_PRINTER_CHARACTERISTICS) {
+          try {
+            writableChar = await service.getCharacteristic(charUuid);
+            if (writableChar) break;
+          } catch {
+            // try next characteristic
+          }
+        }
+        if (!writableChar) {
+          const allChars = await service.getCharacteristics();
+          const candidate = allChars.find((c) => c.properties?.write || c.properties?.writeWithoutResponse);
+          if (candidate) writableChar = candidate;
+        }
+        if (writableChar) break;
+      } catch {
+        // try next service UUID
+      }
+    }
+
+    if (!writableChar) {
+      device.gatt.disconnect();
+      return {
+        ok: false,
+        error: 'Device connected, but no ESC/POS BLE write characteristic was found. Use RawBT for Classic Bluetooth printers.',
+      };
+    }
+
+    const deviceName = device.name || 'Bluetooth Thermal Printer';
+    activeBlePrinter = {
+      deviceName,
+      characteristic: writableChar,
+      connected: () => Boolean(device.gatt?.connected),
+      disconnect: () => device.gatt?.disconnect(),
+    };
+
+    return {ok: true, deviceName};
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Bluetooth pairing cancelled';
+    return {ok: false, error: msg};
+  }
+}
+
+export async function sendToBluetoothPrinter(bytes: Uint8Array): Promise<{ok: boolean; deviceName?: string; error?: string}> {
+  if (!activeBlePrinter || !activeBlePrinter.connected()) {
+    return {ok: false, error: 'No BLE thermal printer connected. Pair a BLE printer first or switch to RawBT.'};
+  }
+
+  try {
+    const chunkSize = 100;
+    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+      const slice = bytes.slice(offset, offset + chunkSize);
+      if (activeBlePrinter.characteristic.writeValueWithoutResponse) {
+        await activeBlePrinter.characteristic.writeValueWithoutResponse(slice);
+      } else {
+        await activeBlePrinter.characteristic.writeValue(slice);
+      }
+    }
+    return {ok: true, deviceName: activeBlePrinter.deviceName};
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Bluetooth BLE write failed',
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Offline QR Code & Browser System Print Fallback
+// ---------------------------------------------------------------------------
 function createOfflineQrSvgElement(doc: Document, content: string): SVGSVGElement | null {
   try {
     const qr = QRCode.create(content, {errorCorrectionLevel: 'M'});
@@ -388,9 +699,10 @@ export function createOfflineQrSvgDataUri(content: string): string {
 
 export function triggerSystemPrintWindow(
   receiptText: string,
-  paperWidth: '58mm' | '80mm',
+  paperWidth: PaperWidthOption,
   title: string,
   orderId?: string,
+  customCols?: number,
 ) {
   const iframe = document.createElement('iframe');
   iframe.style.position = 'fixed';
@@ -408,12 +720,18 @@ export function triggerSystemPrintWindow(
     return false;
   }
 
+  const cssWidth =
+    paperWidth === 'custom'
+      ? `${Math.min(110, Math.max(48, Math.round(resolvePaperColumns('custom', customCols) * 1.75)))}mm`
+      : paperWidth;
+  const fontSize = paperWidth === '56mm' ? '10.5px' : paperWidth === '58mm' ? '11px' : '12px';
+
   const html = doc.createElement('html');
   const head = doc.createElement('head');
   const titleEl = doc.createElement('title');
   titleEl.textContent = title;
   const style = doc.createElement('style');
-  style.textContent = `@page { margin: 3mm; size: ${paperWidth} auto; } body { font-family: 'Courier New', monospace; font-size: ${paperWidth === '58mm' ? '11px' : '12px'}; width: ${paperWidth}; margin: 0 auto; color: #000; text-align: center; } pre { white-space: pre-wrap; word-break: break-word; margin: 0; line-height: 1.32; text-align: left; } .qr-wrap { margin-top: 8px; text-align: center; } .qr-wrap svg { width: 110px; height: 110px; display: inline-block; }`;
+  style.textContent = `@page { margin: 3mm; size: ${cssWidth} auto; } body { font-family: 'Courier New', monospace; font-size: ${fontSize}; width: ${cssWidth}; margin: 0 auto; color: #000; text-align: center; } pre { white-space: pre-wrap; word-break: break-word; margin: 0; line-height: 1.32; text-align: left; } .qr-wrap { margin-top: 8px; text-align: center; } .qr-wrap svg { width: 110px; height: 110px; display: inline-block; }`;
   head.appendChild(titleEl);
   head.appendChild(style);
 
@@ -459,6 +777,9 @@ export function triggerSystemPrintWindow(
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// Direct USB / Web Serial Thermal Printer
+// ---------------------------------------------------------------------------
 interface SerialPortLike {
   open: (options: {baudRate: number}) => Promise<void>;
   close: () => Promise<void>;
@@ -513,21 +834,25 @@ export async function disconnectSerialPrinter(): Promise<void> {
   }
 }
 
-export async function sendToSerialPrinter(text: string): Promise<{ok: boolean; error?: string}> {
+export async function sendToSerialPrinter(input: string | Uint8Array): Promise<{ok: boolean; error?: string}> {
   if (!activeSerialPort || !activeSerialPort.writable) {
     return {ok: false, error: 'No direct thermal printer connected'};
   }
   try {
     const writer = activeSerialPort.writable.getWriter();
-    const encoder = new TextEncoder();
-    // ESC/POS init + receipt text + 4 blank lines + partial paper cut
-    const initBytes = new Uint8Array([0x1b, 0x40]);
-    const bodyBytes = encoder.encode(`${text}\n\n\n\n`);
-    const cutBytes = new Uint8Array([0x1d, 0x56, 0x42, 0x00]);
-    const packet = new Uint8Array(initBytes.length + bodyBytes.length + cutBytes.length);
-    packet.set(initBytes, 0);
-    packet.set(bodyBytes, initBytes.length);
-    packet.set(cutBytes, initBytes.length + bodyBytes.length);
+    let packet: Uint8Array;
+    if (input instanceof Uint8Array) {
+      packet = input;
+    } else {
+      const encoder = new TextEncoder();
+      const initBytes = new Uint8Array([0x1b, 0x40]);
+      const bodyBytes = encoder.encode(`${input}\n\n\n\n`);
+      const cutBytes = new Uint8Array([0x1d, 0x56, 0x42, 0x00]);
+      packet = new Uint8Array(initBytes.length + bodyBytes.length + cutBytes.length);
+      packet.set(initBytes, 0);
+      packet.set(bodyBytes, initBytes.length);
+      packet.set(cutBytes, initBytes.length + bodyBytes.length);
+    }
     await writer.write(packet);
     writer.releaseLock();
     return {ok: true};
@@ -537,4 +862,3 @@ export async function sendToSerialPrinter(text: string): Promise<{ok: boolean; e
     return {ok: false, error: err instanceof Error ? err.message : 'Serial write error'};
   }
 }
-

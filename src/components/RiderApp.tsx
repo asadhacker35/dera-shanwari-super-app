@@ -42,6 +42,7 @@ import {
   Truck,
   User as UserIcon,
   Wallet,
+  Wifi,
   WifiOff,
   X,
   XCircle,
@@ -67,6 +68,15 @@ import {
   showSystemNotification,
   type SystemNotificationPermission,
 } from '../lib/notifications';
+import {
+  createOutboxRecord,
+  listOutboxItems,
+  loadLocalCacheKv,
+  markOutboxItemRetry,
+  putOutboxItem,
+  removeOutboxItem,
+  saveLocalCacheKv,
+} from '../lib/offlineOutbox';
 import {
   getLocationFreshness,
   getOrCreateDeviceId,
@@ -165,10 +175,14 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
   const [decliningTarget, setDecliningTarget] = useState<RiderAssignment | null>(null);
   const [declineReason, setDeclineReason] = useState('');
 
-  // Network, Gmail RBAC, GPS & Push state
+  // Network, Offline Outbox Sync, Gmail RBAC, GPS & Push state
   const [isOnlineNet, setIsOnlineNet] = useState<boolean>(() =>
     typeof navigator === 'undefined' ? true : navigator.onLine,
   );
+  const [riderPendingSyncCount, setRiderPendingSyncCount] = useState(0);
+  const [riderSyncing, setRiderSyncing] = useState(false);
+  const [riderLastSyncError, setRiderLastSyncError] = useState<string | null>(null);
+  const [riderHasSyncedOnce, setRiderHasSyncedOnce] = useState(false);
   const [gmailAuthEntry, setGmailAuthEntry] = useState<AuthorizedStaffEmail | null>(null);
   const [fcmStatus, setFcmStatus] = useState<'idle' | 'active' | 'fallback'>('idle');
   const [gpsStatus, setGpsStatus] = useState<'idle' | 'watching' | 'error'>('idle');
@@ -181,13 +195,123 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
   const initialAssignmentsLoadedRef = useRef(false);
   const lastGpsPushMsRef = useRef(0);
   const activeAssignmentsRef = useRef<RiderAssignment[]>([]);
+  const flushingOutboxRef = useRef(false);
 
   const showToast = useCallback((type: 'success' | 'error' | 'info', text: string) => {
     setToast({type, text});
   }, []);
 
+  const refreshRiderPendingCount = useCallback(async () => {
+    const items = await listOutboxItems('rider');
+    setRiderPendingSyncCount(items.length);
+  }, []);
+
+  const flushRiderOutbox = useCallback(
+    async (forceRetry = false) => {
+      if (flushingOutboxRef.current) return;
+      const online = typeof navigator === 'undefined' ? isOnlineNet : navigator.onLine;
+      if (!online || !user) return;
+      const queued = await listOutboxItems('rider');
+      setRiderPendingSyncCount(queued.length);
+      if (queued.length === 0) {
+        setRiderLastSyncError(null);
+        return;
+      }
+
+      flushingOutboxRef.current = true;
+      setRiderSyncing(true);
+      let firstErr: string | null = null;
+      let syncedAny = false;
+      const nowMs = Date.now();
+
+      try {
+        for (const item of queued) {
+          if (!forceRetry && item.nextRetryAt && Date.parse(item.nextRetryAt) > nowMs) {
+            continue;
+          }
+          try {
+            await putOutboxItem({...item, syncState: 'syncing', syncStatus: 'syncing'});
+            const targetRef = doc(db, item.collectionName, item.entityId);
+            if (item.type === 'set') {
+              await setDoc(targetRef, item.payload, {merge: true});
+            } else {
+              await updateDoc(targetRef, item.payload);
+            }
+            await removeOutboxItem(item.operationId);
+            syncedAny = true;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Rider sync write failed';
+            if (!firstErr) firstErr = msg;
+            await markOutboxItemRetry(item, msg, 'failed');
+          }
+        }
+      } finally {
+        flushingOutboxRef.current = false;
+        setRiderSyncing(false);
+        const remaining = await listOutboxItems('rider');
+        setRiderPendingSyncCount(remaining.length);
+        setRiderLastSyncError(firstErr);
+        if (syncedAny && remaining.length === 0) {
+          setRiderHasSyncedOnce(true);
+          showToast('success', 'Offline rider delivery & cash updates synced to Counter.');
+        }
+      }
+    },
+    [isOnlineNet, showToast, user],
+  );
+
+  const riderSyncBadge = useMemo(() => {
+    if (!isOnlineNet) {
+      return {
+        state: 'offline' as const,
+        label: riderPendingSyncCount > 0 ? `Offline (${riderPendingSyncCount})` : 'Offline',
+        cls: 'bg-rose-500/15 border-rose-500/40 text-rose-300',
+      };
+    }
+    if (riderSyncing) {
+      return {
+        state: 'syncing' as const,
+        label: riderPendingSyncCount > 0 ? `Syncing (${riderPendingSyncCount})...` : 'Syncing...',
+        cls: 'bg-amber-500/15 border-amber-500/40 text-amber-300',
+      };
+    }
+    if (riderLastSyncError) {
+      return {
+        state: 'sync_failed' as const,
+        label: riderPendingSyncCount > 0 ? `Sync Failed (${riderPendingSyncCount})` : 'Sync Failed',
+        cls: 'bg-rose-500/20 border-rose-500/50 text-rose-200',
+      };
+    }
+    if (riderPendingSyncCount > 0) {
+      return {
+        state: 'pending_sync' as const,
+        label: `Sync Pending (${riderPendingSyncCount})`,
+        cls: 'bg-amber-500/15 border-amber-500/40 text-amber-300',
+      };
+    }
+    if (riderHasSyncedOnce) {
+      return {
+        state: 'synced' as const,
+        label: 'Synced',
+        cls: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300',
+      };
+    }
+    return {
+      state: 'online' as const,
+      label: 'Online',
+      cls: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300',
+    };
+  }, [isOnlineNet, riderHasSyncedOnce, riderLastSyncError, riderPendingSyncCount, riderSyncing]);
+
   useEffect(() => {
-    const onOnline = () => setIsOnlineNet(true);
+    void refreshRiderPendingCount();
+  }, [refreshRiderPendingCount]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnlineNet(true);
+      void flushRiderOutbox(true);
+    };
     const onOffline = () => setIsOnlineNet(false);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
@@ -195,7 +319,13 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
-  }, []);
+  }, [flushRiderOutbox]);
+
+  useEffect(() => {
+    if (isOnlineNet && user && riderPendingSyncCount > 0 && !riderSyncing) {
+      void flushRiderOutbox(false);
+    }
+  }, [flushRiderOutbox, isOnlineNet, riderPendingSyncCount, riderSyncing, user]);
 
   useEffect(() => {
     if (!toast) return;
@@ -338,7 +468,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
     }
   }, [user, profile?.status, notifPerm, syncRiderFcmDevice]);
 
-  // Listen to rider assignments + trigger instant notification on new assignment
+  // Listen to rider assignments (strict own-orders-only view) + cache locally for offline continuity
   useEffect(() => {
     if (!user || !profile || profile.status !== 'approved') {
       setAssignments([]);
@@ -347,13 +477,26 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
       return;
     }
 
+    const cacheKey = `rider_assignments_${user.uid}`;
+    let cancelled = false;
+    void loadLocalCacheKv<RiderAssignment[]>(cacheKey).then((cached) => {
+      if (cancelled || !cached || !Array.isArray(cached.value)) return;
+      const ownCached = cached.value.filter((a) => a.riderId === user.uid);
+      if (ownCached.length > 0) {
+        setAssignments((prev) => (prev.length === 0 ? ownCached : prev));
+      }
+    });
+
     const q = query(collection(db, 'riderAssignments'), where('riderId', '==', user.uid));
     const unsub = onSnapshot(
       q,
       (snap) => {
         const list = snap.docs
           .map((d) => ({id: d.id, ...(d.data() as Omit<RiderAssignment, 'id'>)}))
+          .filter((a) => a.riderId === user.uid)
           .sort((a, b) => (b.assignedAt || b.updatedAt || '').localeCompare(a.assignedAt || a.updatedAt || ''));
+
+        void saveLocalCacheKv(cacheKey, list);
 
         if (!initialAssignmentsLoadedRef.current) {
           list.forEach((a) => seenAssignmentIdsRef.current.add(a.id));
@@ -387,17 +530,25 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
         console.warn('Rider assignments listener error:', err);
       },
     );
-    return unsub;
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, [user, profile, showToast]);
 
+  const ownAssignments = useMemo(
+    () => (user ? assignments.filter((a) => a.riderId === user.uid) : []),
+    [assignments, user],
+  );
+
   const activeAssignments = useMemo(
-    () => assignments.filter((a) => !isTerminalStatus(a.status)),
-    [assignments],
+    () => ownAssignments.filter((a) => !isTerminalStatus(a.status)),
+    [ownAssignments],
   );
 
   const recentHistory = useMemo(
-    () => assignments.filter((a) => isTerminalStatus(a.status)).slice(0, 12),
-    [assignments],
+    () => ownAssignments.filter((a) => isTerminalStatus(a.status)).slice(0, 12),
+    [ownAssignments],
   );
 
   useEffect(() => {
@@ -801,8 +952,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
     const eventId = `evt_rider_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
     try {
-      const batch = writeBatch(db);
-      const assignRef = doc(db, 'riderAssignments', assignment.id);
+      // Build patches so both online Firestore batch and offline IndexedDB outbox stay identical
       const assignPatch: Record<string, unknown> = {
         status: nextStatus,
         lastEventId: eventId,
@@ -842,22 +992,24 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
         assignPatch.failureReason = cleanFailure;
       }
 
-      batch.update(assignRef, assignPatch);
-
       let trackingStatus: 'dispatched' | 'delivered' | 'completed' | null = null;
+      let orderPatch: Record<string, unknown> | null = null;
+      let clearActiveOrderOnRider = false;
+
       if (nextStatus === 'picked_up' && assignment.orderId) {
         trackingStatus = 'dispatched';
-        batch.update(doc(db, 'orders', assignment.orderId), {
+        orderPatch = {
           status: 'dispatched',
           operationalState: 'OUT_FOR_DELIVERY',
+          dispatchedAt: nowIso,
           updatedAt: nowIso,
-        });
+        };
       } else if (nextStatus === 'delivered' && assignment.orderId) {
         const codOrder = isCodAssignment(assignment);
         if (codOrder) {
           const collected = Number(assignPatch.collectedCashPkr ?? assignment.totalPkr ?? 0);
           trackingStatus = 'delivered';
-          batch.update(doc(db, 'orders', assignment.orderId), {
+          orderPatch = {
             status: 'delivered',
             operationalState: 'DELIVERED_PENDING_HANDOVER',
             paymentState: 'COD_COLLECTED_BY_RIDER',
@@ -865,29 +1017,26 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
             codCollectionStatus: 'collected_by_rider',
             deliveredAt: nowIso,
             updatedAt: nowIso,
-          });
+          };
         } else {
           // Verified online-paid orders complete directly with ZERO COD handover
           trackingStatus = 'completed';
-          batch.update(doc(db, 'orders', assignment.orderId), {
+          orderPatch = {
             status: 'completed',
             operationalState: 'COMPLETED',
             paymentState: 'ONLINE_PAID_VERIFIED',
             deliveredAt: nowIso,
             completedAt: nowIso,
             updatedAt: nowIso,
-          });
+          };
         }
-        batch.update(doc(db, 'riders', user.uid), {
-          activeOrderId: '',
-          updatedAt: nowIso,
-        });
+        clearActiveOrderOnRider = true;
       } else if (nextStatus === 'failed') {
         const cleanFailure = (options?.failureReason || 'Delivery issue reported by rider')
           .trim()
           .slice(0, 300);
         if (assignment.orderId) {
-          batch.update(doc(db, 'orders', assignment.orderId), {
+          orderPatch = {
             status: 'ready',
             operationalState: 'READY',
             incompleteReason: 'delivery_failed',
@@ -898,12 +1047,9 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
             riderName: '',
             riderPhone: '',
             updatedAt: nowIso,
-          });
+          };
         }
-        batch.update(doc(db, 'riders', user.uid), {
-          activeOrderId: '',
-          updatedAt: nowIso,
-        });
+        clearActiveOrderOnRider = true;
       }
 
       // Notification to Admin
@@ -915,7 +1061,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
         failed: 'rider_delivery_issue',
       };
       const notifId = `notif_${eventId}`;
-      batch.set(doc(db, 'notifications', notifId), {
+      const notifPayload: Record<string, unknown> = {
         id: notifId,
         type: notifTypeMap[nextStatus],
         title: `Order ${assignment.orderNumber || assignment.orderId} · ${nextStatus.replace(/_/g, ' ')}`.slice(0, 160),
@@ -931,9 +1077,107 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
         read: false,
         createdAt: nowIso,
         updatedAt: nowIso,
-      });
+      };
 
-      await batch.commit();
+      const queueOfflineTransition = async () => {
+        if (orderPatch && assignment.orderId) {
+          await putOutboxItem(
+            createOutboxRecord({
+              collectionName: 'orders',
+              entityId: assignment.orderId,
+              type: 'update',
+              payload: orderPatch,
+              sourcePortal: 'rider',
+              userId: user.uid,
+              idempotencyKey: `rider_order_${assignment.orderId}_${eventId}`,
+            }),
+          );
+        }
+        await putOutboxItem(
+          createOutboxRecord({
+            collectionName: 'riderAssignments',
+            entityId: assignment.id,
+            type: 'update',
+            payload: assignPatch,
+            sourcePortal: 'rider',
+            userId: user.uid,
+            idempotencyKey: `rider_assign_${assignment.id}_${eventId}`,
+          }),
+        );
+        if (clearActiveOrderOnRider) {
+          await putOutboxItem(
+            createOutboxRecord({
+              collectionName: 'riders',
+              entityId: user.uid,
+              type: 'update',
+              payload: {activeOrderId: '', updatedAt: nowIso},
+              sourcePortal: 'rider',
+              userId: user.uid,
+              idempotencyKey: `rider_clear_${user.uid}_${eventId}`,
+            }),
+          );
+        }
+        await putOutboxItem(
+          createOutboxRecord({
+            collectionName: 'notifications',
+            entityId: notifId,
+            type: 'set',
+            payload: notifPayload,
+            sourcePortal: 'rider',
+            userId: user.uid,
+            idempotencyKey: `rider_notif_${notifId}`,
+          }),
+        );
+        // Optimistic local state update so Rider sees updated status & COD balance immediately offline
+        setAssignments((prev) => {
+          const updated = prev.map((a) =>
+            a.id === assignment.id ? ({...a, ...assignPatch} as RiderAssignment) : a,
+          );
+          void saveLocalCacheKv(`rider_assignments_${user.uid}`, updated);
+          return updated;
+        });
+        await refreshRiderPendingCount();
+      };
+
+      const currentlyOnline = typeof navigator === 'undefined' ? isOnlineNet : navigator.onLine;
+      if (!currentlyOnline) {
+        await queueOfflineTransition();
+        showToast(
+          'info',
+          `Saved offline (${nextStatus.replace(/_/g, ' ')}) — queued in IndexedDB and will auto-sync on reconnect.`,
+        );
+        setDeliveringTarget(null);
+        setFailingTarget(null);
+        return;
+      }
+
+      const batch = writeBatch(db);
+      const assignRef = doc(db, 'riderAssignments', assignment.id);
+      batch.update(assignRef, assignPatch);
+      if (orderPatch && assignment.orderId) {
+        batch.update(doc(db, 'orders', assignment.orderId), orderPatch);
+      }
+      if (clearActiveOrderOnRider) {
+        batch.update(doc(db, 'riders', user.uid), {
+          activeOrderId: '',
+          updatedAt: nowIso,
+        });
+      }
+      batch.set(doc(db, 'notifications', notifId), notifPayload);
+
+      try {
+        await batch.commit();
+      } catch (commitErr) {
+        const errMsg = commitErr instanceof Error ? commitErr.message.toLowerCase() : '';
+        if (!navigator.onLine || errMsg.includes('offline') || errMsg.includes('network') || errMsg.includes('unavailable')) {
+          await queueOfflineTransition();
+          showToast('info', 'Network dropped — delivery status queued offline and will auto-sync.');
+          setDeliveringTarget(null);
+          setFailingTarget(null);
+          return;
+        }
+        throw commitErr;
+      }
 
       // Best-effort sync to publicOrderTracking (outside batch so POS orders without tracking doc don't fail)
       if (trackingStatus && assignment.orderId) {
@@ -981,28 +1225,81 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
       typeof assignment.collectedCashPkr === 'number'
         ? assignment.collectedCashPkr
         : assignment.totalPkr || 0;
-    try {
-      await updateDoc(doc(db, 'riderAssignments', assignment.id), {
-        cashHandoverStatus: 'submitted_by_rider',
-        cashSubmittedAt: nowIso,
-        updatedAt: nowIso,
+    const cashPatch: Record<string, unknown> = {
+      cashHandoverStatus: 'submitted_by_rider',
+      cashSubmittedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const notifId = `notif_cash_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const notifPayload: Record<string, unknown> = {
+      id: notifId,
+      type: 'rider_cash_submitted',
+      title: `Cash Submitted · ${assignment.orderNumber || assignment.orderId}`,
+      message: `${profile.name} handed over ${formatPkr(amount)} to the restaurant counter. Tap Confirm in Riders & Cash Ledger.`,
+      orderId: assignment.orderId,
+      riderId: user.uid,
+      status: 'logged',
+      read: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const queueOfflineCash = async () => {
+      await putOutboxItem(
+        createOutboxRecord({
+          collectionName: 'riderAssignments',
+          entityId: assignment.id,
+          type: 'update',
+          payload: cashPatch,
+          sourcePortal: 'rider',
+          userId: user.uid,
+          idempotencyKey: `rider_cash_${assignment.id}_${nowIso}`,
+        }),
+      );
+      await putOutboxItem(
+        createOutboxRecord({
+          collectionName: 'notifications',
+          entityId: notifId,
+          type: 'set',
+          payload: notifPayload,
+          sourcePortal: 'rider',
+          userId: user.uid,
+          idempotencyKey: `rider_cash_notif_${notifId}`,
+        }),
+      );
+      setAssignments((prev) => {
+        const updated = prev.map((a) =>
+          a.id === assignment.id ? ({...a, ...cashPatch} as RiderAssignment) : a,
+        );
+        void saveLocalCacheKv(`rider_assignments_${user.uid}`, updated);
+        return updated;
       });
+      await refreshRiderPendingCount();
+    };
+
+    try {
+      const currentlyOnline = typeof navigator === 'undefined' ? isOnlineNet : navigator.onLine;
+      if (!currentlyOnline) {
+        await queueOfflineCash();
+        showToast('info', `Cash handover (${formatPkr(amount)}) queued offline — will sync automatically when online.`);
+        return;
+      }
+
+      try {
+        await updateDoc(doc(db, 'riderAssignments', assignment.id), cashPatch);
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (!navigator.onLine || errMsg.includes('offline') || errMsg.includes('network') || errMsg.includes('unavailable')) {
+          await queueOfflineCash();
+          showToast('info', `Cash handover (${formatPkr(amount)}) queued offline — will sync automatically.`);
+          return;
+        }
+        throw err;
+      }
 
       // Notify Admin counter so they can 1-tap Confirm Received
-      const notifId = `notif_cash_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       try {
-        await setDoc(doc(db, 'notifications', notifId), {
-          id: notifId,
-          type: 'rider_cash_submitted',
-          title: `Cash Submitted · ${assignment.orderNumber || assignment.orderId}`,
-          message: `${profile.name} handed over ${formatPkr(amount)} to the restaurant counter. Tap Confirm in Riders & Cash Ledger.`,
-          orderId: assignment.orderId,
-          riderId: user.uid,
-          status: 'logged',
-          read: false,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        });
+        await setDoc(doc(db, 'notifications', notifId), notifPayload);
       } catch {
         // non-blocking
       }
@@ -1307,6 +1604,22 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              onClick={() => void flushRiderOutbox(true)}
+              title={riderLastSyncError || riderSyncBadge.label}
+              className={`h-9 px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 cursor-pointer ${riderSyncBadge.cls}`}
+            >
+              {riderSyncing ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : isOnlineNet ? (
+                <Wifi className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="hidden sm:inline">{riderSyncBadge.label}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => void handleEnableNotifications()}
               title={
                 notifPerm === 'granted'
@@ -1371,15 +1684,49 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
         </div>
       </header>
 
-      {/* Offline Banner */}
-      {!isOnlineNet && (
+      {/* Offline / Pending Sync / Sync Failed Banner */}
+      {!isOnlineNet ? (
         <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3">
           <div className="rounded-2xl bg-amber-500/20 border border-amber-400/50 px-4 py-2.5 text-xs text-amber-100 flex items-center gap-2 font-semibold">
             <WifiOff className="w-4 h-4 text-amber-300 shrink-0" />
-            <span>Offline — Reconnecting to Dera Shanwari server. Status updates will require network connection.</span>
+            <span>
+              Offline Mode — Delivery status &amp; COD cash updates are queued locally in IndexedDB ({riderPendingSyncCount} pending) and auto-sync when online.
+            </span>
           </div>
         </div>
-      )}
+      ) : riderLastSyncError ? (
+        <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3">
+          <div className="rounded-2xl bg-rose-500/20 border border-rose-400/50 px-4 py-2.5 text-xs text-rose-100 flex items-center justify-between gap-2 font-semibold">
+            <span>
+              Sync Failed ({riderPendingSyncCount} pending): {riderLastSyncError}
+            </span>
+            <button
+              type="button"
+              onClick={() => void flushRiderOutbox(true)}
+              className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+            >
+              Retry Sync
+            </button>
+          </div>
+        </div>
+      ) : riderPendingSyncCount > 0 ? (
+        <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3">
+          <div className="rounded-2xl bg-amber-500/15 border border-amber-400/40 px-4 py-2.5 text-xs text-amber-100 flex items-center justify-between gap-2 font-semibold">
+            <span>
+              {riderSyncing
+                ? `Syncing ${riderPendingSyncCount} queued delivery/cash event(s)...`
+                : `${riderPendingSyncCount} delivery/cash event(s) pending sync.`}
+            </span>
+            <button
+              type="button"
+              onClick={() => void flushRiderOutbox(true)}
+              className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 text-[11px] font-bold shrink-0 cursor-pointer"
+            >
+              Sync Now
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {/* Toast */}
       {toast && (

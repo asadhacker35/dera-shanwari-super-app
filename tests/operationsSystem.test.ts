@@ -233,7 +233,7 @@ test('Deployed firestore.rules enforces server-side Waiter, Counter, and Rider r
   assert.match(rules, /function isCounterStaff\(\)/);
   assert.match(rules, /match \/orders\/\{orderId\}[\s\S]*?allow delete:\s*if isValidId\(orderId\) && isAdmin\(\);/);
   assert.match(rules, /match \/tables\/\{tableId\}[\s\S]*?isApprovedWaiter\(\) &&[\s\S]*?incoming\(\)\.status == 'occupied'/);
-  assert.match(rules, /cashHandoverStatus != 'received_at_counter'/);
+  assert.match(rules, /(?:cashHandoverStatus|get\('cashHandoverStatus',\s*''\))\s*!=\s*'received_at_counter'/);
   assert.match(rules, /match \/expenses\/\{expenseId\}[\s\S]*?allow get, list:\s*if isAdmin\(\);/);
   assert.match(rules, /match \/cashSessions\/\{sessionId\}[\s\S]*?allow get, list:\s*if isAdmin\(\);/);
   assert.match(rules, /match \/inventoryItems\/\{itemId\}[\s\S]*?allow get, list:\s*if isAdmin\(\);/);
@@ -347,7 +347,7 @@ test('Gmail RBAC email normalization, validation, and firestore.rules authorized
   assert.match(rules, /match \/permissionAuditLogs\/\{logId\}/);
   assert.match(rules, /match \/riderDevices\/\{deviceId\}/);
   assert.match(rules, /function hasActiveEmailRole\(allowedRoles\)/);
-  assert.match(rules, /data\.status == 'active'/);
+  assert.match(rules, /(?:data\.status|get\('status',\s*''\)) == 'active'/);
   assert.match(rules, /allow update, delete:\s*if false;/); // immutable permissionAuditLogs
 });
 

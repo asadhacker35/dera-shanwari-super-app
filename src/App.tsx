@@ -16,6 +16,7 @@ import {InventoryView} from './components/InventoryView';
 import {KdsAndPrintView} from './components/KdsAndPrintView';
 import {LoginScreen} from './components/LoginScreen';
 import {MenuAndMigrationView} from './components/MenuAndMigrationView';
+import {OffersManagerView} from './components/OffersManagerView';
 import {OperationsMonitoringView} from './components/OperationsMonitoringView';
 import {OrdersView} from './components/OrdersView';
 import {AiManagerView, ReportsView} from './components/ReportsAndAiView';
@@ -27,10 +28,9 @@ import {WaiterApp} from './components/WaiterApp';
 import {WaitersView} from './components/WaitersView';
 import {WhatsAppOrderBotView} from './components/WhatsAppOrderBotView';
 import {AdminDataProvider, useAdminData} from './context/AdminDataContext';
-import {readCachedAdminSession} from './lib/localCache';
-import type {AdminTab} from './types';
+import type {AdminTab, PortalKey} from './types';
 
-type AppMode = 'customer' | 'admin' | 'counter' | 'waiter' | 'rider';
+type AppMode = PortalKey;
 type EnvAppMode = AppMode | 'dual';
 const ENV_APP_MODE: EnvAppMode =
   import.meta.env.VITE_APP_MODE === 'customer'
@@ -50,33 +50,46 @@ function detectInitialMode(): AppMode {
   try {
     const params = new URLSearchParams(window.location.search);
     const modeParam = (params.get('mode') || params.get('app') || '').toLowerCase();
-    const path = window.location.pathname.toLowerCase();
-    if (modeParam === 'counter' || path.endsWith('/counter')) {
+    const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    if (modeParam === 'counter' || path === '/counter' || path.endsWith('/counter')) {
       return 'counter';
     }
-    if (modeParam === 'rider' || path.endsWith('/rider') || path.endsWith('/delivery')) {
+    if (
+      modeParam === 'rider' ||
+      path === '/rider' ||
+      path === '/delivery' ||
+      path.endsWith('/rider') ||
+      path.endsWith('/delivery')
+    ) {
       return 'rider';
     }
-    if (modeParam === 'waiter' || path.endsWith('/waiter') || path.endsWith('/table')) {
+    if (
+      modeParam === 'waiter' ||
+      path === '/waiter' ||
+      path === '/table' ||
+      path.endsWith('/waiter') ||
+      path.endsWith('/table')
+    ) {
       return 'waiter';
     }
     if (
       modeParam === 'customer' ||
+      path === '/order' ||
+      path === '/customer' ||
+      path === '/menu' ||
       path.endsWith('/order') ||
       path.endsWith('/customer') ||
       path.endsWith('/menu')
     ) {
       return 'customer';
     }
-    if (modeParam === 'admin' || path.endsWith('/admin')) {
-      return 'admin';
-    }
-    if (readCachedAdminSession()) {
+    if (modeParam === 'admin' || path === '/admin' || path.endsWith('/admin')) {
       return 'admin';
     }
   } catch {
     // ignore URL parsing errors
   }
+  // Root URL always opens the public Customer App
   return 'customer';
 }
 
@@ -122,7 +135,7 @@ function AdminAppShell({
     );
   }
 
-  // Strictly redirect Counter-role accounts to CounterApp (zero access to Admin accounting)
+  // Strictly redirect Counter-only accounts to CounterApp (zero access to Admin accounting)
   if (isCounterStaff && !isAuthorizedAdmin) {
     return <CounterApp onOpenCustomerMenu={onOpenCustomerStorefront} />;
   }
@@ -144,6 +157,8 @@ function AdminAppShell({
         return <DepartmentSalesView />;
       case 'orders':
         return <OrdersView />;
+      case 'offers':
+        return <OffersManagerView />;
       case 'waiter':
         return <OperationsMonitoringView initialSection="waiter" onNavigate={setActiveTab} />;
       case 'whatsapp_bot':
@@ -238,13 +253,24 @@ export default function App() {
     }
   }, [appMode]);
 
+  useEffect(() => {
+    const onPopState = () => {
+      setAppMode(detectInitialMode());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   const switchMode = (nextMode: AppMode) => {
     if (ENV_APP_MODE !== 'dual') return;
     setAppMode(nextMode);
     try {
+      const targetPath = nextMode === 'customer' ? '/' : `/${nextMode}`;
       const url = new URL(window.location.href);
-      url.searchParams.set('mode', nextMode);
-      window.history.replaceState({}, '', url.toString());
+      url.pathname = targetPath;
+      url.searchParams.delete('mode');
+      url.searchParams.delete('app');
+      window.history.pushState({mode: nextMode}, '', url.pathname + url.search);
     } catch {
       // ignore history errors
     }
@@ -322,6 +348,7 @@ export default function App() {
         {quotaBanner}
         <CustomerApp
           onOpenAdminPortal={ENV_APP_MODE === 'dual' ? () => switchMode('admin') : undefined}
+          onOpenPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
         />
       </ErrorBoundary>
     );

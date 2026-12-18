@@ -20,6 +20,7 @@ import {
   runTransaction,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import sourceCatalog from '../data/sourceCatalog.json';
@@ -110,6 +111,19 @@ import {
   normalizeAuthorizedEmailKey,
 } from '../lib/orderStateMachine';
 import {buildLegacyOrderMigrationPlan} from '../lib/legacyMigration';
+import {
+  deleteDailyOfferFromFirestore,
+  saveDailyOfferToFirestore,
+  subscribeAllDailyOffers,
+  subscribePublicDailyOffers,
+} from '../lib/offers';
+import {
+  canStaffManageOffers,
+  hasPortalAccess,
+  pickPrimaryRole,
+  resolveEffectiveRoles,
+  toAdminRoleOrNull,
+} from '../lib/staffRoles';
 import type {
   AdminUser,
   AiActionLog,
@@ -118,6 +132,7 @@ import type {
   BackupLog,
   CashSession,
   CustomerRecord,
+  DailyOffer,
   DailyReportRecord,
   DeviceSyncRecord,
   DiningTable,
@@ -143,6 +158,7 @@ import type {
   RiderDeviceToken,
   RiderRecord,
   RiderSOS,
+  StaffRoleOption,
   StaffAccessStatus,
   StaffMember,
   StockMovement,
@@ -213,6 +229,10 @@ interface AdminDataContextValue {
   isCounterStaff: boolean;
   isCounterAuthorized: boolean;
   isApprovedWaiter: boolean;
+  isWaiterStaff: boolean;
+  isRiderStaff: boolean;
+  canManageOffers: boolean;
+  assignedRoles: StaffRoleOption[];
   isOfflinePosMode: boolean;
   authError: string | null;
   signInWithGoogle: () => Promise<void>;
@@ -245,6 +265,7 @@ interface AdminDataContextValue {
   admins: AdminUser[];
   authorizedEmails: AuthorizedStaffEmail[];
   permissionAuditLogs: PermissionAuditLog[];
+  dailyOffers: DailyOffer[];
   riderDevices: RiderDeviceToken[];
   categories: MenuCategory[];
   menuItems: MenuItem[];
@@ -315,6 +336,9 @@ interface AdminDataContextValue {
     email: string;
     name: string;
     role: AuthorizedStaffEmail['role'];
+    roles?: StaffRoleOption[];
+    canManageOffers?: boolean;
+    canReleaseTables?: boolean;
     notes?: string;
   }) => Promise<void>;
   setStaffEmailStatus: (
@@ -323,6 +347,9 @@ interface AdminDataContextValue {
     reason?: string,
   ) => Promise<void>;
   revokeStaffEmail: (emailKey: string, reason: string) => Promise<void>;
+  saveDailyOffer: (input: Omit<DailyOffer, 'createdBy' | 'createdAt' | 'updatedAt' | 'updatedBy'>) => Promise<void>;
+  deleteDailyOffer: (offerId: string) => Promise<void>;
+  toggleDailyOfferPublished: (offerId: string, published: boolean) => Promise<void>;
   adminEmergencyOrderOverride: (
     order: OrderRecord,
     patch: {
@@ -574,6 +601,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const [admins, setAdmins] = useState<AdminUser[]>(() => initialSnapshot?.admins || []);
   const [authorizedEmails, setAuthorizedEmails] = useState<AuthorizedStaffEmail[]>([]);
   const [permissionAuditLogs, setPermissionAuditLogs] = useState<PermissionAuditLog[]>([]);
+  const [dailyOffers, setDailyOffers] = useState<DailyOffer[]>([]);
+  const [currentAuthRecord, setCurrentAuthRecord] = useState<AuthorizedStaffEmail | null>(null);
   const [riderDevices, setRiderDevices] = useState<RiderDeviceToken[]>([]);
   const [categories, setCategories] = useState<MenuCategory[]>(() =>
     initialSnapshot?.categories?.length ? initialSnapshot.categories : fallbackCatalog.categories,
@@ -731,14 +760,46 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     (user?.email && user.emailVerified && OWNER_EMAILS.has(user.email.toLowerCase())) ||
       (adminProfile?.email && OWNER_EMAILS.has(adminProfile.email.toLowerCase())),
   );
+  const assignedRoles = useMemo<StaffRoleOption[]>(() => {
+    if (isOwner) return ['owner'];
+    if (currentAuthRecord && currentAuthRecord.active && currentAuthRecord.status === 'active') {
+      return resolveEffectiveRoles(currentAuthRecord);
+    }
+    if (adminProfile?.active) {
+      return resolveEffectiveRoles({role: adminProfile.role, roles: adminProfile.roles});
+    }
+    if (waiterProfile?.status === 'approved') {
+      return ['waiter'];
+    }
+    return [];
+  }, [isOwner, currentAuthRecord, adminProfile, waiterProfile]);
+
   const isCounterStaff = Boolean(
     !loggedOutExplicitly &&
       !isOwner &&
-      adminProfile?.active &&
-      adminProfile?.role === 'counter',
+      ((currentAuthRecord && hasPortalAccess(currentAuthRecord, 'counter', false) && !hasPortalAccess(currentAuthRecord, 'admin', false)) ||
+        (adminProfile?.active && adminProfile?.role === 'counter')),
+  );
+  const isWaiterStaff = Boolean(
+    !loggedOutExplicitly &&
+      (isOwner ||
+        hasPortalAccess(currentAuthRecord, 'waiter', isOwner) ||
+        assignedRoles.includes('waiter') ||
+        waiterProfile?.status === 'approved'),
+  );
+  const isRiderStaff = Boolean(
+    !loggedOutExplicitly &&
+      (isOwner || hasPortalAccess(currentAuthRecord, 'rider', isOwner) || assignedRoles.includes('rider')),
   );
   const isFullAdminProfile = Boolean(
-    adminProfile && adminProfile.active && adminProfile.role !== 'counter',
+    (currentAuthRecord && hasPortalAccess(currentAuthRecord, 'admin', isOwner)) ||
+      (adminProfile &&
+        adminProfile.active &&
+        (adminProfile.role === 'owner' ||
+          adminProfile.role === 'manager' ||
+          adminProfile.role === 'accountant' ||
+          (Array.isArray(adminProfile.roles) &&
+            adminProfile.roles.some((r) => r === 'owner' || r === 'manager' || r === 'accountant')))),
   );
   const isAuthorizedAdmin = Boolean(
     isOfflinePosMode ||
@@ -753,18 +814,44 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       (!loggedOutExplicitly &&
         user &&
         user.emailVerified &&
-        adminProfile?.active &&
-        adminProfile?.role === 'counter'),
+        (hasPortalAccess(currentAuthRecord, 'counter', isOwner) ||
+          (adminProfile?.active && (adminProfile?.role === 'counter' || adminProfile?.role === 'cashier')))),
   );
   const isApprovedWaiter = Boolean(
     !loggedOutExplicitly &&
-      (isOwner || Boolean(adminProfile && adminProfile.active) || waiterProfile?.status === 'approved'),
+      (isOwner ||
+        isWaiterStaff ||
+        Boolean(adminProfile && adminProfile.active && isFullAdminProfile) ||
+        waiterProfile?.status === 'approved'),
+  );
+  const canManageOffers = Boolean(
+    !loggedOutExplicitly &&
+      (isOwner ||
+        isAuthorizedAdmin ||
+        canStaffManageOffers(currentAuthRecord, isOwner) ||
+        Boolean(adminProfile?.active && adminProfile?.canManageOffers)),
   );
   const canSyncCloud = Boolean(
     user &&
       user.emailVerified &&
-      (isOwner || Boolean(adminProfile && adminProfile.active) || waiterProfile?.status === 'approved'),
+      (isOwner ||
+        Boolean(currentAuthRecord && currentAuthRecord.active && currentAuthRecord.status === 'active') ||
+        Boolean(adminProfile && adminProfile.active) ||
+        waiterProfile?.status === 'approved'),
   );
+
+  // Real-time subscription to centralized Daily Offers (scoped to published-only until Admin/Counter auth resolves)
+  useEffect(() => {
+    if (!authReady) return;
+    if (isAuthorizedAdmin || isCounterAuthorized) {
+      return subscribeAllDailyOffers((list) => {
+        setDailyOffers(list);
+      });
+    }
+    return subscribePublicDailyOffers((list) => {
+      setDailyOffers(list);
+    });
+  }, [authReady, isAuthorizedAdmin, isCounterAuthorized]);
 
   useEffect(() => {
     document.documentElement.dir = language === 'ur' ? 'rtl' : 'ltr';
@@ -789,6 +876,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         if (!u) {
           if (loggedOutExplicitly) {
             sessionRestoredRef.current = false;
+            setCurrentAuthRecord(null);
             setAdminProfile(null);
             setWaiterProfile(null);
             setWaiterProfileLoaded(false);
@@ -819,6 +907,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             email: u.email || '',
             name: u.displayName || 'Dera Shanwari Owner',
             role: 'owner',
+            roles: ['owner'],
+            canManageOffers: true,
+            canReleaseTables: true,
             active: true,
           };
           setAdminProfile(immediateProfile);
@@ -832,14 +923,16 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         }
 
         try {
-          // 1. Check Gmail-based staff authorization registry first (supports Counter, Waiter, Admin roles + revocation)
+          // 1. Check Gmail-based staff authorization registry first (supports multi-role: Counter+Waiter, etc. + revocation)
           if (emailLower && isValidStaffEmailFormat(emailLower) && !ownerMatch) {
             const emailAuthRef = doc(db, 'authorizedEmails', emailLower);
             const emailAuthSnap = await getDoc(emailAuthRef).catch(() => null);
             if (emailAuthSnap && emailAuthSnap.exists()) {
-              const authData = emailAuthSnap.data() as AuthorizedStaffEmail;
+              const authData = {id: emailAuthSnap.id, ...(emailAuthSnap.data() as Omit<AuthorizedStaffEmail, 'id'>)};
               if (authData.active === true && authData.status === 'active') {
                 const nowIso = new Date().toISOString();
+                const effRoles = resolveEffectiveRoles(authData);
+                setCurrentAuthRecord(authData);
                 void updateDoc(emailAuthRef, {
                   uid: u.uid,
                   photoUrl: u.photoURL || authData.photoUrl || '',
@@ -848,7 +941,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                   updatedAt: nowIso,
                 }).catch(() => {});
 
-                if (authData.role === 'waiter') {
+                if (effRoles.includes('waiter')) {
                   const approvedWaiter: WaiterRecord = {
                     id: u.uid,
                     uid: u.uid,
@@ -870,12 +963,16 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                     cachedAt: nowIso,
                   });
                 }
-                if (authData.role !== 'rider' && authData.role !== 'waiter') {
+                const adminRole = toAdminRoleOrNull(effRoles);
+                if (adminRole && (hasPortalAccess(authData, 'admin', false) || hasPortalAccess(authData, 'counter', false))) {
                   const profile: AdminUser = {
                     uid: u.uid,
                     email: u.email || emailLower,
                     name: authData.name || u.displayName || 'Staff',
-                    role: authData.role,
+                    role: adminRole,
+                    roles: effRoles,
+                    canManageOffers: Boolean(authData.canManageOffers),
+                    canReleaseTables: Boolean(authData.canReleaseTables),
                     active: true,
                   };
                   setAdminProfile(profile);
@@ -883,12 +980,13 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                   setAuthReady(true);
                   return;
                 }
-                if (authData.role === 'waiter' && disableAutoPrint) {
+                if (effRoles.includes('waiter') && disableAutoPrint) {
                   setAuthReady(true);
                   return;
                 }
               } else {
                 // Explicitly suspended or revoked — immediately deny access & clear cached session
+                setCurrentAuthRecord(null);
                 setAdminProfile(null);
                 setWaiterProfile(null);
                 writeCachedAdminSession(null);
@@ -921,6 +1019,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               email: u.email || '',
               name: u.displayName || 'Dera Shanwari Owner',
               role: 'owner',
+              roles: ['owner'],
+              canManageOffers: true,
+              canReleaseTables: true,
               active: true,
               createdAt: new Date().toISOString(),
               updatedAt: new Date().toISOString(),
@@ -944,6 +1045,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               email: u.email || '',
               name: u.displayName || 'Owner',
               role: 'owner',
+              roles: ['owner'],
+              canManageOffers: true,
+              canReleaseTables: true,
               active: true,
             };
             setAdminProfile(fallbackProfile);
@@ -979,10 +1083,14 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     const unsub = onSnapshot(
       emailAuthRef,
       (snap) => {
-        if (!snap.exists()) return;
-        const authData = snap.data() as AuthorizedStaffEmail;
+        if (!snap.exists()) {
+          setCurrentAuthRecord(null);
+          return;
+        }
+        const authData = {id: snap.id, ...(snap.data() as Omit<AuthorizedStaffEmail, 'id'>)};
         if (authData.active !== true || authData.status !== 'active') {
           sessionRestoredRef.current = false;
+          setCurrentAuthRecord(null);
           setAdminProfile(null);
           setWaiterProfile(null);
           writeCachedAdminSession(null);
@@ -993,26 +1101,37 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           pushToast('error', 'Your staff access was deactivated by Admin.');
           return;
         }
-        if (authData.role === 'waiter') {
+        setCurrentAuthRecord(authData);
+        const effRoles = resolveEffectiveRoles(authData);
+        if (effRoles.includes('waiter')) {
           setWaiterProfile((prev) => ({
             ...(prev || {id: user.uid, uid: user.uid, email: emailLower}),
             name: authData.name || prev?.name || user.displayName || 'Waiter',
             status: 'approved',
           }));
           setWaiterProfileLoaded(true);
-          return;
+        } else {
+          setWaiterProfile(null);
+          writeCachedWaiterSession(null);
         }
-        if (authData.role !== 'rider') {
+        const adminRole = toAdminRoleOrNull(effRoles);
+        if (adminRole && (hasPortalAccess(authData, 'admin', false) || hasPortalAccess(authData, 'counter', false))) {
           const updatedProfile: AdminUser = {
             uid: user.uid,
             email: user.email || emailLower,
             name: authData.name || user.displayName || 'Staff',
-            role: authData.role,
+            role: adminRole,
+            roles: effRoles,
+            canManageOffers: Boolean(authData.canManageOffers),
+            canReleaseTables: Boolean(authData.canReleaseTables),
             active: true,
           };
           setAdminProfile(updatedProfile);
           setAuthError(null);
           writeCachedAdminSession({...updatedProfile, cachedAt: new Date().toISOString()});
+        } else {
+          setAdminProfile(null);
+          writeCachedAdminSession(null);
         }
       },
       () => {
@@ -2136,10 +2255,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         await safeSetDoc('auditLogs', auditId, {
           id: auditId,
           action: 'rider_deleted',
+          entityType: 'rider',
+          entityId: riderId,
+          summary: `Deleted rider ${riderId}`,
+          details: (reason || 'Admin manual deletion').slice(0, 400),
           actorEmail: actor,
-          targetId: riderId,
-          reason: reason || 'Admin manual deletion',
-          timestamp: nowIso,
+          actorUid: user?.uid || '',
           createdAt: nowIso,
         });
         await safeDeleteDoc('riders', riderId);
@@ -2170,10 +2291,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         await safeSetDoc('auditLogs', auditId, {
           id: auditId,
           action: 'customer_deleted',
+          entityType: 'customer',
+          entityId: customerId,
+          summary: `Deleted customer ${customerId}`,
+          details: (reason || 'Admin manual deletion').slice(0, 400),
           actorEmail: actor,
-          targetId: customerId,
-          reason: reason || 'Admin manual deletion',
-          timestamp: nowIso,
+          actorUid: user?.uid || '',
           createdAt: nowIso,
         });
         await safeDeleteDoc('customers', customerId);
@@ -2311,8 +2434,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         downloadDailyReportArchivePdf(report, settings);
       }
 
-      await safeSetDoc('restaurantSettings', 'default', {
-        ...settings,
+      await safeSetDoc('restaurantSettings/default/private', 'config', {
         lastDayClosedAt: nowIso,
         updatedAt: nowIso,
       });
@@ -2823,9 +2945,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       (a, b) => (a.sortOrder || 0) - (b.sortOrder || 0),
     );
     listen<DiningTable>('tables', query(collection(db, 'tables'), limit(100)), setTables);
+    const isWaiterOnlyListener = canAttachWaiter && !canAttachAdmin && !canAttachCounter;
     listen<OrderRecord>(
       'orders',
-      query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(250)),
+      isWaiterOnlyListener
+        ? query(collection(db, 'orders'), where('orderType', '==', 'dine_in'), orderBy('createdAt', 'desc'), limit(250))
+        : query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(250)),
       setOrders,
       normalizeOrderDoc,
       (a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''),
@@ -3870,6 +3995,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       email: string;
       name: string;
       role: AuthorizedStaffEmail['role'];
+      roles?: StaffRoleOption[];
+      canManageOffers?: boolean;
+      canReleaseTables?: boolean;
       notes?: string;
     }) => {
       if (!isAuthorizedAdmin) {
@@ -3886,12 +4014,20 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       const nowIso = new Date().toISOString();
       const actorEmail = user?.email || adminProfile?.email || 'admin';
       const existing = authorizedEmails.find((e) => e.id === emailKey || e.email.toLowerCase() === emailKey);
+      const effectiveRoles: StaffRoleOption[] =
+        Array.isArray(input.roles) && input.roles.length > 0
+          ? Array.from(new Set(input.roles))
+          : [input.role];
+      const primaryRole = pickPrimaryRole(effectiveRoles, input.role);
 
       const record: AuthorizedStaffEmail = {
         id: emailKey,
         email: emailKey,
         name: cleanName,
-        role: input.role,
+        role: primaryRole,
+        roles: effectiveRoles,
+        canManageOffers: Boolean(input.canManageOffers),
+        canReleaseTables: Boolean(input.canReleaseTables),
         status: 'active',
         active: true,
         uid: existing?.uid,
@@ -3906,13 +4042,15 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       await safeSetDoc('authorizedEmails', emailKey, record as unknown as Record<string, unknown>);
 
       const auditId = `perm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const prevRolesText = existing ? resolveEffectiveRoles(existing).join('+') : undefined;
+      const newRolesText = effectiveRoles.join('+');
       const auditDoc: PermissionAuditLog = {
         id: auditId,
-        action: existing ? (existing.role !== input.role ? 'role_change' : 'activate') : 'grant',
+        action: existing ? (prevRolesText !== newRolesText ? 'role_change' : 'activate') : 'grant',
         targetEmail: emailKey,
         targetName: cleanName,
-        previousRole: existing?.role,
-        newRole: input.role,
+        previousRole: prevRolesText || existing?.role,
+        newRole: newRolesText,
         previousStatus: existing?.status,
         newStatus: 'active',
         reason: (input.notes || '').trim().slice(0, 300) || 'Granted by Admin',
@@ -3921,9 +4059,59 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         createdAt: nowIso,
       };
       await safeSetDoc('permissionAuditLogs', auditId, auditDoc as unknown as Record<string, unknown>);
-      pushToast('success', `${cleanName} (${emailKey}) authorized as ${input.role.toUpperCase()}.`);
+      pushToast('success', `${cleanName} (${emailKey}) authorized as ${newRolesText.toUpperCase()}.`);
     },
     [isAuthorizedAdmin, authorizedEmails, user, adminProfile, safeSetDoc, pushToast],
+  );
+
+  const saveDailyOffer = useCallback(
+    async (input: Omit<DailyOffer, 'createdBy' | 'createdAt' | 'updatedAt' | 'updatedBy'>) => {
+      if (!canManageOffers) {
+        throw new Error('You do not have permission to create or edit Daily Offers.');
+      }
+      const nowIso = new Date().toISOString();
+      const actorEmail = user?.email || adminProfile?.email || 'staff';
+      const existing = dailyOffers.find((o) => o.id === input.id);
+      const record: DailyOffer = {
+        ...input,
+        createdBy: existing?.createdBy || actorEmail,
+        createdAt: existing?.createdAt || nowIso,
+        updatedAt: nowIso,
+        updatedBy: actorEmail,
+      };
+      await saveDailyOfferToFirestore(record);
+      pushToast('success', existing ? `Updated offer "${record.title}".` : `Created offer "${record.title}".`);
+    },
+    [canManageOffers, dailyOffers, user, adminProfile, pushToast],
+  );
+
+  const deleteDailyOffer = useCallback(
+    async (offerId: string) => {
+      if (!canManageOffers) {
+        throw new Error('You do not have permission to delete Daily Offers.');
+      }
+      await deleteDailyOfferFromFirestore(offerId);
+      pushToast('warning', 'Daily offer deleted.');
+    },
+    [canManageOffers, pushToast],
+  );
+
+  const toggleDailyOfferPublished = useCallback(
+    async (offerId: string, published: boolean) => {
+      if (!canManageOffers) {
+        throw new Error('You do not have permission to publish or unpublish Daily Offers.');
+      }
+      const existing = dailyOffers.find((o) => o.id === offerId);
+      if (!existing) throw new Error('Offer not found.');
+      await saveDailyOfferToFirestore({
+        ...existing,
+        published,
+        updatedBy: user?.email || adminProfile?.email || 'staff',
+        updatedAt: new Date().toISOString(),
+      });
+      pushToast('success', published ? `Published "${existing.title}".` : `Unpublished "${existing.title}".`);
+    },
+    [canManageOffers, dailyOffers, user, adminProfile, pushToast],
   );
 
   const setStaffEmailStatus = useCallback(
@@ -5246,18 +5434,19 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         return {ok: false, message: 'Only READY orders can be marked served.'};
       }
       const nowIso = new Date().toISOString();
-      const actor = waiterProfile?.name || user?.email || adminProfile?.email || 'waiter';
+      const actorName = waiterProfile?.name || user?.email || adminProfile?.email || 'waiter';
+      const actorEmail = (user?.email || adminProfile?.email || '').toLowerCase();
       await safeUpdateDoc('orders', orderDocId, {
         isServed: true,
         servedAt: nowIso,
-        servedBy: actor,
-        updatedBy: actor,
+        servedBy: actorName,
+        updatedBy: actorEmail || actorName,
         updatedAt: nowIso,
       });
       await safeSetDoc(`orders/${orderDocId}/events`, `evt_served_${Date.now()}`, {
         action: 'waiter_marked_served',
-        note: `Table served by ${actor}`,
-        actorEmail: actor,
+        note: `Table served by ${actorName}`,
+        actorEmail,
         createdAt: nowIso,
       });
       pushToast('success', `${order.tableLabel || `#${order.orderNumber}`} marked Served.`);
@@ -5759,13 +5948,23 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         await itemBatch.commit();
       }
 
-      // Also save restaurant logo from Cartline if not yet set
+      // Also save restaurant logo from Cartline if not yet set (excluding private admin-only fields)
       if (sourceCatalog.brandLogoUrl) {
+        const {
+          deletePinCode: _pin,
+          openingCashPkr: _cash,
+          lastDayClosedAt: _closed,
+          riderCommissionText: _comm,
+          ...publicOperationalSettings
+        } = {...DEFAULT_SETTINGS, ...settings};
+        void _pin;
+        void _cash;
+        void _closed;
+        void _comm;
         await setDoc(
           doc(db, 'restaurantSettings', 'default'),
           {
-            ...DEFAULT_SETTINGS,
-            ...settings,
+            ...publicOperationalSettings,
             logoUrl: settings.logoUrl || sourceCatalog.brandLogoUrl,
             updatedAt: nowIso,
           },
@@ -5818,6 +6017,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     isCounterStaff,
     isCounterAuthorized,
     isApprovedWaiter,
+    isWaiterStaff,
+    isRiderStaff,
+    canManageOffers,
+    assignedRoles,
     isOfflinePosMode,
     authError,
     signInWithGoogle,
@@ -5846,6 +6049,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     admins,
     authorizedEmails,
     permissionAuditLogs,
+    dailyOffers,
     riderDevices,
     categories,
     menuItems,
@@ -5896,6 +6100,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     grantOrUpdateStaffEmail,
     setStaffEmailStatus,
     revokeStaffEmail,
+    saveDailyOffer,
+    deleteDailyOffer,
+    toggleDailyOfferPublished,
     adminEmergencyOrderOverride,
     counterEditOrderItems,
     markDineInOrderServed,

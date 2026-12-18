@@ -1,0 +1,69 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function authEmailLower() {
+      return isVerifiedUser() && request.auth.token.email is string
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
+    function isOwnerEmail() {
+      return isVerifiedUser() && (
+        authEmailLower() == 'derashanwariresturantfastfood@gmail.com' ||
+        authEmailLower() == 'derashanwarirestaurantfastfood@gmail.com'
+      );
+    }
+
+    // Staff authorization in Storage rules relies on Owner email OR Firebase Auth custom claims
+    // provisioned by the `setStaffAccess` Cloud Function (`admin`, `canManageOffers`, `active`).
+    function hasAdminClaim() {
+      return isVerifiedUser() &&
+        request.auth.token.active == true &&
+        request.auth.token.admin == true;
+    }
+
+    function canManageOffersClaim() {
+      return isOwnerEmail() ||
+        hasAdminClaim() ||
+        (isVerifiedUser() &&
+          request.auth.token.active == true &&
+          request.auth.token.canManageOffers == true);
+    }
+
+    function isValidImageUpload() {
+      return request.resource != null &&
+        request.resource.size < 5 * 1024 * 1024 &&
+        request.resource.contentType != null &&
+        request.resource.contentType.matches('image/.*');
+    }
+
+    // Daily Offers images: public read for Customer App, restricted image upload for Offer Managers
+    match /dailyOffers/{offerId}/{fileName} {
+      allow read: if true;
+      allow create, update: if canManageOffersClaim() && isValidImageUpload();
+      allow delete: if canManageOffersClaim();
+    }
+
+    // Menu images: public read for Customer App, Admin/Owner write only
+    match /menu/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if (isOwnerEmail() || hasAdminClaim()) && isValidImageUpload();
+      allow delete: if isOwnerEmail() || hasAdminClaim();
+    }
+
+    // Default deny everything else
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

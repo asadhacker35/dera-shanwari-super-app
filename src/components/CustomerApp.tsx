@@ -3,12 +3,15 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronRight,
   ClipboardPaste,
   Clock,
   Copy,
   Crosshair,
   Edit3,
+  Flame,
   Heart,
+  Home,
   ImagePlus,
   Loader2,
   Lock,
@@ -20,9 +23,12 @@ import {
   QrCode,
   RotateCcw,
   Search,
+  Settings,
   ShieldCheck,
   ShoppingBag,
+  Sparkles,
   Star,
+  Tag,
   Trash2,
   Truck,
   Upload,
@@ -53,6 +59,11 @@ import {useOnlineStatus} from '../hooks/usePWA';
 import {ThemeToggleButton} from '../lib/theme';
 import {LiveDeliveryMap} from './LiveDeliveryMap';
 import {ReceiptScannerModal} from './ReceiptScannerModal';
+import {
+  CustomerSettingsPanel,
+  readCustomerExtendedProfile,
+  type CustomerPaymentPreference,
+} from './CustomerSettingsPanel';
 import {
   clearAllCustomerLocalData,
   clearQueuedCustomerOrders,
@@ -87,9 +98,15 @@ import {
 } from '../lib/format';
 import {applyDefaultCatalogVariants} from '../lib/localCache';
 import {
+  isOfferCurrentlyValid,
+  resolveValidatedOfferPrice,
+  subscribePublicDailyOffers,
+} from '../lib/offers';
+import {
   getItemStartingPricePkr,
   getSelectableDishOptions,
   resolveVariantPricePkr,
+  type DailyOffer,
   type DiningTable,
   type MenuCategory,
   type MenuItem,
@@ -98,15 +115,17 @@ import {
   type OrderRecord,
   type OrderReview,
   type OrderType,
+  type PortalKey,
   type PublicOrderTracking,
   type RestaurantSettings,
 } from '../types';
 
-type CustomerPageView = 'menu' | 'favorites' | 'track';
-type PaymentChoice = 'Cash on Delivery' | 'EasyPaisa' | 'JazzCash';
+type CustomerPageView = 'home' | 'cart' | 'offers' | 'settings' | 'favorites' | 'track';
+type PaymentChoice = CustomerPaymentPreference;
 
 interface CustomerAppProps {
   onOpenAdminPortal?: () => void;
+  onOpenPortal?: (portal: PortalKey) => void;
 }
 
 const DEFAULT_PUBLIC_SETTINGS: Partial<RestaurantSettings> = {
@@ -122,11 +141,11 @@ const DEFAULT_PUBLIC_SETTINGS: Partial<RestaurantSettings> = {
 };
 
 const STATUS_STEPS: {key: OrderRecord['status']; label: string}[] = [
-  {key: 'pending', label: 'Received'},
-  {key: 'preparing', label: 'Cooking'},
-  {key: 'ready', label: 'Ready'},
-  {key: 'dispatched', label: 'On the Way'},
-  {key: 'delivered', label: 'Delivered'},
+  {key: 'pending', label: 'NEW'},
+  {key: 'preparing', label: 'PREPARING'},
+  {key: 'ready', label: 'READY'},
+  {key: 'dispatched', label: 'DISPATCH'},
+  {key: 'delivered', label: 'COMPLETE'},
 ];
 
 interface ParsedQrTableParam {
@@ -208,7 +227,7 @@ function formatTableBadgeLabel(rawTable: string): string {
   return /^table\b/i.test(clean) ? clean : `Table ${clean}`;
 }
 
-export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => {
+export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOpenPortal}) => {
   const isOnline = useOnlineStatus();
   const initialCatalog = useMemo(() => readPublicCatalogCache(), []);
   const initialQrParam = useMemo(() => parseQrTableFromLocation(), []);
@@ -220,7 +239,15 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
   const [categories, setCategories] = useState<MenuCategory[]>(() => initialCatalog.categories);
   const [menuItems, setMenuItems] = useState<MenuItem[]>(() => initialCatalog.menuItems);
 
-  const [view, setView] = useState<CustomerPageView>('menu');
+  // Real-time Daily Offers state (backed by IndexedDB cache when offline)
+  const [liveOffers, setLiveOffers] = useState<DailyOffer[]>([]);
+  const [offersMeta, setOffersMeta] = useState<{fromCache: boolean; stale: boolean}>({
+    fromCache: false,
+    stale: false,
+  });
+  const [offerSnapshots, setOfferSnapshots] = useState<Record<string, DailyOffer>>({});
+
+  const [view, setView] = useState<CustomerPageView>('home');
   const [orderType, setOrderType] = useState<OrderType>(() =>
     initialQrParam ? 'dine_in' : 'delivery',
   );
@@ -230,6 +257,9 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
 
   // Bag / Cart State
   const [cart, setCart] = useState<Record<string, number>>({});
+  const [cartModifiers, setCartModifiers] = useState<
+    Record<string, {name: string; priceDeltaPkr: number}[]>
+  >({});
   const [spiceLevel, setSpiceLevel] = useState<'Normal' | 'Medium' | 'Spicy'>('Medium');
   const [orderNote, setOrderNote] = useState('');
   const [dineInTable, setDineInTable] = useState<string>(() => initialQrParam?.tableNumber || '1');
@@ -253,10 +283,11 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
   const [resubmittingProof, setResubmittingProof] = useState(false);
   const submitLockRef = useRef(false);
 
-  // Dish Details & Variant / Size Selector Modal State
+  // Dish Details & Variant / Size / Extras Selector Modal State
   const [selectedDishModal, setSelectedDishModal] = useState<MenuItem | null>(null);
   const [modalVariantKey, setModalVariantKey] = useState<string>('');
   const [modalVariantSearch, setModalVariantSearch] = useState<string>('');
+  const [modalSelectedExtras, setModalSelectedExtras] = useState<string[]>([]);
   const [modalQty, setModalQty] = useState<number>(1);
 
   // Saved First-Time Address State (locked once saved, editable on demand)
@@ -278,8 +309,11 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
   const [locatingGps, setLocatingGps] = useState(false);
   const [gpsStatusMsg, setGpsStatusMsg] = useState<{type: 'ok' | 'err'; text: string} | null>(null);
 
-  // Payment State (COD / EasyPaisa / JazzCash + Copy + TID + Screenshot)
-  const [paymentMethod, setPaymentMethod] = useState<PaymentChoice>('Cash on Delivery');
+  // Payment State (COD / EasyPaisa / JazzCash / Bank Transfer + Copy + TID + Screenshot)
+  const [paymentMethod, setPaymentMethod] = useState<PaymentChoice>(() => {
+    const pref = readCustomerExtendedProfile(readSavedCustomerAddress()).preferredPayment;
+    return pref || 'Cash on Delivery';
+  });
   const [copiedWallet, setCopiedWallet] = useState<string | null>(null);
   const [transactionId, setTransactionId] = useState('');
   const [paymentProofDataUrl, setPaymentProofDataUrl] = useState('');
@@ -331,6 +365,22 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
     }, 3500);
   }, []);
 
+  // Subscribe to real-time published Daily Offers (automatically seeded from IndexedDB when offline)
+  useEffect(() => {
+    const unsub = subscribePublicDailyOffers((offers, meta) => {
+      setLiveOffers(offers);
+      setOffersMeta(meta);
+      setOfferSnapshots((prev) => {
+        const next = {...prev};
+        for (const o of offers) {
+          next[o.id] = o;
+        }
+        return next;
+      });
+    });
+    return unsub;
+  }, []);
+
   // Re-detect table QR params on navigation/hash change & notify diner cleanly
   useEffect(() => {
     if (initialQrParam) {
@@ -345,7 +395,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
         setQrRequestedTableId(detected.tableId);
         setDineInTable(detected.tableNumber || '1');
         setOrderType('dine_in');
-        setView('menu');
+        setView('home');
         showToast(`${formatTableBadgeLabel(labelSeed)} detected — ready to order at your table.`);
       }
     };
@@ -638,6 +688,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
     setSelectedDishModal(item);
     setModalVariantKey(firstOpt ? firstOpt.key : '');
     setModalVariantSearch('');
+    setModalSelectedExtras([]);
     setModalQty(1);
   }, []);
 
@@ -671,26 +722,112 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
     item: MenuItem,
     variant: MenuModifierOption | null,
     qty: number,
+    extras: MenuModifierOption[] = [],
   ) => {
     if (qty <= 0) return;
     const vKey = variant ? (variant.id || variant.name) : '';
-    const cartKey = vKey ? `${item.id}::${vKey}` : item.id;
+    const sortedExtras = [...extras].sort((a, b) => a.name.localeCompare(b.name));
+    const extrasKey =
+      sortedExtras.length > 0
+        ? `|ext:${sortedExtras.map((e) => e.id || e.name).join(',')}`
+        : '';
+    const cartKey = `${item.id}${vKey ? `::${vKey}` : ''}${extrasKey}`;
+    if (sortedExtras.length > 0) {
+      setCartModifiers((prev) => ({
+        ...prev,
+        [cartKey]: sortedExtras.map((e) => ({
+          name: e.name,
+          priceDeltaPkr: Math.max(0, Math.round(Number(e.pricePkr ?? e.priceDeltaPkr) || 0)),
+        })),
+      }));
+    }
     adjustCart(cartKey, qty);
     showToast(
       variant
-        ? `Added ${qty}x ${item.name} (${variant.name}) to bag`
-        : `Added ${qty}x ${item.name} to bag`,
+        ? `Added ${qty}x ${item.name} (${variant.name}) to cart`
+        : `Added ${qty}x ${item.name} to cart`,
     );
   };
+
+  const handleAddOfferToCart = useCallback(
+    (offer: DailyOffer, qty = 1) => {
+      try {
+        resolveValidatedOfferPrice(offer);
+        setOfferSnapshots((prev) => ({...prev, [offer.id]: offer}));
+        adjustCart(`offer::${offer.id}`, qty);
+        showToast(`Added offer "${offer.title}" to cart!`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'This offer is no longer valid.');
+      }
+    },
+    [showToast],
+  );
+
+  const activeValidOffers = useMemo(
+    () => liveOffers.filter((o) => isOfferCurrentlyValid(o)),
+    [liveOffers],
+  );
+
+  const validateCartOffers = useCallback((): {
+    ok: boolean;
+    message?: string;
+    expiredKeys: string[];
+  } => {
+    const expiredKeys: string[] = [];
+    const expiredTitles: string[] = [];
+    for (const [cartKey, qty] of Object.entries(cart)) {
+      if (!cartKey.startsWith('offer::') || qty <= 0) continue;
+      const offerId = cartKey.slice('offer::'.length);
+      const latest = liveOffers.find((o) => o.id === offerId) || offerSnapshots[offerId];
+      if (!latest) {
+        expiredKeys.push(cartKey);
+        expiredTitles.push('Selected offer');
+        continue;
+      }
+      try {
+        resolveValidatedOfferPrice(latest);
+      } catch {
+        expiredKeys.push(cartKey);
+        expiredTitles.push(latest.title);
+      }
+    }
+    if (expiredKeys.length > 0) {
+      return {
+        ok: false,
+        message: `Offer expired or unavailable: ${expiredTitles.join(', ')}. Please remove expired offers before checkout.`,
+        expiredKeys,
+      };
+    }
+    return {ok: true, expiredKeys: []};
+  }, [cart, liveOffers, offerSnapshots]);
 
   const cartLines = useMemo<OrderLineItem[]>(() => {
     return Object.entries(cart)
       .map(([cartKey, quantity]) => {
-        const sepIdx = cartKey.indexOf('::');
-        const itemId = sepIdx >= 0 ? cartKey.slice(0, sepIdx) : cartKey;
-        const variantKey = sepIdx >= 0 ? cartKey.slice(sepIdx + 2) : '';
+        if (quantity <= 0) return null;
+        if (cartKey.startsWith('offer::')) {
+          const offerId = cartKey.slice('offer::'.length);
+          const offer = liveOffers.find((o) => o.id === offerId) || offerSnapshots[offerId];
+          if (!offer) return null;
+          const valid = isOfferCurrentlyValid(offer);
+          const unitPricePkr = valid
+            ? Math.round(offer.discountedPricePkr)
+            : Math.round(offer.regularPricePkr);
+          return {
+            lineId: cartKey,
+            itemId: `offer_${offer.id}`,
+            name: valid ? `Offer: ${offer.title}` : `Offer (Expired): ${offer.title}`,
+            unitPricePkr,
+            quantity,
+            lineTotalPkr: unitPricePkr * quantity,
+          } as OrderLineItem;
+        }
+        const [basePart] = cartKey.split('|ext:');
+        const sepIdx = basePart.indexOf('::');
+        const itemId = sepIdx >= 0 ? basePart.slice(0, sepIdx) : basePart;
+        const variantKey = sepIdx >= 0 ? basePart.slice(sepIdx + 2) : '';
         const item = menuItems.find((m) => m.id === itemId);
-        if (!item || quantity <= 0) return null;
+        if (!item) return null;
         const selectableOptions = getSelectableDishOptions(item);
         const matchedOption = variantKey
           ? selectableOptions.find(
@@ -704,11 +841,14 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
         const matchedVariant = !matchedOption && variantKey
           ? (item.variants || []).find((v) => v.id === variantKey || v.name === variantKey)
           : undefined;
-        const unitPricePkr = matchedOption
+        const baseUnitPrice = matchedOption
           ? matchedOption.pricePkr
           : matchedVariant
             ? resolveVariantPricePkr(item.pricePkr, matchedVariant)
             : item.pricePkr;
+        const extras = cartModifiers[cartKey] || [];
+        const extrasDelta = extras.reduce((s, m) => s + (m.priceDeltaPkr || 0), 0);
+        const unitPricePkr = baseUnitPrice + extrasDelta;
         const variantLabel = matchedOption ? matchedOption.label : matchedVariant?.name;
         const displayName = variantLabel ? `${item.name} (${variantLabel})` : item.name;
         return {
@@ -717,11 +857,24 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
           name: displayName,
           unitPricePkr,
           quantity,
+          ...(extras.length > 0 ? {modifiers: extras} : {}),
           lineTotalPkr: unitPricePkr * quantity,
         } as OrderLineItem;
       })
       .filter((x): x is OrderLineItem => x !== null);
-  }, [cart, menuItems]);
+  }, [cart, cartModifiers, liveOffers, menuItems, offerSnapshots]);
+
+  const offerDiscountPkr = useMemo(() => {
+    let saved = 0;
+    for (const [cartKey, qty] of Object.entries(cart)) {
+      if (!cartKey.startsWith('offer::') || qty <= 0) continue;
+      const offerId = cartKey.slice('offer::'.length);
+      const offer = liveOffers.find((o) => o.id === offerId) || offerSnapshots[offerId];
+      if (!offer || !isOfferCurrentlyValid(offer)) continue;
+      saved += Math.max(0, Math.round(offer.regularPricePkr - offer.discountedPricePkr)) * qty;
+    }
+    return saved;
+  }, [cart, liveOffers, offerSnapshots]);
 
   const totalQty = useMemo(() => cartLines.reduce((s, i) => s + i.quantity, 0), [cartLines]);
   const subtotalPkr = useMemo(() => cartLines.reduce((s, i) => s + i.lineTotalPkr, 0), [cartLines]);
@@ -738,7 +891,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
     return menuItems.filter((item) => {
       if (item.available === false) return false;
       if (view === 'favorites' && !favorites.includes(item.id)) return false;
-      if (view === 'menu' && selectedCategory !== 'all' && item.categoryId !== selectedCategory) return false;
+      if (view === 'home' && selectedCategory !== 'all' && item.categoryId !== selectedCategory) return false;
       if (!q) return true;
       return (
         item.name.toLowerCase().includes(q) ||
@@ -754,6 +907,25 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
       menuItems.find((m) => safeExternalUrl(m.imageUrl)) ||
       null,
     [menuItems],
+  );
+
+  const popularDishes = useMemo(() => {
+    const available = menuItems.filter((m) => m.available !== false);
+    return [...available]
+      .sort((a, b) => {
+        const scoreA = (a.orderCount || 0) + (/karahi|tikka|biryani|zinger|kabab/i.test(a.name) ? 5 : 0);
+        const scoreB = (b.orderCount || 0) + (/karahi|tikka|biryani|zinger|kabab/i.test(b.name) ? 5 : 0);
+        return scoreB - scoreA;
+      })
+      .slice(0, 4);
+  }, [menuItems]);
+
+  const activeOrderForPill = useMemo(
+    () =>
+      orderHistory.find(
+        (o) => !['completed', 'cancelled', 'delivered'].includes(o.status),
+      ) || null,
+    [orderHistory],
   );
 
   // GPS Current Location Handler — detects exact customer position and saves directly into address
@@ -997,7 +1169,12 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
     if (submitLockRef.current || submitting) return;
     setCheckoutError(null);
     if (cartLines.length === 0) {
-      setCheckoutError('Please add at least one dish to your bag.');
+      setCheckoutError('Please add at least one dish or offer to your cart.');
+      return;
+    }
+    const offerCheck = validateCartOffers();
+    if (!offerCheck.ok) {
+      setCheckoutError(offerCheck.message || 'One or more offers in your cart have expired.');
       return;
     }
     if (orderType === 'dine_in' && qrDetectedTable && qrTableLookupState === 'invalid') {
@@ -1029,7 +1206,9 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
       }
     }
     if (
-      (paymentMethod === 'EasyPaisa' || paymentMethod === 'JazzCash') &&
+      (paymentMethod === 'EasyPaisa' ||
+        paymentMethod === 'JazzCash' ||
+        paymentMethod === 'Bank Transfer') &&
       !transactionId.trim() &&
       !paymentProofDataUrl
     ) {
@@ -1082,7 +1261,10 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
 
     const paymentMethodLabel =
       paymentMethod === 'Cash on Delivery' && orderType !== 'delivery' ? 'Cash' : paymentMethod;
-    const isDigitalMethod = paymentMethod === 'EasyPaisa' || paymentMethod === 'JazzCash';
+    const isDigitalMethod =
+      paymentMethod === 'EasyPaisa' ||
+      paymentMethod === 'JazzCash' ||
+      paymentMethod === 'Bank Transfer';
     const isDigitalProofProvided = isDigitalMethod && Boolean(transactionId.trim() || paymentProofDataUrl);
     const paymentVerificationStatus = isDigitalMethod ? 'pending_verification' : 'not_required';
     const codCollectionStatus =
@@ -1092,6 +1274,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
       qrDetectedTable && orderType === 'dine_in' ? `QR Table: ${tableBadge}` : '',
       orderType === 'dine_in' ? `Guests: ${safeGuests}` : '',
       `Spice: ${spiceLevel}`,
+      offerDiscountPkr > 0 ? `Offer Savings: Rs ${offerDiscountPkr}` : '',
       orderNote.trim() ? orderNote.trim() : '',
     ]
       .filter(Boolean)
@@ -1113,8 +1296,8 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
       customerName: effectiveName.slice(0, 120),
       customerPhone: effectivePhone.slice(0, 32),
       items: taggedItems,
-      subtotalPkr,
-      discountPkr: 0,
+      subtotalPkr: subtotalPkr + offerDiscountPkr,
+      discountPkr: offerDiscountPkr,
       taxPkr,
       deliveryFeePkr,
       extraChargesPkr: 0,
@@ -1437,14 +1620,38 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
 
   const handleReorder = (summary: LocalCustomerOrderSummary) => {
     const nextCart: Record<string, number> = {};
+    const nextMods: Record<string, {name: string; priceDeltaPkr: number}[]> = {};
+    let skippedExpiredOffer = 0;
     for (const li of summary.items) {
+      if (li.lineId?.startsWith('offer::')) {
+        const offerId = li.lineId.slice('offer::'.length);
+        const latest = liveOffers.find((o) => o.id === offerId);
+        if (latest && isOfferCurrentlyValid(latest)) {
+          nextCart[li.lineId] = (nextCart[li.lineId] || 0) + li.quantity;
+        } else {
+          skippedExpiredOffer += 1;
+        }
+        continue;
+      }
       const key = li.lineId && li.lineId.includes('::') ? li.lineId : li.itemId;
-      if (key) nextCart[key] = (nextCart[key] || 0) + li.quantity;
+      if (key) {
+        nextCart[key] = (nextCart[key] || 0) + li.quantity;
+        if (li.modifiers && li.modifiers.length > 0) {
+          nextMods[key] = li.modifiers;
+        }
+      }
     }
     setCart(nextCart);
+    if (Object.keys(nextMods).length > 0) {
+      setCartModifiers((prev) => ({...prev, ...nextMods}));
+    }
     setOrderType(summary.orderType);
-    setView('menu');
-    showToast(`Loaded items from #${summary.orderNumber} into your bag.`);
+    setView('cart');
+    showToast(
+      skippedExpiredOffer > 0
+        ? `Loaded items from #${summary.orderNumber} into Cart (${skippedExpiredOffer} expired offer skipped).`
+        : `Loaded items from #${summary.orderNumber} into your Cart.`,
+    );
   };
 
   const buildWhatsAppOrderMessage = (params: {
@@ -1458,21 +1665,30 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
     mapUrl?: string;
     items: OrderLineItem[];
     subtotalPkr: number;
+    offerDiscountPkr?: number;
     deliveryFeePkr: number;
     taxPkr?: number;
     totalPkr: number;
     paymentMethod: string;
     transactionId?: string;
     note?: string;
+    isOfflineDraft?: boolean;
   }) => {
     const itemsText = params.items
       .map(
         (i) =>
-          `- ${i.quantity}x ${i.name} @ Rs ${Math.round(i.unitPricePkr)} = Rs ${Math.round(i.lineTotalPkr)}`,
+          `- ${i.quantity}x ${i.name}${
+            i.modifiers && i.modifiers.length > 0
+              ? ` [${i.modifiers.map((m) => m.name).join(', ')}]`
+              : ''
+          } @ Rs ${Math.round(i.unitPricePkr)} = Rs ${Math.round(i.lineTotalPkr)}`,
       )
       .join('\n');
     const lines = [
-      `*DERA SHANWARI — NEW ORDER*`,
+      params.isOfflineDraft
+        ? `*UNCONFIRMED — OFFLINE WHATSAPP DRAFT (Restaurant confirmation required)*`
+        : `*DERA SHANWARI — NEW ORDER*`,
+      params.isOfflineDraft ? `*DERA SHANWARI — DRAFT ORDER*` : '',
       `Order #: ${params.orderNumber}`,
       `Type: ${params.orderType.toUpperCase()}`,
       params.orderType === 'dine_in' && params.tableLabel ? `Table: ${params.tableLabel}` : '',
@@ -1485,12 +1701,18 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
       `*Items:*`,
       itemsText,
       ``,
-      `Subtotal: Rs ${Math.round(params.subtotalPkr)}`,
+      `Subtotal: Rs ${Math.round(params.subtotalPkr + (params.offerDiscountPkr || 0))}`,
+      params.offerDiscountPkr && params.offerDiscountPkr > 0
+        ? `Offer Discount: -Rs ${Math.round(params.offerDiscountPkr)}`
+        : '',
       params.orderType === 'delivery' ? `Delivery Fee: Rs ${Math.round(params.deliveryFeePkr)}` : '',
       params.taxPkr && params.taxPkr > 0 ? `Tax: Rs ${Math.round(params.taxPkr)}` : '',
       `*Total: Rs ${Math.round(params.totalPkr)}*`,
       `Payment: ${params.paymentMethod}${params.transactionId ? ` (TID: ${params.transactionId})` : ''}`,
       params.note ? `Note: ${params.note}` : '',
+      params.isOfflineDraft
+        ? `_Note: Prepared offline from cached menu. Restaurant confirmation required for live availability & pricing._`
+        : '',
     ].filter((line, idx, arr) => {
       if (line !== '') return true;
       return idx > 0 && arr[idx - 1] !== '';
@@ -1510,7 +1732,12 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
   const handleCheckoutWhatsAppOrder = () => {
     setCheckoutError(null);
     if (cartLines.length === 0) {
-      setCheckoutError('Please add at least one dish to your bag.');
+      setCheckoutError('Please add at least one dish or offer to your cart.');
+      return;
+    }
+    const offerCheck = validateCartOffers();
+    if (!offerCheck.ok) {
+      setCheckoutError(offerCheck.message || 'One or more offers in your cart have expired.');
       return;
     }
 
@@ -1595,16 +1822,22 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
       mapUrl: orderType === 'delivery' ? mapUrl : undefined,
       items: cartLines,
       subtotalPkr,
+      offerDiscountPkr,
       deliveryFeePkr,
       taxPkr,
       totalPkr: grandTotalPkr,
       paymentMethod: paymentMethodLabel,
       transactionId: transactionId.trim() || undefined,
       note: combinedNote,
+      isOfflineDraft: !isOnline,
     });
 
     launchWhatsAppUrl(target, msg);
-    showToast('WhatsApp opened with your complete order details — just tap Send!');
+    showToast(
+      !isOnline
+        ? 'Offline WhatsApp draft prepared — restaurant confirmation required once sent.'
+        : 'WhatsApp opened with your complete order details — just tap Send!',
+    );
   };
 
   const openWhatsAppWithOrder = (summary: LocalCustomerOrderSummary) => {
@@ -1631,6 +1864,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
       totalPkr: summary.totalPkr,
       paymentMethod: summary.paymentMethod,
       transactionId: summary.transactionId,
+      isOfflineDraft: !isOnline || Boolean(summary.pendingSync),
     });
     launchWhatsAppUrl(target, msg);
   };
@@ -1900,43 +2134,62 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
       {cartLines.length === 0 ? (
         <div className="rounded-2xl bg-gradient-to-br from-orange-50/70 to-amber-50/50 border border-orange-100 p-5 text-center space-y-1.5">
           <ShoppingBag className="w-7 h-7 text-orange-400 mx-auto" />
-          <div className="text-sm font-semibold text-stone-800">Your bag is empty</div>
-          <p className="text-xs text-stone-500">Add Karahi, BBQ, Biryani, or Fast Food from the menu.</p>
+          <div className="text-sm font-semibold text-stone-800">Your cart is empty</div>
+          <p className="text-xs text-stone-500">Add Karahi, BBQ, Biryani, Fast Food, or Daily Offers to start ordering.</p>
         </div>
       ) : (
-        <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
-          {cartLines.map((line) => (
-            <div
-              key={line.lineId}
-              className="rounded-2xl bg-stone-50/90 border border-stone-200/70 p-3 flex items-center justify-between gap-2"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold text-stone-900 truncate">{line.name}</div>
-                <div className="text-xs text-stone-500 tabular-nums">{formatPkr(line.lineTotalPkr)}</div>
+        <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
+          {cartLines.map((line) => {
+            const isOfferLine = line.lineId.startsWith('offer::');
+            return (
+              <div
+                key={line.lineId}
+                className={`rounded-2xl border p-3 flex items-center justify-between gap-2 ${
+                  isOfferLine
+                    ? 'bg-amber-50/80 border-amber-300/80'
+                    : 'bg-stone-50/90 border-stone-200/70'
+                }`}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-semibold text-stone-900 truncate flex items-center gap-1.5">
+                    {isOfferLine && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-amber-500 text-stone-950 text-[10px] font-black uppercase shrink-0">
+                        Offer
+                      </span>
+                    )}
+                    <span className="truncate">{line.name}</span>
+                  </div>
+                  {line.modifiers && line.modifiers.length > 0 && (
+                    <div className="text-[11px] text-amber-800 truncate">
+                      + {line.modifiers.map((m) => m.name).join(', ')}
+                    </div>
+                  )}
+                  <div className="text-xs text-stone-500 tabular-nums">{formatPkr(line.lineTotalPkr)}</div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => adjustCart(line.lineId, -1)}
+                    className="w-8 h-8 rounded-full bg-white border border-stone-200 flex items-center justify-center text-stone-700 hover:bg-stone-100 cursor-pointer"
+                    aria-label={`Remove one ${line.name}`}
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="w-6 text-center text-xs font-bold text-stone-900 tabular-nums">
+                    {line.quantity}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => adjustCart(line.lineId, 1)}
+                    className="w-8 h-8 rounded-full bg-stone-900 text-white flex items-center justify-center hover:bg-stone-800 cursor-pointer"
+                    aria-label={`Add one ${line.name}`}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => adjustCart(line.lineId, -1)}
-                  className="w-8 h-8 rounded-full bg-white border border-stone-200 flex items-center justify-center text-stone-700 hover:bg-stone-100 cursor-pointer"
-                  aria-label={`Remove one ${line.name}`}
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-                <span className="w-6 text-center text-xs font-bold text-stone-900 tabular-nums">
-                  {line.quantity}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => adjustCart(line.lineId, 1)}
-                  className="w-8 h-8 rounded-full bg-stone-900 text-white flex items-center justify-center hover:bg-stone-800 cursor-pointer"
-                  aria-label={`Add one ${line.name}`}
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -2279,7 +2532,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-2 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
           {(
             [
               {
@@ -2289,6 +2542,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
               },
               {id: 'EasyPaisa' as PaymentChoice, title: 'EasyPaisa', sub: 'Manual Verify'},
               {id: 'JazzCash' as PaymentChoice, title: 'JazzCash', sub: 'Manual Verify'},
+              {id: 'Bank Transfer' as PaymentChoice, title: 'Bank Transfer', sub: 'Manual Verify'},
             ]
           ).map((pm) => {
             const active = paymentMethod === pm.id;
@@ -2303,7 +2557,9 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
                       ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
                       : pm.id === 'JazzCash'
                         ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
-                        : 'bg-stone-900 text-white border-stone-900 shadow-sm'
+                        : pm.id === 'Bank Transfer'
+                          ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
+                          : 'bg-stone-900 text-white border-stone-900 shadow-sm'
                     : 'bg-stone-50 border-stone-200 text-stone-700 hover:border-stone-300'
                 }`}
               >
@@ -2316,13 +2572,15 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
           })}
         </div>
 
-        {/* EasyPaisa / JazzCash Wallet Number + Copy + TID Paste + Attach Screenshot */}
+        {/* EasyPaisa / JazzCash / Bank Transfer Wallet Number + Copy + TID Paste + Attach Screenshot */}
         {activeWallet && (
           <div
             className={`rounded-2xl p-4 space-y-3 border-2 ${
               activeWallet.provider === 'EasyPaisa'
                 ? 'bg-gradient-to-br from-emerald-50 to-teal-50/70 border-emerald-200'
-                : 'bg-gradient-to-br from-rose-50 to-orange-50/70 border-rose-200'
+                : activeWallet.provider === 'Bank Transfer'
+                  ? 'bg-gradient-to-br from-amber-50 to-orange-50/70 border-amber-200'
+                  : 'bg-gradient-to-br from-rose-50 to-orange-50/70 border-rose-200'
             }`}
           >
             <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-2.5 py-1.5">
@@ -2458,8 +2716,14 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
       <div className="rounded-2xl bg-stone-50/90 border border-stone-200/80 p-3.5 space-y-1.5 text-xs tabular-nums">
         <div className="flex justify-between text-stone-600">
           <span>Subtotal</span>
-          <span>{formatPkr(subtotalPkr)}</span>
+          <span>{formatPkr(subtotalPkr + offerDiscountPkr)}</span>
         </div>
+        {offerDiscountPkr > 0 && (
+          <div className="flex justify-between text-emerald-700 font-bold">
+            <span>Offer Discount</span>
+            <span>-{formatPkr(offerDiscountPkr)}</span>
+          </div>
+        )}
         {orderType === 'delivery' && (
           <div className="flex justify-between text-stone-600">
             <span>Delivery Fee</span>
@@ -2504,6 +2768,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
           )}
         </button>
 
+        {!isOnline && (
+          <div className="rounded-2xl bg-amber-50 border border-amber-300 px-3 py-2 text-[11px] font-bold text-amber-950 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <span>UNCONFIRMED — Offline WhatsApp Draft (restaurant confirmation required)</span>
+          </div>
+        )}
+
         <button
           type="button"
           onClick={handleCheckoutWhatsAppOrder}
@@ -2511,60 +2782,93 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
           className="w-full min-h-[46px] px-3.5 sm:px-5 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-50 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 text-center leading-snug shadow-md shadow-emerald-600/15 active:scale-[0.99] transition cursor-pointer"
         >
           <MessageCircle className="w-4 h-4 shrink-0" />
-          <span>Order on WhatsApp (Auto-Filled · No Typing Needed)</span>
+          <span>
+            {!isOnline
+              ? 'UNCONFIRMED — Offline WhatsApp Draft (restaurant confirmation required)'
+              : 'Order on WhatsApp (Auto-Filled · No Typing Needed)'}
+          </span>
         </button>
       </div>
     </div>
   );
 
   return (
-    <div className="customer-surface min-h-screen bg-[radial-gradient(circle_at_top_left,#FFF0E5_0%,#FFFDFB_48%,#EEFBF5_100%)] text-stone-900 pb-24 lg:pb-12 overflow-x-clip transition-colors duration-200">
-      {/* 3-Zone Top Navigation Bar */}
+    <div className="customer-surface min-h-screen bg-[radial-gradient(circle_at_top_left,#FFF0E5_0%,#FFFDFB_48%,#EEFBF5_100%)] text-stone-900 pb-28 lg:pb-12 overflow-x-clip transition-colors duration-200">
+      {/* Premium Warm-Charcoal & Saffron-Gold Top Header */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-stone-200/70">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-6">
-          {/* Zone 1: Original Brand Logo & Wordmark */}
-          <button
-            type="button"
-            onClick={() => setView('menu')}
-            className="min-w-0 flex-1 md:flex-initial flex items-center gap-2 text-left cursor-pointer"
-          >
-            <img
-              src={logoSrc}
-              alt={settings.name || 'Dera Shanwari'}
-              referrerPolicy="no-referrer"
-              onError={(e) => {
-                const target = e.currentTarget;
-                if (!target.dataset.fallbackUsed) {
-                  target.dataset.fallbackUsed = '1';
-                  target.src = './branding/customer/customer-logo-original.png';
-                }
-              }}
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-cover border border-stone-200 bg-stone-950 shrink-0 shadow-xs"
-            />
-            <span className="text-[15px] sm:text-lg font-extrabold tracking-tight text-stone-950 truncate font-display">
-              {settings.name || 'Dera Shanwari'}
-            </span>
-          </button>
-
-          {/* Zone 2: Concise Single-line Nav Links (Desktop & Tablet) */}
-          <nav className="hidden md:flex items-center gap-6 lg:gap-7 text-sm font-semibold text-stone-600">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-5">
+          {/* Zone 1: Brand Logo & Wordmark + Online/Offline Indicator */}
+          <div className="min-w-0 flex-1 md:flex-initial flex items-center gap-2.5">
             <button
               type="button"
-              onClick={() => setView('menu')}
+              onClick={() => setView('home')}
+              className="min-w-0 flex items-center gap-2 text-left cursor-pointer"
+            >
+              <img
+                src={logoSrc}
+                alt={settings.name || 'Dera Shanwari'}
+                referrerPolicy="no-referrer"
+                onError={(e) => {
+                  const target = e.currentTarget;
+                  if (!target.dataset.fallbackUsed) {
+                    target.dataset.fallbackUsed = '1';
+                    target.src = './branding/customer/customer-logo-original.png';
+                  }
+                }}
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-cover border border-amber-500/40 bg-stone-950 shrink-0 shadow-xs"
+              />
+              <span className="text-[15px] sm:text-lg font-extrabold tracking-tight text-stone-950 truncate font-display">
+                {settings.name || 'Dera Shanwari'}
+              </span>
+            </button>
+            <span
+              className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${
+                isOnline
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : 'bg-amber-50 border-amber-300 text-amber-800'
+              }`}
+              title={isOnline ? 'Connected — live menu & order updates' : 'Offline — showing cached data'}
+            >
+              {isOnline ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
+              <span>{isOnline ? 'Online' : 'Offline'}</span>
+            </span>
+          </div>
+
+          {/* Zone 2: Desktop Navigation (Public Customer Tabs Only — No Staff Links) */}
+          <nav className="hidden lg:flex items-center gap-6 text-sm font-semibold text-stone-600">
+            <button
+              type="button"
+              onClick={() => setView('home')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer ${
-                view === 'menu'
-                  ? 'text-stone-950 border-orange-600'
+                view === 'home'
+                  ? 'text-stone-950 border-amber-500'
                   : 'border-transparent hover:text-stone-950'
               }`}
             >
-              Menu
+              Home
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('offers')}
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer inline-flex items-center gap-1.5 ${
+                view === 'offers'
+                  ? 'text-stone-950 border-amber-500'
+                  : 'border-transparent hover:text-stone-950'
+              }`}
+            >
+              <span>Offers</span>
+              {activeValidOffers.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-orange-600 text-white text-[10px] font-black leading-none">
+                  {activeValidOffers.length}
+                </span>
+              )}
             </button>
             <button
               type="button"
               onClick={() => setView('favorites')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer ${
                 view === 'favorites'
-                  ? 'text-stone-950 border-orange-600'
+                  ? 'text-stone-950 border-amber-500'
                   : 'border-transparent hover:text-stone-950'
               }`}
             >
@@ -2575,42 +2879,52 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
               onClick={() => setView('track')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer ${
                 view === 'track'
-                  ? 'text-stone-950 border-orange-600'
+                  ? 'text-stone-950 border-amber-500'
                   : 'border-transparent hover:text-stone-950'
               }`}
             >
               Track Order
             </button>
-            {onOpenAdminPortal && (
-              <button
-                type="button"
-                onClick={onOpenAdminPortal}
-                className="whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:text-stone-950 transition cursor-pointer"
-              >
-                Admin
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setView('settings')}
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer ${
+                view === 'settings'
+                  ? 'text-stone-950 border-amber-500'
+                  : 'border-transparent hover:text-stone-950'
+              }`}
+            >
+              Settings
+            </button>
           </nav>
 
-          {/* Zone 3: Theme Switch (Sun/Moon) + Account Login + Bag CTA */}
+          {/* Zone 3: Online Pill (mobile) + Theme Switch + Profile + Cart CTA */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <span
+              className={`sm:hidden inline-flex items-center justify-center w-8 h-8 rounded-xl border ${
+                isOnline
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : 'bg-amber-50 border-amber-300 text-amber-800'
+              }`}
+              title={isOnline ? 'Online' : 'Offline'}
+              aria-label={isOnline ? 'Online' : 'Offline'}
+            >
+              {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+            </span>
             <ThemeToggleButton defaultMode="light" />
             <button
               type="button"
-              onClick={() => {
-                if (savedAddress) setAddrForm(savedAddress);
-                setLoginError(null);
-                setConfirmDeleteProfile(false);
-                setLoginModalOpen(true);
-              }}
+              onClick={() => setView('settings')}
               className={`px-2 sm:px-3 py-1.5 sm:py-2 rounded-2xl border text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition ${
-                savedAddress?.loggedIn || savedAddress?.phone
-                  ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                  : 'bg-white border-stone-200 text-stone-700 hover:border-orange-300'
+                view === 'settings'
+                  ? 'bg-stone-950 border-stone-950 text-amber-400'
+                  : savedAddress?.loggedIn || savedAddress?.phone
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                    : 'bg-white border-stone-200 text-stone-700 hover:border-amber-400'
               }`}
-              title="Manage Customer Profile, Address & GPS"
+              title="Profile & Settings"
             >
-              <User className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+              <User className="w-3.5 h-3.5 text-amber-600 shrink-0" />
               <span className="max-w-[60px] sm:max-w-[96px] truncate">
                 {savedAddress?.name ? savedAddress.name.split(/\s+/)[0] : 'Profile'}
               </span>
@@ -2621,85 +2935,34 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
 
             <button
               type="button"
-              onClick={() => {
-                if (window.innerWidth < 1024) {
-                  setMobileBagOpen(true);
-                } else {
-                  setView('menu');
-                  checkoutSectionRef.current?.scrollIntoView({behavior: 'smooth', block: 'start'});
-                }
-              }}
+              onClick={() => setView('cart')}
               className="px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-2xl bg-gradient-to-r from-[#EA580C] to-[#DC2626] hover:from-[#DC4D07] hover:to-[#B91C1C] text-white text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 sm:gap-2 whitespace-nowrap shrink-0 shadow-sm cursor-pointer tabular-nums"
             >
               <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
               <span>
-                Bag{totalQty > 0 ? ` (${totalQty})` : ''}
+                Cart{totalQty > 0 ? ` (${totalQty})` : ''}
               </span>
             </button>
           </div>
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-3 sm:px-6 pt-3 sm:pt-6 space-y-5 sm:space-y-7">
-        {/* Mobile Navigation Strip (visible on < md so Menu, Favorites, Track Order & Admin are 1-tap away without header clipping) */}
-        <nav
-          aria-label="Customer navigation"
-          className="md:hidden flex items-center gap-1.5 p-1 rounded-2xl bg-white/95 border border-stone-200/80 shadow-xs overflow-x-auto no-scrollbar"
-        >
-          <button
-            type="button"
-            onClick={() => setView('menu')}
-            className={`flex-1 min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
-              view === 'menu' ? 'bg-stone-950 text-white shadow-xs' : 'text-stone-600'
-            }`}
-          >
-            Menu
-          </button>
-          <button
-            type="button"
-            onClick={() => setView('favorites')}
-            className={`flex-1 min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
-              view === 'favorites' ? 'bg-stone-950 text-white shadow-xs' : 'text-stone-600'
-            }`}
-          >
-            Favorites ({favorites.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setView('track')}
-            className={`flex-1 min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
-              view === 'track' ? 'bg-stone-950 text-white shadow-xs' : 'text-stone-600'
-            }`}
-          >
-            Track Order
-          </button>
-          <button
-            type="button"
-            onClick={() => setScanReceiptModalOpen(true)}
-            className="flex-1 min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer text-orange-700 bg-orange-50 border border-orange-200/70 flex items-center justify-center gap-1"
-          >
-            <QrCode className="w-3.5 h-3.5" />
-            <span>Scan Receipt</span>
-          </button>
-          {onOpenAdminPortal && (
-            <button
-              type="button"
-              onClick={onOpenAdminPortal}
-              className="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 text-orange-700 bg-orange-50 border border-orange-200/70 cursor-pointer"
-            >
-              Admin
-            </button>
-          )}
-        </nav>
-
-        {/* Offline or Sync Banner */}
+      <main className="max-w-7xl mx-auto px-3 sm:px-6 pt-3 sm:pt-6 space-y-4 sm:space-y-6">
+        {/* Stale-Menu Offline Banner or Sync Queue Banner */}
         {(!isOnline || queuedCount > 0) && (
-          <div className="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs font-medium text-amber-900 flex items-center justify-between gap-3">
+          <div
+            role="status"
+            className="rounded-2xl bg-amber-50 border border-amber-300 px-4 py-2.5 text-xs font-semibold text-amber-950 flex items-center justify-between gap-3 shadow-xs"
+          >
             <span className="flex items-center gap-2">
-              {isOnline ? <Wifi className="w-4 h-4 text-emerald-600 shrink-0" /> : <WifiOff className="w-4 h-4 text-amber-600 shrink-0" />}
+              {isOnline ? (
+                <Wifi className="w-4 h-4 text-emerald-600 shrink-0" />
+              ) : (
+                <WifiOff className="w-4 h-4 text-amber-700 shrink-0" />
+              )}
               <span>
                 {!isOnline
-                  ? 'Offline Mode — Menu & saved address work locally; orders queue automatically or send via WhatsApp.'
+                  ? 'Offline mode — showing cached menu; live availability & prices will confirm when back online'
                   : `Syncing ${queuedCount} queued order(s) to kitchen...`}
               </span>
             </span>
@@ -2707,7 +2970,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
         )}
 
         {/* QR Table Locked Banner (Shown when scanned from a Table QR Code — table is locked for accuracy) */}
-        {qrDetectedTable && view !== 'track' && (
+        {qrDetectedTable && view !== 'track' && view !== 'settings' && (
           qrTableLookupState === 'invalid' ? (
             <div className="rounded-2xl sm:rounded-3xl bg-rose-50 border-2 border-rose-300 text-rose-800 px-4 py-3.5 shadow-sm flex items-start gap-3">
               <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
@@ -2767,10 +3030,259 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
           )
         )}
 
-        {/* TRACK ORDER & RECENT ORDERS VIEW */}
-        {view === 'track' ? (
+        {/* DEDICATED CART & CHECKOUT TAB */}
+        {view === 'cart' ? (
+          <section className="max-w-3xl mx-auto">
+            <div className="rounded-3xl bg-white/95 border border-stone-200/80 p-4 sm:p-6 shadow-[0_18px_42px_-20px_rgba(24,24,27,0.16)] space-y-4">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-stone-100">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setView('home')}
+                    className="px-3 py-1.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-bold cursor-pointer"
+                  >
+                    ← Menu
+                  </button>
+                  <span className="text-xs font-semibold text-stone-500">
+                    {orderType.replace('_', ' ').toUpperCase()}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 p-1 rounded-xl bg-stone-100">
+                  {(
+                    [
+                      {id: 'delivery' as OrderType, label: 'Delivery'},
+                      {id: 'takeaway' as OrderType, label: 'Takeaway'},
+                      {id: 'dine_in' as OrderType, label: 'Dine-In'},
+                    ]
+                  ).map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      onClick={() => setOrderType(mode.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${
+                        orderType === mode.id
+                          ? 'bg-stone-950 text-amber-400 shadow-xs'
+                          : 'text-stone-600 hover:text-stone-900'
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {renderCheckoutModule()}
+            </div>
+          </section>
+        ) : view === 'offers' ? (
+          /* LIVE DAILY OFFERS TAB */
+          <section className="space-y-5">
+            <div className="rounded-3xl bg-gradient-to-r from-stone-950 via-stone-900 to-amber-950 text-white p-5 sm:p-6 border border-amber-500/30 shadow-xl flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/40 text-[11px] font-bold text-amber-300 uppercase tracking-wider">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Live Daily Promotions</span>
+                </div>
+                <h1 className="text-2xl sm:text-3xl font-extrabold font-display tracking-tight">
+                  Dera Shanwari Daily Offers
+                </h1>
+                <p className="text-xs sm:text-sm text-stone-300">
+                  Exclusive limited-time deals updated live from our restaurant counter.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {(!isOnline || offersMeta.stale) && (
+                  <span className="px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-bold inline-flex items-center gap-1.5">
+                    <WifiOff className="w-3.5 h-3.5" />
+                    <span>Cached (Offline)</span>
+                  </span>
+                )}
+                <span className="px-3.5 py-1.5 rounded-xl bg-amber-500 text-stone-950 text-xs font-black">
+                  {activeValidOffers.length} Active Deal{activeValidOffers.length === 1 ? '' : 's'}
+                </span>
+              </div>
+            </div>
+
+            {activeValidOffers.length === 0 ? (
+              <div className="rounded-3xl bg-white/95 border border-stone-200 p-10 text-center space-y-3">
+                <Tag className="w-10 h-10 text-amber-500/70 mx-auto" />
+                <div className="text-base font-extrabold text-stone-900">
+                  No active Daily Offers right now
+                </div>
+                <p className="text-xs text-stone-500 max-w-md mx-auto">
+                  Check back soon for fresh Shanwari Karahi combos, BBQ platters, and family deals — or explore our full menu now.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setView('home')}
+                  className="px-5 py-2.5 rounded-2xl bg-stone-950 text-amber-400 text-xs font-extrabold cursor-pointer"
+                >
+                  Browse Full Menu
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-5">
+                {activeValidOffers.map((offer) => {
+                  const offerCartKey = `offer::${offer.id}`;
+                  const qtyInCart = cart[offerCartKey] || 0;
+                  const imgSrc = safeExternalUrl(offer.imageUrl || '') || './branding/customer/customer-logo-original.png';
+                  const expiryText = (() => {
+                    try {
+                      return new Date(offer.expiresAt).toLocaleString('en-PK', {
+                        month: 'short',
+                        day: 'numeric',
+                        hour: 'numeric',
+                        minute: '2-digit',
+                      });
+                    } catch {
+                      return offer.expiresAt;
+                    }
+                  })();
+                  return (
+                    <article
+                      key={offer.id}
+                      className="rounded-3xl bg-white/95 border border-stone-200/80 overflow-hidden shadow-[0_14px_34px_-16px_rgba(24,24,27,0.16)] flex flex-col justify-between"
+                    >
+                      <div>
+                        <div className="relative aspect-[16/9] bg-gradient-to-br from-stone-900 to-amber-950 overflow-hidden">
+                          <img
+                            src={imgSrc}
+                            alt={offer.title}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                            onError={(e) => {
+                              const t = e.currentTarget;
+                              if (!t.dataset.fb) {
+                                t.dataset.fb = '1';
+                                t.src = './branding/customer/customer-logo-original.png';
+                              }
+                            }}
+                          />
+                          <div className="absolute top-3 start-3 px-2.5 py-1 rounded-full bg-gradient-to-r from-amber-500 to-orange-600 text-stone-950 text-xs font-black shadow-md">
+                            {offer.discountPercent}% OFF
+                          </div>
+                          {offer.categoryLabel && (
+                            <div className="absolute top-3 end-3 px-2.5 py-1 rounded-full bg-stone-950/80 backdrop-blur-xs text-amber-300 text-[10px] font-bold">
+                              {offer.categoryLabel}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="p-4 sm:p-5 space-y-2.5">
+                          <h2 className="text-lg font-extrabold text-stone-950 font-display leading-snug">
+                            {offer.title}
+                          </h2>
+                          <p className="text-xs text-stone-600 leading-relaxed">
+                            {offer.description}
+                          </p>
+                          <div className="flex items-baseline gap-2.5 pt-1 tabular-nums">
+                            <span className="text-xl font-black text-orange-600">
+                              {formatPkr(offer.discountedPricePkr)}
+                            </span>
+                            <span className="text-xs font-semibold text-stone-400 line-through">
+                              {formatPkr(offer.regularPricePkr)}
+                            </span>
+                            <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
+                              Save {formatPkr(offer.regularPricePkr - offer.discountedPricePkr)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-stone-500">
+                            <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                            <span>Valid until {expiryText}</span>
+                          </div>
+                          {offer.terms && (
+                            <div className="rounded-xl bg-stone-50 border border-stone-200/70 px-3 py-2 text-[11px] text-stone-500 leading-relaxed">
+                              <span className="font-bold text-stone-700">T&amp;C: </span>
+                              {offer.terms}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="px-4 sm:px-5 pb-4 sm:pb-5 pt-1">
+                        {qtyInCart > 0 ? (
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="inline-flex items-center gap-2 rounded-2xl bg-stone-100 p-1">
+                              <button
+                                type="button"
+                                onClick={() => adjustCart(offerCartKey, -1)}
+                                className="w-9 h-9 rounded-xl bg-white text-stone-800 flex items-center justify-center shadow-xs cursor-pointer"
+                                aria-label={`Decrease ${offer.title}`}
+                              >
+                                <Minus className="w-4 h-4" />
+                              </button>
+                              <span className="w-6 text-center text-sm font-extrabold text-stone-950 tabular-nums">
+                                {qtyInCart}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleAddOfferToCart(offer, 1)}
+                                className="w-9 h-9 rounded-xl bg-stone-950 text-amber-400 flex items-center justify-center cursor-pointer"
+                                aria-label={`Increase ${offer.title}`}
+                              >
+                                <Plus className="w-4 h-4" />
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setView('cart')}
+                              className="flex-1 min-h-[42px] px-4 rounded-2xl bg-stone-950 hover:bg-stone-800 text-amber-400 text-xs font-extrabold cursor-pointer"
+                            >
+                              Go to Cart →
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleAddOfferToCart(offer, 1)}
+                            className="w-full min-h-[46px] px-4 rounded-2xl bg-gradient-to-r from-[#EA580C] to-[#DC2626] hover:from-[#DC4D07] hover:to-[#B91C1C] text-white text-xs sm:text-sm font-extrabold shadow-md shadow-orange-600/20 flex items-center justify-center gap-2 cursor-pointer transition active:scale-[0.99]"
+                          >
+                            <ShoppingBag className="w-4 h-4" />
+                            <span>Add Offer to Cart · {formatPkr(offer.discountedPricePkr)}</span>
+                          </button>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        ) : view === 'settings' ? (
+          /* SETTINGS TAB */
+          <CustomerSettingsPanel
+            settings={settings}
+            savedAddress={savedAddress}
+            orderHistory={orderHistory}
+            isOnline={isOnline}
+            preferredPayment={paymentMethod}
+            onChangePreferredPayment={(m) => setPaymentMethod(m)}
+            onSyncAddressToCheckout={(addr) => {
+              writeSavedCustomerAddress(addr);
+              setSavedAddress(addr);
+              setAddrForm(addr);
+              setIsEditingAddress(false);
+              void syncCustomerProfileToFirestore(addr, {loggedIn: Boolean(addr.name && addr.phone)});
+            }}
+            onOpenOrderTracking={(orderId) => {
+              if (orderId) setActiveTrackOrderId(orderId);
+              setView('track');
+            }}
+            onReorder={handleReorder}
+            onClearLocalProfile={handleDeleteCustomerProfile}
+            onOpenPortal={onOpenPortal}
+            onOpenAdminPortal={onOpenAdminPortal}
+            onShowToast={showToast}
+          />
+        ) : view === 'track' ? (
+          /* TRACK ORDER & RECENT ORDERS VIEW */
           <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
             <div className="lg:col-span-7 rounded-2xl sm:rounded-3xl bg-white/95 border border-stone-200/80 p-4 sm:p-6 shadow-[0_14px_34px_-16px_rgba(24,24,27,0.12)] space-y-5 sm:space-y-6">
+              {!isOnline && (
+                <div className="rounded-2xl bg-amber-50 border border-amber-300 px-3.5 py-2.5 text-xs font-bold text-amber-950 flex items-center gap-2">
+                  <WifiOff className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>Offline — showing last known status</span>
+                </div>
+              )}
               {activeOrderSummary ? (
                 <>
                   <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4 border-b border-stone-100 pb-4">
@@ -2788,6 +3300,12 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
                       <h1 className="text-xl sm:text-2xl font-extrabold text-stone-950 font-mono mt-1">
                         #{activeOrderSummary.orderNumber}
                       </h1>
+                      {activeOrderSummary.deliveryAddress && (
+                        <div className="mt-1.5 text-xs text-stone-600 flex items-start gap-1.5">
+                          <MapPin className="w-3.5 h-3.5 text-orange-600 shrink-0 mt-0.5" />
+                          <span>{activeOrderSummary.deliveryAddress}</span>
+                        </div>
+                      )}
                     </div>
                     <div className="text-right">
                       <div className="text-lg sm:text-xl font-black text-stone-950 tabular-nums">
@@ -3193,7 +3711,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
                     </button>
                     <button
                       type="button"
-                      onClick={() => setView('menu')}
+                      onClick={() => setView('home')}
                       className="px-4 py-2.5 rounded-2xl bg-white border border-stone-200 text-stone-800 text-xs font-bold cursor-pointer"
                     >
                       Back to Menu
@@ -3207,7 +3725,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
                   <p className="text-xs text-stone-500">Place your first order from the menu to track it live here.</p>
                   <button
                     type="button"
-                    onClick={() => setView('menu')}
+                    onClick={() => setView('home')}
                     className="px-5 py-2.5 rounded-full bg-stone-900 text-white text-xs font-bold cursor-pointer"
                   >
                     Explore Menu
@@ -3283,8 +3801,135 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
           </section>
         ) : (
           <>
+            {/* Quick Action Bar on Home: Track Active Order Pill + Favorites + Scan Receipt */}
+            {view === 'home' && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {activeOrderForPill ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTrackOrderId(activeOrderForPill.id);
+                      setView('track');
+                    }}
+                    className="flex-1 sm:flex-initial min-h-[42px] px-4 py-2 rounded-2xl bg-gradient-to-r from-stone-950 to-amber-950 border border-amber-500/40 text-white text-xs font-bold inline-flex items-center justify-between sm:justify-start gap-2.5 shadow-md cursor-pointer transition hover:brightness-110"
+                  >
+                    <span className="inline-flex items-center gap-2 min-w-0">
+                      <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                      <span className="truncate">
+                        Track Active Order #{activeOrderForPill.orderNumber} · {activeOrderForPill.status.toUpperCase()}
+                      </span>
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-amber-400 shrink-0" />
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setView('track')}
+                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-stone-200 text-stone-700 hover:border-amber-400 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Clock className="w-3.5 h-3.5 text-amber-600" />
+                      <span>Order History</span>
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setView('favorites')}
+                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-stone-200 text-stone-700 hover:border-rose-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Heart className="w-3.5 h-3.5 text-rose-500" />
+                    <span>Favorites ({favorites.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScanReceiptModalOpen(true)}
+                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Scan Receipt</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Live Daily Promotions Carousel / Banner (on Home) */}
+            {view === 'home' && activeValidOffers.length > 0 && (
+              <section className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-amber-600" />
+                    <h2 className="text-sm sm:text-base font-extrabold text-stone-950 font-display">
+                      Today&apos;s Live Offers
+                    </h2>
+                    {(!isOnline || offersMeta.stale) && (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold">
+                        Cached
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setView('offers')}
+                    className="text-xs font-bold text-orange-600 hover:text-orange-700 inline-flex items-center gap-0.5 cursor-pointer"
+                  >
+                    <span>View All ({activeValidOffers.length})</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
+                  {activeValidOffers.map((offer) => (
+                    <div
+                      key={offer.id}
+                      onClick={() => setView('offers')}
+                      className="min-w-[270px] sm:min-w-[320px] max-w-[340px] rounded-2xl bg-gradient-to-r from-stone-950 via-stone-900 to-amber-950 border border-amber-500/35 p-3.5 text-white flex items-center gap-3 shadow-md shrink-0 cursor-pointer hover:border-amber-400 transition"
+                    >
+                      <div className="w-16 h-16 rounded-xl bg-stone-800 overflow-hidden shrink-0 relative border border-amber-400/30">
+                        <img
+                          src={safeExternalUrl(offer.imageUrl || '') || './branding/customer/customer-logo-original.png'}
+                          alt={offer.title}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                        <span className="absolute bottom-0 inset-x-0 bg-amber-500 text-stone-950 text-[9px] font-black text-center py-0.5">
+                          {offer.discountPercent}% OFF
+                        </span>
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="text-xs font-extrabold text-white truncate">{offer.title}</div>
+                        <div className="flex items-baseline gap-1.5 tabular-nums">
+                          <span className="text-sm font-black text-amber-400">
+                            {formatPkr(offer.discountedPricePkr)}
+                          </span>
+                          <span className="text-[11px] text-stone-400 line-through">
+                            {formatPkr(offer.regularPricePkr)}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleAddOfferToCart(offer, 1);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-stone-950 text-[10px] font-black cursor-pointer"
+                          >
+                            + Add Offer
+                          </button>
+                          <span className="text-[10px] text-stone-300 truncate">Details →</span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
             {/* Soft Gradient Hero Split (Shown on Menu Home) */}
-            {view === 'menu' && (
+            {view === 'home' && (
               <section className="rounded-3xl sm:rounded-[2rem] bg-gradient-to-br from-[#FFE7D6] via-[#FFF6EE] to-[#E6F8EF] border border-orange-200/50 p-4 sm:p-8 shadow-[0_20px_48px_-24px_rgba(234,88,12,0.18)]">
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-stretch">
                   <div className="lg:col-span-7 flex flex-col justify-between gap-4 sm:gap-5">
@@ -3432,18 +4077,61 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
               </section>
             )}
 
+            {/* Popular Dishes Strip (Shown on Home when browsing All Dishes) */}
+            {view === 'home' && selectedCategory === 'all' && !searchQuery.trim() && popularDishes.length > 0 && (
+              <section className="space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <Flame className="w-4 h-4 text-orange-600" />
+                  <h2 className="text-sm sm:text-base font-extrabold text-stone-950 font-display">
+                    Popular at {settings.name || 'Dera Shanwari'}
+                  </h2>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+                  {popularDishes.map((dish) => {
+                    const hasVars = getSelectableDishOptions(dish).length > 0;
+                    const price = hasVars ? getItemStartingPricePkr(dish) : dish.pricePkr;
+                    return (
+                      <div
+                        key={`pop_${dish.id}`}
+                        onClick={() => openDishModal(dish)}
+                        className="rounded-2xl bg-white/95 border border-stone-200/80 p-2.5 flex items-center gap-2.5 shadow-xs hover:border-amber-400 transition cursor-pointer"
+                      >
+                        <img
+                          src={resolveDishDisplayImage(dish)}
+                          alt={dish.name}
+                          referrerPolicy="no-referrer"
+                          loading="lazy"
+                          onError={(e) => {
+                            const fb = resolveDishFallbackImage(dish);
+                            if (e.currentTarget.src !== fb) e.currentTarget.src = fb;
+                          }}
+                          className="w-12 h-12 rounded-xl object-cover shrink-0 bg-orange-50"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-stone-950 truncate">{dish.name}</div>
+                          <div className="text-[11px] font-extrabold text-orange-600 tabular-nums">
+                            {hasVars ? `From ${formatPkr(price)}` : formatPkr(price)}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
             {/* Main 12-Column Storefront Workspace */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
               {/* Left 8 Columns: Category Strip + Menu Dish Grid */}
               <div className="lg:col-span-8 space-y-5">
-                {view === 'menu' ? (
+                {view === 'home' ? (
                   <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
                     <button
                       type="button"
                       onClick={() => setSelectedCategory('all')}
                       className={`min-h-[38px] sm:min-h-[40px] px-3.5 sm:px-4 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
                         selectedCategory === 'all'
-                          ? 'bg-stone-950 text-white shadow-sm'
+                          ? 'bg-stone-950 text-amber-400 shadow-sm'
                           : 'bg-white border border-stone-200 text-stone-600 hover:text-stone-950'
                       }`}
                     >
@@ -3456,7 +4144,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
                         onClick={() => setSelectedCategory(cat.id)}
                         className={`min-h-[38px] sm:min-h-[40px] px-3.5 sm:px-4 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
                           selectedCategory === cat.id
-                            ? 'bg-stone-950 text-white shadow-sm'
+                            ? 'bg-stone-950 text-amber-400 shadow-sm'
                             : 'bg-white border border-stone-200 text-stone-600 hover:text-stone-950'
                         }`}
                       >
@@ -3471,7 +4159,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
                     </h2>
                     <button
                       type="button"
-                      onClick={() => setView('menu')}
+                      onClick={() => setView('home')}
                       className="text-xs font-bold text-orange-600 underline cursor-pointer"
                     >
                       Browse Full Menu
@@ -3641,26 +4329,128 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
                 {renderCheckoutModule()}
               </aside>
             </div>
+
+            {/* Restaurant Info & WhatsApp Contact Card on Home */}
+            {view === 'home' && (
+              <section className="rounded-3xl bg-gradient-to-br from-stone-950 via-stone-900 to-amber-950/95 border border-amber-500/25 p-5 sm:p-6 text-white shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1.5 min-w-0">
+                  <div className="text-xs font-bold text-amber-400 uppercase tracking-wider">
+                    {settings.urduName || 'دیره شنوار'} · {settings.descriptor || 'Restaurant & Fast Food'}
+                  </div>
+                  <h2 className="text-lg sm:text-xl font-extrabold font-display">
+                    {settings.name || 'Dera Shanwari'}
+                  </h2>
+                  <p className="text-xs text-stone-300 leading-relaxed">
+                    {settings.address || 'Authentic Shanwari Karahi, Charcoal BBQ & Fast Food'} · Open{' '}
+                    {settings.openingHours || '12:00 PM – 2:00 AM'}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {toWhatsAppNumber(settings.officialWhatsApp || settings.phone || '') && (
+                    <a
+                      href={`https://wa.me/${toWhatsAppNumber(settings.officialWhatsApp || settings.phone || '')}?text=${encodeURIComponent(
+                        'Assalam-o-Alaikum Dera Shanwari! I would like to place an order.',
+                      )}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[42px] px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center gap-2 shadow-sm"
+                    >
+                      <MessageCircle className="w-4 h-4" />
+                      <span>WhatsApp Us</span>
+                    </a>
+                  )}
+                  {(settings.phone || settings.officialWhatsApp) && (
+                    <a
+                      href={`tel:${normalizePkPhone(settings.phone || settings.officialWhatsApp || '')}`}
+                      className="min-h-[42px] px-4 rounded-2xl bg-amber-500 hover:bg-amber-400 text-stone-950 text-xs font-extrabold inline-flex items-center gap-2 shadow-sm"
+                    >
+                      <Phone className="w-4 h-4" />
+                      <span>Call Now</span>
+                    </a>
+                  )}
+                </div>
+              </section>
+            )}
           </>
         )}
       </main>
 
-      {/* Mobile Sticky Bottom Bar (< 10% viewport height) */}
-      {view !== 'track' && (
-        <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 px-3 py-2.5 bg-gradient-to-t from-white via-white/95 to-transparent border-t border-stone-200/70">
-          <button
-            type="button"
-            onClick={() => setMobileBagOpen(true)}
-            className="w-full min-h-[46px] px-4 rounded-2xl bg-gradient-to-r from-[#EA580C] to-[#DC2626] text-white font-bold text-sm flex items-center justify-between shadow-lg shadow-orange-600/20 cursor-pointer tabular-nums"
-          >
-            <span className="flex items-center gap-2 min-w-0">
-              <ShoppingBag className="w-4 h-4 shrink-0" />
-              <span className="truncate">{totalQty > 0 ? `View Bag (${totalQty})` : 'Checkout & Address'}</span>
-            </span>
-            <span className="shrink-0">{formatPkr(grandTotalPkr)}</span>
-          </button>
+      {/* Fixed 4-Button Mobile-First Bottom Navigation Bar: HOME | CART | OFFERS | SETTINGS */}
+      <nav
+        aria-label="Primary customer navigation"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-stone-950/95 backdrop-blur-md border-t border-amber-500/25 shadow-[0_-10px_30px_-10px_rgba(0,0,0,0.45)] pb-safe"
+        style={{paddingBottom: 'env(safe-area-inset-bottom, 0px)'}}
+      >
+        <div className="max-w-xl mx-auto grid grid-cols-4 h-16 px-1">
+          {(
+            [
+              {
+                id: 'home' as CustomerPageView,
+                label: 'HOME',
+                icon: Home,
+                badge: 0,
+                activeMatch: view === 'home' || view === 'favorites' || view === 'track',
+              },
+              {
+                id: 'cart' as CustomerPageView,
+                label: 'CART',
+                icon: ShoppingBag,
+                badge: totalQty,
+                badgeStyle: 'bg-amber-400 text-stone-950',
+                activeMatch: view === 'cart',
+              },
+              {
+                id: 'offers' as CustomerPageView,
+                label: 'OFFERS',
+                icon: Tag,
+                badge: activeValidOffers.length,
+                badgeStyle: 'bg-orange-500 text-white',
+                activeMatch: view === 'offers',
+              },
+              {
+                id: 'settings' as CustomerPageView,
+                label: 'SETTINGS',
+                icon: Settings,
+                badge: 0,
+                activeMatch: view === 'settings',
+              },
+            ]
+          ).map((tab) => {
+            const Icon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setMobileBagOpen(false);
+                  setView(tab.id);
+                }}
+                aria-current={tab.activeMatch ? 'page' : undefined}
+                className={`relative flex flex-col items-center justify-center gap-1 transition-all duration-150 cursor-pointer active:scale-95 ${
+                  tab.activeMatch ? 'text-amber-400' : 'text-stone-400 hover:text-stone-200'
+                }`}
+              >
+                {tab.activeMatch && (
+                  <span className="absolute top-0 inset-x-5 h-0.5 rounded-full bg-gradient-to-r from-amber-400 to-orange-500" />
+                )}
+                <span className="relative inline-flex items-center justify-center">
+                  <Icon className="w-5 h-5" />
+                  {tab.badge > 0 && (
+                    <span
+                      className={`absolute -top-1.5 -end-2.5 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-black leading-none flex items-center justify-center shadow-sm tabular-nums ${
+                        tab.badgeStyle || 'bg-amber-400 text-stone-950'
+                      }`}
+                    >
+                      {tab.badge > 99 ? '99+' : tab.badge}
+                    </span>
+                  )}
+                </span>
+                <span className="text-[10px] font-extrabold tracking-wider">{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
-      )}
+      </nav>
 
       {/* Mobile Bottom Sheet Drawer */}
       {mobileBagOpen && (
@@ -3674,12 +4464,12 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
           >
             <div className="w-10 h-1.5 rounded-full bg-stone-200 mx-auto" />
             <div className="flex items-center justify-between border-b border-stone-100 pb-2">
-              <span className="text-sm font-extrabold text-stone-900 font-display">Bag &amp; Checkout</span>
+              <span className="text-sm font-extrabold text-stone-900 font-display">Cart &amp; Checkout</span>
               <button
                 type="button"
                 onClick={() => setMobileBagOpen(false)}
                 className="w-9 h-9 rounded-full bg-stone-100 text-stone-700 flex items-center justify-center cursor-pointer"
-                aria-label="Close bag"
+                aria-label="Close cart"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -3689,7 +4479,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
         </div>
       )}
 
-      {/* Dish Detail & Size / Variant Selector Modal */}
+      {/* Dish Detail & Size / Variant / Extras Selector Modal */}
       {selectedDishModal && (() => {
         const selectableOptions = getSelectableDishOptions(selectedDishModal);
         const hasVariants = selectableOptions.length > 0;
@@ -3697,9 +4487,16 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
           ? selectableOptions.find((o) => o.key === modalVariantKey) || selectableOptions[0]
           : null;
         const activeVariant = activeOption ? activeOption.variant : null;
-        const unitPrice = activeOption
-          ? activeOption.pricePkr
-          : selectedDishModal.pricePkr;
+        const dishModifiers = (selectedDishModal.modifiers || []).filter((m) => m && m.name?.trim());
+        const chosenExtras = dishModifiers.filter((m) =>
+          modalSelectedExtras.includes(m.id || m.name),
+        );
+        const extrasDelta = chosenExtras.reduce(
+          (sum, m) => sum + Math.max(0, Math.round(Number(m.pricePkr ?? m.priceDeltaPkr) || 0)),
+          0,
+        );
+        const unitPrice =
+          (activeOption ? activeOption.pricePkr : selectedDishModal.pricePkr) + extrasDelta;
         const dishImg = resolveDishDisplayImage(selectedDishModal);
         const dishFallbackImg = resolveDishFallbackImage(selectedDishModal);
 
@@ -3833,6 +4630,53 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
                   );
                 })()}
 
+                {/* Optional Extras / Add-Ons */}
+                {dishModifiers.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-stone-900">Extras &amp; Add-Ons</span>
+                      <span className="text-[11px] font-semibold text-stone-500">Optional</span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {dishModifiers.map((mod) => {
+                        const modKey = mod.id || mod.name;
+                        const checked = modalSelectedExtras.includes(modKey);
+                        const delta = Math.max(0, Math.round(Number(mod.pricePkr ?? mod.priceDeltaPkr) || 0));
+                        return (
+                          <button
+                            key={modKey}
+                            type="button"
+                            onClick={() =>
+                              setModalSelectedExtras((prev) =>
+                                checked ? prev.filter((k) => k !== modKey) : [...prev, modKey],
+                              )
+                            }
+                            className={`w-full px-3.5 py-2.5 rounded-2xl border text-left flex items-center justify-between gap-2 transition cursor-pointer ${
+                              checked
+                                ? 'border-amber-500 bg-amber-50/90'
+                                : 'border-stone-200 bg-stone-50/70 hover:border-stone-300'
+                            }`}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
+                                  checked ? 'bg-amber-500 border-amber-500 text-stone-950' : 'bg-white border-stone-300'
+                                }`}
+                              >
+                                {checked && <Check className="w-3 h-3" />}
+                              </span>
+                              <span className="text-xs font-bold text-stone-900 truncate">{mod.name}</span>
+                            </span>
+                            <span className="text-xs font-bold text-stone-700 tabular-nums shrink-0">
+                              +{formatPkr(delta)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {/* Recent Customer Reviews for this Dish */}
                 {itemRatingsMap[selectedDishModal.id]?.count > 0 && (
                   <div className="rounded-2xl bg-amber-50/70 border border-amber-200/70 p-3.5 space-y-2">
@@ -3885,12 +4729,12 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal}) => 
                   <button
                     type="button"
                     onClick={() => {
-                      addDishSelectionToCart(selectedDishModal, activeVariant, modalQty);
+                      addDishSelectionToCart(selectedDishModal, activeVariant, modalQty, chosenExtras);
                       setSelectedDishModal(null);
                     }}
                     className="flex-1 min-h-[48px] px-4 rounded-2xl bg-gradient-to-r from-[#EA580C] to-[#DC2626] hover:from-[#DC4D07] hover:to-[#B91C1C] text-white text-sm font-extrabold shadow-lg shadow-orange-600/20 flex items-center justify-between gap-2 cursor-pointer tabular-nums"
                   >
-                    <span>Add to Bag</span>
+                    <span>Add to Cart</span>
                     <span>{formatPkr(unitPrice * modalQty)}</span>
                   </button>
                 </div>

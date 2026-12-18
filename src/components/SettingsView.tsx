@@ -1,23 +1,47 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
+  Activity,
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
+  BarChart3,
+  Bell,
+  Building2,
   Check,
+  ChefHat,
   Copy,
+  Crown,
   Download,
+  Edit3,
   ExternalLink,
   FileText,
+  History,
+  Info,
+  KeyRound,
+  Lock,
+  LogOut,
+  MapPin,
+  Monitor,
   Plus,
   Printer,
   QrCode,
+  RefreshCw,
   RotateCcw,
   Settings,
   Shield,
+  ShieldCheck,
+  Tag,
   Trash2,
+  Truck,
+  Users,
+  Wifi,
+  WifiOff,
+  X,
 } from 'lucide-react';
+import {useAdminNavigate} from './AdminLayout';
 import {useAdminData} from '../context/AdminDataContext';
 import {downloadPrintBridgeScript} from '../lib/apiClient';
-import {sanitizeId} from '../lib/format';
+import {formatKarachiTime, sanitizeId} from '../lib/format';
 import {DEFAULT_RECEIPT_TEMPLATE, formatReceiptText, mergeReceiptTemplate, triggerSystemPrintWindow} from '../lib/printer';
 import {
   buildTableQrUrl,
@@ -27,7 +51,14 @@ import {
   printTableQrCards,
   type TableQrCardItem,
 } from '../lib/qrHelper';
-import type {AdminRole, OrderRecord, ReceiptSectionKey, ReceiptTemplateConfig, RestaurantSettings} from '../types';
+import type {
+  AdminRole,
+  AdminTab,
+  OrderRecord,
+  ReceiptSectionKey,
+  ReceiptTemplateConfig,
+  RestaurantSettings,
+} from '../types';
 
 const SECTION_LABELS: Record<ReceiptSectionKey, string> = {
   topBanner: 'Top Banner / Bismillah Line',
@@ -87,9 +118,41 @@ const SAMPLE_PREVIEW_ORDER: OrderRecord = {
   updatedAt: new Date().toISOString(),
 };
 
-export const SettingsView: React.FC = () => {
+interface SettingsViewProps {
+  onNavigate?: (tab: AdminTab) => void;
+}
+
+export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
+  const ctxNavigate = useAdminNavigate();
+  const navigateTo = (tab: AdminTab) => {
+    if (onNavigate) {
+      onNavigate(tab);
+    } else if (ctxNavigate) {
+      ctxNavigate(tab);
+    }
+  };
+
   const {
+    user,
+    adminProfile,
+    assignedRoles,
     isOwner,
+    logout,
+    isOnline,
+    isSyncing,
+    pendingSyncCount,
+    lastSyncedAt,
+    lastSyncError,
+    syncHealthState,
+    flushSyncQueue,
+    notificationPermission,
+    enableSystemNotifications,
+    authorizedEmails,
+    dailyOffers,
+    riders,
+    waiters,
+    staff,
+    permissionAuditLogs,
     settings,
     floors,
     tables,
@@ -106,14 +169,27 @@ export const SettingsView: React.FC = () => {
     pushToast,
   } = useAdminData();
 
+  const restaurantSectionRef = useRef<HTMLFormElement | null>(null);
+  const addressInputRef = useRef<HTMLInputElement | null>(null);
+  const systemStatusRef = useRef<HTMLDivElement | null>(null);
+  const securitySectionRef = useRef<HTMLDivElement | null>(null);
+
   const [form, setForm] = useState<RestaurantSettings>(settings);
   const [tpl, setTpl] = useState<ReceiptTemplateConfig>(() => mergeReceiptTemplate(settings));
   const [previewMode, setPreviewMode] = useState<'customer_receipt' | 'kitchen_ticket'>('customer_receipt');
 
+  const [editProfileOpen, setEditProfileOpen] = useState(false);
+  const [profileDisplayName, setProfileDisplayName] = useState(
+    adminProfile?.name || user?.displayName || 'Dera Shanwari Admin',
+  );
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [aboutModalOpen, setAboutModalOpen] = useState(false);
+  const [retryingSync, setRetryingSync] = useState(false);
+
   const [newTableNum, setNewTableNum] = useState('');
   const [newTableSeats, setNewTableSeats] = useState('4');
   const [newTableFloor, setNewTableFloor] = useState('hall');
-  const [newTableShape, setNewTableShape] = useState<'round' | 'square'>('square');
+  const [newTableShape] = useState<'round' | 'square'>('square');
 
   const [staffUid, setStaffUid] = useState('');
   const [staffEmail, setStaffEmail] = useState('');
@@ -129,6 +205,19 @@ export const SettingsView: React.FC = () => {
     setForm(settings);
     setTpl(mergeReceiptTemplate(settings));
   }, [settings]);
+
+  useEffect(() => {
+    setProfileDisplayName(adminProfile?.name || user?.displayName || 'Dera Shanwari Admin');
+  }, [adminProfile?.name, user?.displayName]);
+
+  const adminName = adminProfile?.name || user?.displayName || 'Dera Shanwari Admin';
+  const adminEmail = user?.email || adminProfile?.email || 'derashanwariresturantfastfood@gmail.com';
+  const adminInitials = useMemo(() => {
+    const parts = adminName.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return 'DS';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }, [adminName]);
 
   const effectiveQrBaseUrl = useMemo(() => {
     const raw = (form.customerWebUrl || '').trim();
@@ -221,6 +310,33 @@ export const SettingsView: React.FC = () => {
     () => formatReceiptText(SAMPLE_PREVIEW_ORDER, previewSettings, previewMode, false),
     [previewSettings, previewMode],
   );
+
+  const handleSaveAdminProfileModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = profileDisplayName.trim();
+    if (!cleaned) {
+      pushToast('warning', 'Please enter your admin display name.');
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      const targetUid = user?.uid || adminProfile?.uid;
+      if (targetUid) {
+        await safeSetDoc('admins', targetUid, {
+          uid: targetUid,
+          email: adminEmail.toLowerCase(),
+          name: cleaned,
+          role: adminProfile?.role || (isOwner ? 'owner' : 'manager'),
+          active: true,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      pushToast('success', 'Admin profile updated.');
+      setEditProfileOpen(false);
+    } finally {
+      setSavingProfile(false);
+    }
+  };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -338,12 +454,351 @@ export const SettingsView: React.FC = () => {
     pushToast('success', 'Staff role saved.');
   };
 
+  const handleRetrySync = async () => {
+    if (!isOnline) {
+      pushToast('warning', 'Device is currently offline. Sync will retry automatically when online.');
+      return;
+    }
+    setRetryingSync(true);
+    try {
+      await flushSyncQueue(true);
+      pushToast('success', 'Sync queue checked & refreshed.');
+    } finally {
+      setRetryingSync(false);
+    }
+  };
+
+  const scrollToRestaurantSettings = (focusAddress = false) => {
+    restaurantSectionRef.current?.scrollIntoView({behavior: 'smooth', block: 'start'});
+    if (focusAddress) {
+      window.setTimeout(() => addressInputRef.current?.focus(), 380);
+    }
+  };
+
+  const controlHubItems: {
+    id: string;
+    label: string;
+    sub: string;
+    icon: React.ReactNode;
+    accent: string;
+    onClick: () => void;
+  }[] = [
+    {
+      id: 'staff_mgmt',
+      label: 'Staff Management',
+      sub: `${staff.length} staff · Attendance`,
+      icon: <Users className="w-4 h-4" />,
+      accent: 'text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/15',
+      onClick: () => navigateTo('staff'),
+    },
+    {
+      id: 'gmail_access',
+      label: 'Gmail Access',
+      sub: `${authorizedEmails.filter((e) => e.status === 'active').length} active Gmail(s)`,
+      icon: <KeyRound className="w-4 h-4" />,
+      accent: 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-500/15',
+      onClick: () => navigateTo('access_control'),
+    },
+    {
+      id: 'role_permissions',
+      label: 'Role & Portal Permissions',
+      sub: 'Multi-role RBAC & toggles',
+      icon: <ShieldCheck className="w-4 h-4" />,
+      accent: 'text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-500/15',
+      onClick: () => navigateTo('access_control'),
+    },
+    {
+      id: 'counter_mgmt',
+      label: 'Counter Management',
+      sub: 'Live POS & queue monitor',
+      icon: <Monitor className="w-4 h-4" />,
+      accent: 'text-slate-700 dark:text-slate-200 bg-stone-100 dark:bg-slate-800',
+      onClick: () => navigateTo('counter_monitor'),
+    },
+    {
+      id: 'waiter_mgmt',
+      label: 'Waiter Management',
+      sub: `${waiters.length} waiter account(s)`,
+      icon: <ChefHat className="w-4 h-4" />,
+      accent: 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/15',
+      onClick: () => navigateTo('waiters'),
+    },
+    {
+      id: 'rider_mgmt',
+      label: 'Rider Management',
+      sub: `${riders.length} rider(s) · COD`,
+      icon: <Truck className="w-4 h-4" />,
+      accent: 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/15',
+      onClick: () => navigateTo('riders'),
+    },
+    {
+      id: 'offers_mgmt',
+      label: 'Offers Management',
+      sub: `${dailyOffers.length} daily offer(s)`,
+      icon: <Tag className="w-4 h-4" />,
+      accent: 'text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/15',
+      onClick: () => navigateTo('offers'),
+    },
+    {
+      id: 'restaurant_settings',
+      label: 'Restaurant Settings',
+      sub: 'Profile, fees, QR & parchi',
+      icon: <Building2 className="w-4 h-4" />,
+      accent: 'text-slate-700 dark:text-slate-200 bg-stone-100 dark:bg-slate-800',
+      onClick: () => scrollToRestaurantSettings(false),
+    },
+    {
+      id: 'reports',
+      label: 'Reports & Profit',
+      sub: 'Sales, expenses & PDF',
+      icon: <BarChart3 className="w-4 h-4" />,
+      accent: 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/15',
+      onClick: () => navigateTo('reports'),
+    },
+    {
+      id: 'notifications',
+      label: 'Notifications',
+      sub: notificationPermission === 'granted' ? 'OS alerts active' : 'Tap to enable alerts',
+      icon: <Bell className="w-4 h-4" />,
+      accent: 'text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/15',
+      onClick: async () => {
+        const res = await enableSystemNotifications();
+        pushToast(
+          res === 'granted' ? 'success' : 'info',
+          res === 'granted'
+            ? 'System push notifications are enabled.'
+            : 'In-app live order alerts and sound chimes are active.',
+        );
+      },
+    },
+    {
+      id: 'activity_logs',
+      label: 'Activity Logs',
+      sub: `${permissionAuditLogs.length} audit · Daily archive`,
+      icon: <History className="w-4 h-4" />,
+      accent: 'text-cyan-600 dark:text-cyan-400 bg-cyan-50 dark:bg-cyan-500/15',
+      onClick: () => navigateTo('daily_reports'),
+    },
+    {
+      id: 'security',
+      label: 'Security & PIN',
+      sub: 'Delete PIN & RBAC guard',
+      icon: <Lock className="w-4 h-4" />,
+      accent: 'text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/15',
+      onClick: () => securitySectionRef.current?.scrollIntoView({behavior: 'smooth', block: 'start'}),
+    },
+    {
+      id: 'system_status',
+      label: 'System Status',
+      sub: isOnline ? syncHealthState.label : 'Offline · Cached',
+      icon: <Activity className="w-4 h-4" />,
+      accent: isOnline
+        ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/15'
+        : 'text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/15',
+      onClick: () => systemStatusRef.current?.scrollIntoView({behavior: 'smooth', block: 'start'}),
+    },
+    {
+      id: 'logout',
+      label: 'Logout',
+      sub: 'Sign out of Admin portal',
+      icon: <LogOut className="w-4 h-4" />,
+      accent: 'text-red-600 dark:text-rose-400 bg-red-50 dark:bg-rose-500/15',
+      onClick: () => void logout(),
+    },
+  ];
+
   return (
-    <div className="space-y-6">
-      {/* Restaurant Settings */}
-      <form onSubmit={handleSaveSettings} className="glass-panel rounded-2xl p-6 space-y-4">
+    <div className="space-y-5">
+      {/* 1. PROMINENT TOP ADMIN PROFILE CARD */}
+      <div className="bg-gradient-to-br from-slate-900 via-[#101828] to-amber-950/90 dark:from-[#0F1623] dark:via-[#141E30] dark:to-amber-950/40 border border-amber-500/35 rounded-2xl p-5 shadow-md text-white space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            {user?.photoURL ? (
+              <img
+                src={user.photoURL}
+                alt={adminName}
+                referrerPolicy="no-referrer"
+                className="w-14 h-14 rounded-2xl object-cover border-2 border-amber-400/70 shadow-md shrink-0"
+              />
+            ) : (
+              <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 text-slate-950 font-extrabold text-lg flex items-center justify-center border-2 border-amber-300/80 shadow-md shrink-0">
+                {adminInitials}
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-lg font-extrabold text-white truncate">{adminName}</h2>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 text-[10px] font-extrabold uppercase tracking-wider shrink-0">
+                  <Crown className="w-3 h-3" />
+                  {isOwner ? 'Super Admin / Owner' : assignedRoles.join(' + ') || adminProfile?.role || 'Admin'}
+                </span>
+              </div>
+              <div className="font-mono text-xs text-amber-200/90 truncate mt-0.5">{adminEmail}</div>
+              <div className="text-[11px] text-slate-300 mt-1 truncate">
+                {form.name} {form.address ? `· ${form.address}` : ''}
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void logout()}
+            className="h-9 px-3.5 rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-400/40 text-red-100 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Logout</span>
+          </button>
+        </div>
+
+        {/* Profile Quick Action Buttons */}
+        <div className="flex flex-wrap gap-2 pt-1 border-t border-white/10">
+          <button
+            type="button"
+            onClick={() => setEditProfileOpen(true)}
+            className="h-8 px-3 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
+          >
+            <Edit3 className="w-3.5 h-3.5 text-amber-300" />
+            <span>Edit Profile</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollToRestaurantSettings(true)}
+            className="h-8 px-3 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
+          >
+            <MapPin className="w-3.5 h-3.5 text-amber-300" />
+            <span>Edit Address</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollToRestaurantSettings(false)}
+            className="h-8 px-3 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
+          >
+            <Building2 className="w-3.5 h-3.5 text-amber-300" />
+            <span>Restaurant Details</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setAboutModalOpen(true)}
+            className="h-8 px-3 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
+          >
+            <Info className="w-3.5 h-3.5 text-amber-300" />
+            <span>About Dera Shanwari</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 2. MANAGEMENT CONTROL HUB GRID (1-Tap Mobile & Desktop Launcher) */}
+      <div className="bg-white dark:bg-[#0F1623] border border-stone-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Settings className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+              <span>Management Control Hub</span>
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              1-tap access to every operational module, permission center, and system health control.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5">
+          {controlHubItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={item.onClick}
+              className="text-left p-3 rounded-xl bg-stone-50/80 dark:bg-slate-900/80 hover:bg-amber-50/60 dark:hover:bg-slate-800/90 border border-stone-200 dark:border-slate-800 hover:border-amber-300 dark:hover:border-amber-500/40 transition cursor-pointer flex items-start gap-2.5"
+            >
+              <span className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${item.accent}`}>
+                {item.icon}
+              </span>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{item.label}</div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">{item.sub}</div>
+              </div>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 3. SYSTEM STATUS & SYNC HEALTH CARD */}
+      <div
+        ref={systemStatusRef}
+        className="bg-white dark:bg-[#0F1623] border border-stone-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div
+              className={`w-9 h-9 rounded-xl flex items-center justify-center ${
+                isOnline
+                  ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-amber-50 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400'
+              }`}
+            >
+              {isOnline ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4" />}
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">System Status &amp; Cloud Sync</h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isOnline ? 'Connected to Firebase Firestore' : 'Offline — local IndexedDB cache active'}
+                {lastSyncedAt ? ` · Last synced ${formatKarachiTime(lastSyncedAt)}` : ''}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={retryingSync || isSyncing}
+            onClick={() => void handleRetrySync()}
+            className="h-8 px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${retryingSync || isSyncing ? 'animate-spin' : ''}`} />
+            <span>{retryingSync || isSyncing ? 'Syncing...' : 'Retry Sync Now'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+          <div className="rounded-xl bg-stone-50 dark:bg-slate-900/80 border border-stone-200 dark:border-slate-800 p-3">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">Network State</div>
+            <div className={`font-bold mt-0.5 ${isOnline ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+              {isOnline ? 'Online' : 'Offline'}
+            </div>
+          </div>
+          <div className="rounded-xl bg-stone-50 dark:bg-slate-900/80 border border-stone-200 dark:border-slate-800 p-3">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">Sync Health</div>
+            <div className="font-bold text-slate-900 dark:text-white mt-0.5">{syncHealthState.label}</div>
+          </div>
+          <div className="rounded-xl bg-stone-50 dark:bg-slate-900/80 border border-stone-200 dark:border-slate-800 p-3">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">Pending Outbox</div>
+            <div className="font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
+              {pendingSyncCount} item(s)
+            </div>
+          </div>
+          <div className="rounded-xl bg-stone-50 dark:bg-slate-900/80 border border-stone-200 dark:border-slate-800 p-3">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">Last Sync Error</div>
+            <div className={`font-medium truncate mt-0.5 ${lastSyncError ? 'text-red-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`} title={lastSyncError || 'None'}>
+              {lastSyncError || 'None'}
+            </div>
+          </div>
+        </div>
+
+        {lastSyncError && (
+          <div className="rounded-xl bg-red-50 dark:bg-rose-950/50 border border-red-200 dark:border-rose-500/40 px-3 py-2 text-xs text-red-800 dark:text-rose-200 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span className="break-words">{lastSyncError}</span>
+          </div>
+        )}
+      </div>
+
+      {/* 4. RESTAURANT SETTINGS (PRESERVED FULL FORM) */}
+      <form
+        id="restaurant-settings-section"
+        ref={restaurantSectionRef}
+        onSubmit={handleSaveSettings}
+        className="glass-panel rounded-2xl p-6 space-y-4"
+      >
         <h2 className="text-base font-bold text-white flex items-center gap-2">
-          <Settings className="w-4 h-4 text-cyan-300" />
+          <Settings className="w-4 h-4 text-amber-400" />
           <span>Restaurant Profile, Auto-Print, Delivery &amp; Printer Settings</span>
         </h2>
 
@@ -389,6 +844,7 @@ export const SettingsView: React.FC = () => {
           <div>
             <label className="text-slate-400 block mb-1">Address</label>
             <input
+              ref={addressInputRef}
               type="text"
               value={form.address}
               onChange={(e) => setForm({...form, address: e.target.value})}
@@ -500,7 +956,7 @@ export const SettingsView: React.FC = () => {
                 type="checkbox"
                 checked={form.autoPrintWebOrders !== false}
                 onChange={(e) => setForm({...form, autoPrintWebOrders: e.target.checked})}
-                className="accent-cyan-400 w-4 h-4"
+                className="accent-amber-400 w-4 h-4"
               />
             </label>
           </div>
@@ -542,7 +998,7 @@ export const SettingsView: React.FC = () => {
                 type="checkbox"
                 checked={form.autoGenerateDailyPdf !== false}
                 onChange={(e) => setForm({...form, autoGenerateDailyPdf: e.target.checked})}
-                className="accent-cyan-400 w-4 h-4"
+                className="accent-amber-400 w-4 h-4"
               />
             </label>
           </div>
@@ -550,24 +1006,24 @@ export const SettingsView: React.FC = () => {
 
         <button
           type="submit"
-          className="px-5 py-2.5 rounded-xl bg-cyan-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+          className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer transition"
         >
           <Check className="w-4 h-4" />
           <span>Save All Settings</span>
         </button>
       </form>
 
-      {/* CUSTOM TABLE QR CODE GENERATOR & AUTO-DETECTOR MANAGER */}
+      {/* 5. CUSTOM TABLE QR CODE GENERATOR & AUTO-DETECTOR MANAGER */}
       <div className="glass-panel rounded-2xl p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-bold text-white flex items-center gap-2">
-              <QrCode className="w-4 h-4 text-cyan-300" />
+              <QrCode className="w-4 h-4 text-amber-400" />
               <span>Custom Table QR Codes (Auto-Detect Menu &amp; Table on Scan)</span>
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
               Each table gets a unique QR code linking directly to your Customer Website with{' '}
-              <code className="text-cyan-200 font-mono">?table=...</code> so scanning opens the menu with Dine-In &amp; that exact table selected automatically.
+              <code className="text-amber-300 font-mono">?table=...</code> so scanning opens the menu with Dine-In &amp; that exact table selected automatically.
             </p>
           </div>
           <div className="flex flex-wrap gap-2 text-xs">
@@ -575,7 +1031,7 @@ export const SettingsView: React.FC = () => {
               <button
                 type="button"
                 onClick={seedInitialFloorsAndTables}
-                className="px-3 py-2 rounded-xl bg-slate-800 text-cyan-200 font-semibold cursor-pointer"
+                className="px-3 py-2 rounded-xl bg-slate-800 text-amber-200 font-semibold cursor-pointer"
               >
                 Create Hall &amp; Floor Tables
               </button>
@@ -584,7 +1040,7 @@ export const SettingsView: React.FC = () => {
               type="button"
               disabled={qrCards.length === 0}
               onClick={() => printTableQrCards(qrCards, form.name, form.urduName)}
-              className="px-4 py-2 rounded-xl bg-cyan-400 text-slate-950 font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer transition"
             >
               <Printer className="w-4 h-4" />
               <span>Print All Table QR Cards ({qrCards.length})</span>
@@ -609,7 +1065,7 @@ export const SettingsView: React.FC = () => {
               <button
                 type="button"
                 onClick={handleSaveCustomerUrlOnly}
-                className="px-4 py-2.5 rounded-xl bg-cyan-400 text-slate-950 font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                className="px-4 py-2.5 rounded-xl bg-amber-400 text-slate-950 font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
               >
                 <Check className="w-4 h-4" />
                 <span>Save Website URL</span>
@@ -618,7 +1074,7 @@ export const SettingsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setForm({...form, customerWebUrl: DEFAULT_CUSTOMER_WEB_URL})}
-                  className="px-3 py-2.5 rounded-xl bg-slate-800 text-cyan-200 font-semibold cursor-pointer shrink-0"
+                  className="px-3 py-2.5 rounded-xl bg-slate-800 text-amber-200 font-semibold cursor-pointer shrink-0"
                 >
                   Use {DEFAULT_CUSTOMER_WEB_URL}
                 </button>
@@ -674,7 +1130,7 @@ export const SettingsView: React.FC = () => {
                   href={card.targetUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="p-2 rounded-lg bg-slate-900 border border-slate-700 text-cyan-300 hover:border-cyan-400"
+                  className="p-2 rounded-lg bg-slate-900 border border-slate-700 text-amber-300 hover:border-amber-400"
                   title={`Test Table ${card.number} link`}
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
@@ -717,7 +1173,7 @@ export const SettingsView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => printTableQrCards([card], form.name, form.urduName)}
-                  className="py-1.5 px-2 rounded-lg bg-cyan-400/15 border border-cyan-400/40 text-cyan-200 font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+                  className="py-1.5 px-2 rounded-lg bg-amber-400/15 border border-amber-400/40 text-amber-200 font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
                 >
                   <Printer className="w-3 h-3" />
                   <span>Print</span>
@@ -728,12 +1184,12 @@ export const SettingsView: React.FC = () => {
         </div>
       </div>
 
-      {/* FULL PARCHI / RECEIPT TEMPLATE DESIGNER */}
+      {/* 6. FULL PARCHI / RECEIPT TEMPLATE DESIGNER */}
       <div className="glass-panel rounded-2xl p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-bold text-white flex items-center gap-2">
-              <FileText className="w-4 h-4 text-cyan-300" />
+              <FileText className="w-4 h-4 text-amber-400" />
               <span>Parchi (Receipt) Layout &amp; Content Editor</span>
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
@@ -752,7 +1208,7 @@ export const SettingsView: React.FC = () => {
             <button
               type="button"
               onClick={handleSaveParchiOnly}
-              className="px-4 py-2 rounded-xl bg-cyan-400 text-slate-950 font-bold flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-amber-400 text-slate-950 font-bold flex items-center gap-1.5 cursor-pointer"
             >
               <Check className="w-4 h-4" />
               <span>Save Parchi Layout</span>
@@ -895,7 +1351,7 @@ export const SettingsView: React.FC = () => {
                       type="checkbox"
                       checked={Boolean(tpl[key])}
                       onChange={() => toggleTplBool(key)}
-                      className="accent-cyan-400 w-4 h-4 shrink-0"
+                      className="accent-amber-400 w-4 h-4 shrink-0"
                     />
                   </label>
                 ))}
@@ -948,7 +1404,7 @@ export const SettingsView: React.FC = () => {
                   type="button"
                   onClick={() => setPreviewMode('customer_receipt')}
                   className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer ${
-                    previewMode === 'customer_receipt' ? 'bg-cyan-400 text-slate-950' : 'text-slate-300'
+                    previewMode === 'customer_receipt' ? 'bg-amber-400 text-slate-950' : 'text-slate-300'
                   }`}
                 >
                   Customer Parchi
@@ -957,7 +1413,7 @@ export const SettingsView: React.FC = () => {
                   type="button"
                   onClick={() => setPreviewMode('kitchen_ticket')}
                   className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer ${
-                    previewMode === 'kitchen_ticket' ? 'bg-cyan-400 text-slate-950' : 'text-slate-300'
+                    previewMode === 'kitchen_ticket' ? 'bg-amber-400 text-slate-950' : 'text-slate-300'
                   }`}
                 >
                   Kitchen Parchi
@@ -969,7 +1425,7 @@ export const SettingsView: React.FC = () => {
                 onClick={() =>
                   triggerSystemPrintWindow(livePreviewText, form.printerPaperWidth, 'Test Parchi Print')
                 }
-                className="px-3 py-1.5 rounded-xl bg-slate-800 text-cyan-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                className="px-3 py-1.5 rounded-xl bg-slate-800 text-amber-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
                 <span>Test Print</span>
@@ -985,11 +1441,11 @@ export const SettingsView: React.FC = () => {
         </div>
       </div>
 
-      {/* Connected Device Direct Printer & Print Bridge Guide */}
+      {/* 7. CONNECTED DEVICE DIRECT PRINTER & PRINT BRIDGE GUIDE */}
       <div className="glass-panel rounded-2xl p-5 space-y-3 text-xs text-slate-300">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="font-bold text-white flex items-center gap-2">
-            <Printer className="w-4 h-4 text-cyan-300" />
+            <Printer className="w-4 h-4 text-amber-400" />
             <span>Connected Device Thermal Printer (USB / Serial / Print Bridge)</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1005,7 +1461,7 @@ export const SettingsView: React.FC = () => {
               <button
                 type="button"
                 onClick={connectDirectPrinter}
-                className="px-3 py-2 rounded-xl bg-cyan-400 text-slate-950 font-bold cursor-pointer"
+                className="px-3 py-2 rounded-xl bg-amber-400 text-slate-950 font-bold cursor-pointer"
               >
                 Connect USB / Serial Printer
               </button>
@@ -1031,23 +1487,23 @@ export const SettingsView: React.FC = () => {
           <button
             type="button"
             onClick={downloadPrintBridgeScript}
-            className="text-cyan-300 underline cursor-pointer"
+            className="text-amber-300 underline cursor-pointer"
           >
             dera-print-bridge.mjs
           </button>{' '}
-          on your counter PC (<code className="font-mono text-cyan-200">node dera-print-bridge.mjs</code>) for silent background POS80 printing on every incoming customer order. When neither is connected, the browser print dialog opens automatically.
+          on your counter PC (<code className="font-mono text-amber-200">node dera-print-bridge.mjs</code>) for silent background POS80 printing on every incoming customer order. When neither is connected, the browser print dialog opens automatically.
         </p>
       </div>
 
-      {/* Table & Floor Config + Staff RBAC */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+      {/* 8. TABLE & FLOOR CONFIG + STAFF RBAC */}
+      <div id="security-rbac-section" ref={securitySectionRef} className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div className="glass-panel rounded-2xl p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-white">Dining Tables ({tables.length})</h3>
             <button
               type="button"
               onClick={seedInitialFloorsAndTables}
-              className="px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-cyan-200 cursor-pointer"
+              className="px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-amber-200 cursor-pointer"
             >
               Seed Hall &amp; 2nd Floor
             </button>
@@ -1079,7 +1535,7 @@ export const SettingsView: React.FC = () => {
               placeholder="Seats"
               className="px-2 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white"
             />
-            <button type="submit" className="px-3 py-2 rounded-xl bg-cyan-400 text-slate-950 font-bold cursor-pointer">
+            <button type="submit" className="px-3 py-2 rounded-xl bg-amber-400 text-slate-950 font-bold cursor-pointer">
               <Plus className="w-4 h-4 mx-auto" />
             </button>
           </form>
@@ -1102,10 +1558,19 @@ export const SettingsView: React.FC = () => {
         </div>
 
         <div className="glass-panel rounded-2xl p-5 space-y-3">
-          <h3 className="text-sm font-bold text-white flex items-center gap-2">
-            <Shield className="w-4 h-4 text-cyan-300" />
-            <span>Admin &amp; Staff RBAC Accounts ({admins.length})</span>
-          </h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Shield className="w-4 h-4 text-amber-400" />
+              <span>Admin &amp; Staff RBAC Accounts ({admins.length})</span>
+            </h3>
+            <button
+              type="button"
+              onClick={() => navigateTo('access_control')}
+              className="px-2.5 py-1 rounded-lg bg-amber-400/15 border border-amber-400/40 text-amber-200 text-[11px] font-semibold cursor-pointer"
+            >
+              Open Gmail RBAC →
+            </button>
+          </div>
           {isOwner && (
             <form onSubmit={handleSaveAdminUser} className="grid grid-cols-2 gap-2 text-xs">
               <input
@@ -1144,7 +1609,7 @@ export const SettingsView: React.FC = () => {
               </select>
               <button
                 type="submit"
-                className="col-span-2 py-2 rounded-xl bg-cyan-400 text-slate-950 font-bold cursor-pointer"
+                className="col-span-2 py-2 rounded-xl bg-amber-400 text-slate-950 font-bold cursor-pointer"
               >
                 Grant Role
               </button>
@@ -1165,6 +1630,127 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Edit Admin Profile Modal */}
+      {editProfileOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => setEditProfileOpen(false)}
+        >
+          <form
+            onSubmit={handleSaveAdminProfileModal}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-[#0F1623] border border-stone-200 dark:border-slate-800 rounded-2xl shadow-xl max-w-md w-full p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Edit3 className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <span>Edit Admin Profile</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditProfileOpen(false)}
+                className="w-7 h-7 rounded-lg hover:bg-stone-100 dark:hover:bg-slate-800 text-slate-500 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Admin Display Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={profileDisplayName}
+                  onChange={(e) => setProfileDisplayName(e.target.value)}
+                  className="w-full h-9 px-3 rounded-lg bg-white dark:bg-slate-950 border border-stone-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Linked Google Account (Read-Only)
+                </label>
+                <input
+                  type="email"
+                  disabled
+                  value={adminEmail}
+                  className="w-full h-9 px-3 rounded-lg bg-stone-100 dark:bg-slate-900 border border-stone-200 dark:border-slate-800 text-slate-500 font-mono"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditProfileOpen(false)}
+                className="h-8 px-3 rounded-lg border border-stone-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingProfile}
+                className="h-8 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {savingProfile ? 'Saving...' : 'Save Profile'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* About Dera Shanwari Modal */}
+      {aboutModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => setAboutModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-[#0F1623] border border-amber-300/60 dark:border-amber-500/40 rounded-2xl shadow-xl max-w-md w-full p-5 space-y-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                <Crown className="w-4 h-4 text-amber-500" />
+                <span>About {form.name}</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setAboutModalOpen(false)}
+                className="w-7 h-7 rounded-lg hover:bg-stone-100 dark:hover:bg-slate-800 text-slate-500 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="text-xs text-slate-600 dark:text-slate-300 space-y-2 leading-relaxed">
+              <p>
+                <strong>{form.name}</strong> ({form.urduName}) — {form.descriptor || 'Restaurant and Fast Food'}.
+              </p>
+              <p>
+                Unified Super App platform powering Customer Ordering, Admin Master Control Center, Counter POS &amp; Kitchen Printing, Waiter Dine-In Operations, and Rider Delivery Fleet with real-time Firebase sync and offline resilience.
+              </p>
+              {form.address && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  <strong>Address:</strong> {form.address}
+                </p>
+              )}
+              {form.phone && (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  <strong>Contact:</strong> {form.phone}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setAboutModalOpen(false)}
+              className="w-full h-9 rounded-xl bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 text-xs font-bold cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -1190,7 +1776,7 @@ function customPreviewOrNote(
         />
         <div className="min-w-0">
           <div className="font-bold text-white truncate">Table {customQrCard.number}</div>
-          <div className="font-mono text-[10px] text-cyan-300 truncate">{customQrCard.targetUrl}</div>
+          <div className="font-mono text-[10px] text-amber-300 truncate">{customQrCard.targetUrl}</div>
         </div>
       </div>
       <div className="flex gap-1 shrink-0">
@@ -1205,7 +1791,7 @@ function customPreviewOrNote(
         <button
           type="button"
           onClick={() => downloadQrPng(customQrCard.qrDataUrl, customQrCard.number)}
-          className="p-1.5 rounded-lg bg-slate-800 text-cyan-300 cursor-pointer"
+          className="p-1.5 rounded-lg bg-slate-800 text-amber-300 cursor-pointer"
           title="Download QR PNG"
         >
           <Download className="w-3.5 h-3.5" />

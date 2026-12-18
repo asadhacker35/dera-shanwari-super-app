@@ -1,9 +1,33 @@
 import React, {useEffect, useMemo, useState} from 'react';
-import {AlertTriangle, Bell, CheckCircle2, Clock, Printer, RefreshCw, Truck} from 'lucide-react';
+import {AlertTriangle, Bell, Bluetooth, CheckCircle2, Clock, Printer, RefreshCw, Truck, Usb, Wifi} from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
+import {auth} from '../firebase';
 import {downloadPrintBridgeScript} from '../lib/apiClient';
 import {formatKarachiTime, toSafeDate} from '../lib/format';
-import {checkLocalPrintBridge, formatReceiptText, sendToLocalPrintBridge, triggerSystemPrintWindow} from '../lib/printer';
+import {
+  checkLocalPrintBridge,
+  connectSerialPrinter,
+  disconnectBluetoothPrinter,
+  disconnectSerialPrinter,
+  formatReceiptText,
+  getBluetoothPrinterStatus,
+  getSerialPrinterStatus,
+  pairBluetoothPrinter,
+  sendToLocalPrintBridge,
+  triggerSystemPrintWindow,
+  type PaperWidthOption,
+  type PrinterConnectionMode,
+} from '../lib/printer';
+import {
+  dispatchRawBtTestPrint,
+  dispatchRawBtTextPrint,
+  getExtendedPaperWidthSetting,
+  getPrinterConnectionMode,
+  getWifiPrinterConfig,
+  setExtendedPaperWidthSetting,
+  setPrinterConnectionMode,
+  setWifiPrinterConfig,
+} from '../lib/rawbtPrint';
 import type {OrderRecord, PrintJob} from '../types';
 
 export const KdsAndPrintView: React.FC = () => {
@@ -28,12 +52,100 @@ export const KdsAndPrintView: React.FC = () => {
     online: false,
   });
 
+  const initialPaper = useMemo(() => getExtendedPaperWidthSetting(), []);
+  const [paperWidth, setPaperWidth] = useState<PaperWidthOption>(initialPaper.paperWidth);
+  const [customCols, setCustomCols] = useState<number>(initialPaper.customCols);
+  const [connectionMode, setConnectionMode] = useState<PrinterConnectionMode>(() => getPrinterConnectionMode());
+  const initialWifi = useMemo(() => getWifiPrinterConfig(), []);
+  const [wifiHost, setWifiHost] = useState<string>(initialWifi.host);
+  const [wifiPort, setWifiPort] = useState<number>(initialWifi.port);
+  const [bleStatus, setBleStatus] = useState(() => getBluetoothPrinterStatus());
+  const [serialStatus, setSerialStatus] = useState(() => getSerialPrinterStatus());
+  const [testingPrint, setTestingPrint] = useState(false);
+
   const approvedRiders = useMemo(() => riders.filter((r) => r.status === 'approved'), [riders]);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
+
+  const handlePaperWidthChange = (nextWidth: PaperWidthOption) => {
+    setPaperWidth(nextWidth);
+    setExtendedPaperWidthSetting(nextWidth, customCols);
+  };
+
+  const handleCustomColsChange = (nextCols: number) => {
+    const clamped = Math.min(64, Math.max(24, Math.round(nextCols || 32)));
+    setCustomCols(clamped);
+    setExtendedPaperWidthSetting(paperWidth, clamped);
+  };
+
+  const handleConnectionModeChange = (nextMode: PrinterConnectionMode) => {
+    setConnectionMode(nextMode);
+    setPrinterConnectionMode(nextMode);
+  };
+
+  const handleSaveWifiConfig = (nextHost: string, nextPort: number) => {
+    setWifiHost(nextHost);
+    setWifiPort(nextPort);
+    setWifiPrinterConfig({host: nextHost, port: nextPort});
+  };
+
+  const handlePairBle = async () => {
+    const res = await pairBluetoothPrinter();
+    setBleStatus(getBluetoothPrinterStatus());
+    if (res.ok) {
+      pushToast('success', `Paired BLE printer: ${res.deviceName}`);
+    } else {
+      pushToast('error', res.error || 'BLE pairing failed');
+    }
+  };
+
+  const handleDisconnectBle = () => {
+    disconnectBluetoothPrinter();
+    setBleStatus(getBluetoothPrinterStatus());
+    pushToast('info', 'Bluetooth BLE printer disconnected.');
+  };
+
+  const handleConnectSerial = async () => {
+    const res = await connectSerialPrinter();
+    setSerialStatus(getSerialPrinterStatus());
+    if (res.ok) {
+      pushToast('success', `Connected USB Serial printer: ${res.name}`);
+    } else {
+      pushToast('error', res.error || 'USB Serial connection failed');
+    }
+  };
+
+  const handleDisconnectSerial = async () => {
+    await disconnectSerialPrinter();
+    setSerialStatus(getSerialPrinterStatus());
+    pushToast('info', 'USB Serial printer disconnected.');
+  };
+
+  const handleTestPrint = async () => {
+    setTestingPrint(true);
+    try {
+      const idToken = await auth.currentUser?.getIdToken().catch(() => undefined);
+      const res = await dispatchRawBtTestPrint({
+        paperWidth,
+        customCols: paperWidth === 'custom' ? customCols : undefined,
+        settings,
+        appLabel: 'Admin KDS / Print Console',
+        connectionMode,
+        wifiConfig: {host: wifiHost, port: wifiPort},
+        idToken,
+      });
+      if (res.ok) {
+        pushToast('success', res.message);
+      } else {
+        pushToast('error', res.message);
+      }
+    } finally {
+      setTestingPrint(false);
+    }
+  };
 
   const kitchenOrders = useMemo(
     () =>
@@ -100,27 +212,77 @@ export const KdsAndPrintView: React.FC = () => {
   };
 
   const handleReprintKitchenTicket = async (order: OrderRecord) => {
-    const text = formatReceiptText(order, settings, 'kitchen_ticket', true);
+    const text = formatReceiptText(order, settings, 'kitchen_ticket', true, {
+      paperWidth,
+      customCols: paperWidth === 'custom' ? customCols : undefined,
+    });
     const jobId = `pj_${order.id}_kot_${Date.now()}`;
+    const idToken = await auth.currentUser?.getIdToken().catch(() => undefined);
+    const dispatchRes = await dispatchRawBtTextPrint({
+      plainText: text,
+      paperWidth,
+      customCols: paperWidth === 'custom' ? customCols : undefined,
+      title: `${order.orderNumber}-KOT`,
+      jobId,
+      settings,
+      connectionMode,
+      wifiConfig: {host: wifiHost, port: wifiPort},
+      idToken,
+    });
     const job: PrintJob = {
       id: jobId,
       idempotencyKey: `${order.id}:kot:${Date.now()}`,
       orderId: order.id,
       orderNumber: order.orderNumber,
       jobType: 'kitchen_ticket',
-      paperWidth: settings.printerPaperWidth || '80mm',
-      printerTarget: 'POS80 Printer USB',
-      status: 'queued',
+      paperWidth,
+      ...(paperWidth === 'custom' ? {customCols} : {}),
+      printerTarget: dispatchRes.channel,
+      channel: dispatchRes.channel,
+      status: dispatchRes.honestStatus,
       isDuplicate: true,
+      isReprint: true,
       payloadText: text,
-      attempts: 0,
+      attempts: 1,
+      ...(dispatchRes.lastError ? {lastError: dispatchRes.lastError} : {}),
       createdAt: new Date().toISOString(),
     };
     await safeSetDoc('printJobs', jobId, job as unknown as Record<string, unknown>);
-    triggerSystemPrintWindow(text, settings.printerPaperWidth || '80mm', `${order.orderNumber}-KOT`);
+    if (dispatchRes.ok) {
+      pushToast('success', dispatchRes.message);
+    } else {
+      pushToast('error', dispatchRes.message);
+    }
   };
 
   const retryPrintJob = async (job: PrintJob) => {
+    const idToken = await auth.currentUser?.getIdToken().catch(() => undefined);
+    if (connectionMode !== 'browser') {
+      const dispatchRes = await dispatchRawBtTextPrint({
+        plainText: job.payloadText,
+        paperWidth: job.paperWidth || paperWidth,
+        customCols: job.customCols ?? (paperWidth === 'custom' ? customCols : undefined),
+        title: job.orderNumber,
+        jobId: job.id,
+        settings,
+        connectionMode,
+        wifiConfig: {host: wifiHost, port: wifiPort},
+        idToken,
+      });
+      await safeUpdateDoc('printJobs', job.id, {
+        status: dispatchRes.honestStatus,
+        channel: dispatchRes.channel,
+        attempts: job.attempts + 1,
+        ...(dispatchRes.lastError ? {lastError: dispatchRes.lastError} : {}),
+      });
+      if (dispatchRes.ok) {
+        pushToast('success', dispatchRes.message);
+      } else {
+        pushToast('error', dispatchRes.message);
+      }
+      return;
+    }
+
     if (settings.localBridgeUrl) {
       const res = await sendToLocalPrintBridge(settings.localBridgeUrl, job.id, job.payloadText);
       if (res.ok) {
@@ -134,7 +296,7 @@ export const KdsAndPrintView: React.FC = () => {
         lastError: res.error || 'Bridge offline',
       });
     }
-    triggerSystemPrintWindow(job.payloadText, job.paperWidth, job.orderNumber);
+    triggerSystemPrintWindow(job.payloadText, job.paperWidth, job.orderNumber, undefined, job.customCols);
   };
 
   const targetMinutes = settings.prepTargetMinutes || 20;
@@ -385,6 +547,172 @@ export const KdsAndPrintView: React.FC = () => {
           })}
         </div>
       )}
+
+      {/* Thermal Printer Configuration (Paper Width + Connection Mode) */}
+      <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-[#172033] dark:text-white flex items-center gap-2">
+              <Printer className="w-4 h-4 text-[#2563EB]" />
+              <span>Thermal Printer Setup (ESC/POS)</span>
+            </h3>
+            <p className="text-[11px] text-[#667085] dark:text-slate-400">
+              Configure paper width (56mm / 58mm / 80mm / Custom) and connection mode (RawBT, Bluetooth BLE, USB Serial, Wi-Fi LAN TCP).
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={testingPrint}
+            onClick={() => void handleTestPrint()}
+            className="h-8 px-3 rounded-lg bg-[#2563EB] hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>{testingPrint ? 'Printing...' : 'Test Thermal Print'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          {/* Paper Width Selector */}
+          <div className="rounded-lg bg-[#F8FAFC] dark:bg-slate-950/60 border border-[#E5E7EB] dark:border-slate-800 p-3 space-y-2">
+            <div className="text-[11px] font-bold uppercase text-[#667085] dark:text-slate-400">
+              Paper Width
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  {id: '56mm', label: '56mm (30 cols)'},
+                  {id: '58mm', label: '58mm (32 cols)'},
+                  {id: '80mm', label: '80mm (46 cols)'},
+                  {id: 'custom', label: 'Custom'},
+                ] as Array<{id: PaperWidthOption; label: string}>
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handlePaperWidthChange(opt.id)}
+                  className={`h-8 px-2.5 rounded-lg border text-xs font-semibold cursor-pointer transition ${
+                    paperWidth === opt.id
+                      ? 'bg-[#2563EB] border-[#2563EB] text-white'
+                      : 'bg-white dark:bg-slate-900 border-[#E5E7EB] dark:border-slate-700 text-[#344054] dark:text-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            {paperWidth === 'custom' && (
+              <div className="flex items-center gap-2 pt-1">
+                <label className="text-[11px] font-semibold text-[#344054] dark:text-slate-300">
+                  Columns (24–64):
+                </label>
+                <input
+                  type="number"
+                  min={24}
+                  max={64}
+                  value={customCols}
+                  onChange={(e) => handleCustomColsChange(Number(e.target.value))}
+                  className="w-20 h-7 px-2 rounded-md bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-700 text-xs font-mono text-[#172033] dark:text-white"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Connection Mode Selector */}
+          <div className="rounded-lg bg-[#F8FAFC] dark:bg-slate-950/60 border border-[#E5E7EB] dark:border-slate-800 p-3 space-y-2">
+            <div className="text-[11px] font-bold uppercase text-[#667085] dark:text-slate-400">
+              Connection Mode
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  {id: 'rawbt', label: 'RawBT'},
+                  {id: 'bluetooth_ble', label: 'Bluetooth BLE'},
+                  {id: 'usb_serial', label: 'USB Serial'},
+                  {id: 'wifi_lan_tcp', label: 'Wi-Fi LAN TCP'},
+                ] as Array<{id: PrinterConnectionMode; label: string}>
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleConnectionModeChange(opt.id)}
+                  className={`h-8 px-2.5 rounded-lg border text-xs font-semibold cursor-pointer transition ${
+                    connectionMode === opt.id
+                      ? 'bg-[#2563EB] border-[#2563EB] text-white'
+                      : 'bg-white dark:bg-slate-900 border-[#E5E7EB] dark:border-slate-700 text-[#344054] dark:text-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {connectionMode === 'bluetooth_ble' && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void handlePairBle()}
+                  className="h-7 px-2.5 rounded-md bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/40 text-[#2563EB] dark:text-blue-300 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Bluetooth className="w-3.5 h-3.5" />
+                  <span>{bleStatus.connected ? `Paired: ${bleStatus.name}` : 'Pair BLE Printer'}</span>
+                </button>
+                {bleStatus.connected && (
+                  <button
+                    type="button"
+                    onClick={handleDisconnectBle}
+                    className="h-7 px-2 rounded-md border border-[#E5E7EB] dark:border-slate-700 text-[#667085] dark:text-slate-300 cursor-pointer"
+                  >
+                    Disconnect
+                  </button>
+                )}
+              </div>
+            )}
+
+            {connectionMode === 'usb_serial' && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void handleConnectSerial()}
+                  className="h-7 px-2.5 rounded-md bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/40 text-[#2563EB] dark:text-blue-300 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Usb className="w-3.5 h-3.5" />
+                  <span>{serialStatus.connected ? `Connected: ${serialStatus.name}` : 'Connect USB Printer'}</span>
+                </button>
+                {serialStatus.connected && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDisconnectSerial()}
+                    className="h-7 px-2 rounded-md border border-[#E5E7EB] dark:border-slate-700 text-[#667085] dark:text-slate-300 cursor-pointer"
+                  >
+                    Disconnect
+                  </button>
+                )}
+              </div>
+            )}
+
+            {connectionMode === 'wifi_lan_tcp' && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Wifi className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
+                <input
+                  type="text"
+                  value={wifiHost}
+                  onChange={(e) => handleSaveWifiConfig(e.target.value, wifiPort)}
+                  placeholder="192.168.1.100"
+                  className="w-36 h-7 px-2 rounded-md bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-700 text-xs font-mono text-[#172033] dark:text-white"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={wifiPort}
+                  onChange={(e) => handleSaveWifiConfig(wifiHost, Number(e.target.value) || 9100)}
+                  className="w-20 h-7 px-2 rounded-md bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-700 text-xs font-mono text-[#172033] dark:text-white"
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
 
       {/* Print Queue, Counter/Waiter Oversight & Retry Table */}
       <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs p-4 space-y-3">

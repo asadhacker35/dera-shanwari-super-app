@@ -1,61 +1,93 @@
-# Dera Shanwari Restaurant Management System
+# Dera Shanwari Super App
 
-Production multi-app restaurant operations suite for **Dera Shanwari Restaurant & Fast Food** backed by shared Firebase Auth + Cloud Firestore (`gen-lang-client-0720723059`), offline-first IndexedDB + Service Worker sync, RawBT 58mm/80mm ESC/POS thermal printing, and strict server-side RBAC.
-
----
-
-## Applications Included
-
-| App | Mode (`VITE_APP_MODE`) | Purpose | Branding Folder |
-| --- | --- | --- | --- |
-| **Customer Web & PWA** | `customer` | Online ordering, live order tracking, delivery GPS pin, WhatsApp & online payments | `public/branding/customer/` |
-| **Counter POS & Android** | `counter` | Walk-in/takeaway/delivery POS, split/partial payment collection, Khata credit, KDS & RawBT printing | `public/branding/counter/` |
-| **Waiter Terminal & Android** | `waiter` | Table-only dine-in ordering, add-on items, kitchen ticket dispatch (cannot settle bills or free tables) | `public/branding/waiter/` |
-| **Admin Operations Web** | `admin` / `dual` | Live monitoring, menu/5-category management, Customer Khata ledger, sales reports, staff RBAC & AI assistant | `public/branding/admin/` |
-| **Rider Delivery App** | `rider` | Native Android + Web PWA dispatch board, GPS tracking, COD collection & counter handover | `public/branding/rider/` |
+Production-grade, unified 5-portal Restaurant Operations Super App for **Dera Shanwari Restaurant & Fast Food** (`derashanwariss.cc.cd`). Built as a single Progressive Web App (PWA) with strict backend-enforced multi-role Gmail RBAC, Daily Offers management, offline-first IndexedDB persistence, RawBT ESC/POS thermal printing, and shared Cloud Firestore Enterprise storage (`gen-lang-client-0720723059`).
 
 ---
 
-## Key Capabilities
+## 5-Portal Routing Architecture
 
-1. **Counter Payment Ledger & Remaining Balance**:
-   - Live balance engine (`Remaining Balance = Total Bill - Total Valid Payments Received`).
-   - Supports full, partial, multi-installment, and split payments across `Cash`, `Card`, `EasyPaisa`, `JazzCash`, and `Bank Transfer`.
-   - Immutable `paymentLedger` entries with Owner/Admin PIN-protected reversals and refunds.
-   - Distinct normalized payment statuses (`PAID`, `PARTIALLY_PAID`, `UNPAID`, `REFUNDED`, `PARTIALLY_REFUNDED`) tracked independently from order fulfillment stages.
-2. **Customer Credit Limits & Khata Ledger**:
-   - Enforces `creditLimitPkr` and `khataBalancePkr` against available credit capacity before assigning Khata credit.
-   - Over-limit, suspended, and unidentified accounts require Owner/Admin PIN override (`settings.deletePinCode`).
-   - Immutable `khataTransactions` ledger supporting partial/full repayments, Daily/Monthly/All filtering, and PDF customer statements.
-3. **Offline-First Storage & Truthful Sync**:
-   - IndexedDB + `localStorage` outbox (`payment_collect`, `khata_tx`, order/status mutations) with exponential backoff retry (`2s` up to `60s`) and idempotency keys.
-   - Honest sync health states: `offline`, `pending_sync`, `syncing`, `synced`, `sync_failed`.
-4. **5 Primary Food Categories + Karahi Subcategory**:
-   - Standardized catalog classification: `Fast Food`, `Tandoor`, `Bar Food`, `BBQ`, `Pakistani Food` (with `Karahi` subcategory inside `Pakistani Food`), idempotent migration, and Admin Uncertain Category Review Queue.
+All five operational surfaces are served from a single unified bundle (`dist/`) with clean SPA path routing (plus `?mode=` backward compatibility):
+
+| Portal | Route | Audience | Access Policy | Key Capabilities |
+| --- | --- | --- | --- | --- |
+| **Customer App** | `/` | Public guests | Public (no login required) | Mobile-first `HOME \| CART \| OFFERS \| SETTINGS` navigation, live menu, Daily Offers carousel & countdowns, cart & WhatsApp/online ordering, live order tracking, discreet Staff Portal entry in Settings |
+| **Admin Portal** | `/admin` | Owner, Manager, Accountant | Strict Gmail RBAC (`owner`, `manager`, `accountant`) | Live operations dashboard, Daily Offers manager, menu & 5-category catalog, Customer Khata ledger, multi-role Staff Access control, financial reports, AI assistant, thermal print oversight |
+| **Counter POS** | `/counter` | Owner, Manager, Cashier, Counter, Kitchen | Strict Gmail RBAC (`owner`, `manager`, `cashier`, `counter`, `kitchen`) | Walk-in/takeaway/delivery POS, split & partial payment ledger, Khata credit assignment, Kitchen Display System (KDS), RawBT/USB/Wi-Fi thermal printing, optional Daily Offers management (`canManageOffers`) |
+| **Waiter Terminal** | `/waiter` | Owner, Manager, Waiter | Strict Gmail RBAC (`owner`, `manager`, `waiter`) | Table-only dine-in ordering, add-on items, Kitchen Order Ticket (KOT) dispatch via RawBT, table status tracking (table release restricted unless `canReleaseTables` is granted) |
+| **Rider Portal** | `/rider` | Owner, Manager, Rider | Strict Gmail RBAC (`owner`, `manager`, `rider`) | Delivery dispatch board, live GPS tracking, customer Call/WhatsApp links, Cash-on-Delivery (COD) collection & counter handover |
+
+---
+
+## Core Capabilities
+
+1. **Daily Offers Engine (`dailyOffers`)**:
+   - Time-boxed promotional deals (`startAt` to `expiresAt`), regular vs. discounted PKR pricing, automatic discount percentage calculation, Firebase Storage banner images (`dailyOffers/{offerId}/{fileName}`), and offline IndexedDB caching (`dera_shanwari_offers_cache_v1`).
+   - Managed by Owner/Manager or explicitly delegated Counter staff (`canManageOffers: true`). Expired or unpublished offers are blocked at validation time (`resolveValidatedOfferPrice`).
+2. **Multi-Role Gmail RBAC & Real-Time Revocation**:
+   - Bootstrapped Owner account (`derashanwariresturantfastfood@gmail.com`) controls staff access via `authorizedEmails/{email}`.
+   - Supports multi-role assignment (`roles[]`: `owner`, `manager`, `cashier`, `counter`, `waiter`, `kitchen`, `accountant`, `rider`) plus granular flags (`canManageOffers`, `canReleaseTables`) and `active` / `suspended` / `revoked` lifecycle states.
+   - Enforced at three layers: UI route guards, Firestore & Storage security rules, and Cloud Functions (`setStaffAccess` custom claims + refresh token revocation).
+3. **RawBT & Multi-Transport Thermal Printing**:
+   - Native Capacitor bridge (`RawbtPrinter`), Android Chrome URI (`rawbt:base64,...`), Web Bluetooth BLE, Web Serial USB, authenticated Wi-Fi/LAN TCP (`POST /api/print/tcp`, private LAN IPv4 port 9100), Local Print Bridge, and browser fallback.
+   - Five dedicated ESC/POS receipt templates (`56mm`, `58mm`, `80mm`, or custom 24–64 cols), duplicate-print guard with controlled reprint, and honest status reporting (`sent_to_rawbt` vs. `printed` vs. `failed`).
+4. **Offline-First IndexedDB Architecture**:
+   - Uses Firestore `memoryLocalCache()` to avoid WebView IndexedDB crashes while persisting all operational outbox queues and caches in dedicated IndexedDB databases (`dera_shanwari_ops_offline_v2`, `dera_shanwari_offers_cache_v1`, `dera_shanwari_print_history_v1`).
+   - Priority-ordered transactional replay (`orders` → `payments/khata` → `customers` → `rider events` → `tables` → `logs`), exponential backoff, and a 6-state live sync status badge.
+5. **Counter Payment Ledger & Customer Khata**:
+   - Live balance calculation (`Remaining Balance = Total Bill - Valid Payments Received`) supporting split/partial installments across Cash, Card, EasyPaisa, JazzCash, and Bank Transfer.
+   - Credit limit enforcement (`creditLimitPkr` vs. `khataBalancePkr`) with Owner/Admin PIN override stored privately in `restaurantSettings/default/private/config`.
 
 ---
 
 ## Quick Start
 
-1. Copy `.env.example` to `.env` and fill your runtime variables (never commit `.env`).
-2. Copy `firebase-applet-config.example.json` to `firebase-applet-config.json` (if not present) with your Firebase Web config.
-3. Install dependencies and verify:
+### Prerequisites
+- Node.js `22+` and `npm`
+- Firebase CLI (`firebase-tools`) for Hosting, Rules, and Functions deployment
+
+### Local Setup
+1. Copy `.env.example` to `.env` and populate your runtime environment variables (never commit `.env`).
+2. Verify `firebase-applet-config.json` points to project `gen-lang-client-0720723059` and named database `ai-studio-android-derashan-98dceec4-93fc-4e01-84ca-3f9b56493693`.
+3. Install dependencies:
    ```bash
    npm install
-   npm run lint
-   npx tsx --test tests/*.test.ts tests/**/*.test.ts
-   npm run build
-   npm start
    ```
+
+### Development, Verification & Build
+```bash
+# Start local development server (Express + Vite)
+npm run dev
+
+# Static TypeScript type check
+npm run lint
+
+# Run automated unit & integration test suite (89 tests)
+npx tsx --test tests/*.test.ts tests/**/*.test.ts
+
+# Lint Firestore security rules
+npx eslint firestore.rules
+
+# Production build (Vite + PWA Service Worker & manifest)
+npm run build
+
+# Preview production build locally
+npm run preview
+```
+
+### Deployment Overview
+See [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md) for the complete rollback-ready Firebase Hosting deployment procedure (preserving `derashanwariss.cc.cd`), Owner-approved Rules deployment, and Blaze-tier Cloud Functions setup.
 
 ---
 
-## Documentation
+## Documentation Index
 
-- `docs/deployment-guide.md` — GitHub Pages, Express server, and Capacitor Android APK build instructions.
-- `docs/firebase-setup.md` — Firestore collections, database ID, security rules deployment, and RBAC setup.
-- `docs/pwa-installation.md` — Separate per-app PWA manifests, custom branding icons, and install instructions.
-- `docs/payment-workflow.md` — Partial/split payments, payment ledger reversals, Khata credit limits, and RawBT receipts.
-- `docs/offline-sync.md` — IndexedDB queue, Service Worker strategy, and transactional replay behavior.
-- `docs/testing-report.md` — Verified automated test results and manual/hardware checks.
-- `CHANGELOG.md` — Release history and upgrade summary.
+| Document | Purpose |
+| --- | --- |
+| [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md) | Installation, build, rollback-ready Firebase Hosting deployment (`derashanwariss.cc.cd`), Rules & Cloud Functions prerequisites |
+| [docs/PRINTING_RAWBT_SETUP.md](docs/PRINTING_RAWBT_SETUP.md) | RawBT (`ru.a402d.rawbtprinter`) setup, Bluetooth/USB/Wi-Fi TCP pairing, paper widths, 5 templates, duplicate guard & honest status |
+| [docs/firebase-setup.md](docs/firebase-setup.md) | Firebase project, named Firestore Enterprise DB, complete collections inventory, Storage buckets, Cloud Functions & non-destructive migration plan |
+| [docs/SECURITY_ARCHITECTURE.md](docs/SECURITY_ARCHITECTURE.md) | Bootstrapped Owner model, multi-role Gmail RBAC, real-time revocation, Firestore/Storage rules, private PIN isolation & permission matrix |
+| [docs/OFFLINE_SYNC_DESIGN.md](docs/OFFLINE_SYNC_DESIGN.md) | IndexedDB databases, 6-state sync badge, priority replay order, conflict handling, offline WhatsApp drafts & recovery guide |
+| [docs/TEST_REPORT.md](docs/TEST_REPORT.md) | Factual report of lint, build, 89/89 automated tests, live mobile E2E checks & Owner hardware/OAuth verification checklist |
+| [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) | Known limitations, staged pending Owner-approved Firebase deployments & bundle optimization candidates |
+| [CHANGELOG.md](CHANGELOG.md) | Release history and upgrade log |

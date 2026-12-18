@@ -10,6 +10,7 @@ import {
   Edit3,
   Eye,
   FileText,
+  Globe,
   LogOut,
   Minus,
   Plus,
@@ -17,8 +18,10 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Send,
   Settings2,
   ShoppingBag,
+  Sparkles,
   Trash2,
   User,
   UserCheck,
@@ -33,6 +36,7 @@ import {deleteDoc, doc, runTransaction} from 'firebase/firestore';
 import {useAdminData} from '../context/AdminDataContext';
 import {auth, db} from '../firebase';
 import {formatPkr, formatTimeOnly, normalizePkPhone} from '../lib/format';
+import {isOfferCurrentlyValid, resolveValidatedOfferPrice} from '../lib/offers';
 import {resolveOrderDocId} from '../lib/orderDocumentRef';
 import {
   buildPaymentLedgerEntry,
@@ -55,7 +59,7 @@ import {
   resolveOrderDisplayStatusLabel,
 } from '../lib/orderStateMachine';
 import {resolveDishDisplayImage, resolveDishFallbackImage} from '../lib/dishAssets';
-import {generateIdempotentOrderId} from '../lib/offlineOutbox';
+import {createOutboxRecord, generateIdempotentOrderId, putOutboxItem} from '../lib/offlineOutbox';
 import {
   checkRawBtAvailability,
   dispatchRawBtPrint,
@@ -75,6 +79,7 @@ import {
   resolveMenuClassification,
   resolveVariantPricePkr,
   type CounterSixQueueKey,
+  type DailyOffer,
   type DiningTable,
   type IncompleteReason,
   type MenuItem,
@@ -87,9 +92,101 @@ import {
   type RiderAssignment,
   type RiderRecord,
 } from '../types';
+import {OffersManagerView} from './OffersManagerView';
 
-type CounterTab = 'new_order' | 'board' | 'tables' | 'cod';
+type CounterTab = 'new_order' | 'online_orders' | 'board' | 'tables' | 'offers' | 'cod';
 type SixQueue = CounterSixQueueKey;
+
+type OnlineBoardColumnKey =
+  | 'new'
+  | 'accepted'
+  | 'sent_to_kitchen'
+  | 'preparing'
+  | 'ready'
+  | 'dispatch'
+  | 'completed'
+  | 'cancelled';
+
+const ONLINE_BOARD_COLUMNS: {
+  key: OnlineBoardColumnKey;
+  label: string;
+  accent: string;
+  activeStage: boolean;
+}[] = [
+  {key: 'new', label: 'NEW', accent: 'bg-sky-500 text-slate-950', activeStage: true},
+  {key: 'accepted', label: 'ACCEPTED', accent: 'bg-blue-500 text-white', activeStage: true},
+  {key: 'sent_to_kitchen', label: 'SENT TO KITCHEN', accent: 'bg-violet-500 text-white', activeStage: true},
+  {key: 'preparing', label: 'PREPARING', accent: 'bg-amber-500 text-slate-950', activeStage: true},
+  {key: 'ready', label: 'READY', accent: 'bg-emerald-500 text-slate-950', activeStage: true},
+  {key: 'dispatch', label: 'DISPATCH', accent: 'bg-indigo-500 text-white', activeStage: true},
+  {key: 'completed', label: 'COMPLETED', accent: 'bg-slate-500 text-white', activeStage: false},
+  {key: 'cancelled', label: 'CANCELLED', accent: 'bg-rose-600 text-white', activeStage: false},
+];
+
+function resolveOnlineBoardColumn(order: OrderRecord): OnlineBoardColumnKey {
+  const op = order.operationalState;
+  const st = order.status;
+  if (st === 'cancelled' || op === 'CANCELLED' || op === 'ABANDONED') return 'cancelled';
+  if (st === 'completed' || st === 'delivered' || op === 'COMPLETED' || op === 'DELIVERED_PENDING_HANDOVER') {
+    return 'completed';
+  }
+  if (
+    st === 'dispatched' ||
+    op === 'ASSIGNED_TO_RIDER' ||
+    op === 'PICKED_UP' ||
+    op === 'OUT_FOR_DELIVERY'
+  ) {
+    return 'dispatch';
+  }
+  if (st === 'ready' || op === 'READY') return 'ready';
+  if (st === 'preparing' || op === 'PREPARING') return 'preparing';
+  const kitchenSentAt = (order as OrderRecord & {kitchenSentAt?: string}).kitchenSentAt;
+  if (st === 'accepted' || op === 'CONFIRMED') {
+    if (kitchenSentAt || (order.kitchenPrintCount || 0) > 0) return 'sent_to_kitchen';
+    return 'accepted';
+  }
+  return 'new';
+}
+
+function resolveStageEnteredIso(order: OrderRecord, col: OnlineBoardColumnKey): string {
+  const ext = order as OrderRecord & {kitchenSentAt?: string; preparingAt?: string};
+  switch (col) {
+    case 'new':
+      return order.createdAt || order.updatedAt;
+    case 'accepted':
+      return order.acceptedAt || order.updatedAt || order.createdAt;
+    case 'sent_to_kitchen':
+      return ext.kitchenSentAt || order.lastPrintedAt || order.acceptedAt || order.updatedAt || order.createdAt;
+    case 'preparing':
+      return ext.preparingAt || order.preparationStartedAt || order.updatedAt || order.createdAt;
+    case 'ready':
+      return order.readyAt || order.updatedAt || order.createdAt;
+    case 'dispatch':
+      return order.dispatchedAt || order.updatedAt || order.createdAt;
+    case 'completed':
+      return order.completedAt || order.deliveredAt || order.updatedAt || order.createdAt;
+    case 'cancelled':
+      return order.rejectedAt || order.updatedAt || order.createdAt;
+  }
+}
+
+function formatElapsedDuration(iso: string | undefined, nowMs: number): {label: string; minutes: number} {
+  if (!iso) return {label: '0m', minutes: 0};
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return {label: '0m', minutes: 0};
+  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
+  const mins = Math.floor(diffSec / 60);
+  const secs = diffSec % 60;
+  if (mins >= 60) {
+    const hrs = Math.floor(mins / 60);
+    const remM = mins % 60;
+    return {label: `${hrs}h ${remM}m`, minutes: mins};
+  }
+  if (mins >= 1) {
+    return {label: `${mins}m ${secs < 10 ? '0' : ''}${secs}s`, minutes: mins};
+  }
+  return {label: `${secs}s`, minutes: 0};
+}
 
 const INCOMPLETE_REASONS: {value: IncompleteReason; label: string}[] = [
   {value: 'kitchen_unable_to_prepare', label: 'Kitchen Unable to Prepare'},
@@ -107,13 +204,14 @@ const PAYMENT_OPTIONS = ['Cash', 'EasyPaisa', 'JazzCash', 'Bank Transfer', 'Card
 export const CounterApp: React.FC<{
   onBackToAdmin?: () => void;
   onOpenCustomerMenu?: () => void;
-}> = ({onBackToAdmin}) => {
+}> = ({onBackToAdmin, onOpenCustomerMenu}) => {
   const {
     authReady,
     user,
     adminProfile,
     isAuthorizedAdmin,
     isCounterAuthorized,
+    canManageOffers,
     authError,
     signInWithGoogle,
     signInWithGoogleRedirect,
@@ -125,6 +223,7 @@ export const CounterApp: React.FC<{
     syncHealthState,
     flushSyncQueue,
     settings,
+    dailyOffers,
     menuItems,
     floors,
     tables,
@@ -153,10 +252,148 @@ export const CounterApp: React.FC<{
 
   const [activeTab, setActiveTab] = useState<CounterTab>('new_order');
   const [boardStage, setBoardStage] = useState<SixQueue>('new');
+  const [onlineBoardScope, setOnlineBoardScope] = useState<'online' | 'all'>('online');
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+  const [dismissedConflictIds, setDismissedConflictIds] = useState<string[]>([]);
   const [showTableGrid, setShowTableGrid] = useState<boolean>(false);
   const [completedSearch, setCompletedSearch] = useState<string>('');
   const [completedTypeFilter, setCompletedTypeFilter] = useState<'all' | OrderType>('all');
   const [paperWidth, setPaperWidth] = useState<'58mm' | '80mm'>(() => getPaperWidthSetting());
+
+  // Live 15-second ticking clock for Online Orders Board elapsed & stage timers
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowTickMs(Date.now());
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Strict 6-state Sync Status badge (NEVER displays "Synced" when offline, pending > 0, or error)
+  const counterSyncBadge = useMemo(() => {
+    if (!isOnline || syncHealthState.state === 'offline') {
+      return {
+        state: 'offline' as const,
+        label: pendingSyncCount > 0 ? `Offline (${pendingSyncCount})` : 'Offline',
+        cls: 'bg-rose-500/15 border-rose-500/40 text-rose-300',
+      };
+    }
+    if (isSyncing || syncHealthState.state === 'syncing') {
+      return {
+        state: 'syncing' as const,
+        label: pendingSyncCount > 0 ? `Syncing (${pendingSyncCount})...` : 'Syncing...',
+        cls: 'bg-amber-500/15 border-amber-500/40 text-amber-300',
+      };
+    }
+    if (lastSyncError || syncHealthState.state === 'sync_failed') {
+      return {
+        state: 'sync_failed' as const,
+        label: pendingSyncCount > 0 ? `Sync Failed (${pendingSyncCount})` : 'Sync Failed',
+        cls: 'bg-rose-500/20 border-rose-500/50 text-rose-200',
+      };
+    }
+    if (pendingSyncCount > 0 || syncHealthState.state === 'pending_sync') {
+      return {
+        state: 'pending_sync' as const,
+        label: `Sync Pending (${pendingSyncCount})`,
+        cls: 'bg-amber-500/15 border-amber-500/40 text-amber-300',
+      };
+    }
+    if (syncHealthState.state === 'synced') {
+      return {
+        state: 'synced' as const,
+        label: 'Synced',
+        cls: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300',
+      };
+    }
+    return {
+      state: 'online' as const,
+      label: 'Online',
+      cls: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300',
+    };
+  }, [isOnline, isSyncing, lastSyncError, pendingSyncCount, syncHealthState.state]);
+
+  // Currently valid Daily Offers for Counter POS quick-add
+  const validDailyOffers = useMemo(
+    () => dailyOffers.filter((offer) => isOfferCurrentlyValid(offer, nowTickMs)),
+    [dailyOffers, nowTickMs],
+  );
+
+  // Table Conflict Flagging: detect offline/duplicate dine-in orders targeting an already occupied table
+  const tableConflicts = useMemo(() => {
+    const conflicts: {
+      id: string;
+      table: DiningTable;
+      activeOrderNumber: string;
+      conflictingOrder: OrderRecord;
+    }[] = [];
+    const activeDineIn = orders.filter(
+      (o) =>
+        o.orderType === 'dine_in' &&
+        o.status !== 'completed' &&
+        o.status !== 'cancelled' &&
+        o.status !== 'delivered',
+    );
+    for (const tbl of tables) {
+      if (tbl.status !== 'occupied' || !tbl.activeOrderId) continue;
+      const matching = activeDineIn.filter(
+        (o) =>
+          (o.tableId === tbl.id || o.tableLabel === `Table ${tbl.number}`) &&
+          o.id !== tbl.activeOrderId &&
+          o.firestoreDocId !== tbl.activeOrderId,
+      );
+      for (const conflictOrd of matching) {
+        const conflictKey = `${tbl.id}__${conflictOrd.id}`;
+        if (dismissedConflictIds.includes(conflictKey)) continue;
+        const primaryOrd = orders.find(
+          (o) => o.id === tbl.activeOrderId || o.firestoreDocId === tbl.activeOrderId,
+        );
+        conflicts.push({
+          id: conflictKey,
+          table: tbl,
+          activeOrderNumber: primaryOrd?.orderNumber || tbl.activeOrderId.slice(-6),
+          conflictingOrder: conflictOrd,
+        });
+      }
+    }
+    return conflicts;
+  }, [dismissedConflictIds, orders, tables]);
+
+  // Online Orders Board (8 columns) — defaults to online/remote channels (customer_web, whatsapp, phone_call) with toggle for all orders
+  const onlineBoardOrdersByColumn = useMemo(() => {
+    const grouped: Record<OnlineBoardColumnKey, OrderRecord[]> = {
+      new: [],
+      accepted: [],
+      sent_to_kitchen: [],
+      preparing: [],
+      ready: [],
+      dispatch: [],
+      completed: [],
+      cancelled: [],
+    };
+    const filtered = orders.filter((o) => {
+      if (onlineBoardScope === 'all') return true;
+      return o.channel === 'customer_web' || o.channel === 'whatsapp' || o.channel === 'phone_call';
+    });
+    for (const ord of filtered) {
+      const col = resolveOnlineBoardColumn(ord);
+      grouped[col].push(ord);
+    }
+    for (const key of Object.keys(grouped) as OnlineBoardColumnKey[]) {
+      grouped[key].sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+    }
+    return grouped;
+  }, [onlineBoardScope, orders]);
+
+  const onlineActiveCount = useMemo(
+    () =>
+      onlineBoardOrdersByColumn.new.length +
+      onlineBoardOrdersByColumn.accepted.length +
+      onlineBoardOrdersByColumn.sent_to_kitchen.length +
+      onlineBoardOrdersByColumn.preparing.length +
+      onlineBoardOrdersByColumn.ready.length +
+      onlineBoardOrdersByColumn.dispatch.length,
+    [onlineBoardOrdersByColumn],
+  );
 
   // Cashier Profile & Shift Switcher State
   const [activeCashier, setActiveCashier] = useState<string>(() => {
@@ -168,14 +405,6 @@ export const CounterApp: React.FC<{
   });
   const [cashierModalOpen, setCashierModalOpen] = useState(false);
   const [customCashierInput, setCustomCashierInput] = useState('');
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('dera_offline_pos_mode_v1', '1');
-    } catch {
-      // ignore
-    }
-  }, []);
 
   // New Order State
   const [orderType, setOrderType] = useState<OrderType>('dine_in');
@@ -453,6 +682,113 @@ export const CounterApp: React.FC<{
     });
   };
 
+  const addDailyOfferToCart = (offer: DailyOffer) => {
+    try {
+      const validatedPrice = resolveValidatedOfferPrice(offer, Date.now());
+      const lineKey = `offer__${offer.id}`;
+      const labelName = `[OFFER] ${offer.title}`;
+      setCart((prev) => {
+        const existingIdx = prev.findIndex((x) => x.lineId === lineKey);
+        if (existingIdx >= 0) {
+          const next = [...prev];
+          const qty = next[existingIdx].quantity + 1;
+          next[existingIdx] = {
+            ...next[existingIdx],
+            unitPricePkr: validatedPrice,
+            quantity: qty,
+            lineTotalPkr: qty * validatedPrice,
+          };
+          return next;
+        }
+        return [
+          ...prev,
+          {
+            lineId: lineKey,
+            itemId: offer.id,
+            name: labelName,
+            unitPricePkr: validatedPrice,
+            quantity: 1,
+            note: `Daily Offer (${offer.discountPercent}% OFF · Reg Rs ${offer.regularPricePkr})`,
+            lineTotalPkr: validatedPrice,
+            source: 'pos',
+            addedAt: new Date().toISOString(),
+          },
+        ];
+      });
+      pushToast('success', `Added Daily Offer "${offer.title}" at validated price ${formatPkr(validatedPrice)}.`);
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'This Daily Offer has expired or is no longer valid.',
+      );
+    }
+  };
+
+  const handleOnlineBoardAction = async (
+    order: OrderRecord,
+    action: 'accept' | 'send_kitchen' | 'preparing' | 'ready' | 'dispatch' | 'complete',
+  ) => {
+    const orderDocId = resolveOrderDocId(order);
+    if (busyOrderId === orderDocId) return;
+    if (action === 'dispatch' && order.orderType === 'delivery') {
+      setAssigningOrder(order);
+      return;
+    }
+    if (action === 'complete') {
+      const paySummary = computeOrderPaymentSummary(order);
+      if (paySummary.remainingBalancePkr > 0) {
+        openPaymentModal(order, true);
+        return;
+      }
+    }
+    setBusyOrderId(orderDocId);
+    const nowIso = new Date().toISOString();
+    const actor = user?.email || adminProfile?.email || activeCashier;
+    try {
+      if (action === 'accept') {
+        await safeUpdateDoc('orders', orderDocId, {
+          status: 'accepted',
+          operationalState: 'CONFIRMED',
+          acceptedAt: order.acceptedAt || nowIso,
+          acceptedBy: actor,
+          updatedBy: actor,
+          updatedAt: nowIso,
+        });
+        pushToast('success', `Order #${order.orderNumber} accepted.`);
+      } else if (action === 'send_kitchen') {
+        await safeUpdateDoc('orders', orderDocId, {
+          status: 'accepted',
+          operationalState: 'CONFIRMED',
+          acceptedAt: order.acceptedAt || nowIso,
+          kitchenSentAt: nowIso,
+          updatedBy: actor,
+          updatedAt: nowIso,
+        });
+        void handlePrintViaRawBt(order, 'kitchen_ticket', false);
+        pushToast('success', `Order #${order.orderNumber} sent to Kitchen.`);
+      } else if (action === 'preparing') {
+        await transitionOrderStage(order, 'PREPARING');
+      } else if (action === 'ready') {
+        await transitionOrderStage(order, 'READY');
+      } else if (action === 'dispatch') {
+        await safeUpdateDoc('orders', orderDocId, {
+          status: 'dispatched',
+          operationalState: 'OUT_FOR_DELIVERY',
+          dispatchedAt: nowIso,
+          updatedBy: actor,
+          updatedAt: nowIso,
+        });
+        pushToast('success', `Order #${order.orderNumber} moved to Dispatch.`);
+      } else if (action === 'complete') {
+        await transitionOrderStage(order, 'COMPLETED');
+      }
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to update order stage.');
+    } finally {
+      setBusyOrderId(null);
+    }
+  };
+
   const updateCartQty = (lineId: string, delta: number) => {
     setCart((prev) =>
       prev
@@ -698,6 +1034,21 @@ export const CounterApp: React.FC<{
 
       // Non-blocking instant write to Firestore IndexedDB cache (0ms)
       // Background outbox sync handles cloud replication without blocking cashier UI (awaitCloud: true supported when hard cloud flush requested).
+      if (!isOnline) {
+        void putOutboxItem(
+          createOutboxRecord({
+            operationId: `ctr_ord_${orderId}`,
+            entityId: orderId,
+            collectionName: 'orders',
+            type: 'set',
+            payload: newOrder as unknown as Record<string, unknown>,
+            sourcePortal: 'counter',
+            userId: user?.uid,
+            idempotencyKey: orderId,
+            offlinePriceSnapshot: true,
+          }),
+        );
+      }
       void safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
         awaitCloud: false,
       });
@@ -1183,8 +1534,67 @@ export const CounterApp: React.FC<{
     );
   }
 
-  // Zero-friction operational launch: Counter operators can ring up orders, take cash, and print immediately.
-  // Optional Google Account link is accessible via the Profile switcher in the top command bar.
+  if (!isCounterAuthorized) {
+    return (
+      <div className="min-h-screen bg-[#0f172a] text-[#f8fafc] flex items-center justify-center p-5">
+        <div className="w-full max-w-md rounded-3xl bg-slate-900 border border-slate-700/80 shadow-2xl p-6 space-y-5 text-center">
+          <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-400/35 text-amber-400 flex items-center justify-center mx-auto">
+            <ShoppingBag className="w-7 h-7" />
+          </div>
+          <div>
+            <h1 className="text-xl font-extrabold text-white">Dera Shanwari Counter Portal</h1>
+            <p className="text-xs text-slate-400 mt-1">
+              Authorized Counter &amp; Cashier Gmail access required. Permissions are enforced server-side.
+            </p>
+          </div>
+          {authError && (
+            <div role="alert" className="rounded-xl bg-rose-950/70 border border-rose-500/40 px-3.5 py-2.5 text-xs text-rose-200 text-left">
+              {authError}
+            </div>
+          )}
+          {user && !authError && (
+            <div className="rounded-xl bg-amber-950/50 border border-amber-500/40 px-3.5 py-2.5 text-xs text-amber-200">
+              Signed in as <strong>{user.email}</strong>, which does not have an active Counter role. Ask the Owner to grant Counter access in Staff Access Control.
+            </div>
+          )}
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => void signInWithGoogle()}
+              className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm transition cursor-pointer"
+            >
+              Sign In with Authorized Gmail (Counter)
+            </button>
+            <button
+              type="button"
+              onClick={() => void signInWithGoogleRedirect()}
+              className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs border border-slate-700 transition cursor-pointer"
+            >
+              Use Redirect Sign-In (Mobile / WebView)
+            </button>
+            {user && (
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="w-full py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 text-rose-200 font-semibold text-xs border border-rose-800/60 transition cursor-pointer"
+              >
+                Sign Out ({user.email})
+              </button>
+            )}
+            {onOpenCustomerMenu && (
+              <button
+                type="button"
+                onClick={onOpenCustomerMenu}
+                className="w-full py-2 text-xs text-slate-400 hover:text-white transition cursor-pointer"
+              >
+                ← Back to Customer Menu
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#0f172a] text-[#f8fafc] flex flex-col pb-24">
@@ -1237,26 +1647,44 @@ export const CounterApp: React.FC<{
               )}
             </button>
 
-            {/* 2. Online Orders with live count */}
+            {/* 2. Dedicated Online Orders Board (8 columns) */}
             <button
               type="button"
-              onClick={() => setActiveTab('board')}
+              onClick={() => setActiveTab('online_orders')}
               className={`min-h-[38px] px-2.5 sm:px-3 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer relative ${
-                activeTab === 'board'
+                activeTab === 'online_orders'
                   ? 'bg-[#2563EB] border-[#3B82F6] text-white shadow-md shadow-blue-900/40'
                   : 'bg-slate-800/90 border-slate-700 text-slate-200 hover:border-slate-500'
               }`}
-              title="Online & Kitchen Orders Board"
+              title="Dedicated 8-Column Online Orders Board"
             >
-              <Clock className="w-3.5 h-3.5 text-sky-400" />
+              <Globe className="w-3.5 h-3.5 text-sky-400" />
               <span className="hidden xs:inline">Online Orders</span>
               <span
                 className={`px-1.5 min-w-[18px] h-[18px] rounded-full text-[10px] font-black flex items-center justify-center ${
-                  stageCounts.activeTotal > 0
+                  onlineActiveCount > 0
                     ? 'bg-amber-500 text-slate-950 animate-pulse'
                     : 'bg-slate-700 text-slate-300'
                 }`}
               >
+                {onlineActiveCount}
+              </span>
+            </button>
+
+            {/* 2b. All Orders 6-Queue Board */}
+            <button
+              type="button"
+              onClick={() => setActiveTab('board')}
+              className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer relative ${
+                activeTab === 'board'
+                  ? 'bg-[#2563EB] border-[#3B82F6] text-white shadow-md shadow-blue-900/40'
+                  : 'bg-slate-800/90 border-slate-700 text-slate-200 hover:border-slate-500'
+              }`}
+              title="Kitchen & Local Orders Queue"
+            >
+              <Clock className="w-3.5 h-3.5 text-indigo-300" />
+              <span className="hidden md:inline">Queue</span>
+              <span className="px-1.5 min-w-[18px] h-[18px] rounded-full bg-slate-700 text-slate-200 text-[10px] font-black flex items-center justify-center">
                 {stageCounts.activeTotal}
               </span>
             </button>
@@ -1281,6 +1709,26 @@ export const CounterApp: React.FC<{
               ) : (
                 <span className="px-1.5 min-w-[18px] h-[18px] rounded-full bg-emerald-600 text-white text-[10px] font-black flex items-center justify-center">
                   0
+                </span>
+              )}
+            </button>
+
+            {/* 3b. Daily Offers Tab */}
+            <button
+              type="button"
+              onClick={() => setActiveTab('offers')}
+              className={`min-h-[38px] px-2.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 transition cursor-pointer relative ${
+                activeTab === 'offers'
+                  ? 'bg-amber-500 border-amber-400 text-slate-950 shadow-md'
+                  : 'bg-slate-800/90 border-slate-700 text-amber-200 hover:border-amber-400/60'
+              }`}
+              title={canManageOffers ? 'Manage Daily Offers' : 'View Daily Offers (Read-Only)'}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Offers</span>
+              {validDailyOffers.length > 0 && (
+                <span className="px-1.5 min-w-[18px] h-[18px] rounded-full bg-amber-400 text-slate-950 text-[10px] font-black flex items-center justify-center">
+                  {validDailyOffers.length}
                 </span>
               )}
             </button>
@@ -1323,20 +1771,21 @@ export const CounterApp: React.FC<{
               <span className="hidden lg:inline">Udhaar</span>
             </button>
 
-            {/* Online / Offline Sync Indicator */}
+            {/* Visible 6-State Sync Status Badge (Online / Offline / Sync pending / Syncing / Synced / Sync failed) */}
             <button
               type="button"
               onClick={() => void flushSyncQueue(true).then(() => refreshOrdersNow())}
-              className={`min-h-[38px] px-2 rounded-xl border text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
-                syncHealthState.state === 'offline' || syncHealthState.state === 'sync_failed'
-                  ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
-                  : syncHealthState.state === 'pending_sync' || syncHealthState.state === 'syncing'
-                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-                    : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-              }`}
-              title={lastSyncError || syncHealthState.label}
+              className={`min-h-[38px] px-2.5 rounded-xl border text-[11px] font-extrabold flex items-center gap-1.5 cursor-pointer ${counterSyncBadge.cls}`}
+              title={lastSyncError || counterSyncBadge.label}
             >
-              {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+              {isSyncing ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+              ) : isOnline ? (
+                <Wifi className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>{counterSyncBadge.label}</span>
             </button>
 
             {isAuthorizedAdmin && onBackToAdmin && (
@@ -1386,7 +1835,7 @@ export const CounterApp: React.FC<{
         <div className="bg-amber-950/90 border-b border-amber-500/40 px-4 py-2 text-center text-xs text-amber-200 font-semibold">
           Offline Mode Active — New orders, payments &amp; Khata updates are queued locally ({pendingSyncCount} pending) and will sync automatically when online.
         </div>
-      ) : syncHealthState.state === 'sync_failed' ? (
+      ) : lastSyncError || syncHealthState.state === 'sync_failed' ? (
         <div className="bg-rose-950/90 border-b border-rose-500/40 px-4 py-2 flex items-center justify-center gap-3 text-xs text-rose-200 font-semibold">
           <span>
             Sync Attention ({pendingSyncCount} pending): {lastSyncError}
@@ -1401,8 +1850,52 @@ export const CounterApp: React.FC<{
         </div>
       ) : null}
 
+      {/* Table Conflict Warning Banner (Manual Counter Resolution) */}
+      {tableConflicts.length > 0 && (
+        <div role="alert" className="bg-rose-950/95 border-b border-rose-500/60 px-4 py-2.5 text-xs text-rose-100">
+          <div className="max-w-5xl mx-auto space-y-1.5">
+            {tableConflicts.map((c) => (
+              <div key={c.id} className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    Table Conflict on <strong>Table {c.table.number}</strong>: Already occupied by{' '}
+                    <span className="font-mono text-amber-300">#{c.activeOrderNumber}</span>, but{' '}
+                    {c.conflictingOrder.pendingSync ? 'offline-synced ' : ''}order{' '}
+                    <span className="font-mono text-rose-300">#{c.conflictingOrder.orderNumber}</span> also targets this table. Resolve manually.
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('tables');
+                      setSelectedTableModalId(c.table.id);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-extrabold text-[11px] cursor-pointer"
+                  >
+                    Inspect Table
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedConflictIds((prev) => [...prev, c.id])}
+                    className="px-2 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-bold cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Main Content */}
-      <main className="flex-1 w-full max-w-3xl mx-auto px-3.5 py-3.5 space-y-3.5">
+      <main
+        className={`flex-1 w-full mx-auto px-3.5 py-3.5 space-y-3.5 ${
+          activeTab === 'online_orders' ? 'max-w-[1600px]' : activeTab === 'offers' ? 'max-w-5xl' : 'max-w-3xl'
+        }`}
+      >
         {/* ======================== ONE-SCREEN RED/GREEN TABLE GRID STRIP ======================== */}
         {showTableGrid && activeTab === 'board' && (
           <section className="rounded-2xl bg-slate-800/80 border border-slate-700 p-3 space-y-2.5">
@@ -1481,6 +1974,274 @@ export const CounterApp: React.FC<{
                 );
               })}
             </div>
+          </section>
+        )}
+
+        {/* ======================== DEDICATED 8-COLUMN ONLINE ORDERS BOARD ======================== */}
+        {activeTab === 'online_orders' && (
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-800/80 border border-slate-700 rounded-2xl px-4 py-3">
+              <div>
+                <h2 className="text-sm sm:text-base font-extrabold text-white flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-sky-400" />
+                  <span>Online Orders Board</span>
+                  <span className="px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/40 text-sky-200 text-[11px] font-bold">
+                    {onlineActiveCount} Active
+                  </span>
+                </h2>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  8-stage operational pipeline · Live timers refresh every 15s · Amber &gt; 10m · Red &gt; 20m in stage
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {!isOnline && (
+                  <span className="px-2.5 py-1 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[11px] font-bold flex items-center gap-1">
+                    <WifiOff className="w-3.5 h-3.5" />
+                    Stale / Offline Cache
+                  </span>
+                )}
+                <div className="flex rounded-xl bg-slate-900 border border-slate-700 p-0.5 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setOnlineBoardScope('online')}
+                    className={`px-2.5 py-1 rounded-lg cursor-pointer transition ${
+                      onlineBoardScope === 'online'
+                        ? 'bg-[#2563EB] text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Online / Web / Phone
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOnlineBoardScope('all')}
+                    className={`px-2.5 py-1 rounded-lg cursor-pointer transition ${
+                      onlineBoardScope === 'all'
+                        ? 'bg-[#2563EB] text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    All Orders
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void refreshOrdersNow()}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-200 hover:border-sky-400 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Refresh</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 8-Column Horizontal Kanban Grid */}
+            <div className="flex gap-3 overflow-x-auto pb-4 -mx-1 px-1">
+              {ONLINE_BOARD_COLUMNS.map((col) => {
+                const colOrders = onlineBoardOrdersByColumn[col.key];
+                return (
+                  <div
+                    key={col.key}
+                    className="w-[270px] sm:w-[290px] shrink-0 rounded-2xl bg-slate-900/80 border border-slate-700/80 flex flex-col max-h-[74vh]"
+                  >
+                    <div className="px-3 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2 sticky top-0 bg-slate-900/95 rounded-t-2xl z-10">
+                      <span className="text-[11px] font-black tracking-wide text-white uppercase">
+                        {col.label}
+                      </span>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${col.accent}`}>
+                        {colOrders.length}
+                      </span>
+                    </div>
+
+                    <div className="p-2.5 space-y-2.5 overflow-y-auto flex-1">
+                      {colOrders.length === 0 ? (
+                        <div className="py-8 text-center text-[11px] text-slate-500 font-medium">
+                          No orders
+                        </div>
+                      ) : (
+                        colOrders.map((order) => {
+                          const totalElapsed = formatElapsedDuration(order.createdAt, nowTickMs);
+                          const stageIso = resolveStageEnteredIso(order, col.key);
+                          const stageElapsed = formatElapsedDuration(stageIso, nowTickMs);
+                          const isRedAlert = col.activeStage && stageElapsed.minutes >= 20;
+                          const isAmberAlert = col.activeStage && !isRedAlert && stageElapsed.minutes >= 10;
+                          const paySummary = computeOrderPaymentSummary(order);
+                          const cardBorder = isRedAlert
+                            ? 'border-rose-500 ring-1 ring-rose-500/40 bg-rose-950/30'
+                            : isAmberAlert
+                              ? 'border-amber-400 ring-1 ring-amber-400/35 bg-amber-950/25'
+                              : 'border-slate-700/80 bg-slate-800/90';
+
+                          return (
+                            <article
+                              key={order.id}
+                              className={`rounded-xl border p-3 space-y-2 transition ${cardBorder}`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <span className="text-xs font-black text-white">
+                                      #{order.orderNumber}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-slate-950 text-sky-300 text-[9px] font-bold uppercase">
+                                      {order.orderType.replace('_', ' ')}
+                                    </span>
+                                    {!isOnline && (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-bold">
+                                        STALE
+                                      </span>
+                                    )}
+                                    {order.pendingSync && (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 text-[9px] font-bold">
+                                        QUEUED
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-[11px] text-slate-300 truncate mt-0.5">
+                                    {order.customerName || 'Guest'}
+                                    {order.customerPhone ? ` · ${order.customerPhone}` : ''}
+                                  </p>
+                                </div>
+                                <span className="text-xs font-extrabold text-emerald-300 shrink-0 tabular-nums">
+                                  {formatPkr(paySummary.totalBillPkr)}
+                                </span>
+                              </div>
+
+                              {/* Live Timers: Elapsed Since Creation & Time in Current Stage */}
+                              <div className="grid grid-cols-2 gap-1.5 text-[10px] font-bold">
+                                <div className="px-2 py-1 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-300 flex items-center justify-between">
+                                  <span className="text-slate-400">Total</span>
+                                  <span className="font-mono text-white">{totalElapsed.label}</span>
+                                </div>
+                                <div
+                                  className={`px-2 py-1 rounded-lg border flex items-center justify-between ${
+                                    isRedAlert
+                                      ? 'bg-rose-600/25 border-rose-500/60 text-rose-200'
+                                      : isAmberAlert
+                                        ? 'bg-amber-500/25 border-amber-400/60 text-amber-200'
+                                        : 'bg-slate-950/80 border-slate-800 text-slate-300'
+                                  }`}
+                                >
+                                  <span>Stage</span>
+                                  <span className="font-mono">{stageElapsed.label}</span>
+                                </div>
+                              </div>
+
+                              {/* Items Preview */}
+                              <div className="text-[11px] text-slate-300 space-y-0.5 max-h-20 overflow-y-auto">
+                                {order.items.slice(0, 4).map((li) => (
+                                  <div key={li.lineId} className="flex justify-between gap-1">
+                                    <span className="truncate">
+                                      {li.quantity}× {li.name}
+                                    </span>
+                                    <span className="text-slate-400 shrink-0">{formatPkr(li.lineTotalPkr)}</span>
+                                  </div>
+                                ))}
+                                {order.items.length > 4 && (
+                                  <div className="text-[10px] text-slate-400">
+                                    +{order.items.length - 4} more item(s)
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Stage Quick Actions */}
+                              <div className="pt-1.5 border-t border-slate-700/60 flex flex-wrap gap-1.5">
+                                {col.key === 'new' && (
+                                  <button
+                                    type="button"
+                                    disabled={busyOrderId === resolveOrderDocId(order)}
+                                    onClick={() => void handleOnlineBoardAction(order, 'accept')}
+                                    className="flex-1 py-1.5 px-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[10px] font-extrabold cursor-pointer disabled:opacity-50"
+                                  >
+                                    Accept Order
+                                  </button>
+                                )}
+                                {col.key === 'accepted' && (
+                                  <button
+                                    type="button"
+                                    disabled={busyOrderId === resolveOrderDocId(order)}
+                                    onClick={() => void handleOnlineBoardAction(order, 'send_kitchen')}
+                                    className="flex-1 py-1.5 px-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[10px] font-extrabold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Send className="w-3 h-3" />
+                                    Send to Kitchen
+                                  </button>
+                                )}
+                                {col.key === 'sent_to_kitchen' && (
+                                  <button
+                                    type="button"
+                                    disabled={busyOrderId === resolveOrderDocId(order)}
+                                    onClick={() => void handleOnlineBoardAction(order, 'preparing')}
+                                    className="flex-1 py-1.5 px-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-extrabold cursor-pointer disabled:opacity-50"
+                                  >
+                                    Start Preparing
+                                  </button>
+                                )}
+                                {col.key === 'preparing' && (
+                                  <button
+                                    type="button"
+                                    disabled={busyOrderId === resolveOrderDocId(order)}
+                                    onClick={() => void handleOnlineBoardAction(order, 'ready')}
+                                    className="flex-1 py-1.5 px-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[10px] font-extrabold cursor-pointer disabled:opacity-50"
+                                  >
+                                    Mark Ready
+                                  </button>
+                                )}
+                                {col.key === 'ready' && (
+                                  <button
+                                    type="button"
+                                    disabled={busyOrderId === resolveOrderDocId(order)}
+                                    onClick={() => void handleOnlineBoardAction(order, 'dispatch')}
+                                    className="flex-1 py-1.5 px-2 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white text-[10px] font-extrabold cursor-pointer disabled:opacity-50"
+                                  >
+                                    {order.orderType === 'delivery' ? 'Assign Rider' : 'Dispatch / Handover'}
+                                  </button>
+                                )}
+                                {col.key === 'dispatch' && (
+                                  <button
+                                    type="button"
+                                    disabled={busyOrderId === resolveOrderDocId(order)}
+                                    onClick={() => void handleOnlineBoardAction(order, 'complete')}
+                                    className="flex-1 py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-extrabold cursor-pointer disabled:opacity-50"
+                                  >
+                                    Complete Order
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => void handlePrintViaRawBt(order, 'kitchen_ticket', false)}
+                                  className="py-1.5 px-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:border-sky-400 text-[10px] font-bold cursor-pointer"
+                                  title="Print KOT"
+                                >
+                                  <Printer className="w-3 h-3" />
+                                </button>
+                                {col.activeStage && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setRejectingOrder(order)}
+                                    className="py-1.5 px-2 rounded-lg bg-rose-950/60 border border-rose-500/40 text-rose-300 hover:bg-rose-900/60 text-[10px] font-bold cursor-pointer"
+                                    title="Cancel / Reject Order"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </article>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* ======================== DAILY OFFERS TAB ======================== */}
+        {activeTab === 'offers' && (
+          <section className="rounded-2xl bg-slate-900/60 border border-slate-800 p-4">
+            <OffersManagerView compact />
           </section>
         )}
 
@@ -2119,6 +2880,57 @@ export const CounterApp: React.FC<{
               </button>
             </div>
 
+            {/* Quick-Add Valid Daily Offers Strip (Validated Price Only) */}
+            {validDailyOffers.length > 0 && (
+              <div className="rounded-2xl bg-amber-950/35 border border-amber-500/40 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-amber-200 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                    Active Daily Offers (Tap to Add)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('offers')}
+                    className="text-[11px] font-bold text-amber-300 hover:text-amber-100 underline cursor-pointer"
+                  >
+                    {canManageOffers ? 'Manage Offers' : 'View All'}
+                  </button>
+                </div>
+                <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
+                  {validDailyOffers.map((offer) => (
+                    <button
+                      key={offer.id}
+                      type="button"
+                      onClick={() => addDailyOfferToCart(offer)}
+                      className="min-w-[190px] max-w-[220px] shrink-0 text-left rounded-xl bg-slate-900/95 border border-amber-500/40 hover:border-amber-400 p-2.5 flex flex-col justify-between gap-1.5 cursor-pointer transition active:scale-[0.98]"
+                    >
+                      <div className="flex items-start justify-between gap-1.5">
+                        <span className="text-xs font-extrabold text-white line-clamp-2 leading-tight">
+                          {offer.title}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-black shrink-0">
+                          {offer.discountPercent}% OFF
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-1 pt-1">
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="text-sm font-black text-amber-400">
+                            {formatPkr(offer.discountedPricePkr)}
+                          </span>
+                          <span className="text-[10px] line-through text-slate-400">
+                            {formatPkr(offer.regularPricePkr)}
+                          </span>
+                        </div>
+                        <span className="w-6 h-6 rounded-lg bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
+                          <Plus className="w-3.5 h-3.5" />
+                        </span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Menu Grid — Displays Dish Images for ALL Menu Items */}
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pb-16">
               {filteredMenu.map((item) => {
@@ -2392,20 +3204,22 @@ export const CounterApp: React.FC<{
         )}
       </main>
 
-      {/* Thumb-Zone Bottom Navigation Bar (4 Operational Tabs Only — ZERO Accounting/History) */}
-      <nav className="fixed bottom-0 inset-x-0 z-30 bg-[#0f172a]/98 backdrop-blur-md border-t border-slate-800 px-2 py-2">
-        <div className="max-w-2xl mx-auto grid grid-cols-4 gap-1.5">
+      {/* Thumb-Zone Bottom Navigation Bar (6 Operational Tabs) */}
+      <nav className="fixed bottom-0 inset-x-0 z-30 bg-[#0f172a]/98 backdrop-blur-md border-t border-slate-800 px-1.5 py-2">
+        <div className="max-w-3xl mx-auto grid grid-cols-6 gap-1">
           {(
             [
-              {id: 'new_order', label: 'New Order', icon: Plus, badge: cart.length},
-              {id: 'board', label: 'Orders', icon: Clock, badge: stageCounts.activeTotal},
+              {id: 'new_order', label: 'POS', icon: Plus, badge: cart.length},
+              {id: 'online_orders', label: 'Online', icon: Globe, badge: onlineActiveCount},
+              {id: 'board', label: 'Queue', icon: Clock, badge: stageCounts.activeTotal},
               {
                 id: 'tables',
                 label: 'Tables',
                 icon: UtensilsCrossed,
                 badge: tables.filter((t) => t.status === 'occupied').length,
               },
-              {id: 'cod', label: 'COD Cash', icon: Banknote, badge: codAwaitingOrders.length},
+              {id: 'offers', label: 'Offers', icon: Sparkles, badge: validDailyOffers.length},
+              {id: 'cod', label: 'COD', icon: Banknote, badge: codAwaitingOrders.length},
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -2421,12 +3235,12 @@ export const CounterApp: React.FC<{
                     : 'text-[#94a3b8] hover:text-slate-200'
                 }`}
               >
-                <Icon className="w-5 h-5" />
-                <span className="text-[11px] font-bold">{tab.label}</span>
+                <Icon className="w-4 h-4 sm:w-5 sm:h-5" />
+                <span className="text-[10px] sm:text-[11px] font-bold">{tab.label}</span>
                 {tab.badge > 0 && (
                   <span
-                    className={`absolute top-1 right-2 px-1.5 min-w-[18px] h-[18px] rounded-full text-[10px] font-extrabold flex items-center justify-center ${
-                      tab.id === 'cod'
+                    className={`absolute top-1 right-1 px-1 min-w-[16px] h-[16px] rounded-full text-[9px] font-extrabold flex items-center justify-center ${
+                      tab.id === 'cod' || tab.id === 'offers'
                         ? 'bg-amber-500 text-slate-950'
                         : 'bg-[#2563EB] text-white'
                     }`}

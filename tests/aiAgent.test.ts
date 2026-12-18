@@ -888,7 +888,7 @@ test('14. Firestore security rules and server endpoint enforce auth & deny unaut
   assert.match(rulesText, /match \/\{document=\*\*\} \{\s*allow read, write: if false;\s*\}/);
   assert.match(rulesText, /match \/tables\/\{tableId\}[\s\S]*allow create: if isValidId\(tableId\) && isValidTable\(incoming\(\)\) && \(\s*isAdminOrCounter\(\) \|\| \(isApprovedWaiter\(\)/);
   assert.match(rulesText, /match \/tables\/\{tableId\}[\s\S]*allow delete: if isValidId\(tableId\) && isAdmin\(\);/);
-  assert.match(rulesText, /match \/aiActionLogs\/\{logId\}[\s\S]*allow get, list: if isAdmin\(\);[\s\S]*allow create: if isValidId\(logId\) && isAdmin\(\);[\s\S]*allow delete: if isValidId\(logId\) && isOwnerEmail\(\);/);
+  assert.match(rulesText, /match \/aiActionLogs\/\{logId\}[\s\S]*allow get, list: if isAdmin\(\);[\s\S]*allow create: if isValidId\(logId\) && isAdmin\(\)(?: && isValidAiActionLog\(incoming\(\)\))?;[\s\S]*allow delete: if isValidId\(logId\) && isOwnerEmail\(\);/);
   const aiLogsSection = rulesText.slice(rulesText.indexOf('match /aiActionLogs/{logId}'));
   assert.equal(/allow update/i.test(aiLogsSection), false);
 

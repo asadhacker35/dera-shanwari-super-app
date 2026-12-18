@@ -96,8 +96,13 @@ export default defineConfig(() => {
       ...(!IS_SINGLE_FILE
         ? [
             VitePWA({
-              registerType: 'autoUpdate',
+              registerType: 'prompt',
               includeAssets: [
+                'pwa-192x192.png',
+                'pwa-512x512.png',
+                'pwa-maskable-512x512.png',
+                'apple-touch-icon.png',
+                'icon.svg',
                 BRAND_CONFIG.favicon.replace(/^\.\//, ''),
                 BRAND_CONFIG.appleTouch.replace(/^\.\//, ''),
                 BRAND_CONFIG.icon192.replace(/^\.\//, ''),
@@ -105,7 +110,9 @@ export default defineConfig(() => {
                 BRAND_CONFIG.maskable512.replace(/^\.\//, ''),
               ],
               manifest: {
-                id: `./?app=${BRAND_MODE_KEY}`,
+                id: IS_CUSTOMER_ONLY || IS_COUNTER_ONLY || IS_WAITER_ONLY || IS_RIDER_ONLY
+                  ? `./?app=${BRAND_MODE_KEY}`
+                  : '/?app=super',
                 name: IS_CUSTOMER_ONLY
                   ? 'Dera Shanwari — Order Online'
                   : IS_COUNTER_ONLY
@@ -114,7 +121,7 @@ export default defineConfig(() => {
                       ? 'Dera Shanwari — Waiter App'
                       : IS_RIDER_ONLY
                         ? 'Dera Shanwari — Rider App'
-                        : 'Dera Shanwari Admin',
+                        : 'Dera Shanwari Super App',
                 short_name: IS_CUSTOMER_ONLY
                   ? 'Dera Shanwari'
                   : IS_COUNTER_ONLY
@@ -123,7 +130,7 @@ export default defineConfig(() => {
                       ? 'Dera Waiter'
                       : IS_RIDER_ONLY
                         ? 'Dera Rider'
-                        : 'Dera Admin',
+                        : 'Dera Shanwari',
                 description: IS_CUSTOMER_ONLY
                   ? 'Order authentic Shanwari Karahi, BBQ, and Fast Food online with GPS delivery, EasyPaisa, JazzCash & Cash on Delivery.'
                   : IS_COUNTER_ONLY
@@ -132,27 +139,35 @@ export default defineConfig(() => {
                       ? 'Table Ordering & Kitchen Ticket Terminal for Dera Shanwari.'
                       : IS_RIDER_ONLY
                         ? 'Live Delivery Dispatch, Customer GPS Navigation & COD Handover for Dera Shanwari.'
-                        : 'Restaurant monitoring, POS, KDS, Khata, inventory, and rider dispatch for Dera Shanwari.',
+                        : 'Unified Dera Shanwari Super App — Customer Ordering, Counter POS, Waiter Terminal, Rider Delivery, Daily Offers & Admin Control Center.',
                 theme_color: BRAND_CONFIG.themeColor,
                 background_color: BRAND_CONFIG.backgroundColor,
                 display: 'standalone',
-                start_url: './',
-                scope: './',
+                orientation: 'any',
+                start_url: IS_CUSTOMER_ONLY || IS_COUNTER_ONLY || IS_WAITER_ONLY || IS_RIDER_ONLY ? './' : '/',
+                scope: IS_CUSTOMER_ONLY || IS_COUNTER_ONLY || IS_WAITER_ONLY || IS_RIDER_ONLY ? './' : '/',
+                categories: ['food', 'business', 'productivity'],
                 icons: [
                   {
-                    src: BRAND_CONFIG.icon192,
+                    src: IS_CUSTOMER_ONLY || IS_COUNTER_ONLY || IS_WAITER_ONLY || IS_RIDER_ONLY
+                      ? BRAND_CONFIG.icon192
+                      : '/pwa-192x192.png',
                     sizes: '192x192',
                     type: 'image/png',
                     purpose: 'any',
                   },
                   {
-                    src: BRAND_CONFIG.icon512,
+                    src: IS_CUSTOMER_ONLY || IS_COUNTER_ONLY || IS_WAITER_ONLY || IS_RIDER_ONLY
+                      ? BRAND_CONFIG.icon512
+                      : '/pwa-512x512.png',
                     sizes: '512x512',
                     type: 'image/png',
                     purpose: 'any',
                   },
                   {
-                    src: BRAND_CONFIG.maskable512,
+                    src: IS_CUSTOMER_ONLY || IS_COUNTER_ONLY || IS_WAITER_ONLY || IS_RIDER_ONLY
+                      ? BRAND_CONFIG.maskable512
+                      : '/pwa-maskable-512x512.png',
                     sizes: '512x512',
                     type: 'image/png',
                     purpose: 'maskable',
@@ -160,6 +175,9 @@ export default defineConfig(() => {
                 ],
               },
               workbox: {
+                cleanupOutdatedCaches: true,
+                clientsClaim: false,
+                skipWaiting: false,
                 globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
                 globIgnores: ['**/*.zip', 'assets/**', 'branding/**'],
                 maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,

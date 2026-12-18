@@ -191,6 +191,6 @@ test('Delete Account exists in Customer, Counter, Waiter, Rider apps and is stri
   assert.match(riderSrc, /deleteDoc\(doc\(db,\s*'riders',\s*user\.uid\)\)/);
 
   assert.doesNotMatch(adminLayoutSrc, /Delete Account|Delete Admin/i);
-  assert.match(rulesSrc, /existing\(\)\.role == 'counter'/);
-  assert.match(rulesSrc, /existing\(\)\.role in \['counter', 'waiter', 'rider'\]/);
+  assert.match(rulesSrc, /existing\(\)\.(?:role|get\('role',\s*''\)) == 'counter'/);
+  assert.match(rulesSrc, /!existing\(\)\.roles\.hasAny\(\['owner', 'manager', 'accountant'\]\)/);
 });

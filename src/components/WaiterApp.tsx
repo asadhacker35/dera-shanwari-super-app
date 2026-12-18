@@ -19,6 +19,7 @@ import {
   Edit3,
   ExternalLink,
   Eye,
+  Lock,
   LogIn,
   LogOut,
   Minus,
@@ -46,7 +47,11 @@ import {auth, db, firebaseConfig} from '../firebase';
 import {usePWAInstall} from '../hooks/usePWA';
 import {resolveDishDisplayImage, resolveDishFallbackImage} from '../lib/dishAssets';
 import {formatKarachiTime, formatPkr} from '../lib/format';
-import {generateIdempotentOrderId} from '../lib/offlineOutbox';
+import {
+  createOutboxRecord,
+  generateIdempotentOrderId,
+  putOutboxItem,
+} from '../lib/offlineOutbox';
 import {getOrCreateDeviceId} from '../lib/orderStateMachine';
 import {computeOrderPaymentSummary} from '../lib/paymentLedger';
 import {
@@ -88,6 +93,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
   const {
     authReady,
     user,
+    adminProfile,
     waiterProfile,
     waiterProfileLoaded,
     isApprovedWaiter,
@@ -100,6 +106,8 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     isOnline,
     isSyncing,
     pendingSyncCount,
+    lastSyncError,
+    syncHealthState,
     flushSyncQueue,
     reportDeviceSyncHeartbeat,
     authError,
@@ -114,6 +122,66 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     toasts,
     dismissToast,
   } = useAdminData();
+
+  const canReleaseOccupiedTables = Boolean(
+    adminProfile?.canReleaseTables === true || isAuthorizedAdmin,
+  );
+
+  const waiterSyncBadge = useMemo(() => {
+    if (!isOnline || syncHealthState.state === 'offline') {
+      return {
+        label: pendingSyncCount > 0 ? `Offline (${pendingSyncCount})` : 'Offline',
+        cls: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
+      };
+    }
+    if (isSyncing || syncHealthState.state === 'syncing') {
+      return {
+        label: pendingSyncCount > 0 ? `Syncing (${pendingSyncCount})...` : 'Syncing...',
+        cls: 'bg-amber-500/15 text-amber-300 border-amber-400/40',
+      };
+    }
+    if (lastSyncError || syncHealthState.state === 'sync_failed') {
+      return {
+        label: pendingSyncCount > 0 ? `Sync Failed (${pendingSyncCount})` : 'Sync Failed',
+        cls: 'bg-rose-500/20 text-rose-200 border-rose-500/50',
+      };
+    }
+    if (pendingSyncCount > 0 || syncHealthState.state === 'pending_sync') {
+      return {
+        label: `Sync Pending (${pendingSyncCount})`,
+        cls: 'bg-amber-500/15 text-amber-300 border-amber-400/40',
+      };
+    }
+    if (syncHealthState.state === 'synced') {
+      return {
+        label: 'Synced',
+        cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40',
+      };
+    }
+    return {
+      label: 'Online',
+      cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40',
+    };
+  }, [isOnline, isSyncing, lastSyncError, pendingSyncCount, syncHealthState.state]);
+
+  const handleReleaseOccupiedTable = async (table: DiningTable) => {
+    if (!canReleaseOccupiedTables) {
+      pushToast('warning', 'Only Counter/Admin can release occupied tables.');
+      return;
+    }
+    try {
+      await safeUpdateDoc('tables', table.id, {
+        status: 'free',
+        activeOrderId: '',
+        guestCount: 0,
+        serverName: '',
+        updatedAt: new Date().toISOString(),
+      });
+      pushToast('success', `Table ${table.number} released and marked available.`);
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to release table.');
+    }
+  };
 
   const {isInstallable, isInstalled, isIOS, install} = usePWAInstall();
   const [showIOSInstall, setShowIOSInstall] = useState(false);
@@ -654,6 +722,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           id: orderId,
           firestoreDocId: orderId,
           orderNumber,
+          idempotencyKey: orderId,
           channel: 'waiter_app',
           orderType: 'dine_in',
           status: nextStatus,
@@ -685,6 +754,22 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           createdAt: nowIso,
           updatedAt: nowIso,
         };
+
+        if (isLocalOfflineMode || !isOnline) {
+          void putOutboxItem(
+            createOutboxRecord({
+              operationId: `wtr_ord_${orderId}`,
+              entityId: orderId,
+              collectionName: 'orders',
+              type: 'set',
+              payload: newOrder as unknown as Record<string, unknown>,
+              sourcePortal: 'waiter',
+              userId: user?.uid,
+              idempotencyKey: orderId,
+              offlinePriceSnapshot: true,
+            }),
+          );
+        }
 
         void safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
           awaitCloud: false,
@@ -1100,17 +1185,21 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               <Settings2 className="w-3.5 h-3.5 text-cyan-300" />
               <span>{paperWidth}</span>
             </button>
-            <div
-              className={`h-9 px-2 rounded-xl border flex items-center justify-center gap-1 shrink-0 text-[11px] font-bold ${
-                isOnline
-                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40'
-                  : 'bg-amber-500/20 text-amber-300 border-amber-400/50'
-              }`}
-              title={isOnline ? 'Online — Approved Waiter Live Sync' : 'Offline Mode — Printing & Completing Locally'}
+            <button
+              type="button"
+              onClick={() => void flushSyncQueue(true)}
+              className={`h-9 px-2.5 rounded-xl border flex items-center justify-center gap-1 shrink-0 text-[11px] font-bold cursor-pointer ${waiterSyncBadge.cls}`}
+              title={lastSyncError || `${waiterSyncBadge.label} — Tap to sync`}
             >
-              {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-              <span className="hidden min-[400px]:inline">{isOnline ? 'Online' : 'Offline'}</span>
-            </div>
+              {isSyncing ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : isOnline ? (
+                <Wifi className="w-3.5 h-3.5" />
+              ) : (
+                <WifiOff className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden min-[400px]:inline">{waiterSyncBadge.label}</span>
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -1656,9 +1745,27 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                         <span>Mark Served</span>
                       </button>
                     )}
-                    <span className="text-[11px] text-slate-300 font-medium ms-auto">
-                      Counter settles &amp; frees table
-                    </span>
+                    {canReleaseOccupiedTables && activeTable ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleReleaseOccupiedTable(activeTable)}
+                        className="h-9 px-3 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-[11px] font-bold flex items-center justify-center gap-1 ms-auto cursor-pointer"
+                        title="Release occupied table"
+                      >
+                        <UtensilsCrossed className="w-3.5 h-3.5 shrink-0" />
+                        <span>Release Table</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled
+                        title="Only Counter/Admin can release occupied tables"
+                        className="h-9 px-2.5 rounded-lg bg-slate-900/70 border border-slate-700/80 text-slate-400 text-[11px] font-medium flex items-center gap-1 ms-auto cursor-not-allowed opacity-75"
+                      >
+                        <Lock className="w-3 h-3 shrink-0" />
+                        <span>Only Counter/Admin can release</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               )}

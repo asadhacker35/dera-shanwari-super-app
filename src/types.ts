@@ -251,11 +251,18 @@ export type CounterSixQueueKey = 'new' | 'preparing' | 'ready' | 'dispatch' | 'c
 
 export type StaffAccessStatus = 'active' | 'suspended' | 'revoked';
 
+export type StaffRoleOption = AdminRole | 'rider';
+
+export type PortalKey = 'customer' | 'admin' | 'counter' | 'waiter' | 'rider';
+
 export interface AuthorizedStaffEmail {
   id: string; // normalized lowercase email
   email: string;
   name: string;
-  role: AdminRole | 'rider';
+  role: StaffRoleOption; // primary role (preserved for backward compatibility)
+  roles?: StaffRoleOption[]; // multi-role array e.g. ['counter', 'waiter']
+  canManageOffers?: boolean; // explicit offer management permission for Counter staff
+  canReleaseTables?: boolean; // explicit table release permission (default false for Waiter)
   status: StaffAccessStatus;
   active: boolean;
   uid?: string;
@@ -266,6 +273,28 @@ export interface AuthorizedStaffEmail {
   updatedAt: string;
   lastLoginAt?: string;
   lastActivityAt?: string;
+}
+
+export interface DailyOffer {
+  id: string;
+  title: string;
+  description: string;
+  imageUrl?: string;
+  storagePath?: string;
+  regularPricePkr: number;
+  discountedPricePkr: number;
+  discountPercent: number;
+  startAt: string; // ISO timestamp
+  expiresAt: string; // ISO timestamp
+  available: boolean;
+  published: boolean;
+  terms?: string;
+  linkedMenuItemIds?: string[];
+  categoryLabel?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy?: string;
 }
 
 export interface PermissionAuditLog {
@@ -444,6 +473,9 @@ export interface AdminUser {
   email: string;
   name: string;
   role: AdminRole;
+  roles?: StaffRoleOption[];
+  canManageOffers?: boolean;
+  canReleaseTables?: boolean;
   active: boolean;
   permissions?: Record<string, boolean>;
   createdAt?: string;
@@ -898,10 +930,18 @@ export interface PrintJob {
   orderId: string;
   orderNumber: string;
   orderRevision?: number;
-  jobType: 'customer_receipt' | 'kitchen_ticket' | 'kitchen_addon_ticket' | 'duplicate_receipt';
-  paperWidth: '58mm' | '80mm';
+  jobType:
+    | 'customer_receipt'
+    | 'kitchen_ticket'
+    | 'kitchen_addon_ticket'
+    | 'duplicate_receipt'
+    | 'waiter_table_order'
+    | 'counter_pos_receipt'
+    | 'rider_delivery_slip';
+  paperWidth: '56mm' | '58mm' | '80mm' | 'custom';
+  customCols?: number;
   printerTarget: string;
-  channel?: 'rawbt' | 'usb_serial' | 'local_bridge' | 'browser';
+  channel?: 'rawbt' | 'usb_serial' | 'bluetooth_ble' | 'wifi_lan_tcp' | 'local_bridge' | 'browser';
   status: 'queued' | 'sent' | 'sent_to_rawbt' | 'printed' | 'failed';
   isDuplicate: boolean;
   isReprint?: boolean;
@@ -1269,6 +1309,7 @@ export type AdminTab =
   | 'departments'
   | 'pos'
   | 'orders'
+  | 'offers'
   | 'waiter'
   | 'whatsapp_bot'
   | 'kds'

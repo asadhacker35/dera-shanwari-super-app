@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import express, {type Request, type Response, type NextFunction} from 'express';
 import fs from 'fs';
 import http from 'http';
+import net from 'net';
 import path from 'path';
 import {fileURLToPath} from 'url';
 import {GoogleGenAI, Type} from '@google/genai';
@@ -1018,6 +1019,102 @@ app.get('/api/source-catalog/refresh', verifyFirebaseIdToken, async (_req: Reque
     });
   } catch (err) {
     res.status(502).json({error: err instanceof Error ? err.message : 'Unable to reach Cartline catalog.'});
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Wi-Fi / LAN TCP Thermal Printing (/api/print/tcp) — Private LAN IPv4 Only
+// ---------------------------------------------------------------------------
+export function isPrivateLanHost(host: unknown): boolean {
+  if (typeof host !== 'string') return false;
+  const trimmed = host.trim();
+  if (!trimmed) return false;
+  if (trimmed === 'localhost' || trimmed === '127.0.0.1') return true;
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(trimmed);
+  if (!match) return false;
+  const octets = match.slice(1).map(Number);
+  if (octets.some((n) => n < 0 || n > 255)) return false;
+  const [a, b] = octets;
+  if (a === 10) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  return false;
+}
+
+function sendTcpEscPos(host: string, port: number, buffer: Buffer, timeoutMs = 3500): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const socket = new net.Socket();
+    let settled = false;
+
+    const finish = (err: Error | null) => {
+      if (settled) return;
+      settled = true;
+      if (err) {
+        socket.destroy();
+        reject(err);
+      } else {
+        resolve();
+      }
+    };
+
+    socket.setTimeout(timeoutMs);
+    socket.once('timeout', () => finish(new Error(`Connection timed out (${host}:${port})`)));
+    socket.once('error', (err) => finish(err));
+
+    socket.connect(port, host, () => {
+      socket.end(buffer, () => finish(null));
+    });
+  });
+}
+
+const TCP_PRINT_ALLOWED_ROLES = new Set(['owner', 'manager', 'counter', 'cashier', 'waiter', 'kitchen']);
+
+app.post('/api/print/tcp', verifyFirebaseIdToken, async (req: Request, res: Response) => {
+  const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
+  if (!TCP_PRINT_ALLOWED_ROLES.has(verifiedUser.role)) {
+    res.status(403).json({
+      ok: false,
+      error: `Role "${verifiedUser.role}" is not permitted to use network thermal printing.`,
+    });
+    return;
+  }
+
+  const {host, port = 9100, payloadBase64} = (req.body || {}) as {
+    host?: unknown;
+    port?: unknown;
+    payloadBase64?: unknown;
+  };
+  const portNum = Number(port);
+
+  if (!isPrivateLanHost(host)) {
+    res.status(400).json({
+      ok: false,
+      error: 'Only private local Wi-Fi/LAN printer IPs (192.168.x.x / 10.x.x.x / 172.16-31.x.x) are allowed.',
+    });
+    return;
+  }
+  if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    res.status(400).json({ok: false, error: 'Invalid TCP printer port (must be 1-65535).'});
+    return;
+  }
+  if (typeof payloadBase64 !== 'string' || payloadBase64.length === 0) {
+    res.status(400).json({ok: false, error: 'Missing ESC/POS base64 print payload.'});
+    return;
+  }
+
+  const buffer = Buffer.from(payloadBase64, 'base64');
+  if (buffer.length === 0 || buffer.length > 65536) {
+    res.status(400).json({ok: false, error: 'Print payload size out of bounds (max 64KB).'});
+    return;
+  }
+
+  const cleanHost = String(host).trim();
+  try {
+    await sendTcpEscPos(cleanHost, portNum, buffer);
+    res.json({ok: true, bytesSent: buffer.length, host: cleanHost, port: portNum});
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to reach thermal printer';
+    res.status(502).json({ok: false, error: msg});
   }
 });
 
