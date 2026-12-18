@@ -487,3 +487,49 @@ test('Bug B regression: OrdersView and DashboardView guard all string .replace()
   assert.equal(/\bo\.channel\.replace\(/.test(dashboardView), false);
 });
 
+test('Staff Portal visibility: Super Admin sees all 4 portals while staff see only assigned portals', () => {
+  // 1. Super Admin sees all 4: Admin App, Counter App, Waiter App, Rider App
+  assert.deepEqual(getAuthorizedPortals(null, true), ['admin', 'counter', 'waiter', 'rider']);
+
+  // 2. Counter-only sees Counter only
+  assert.deepEqual(
+    getAuthorizedPortals({role: 'counter', roles: ['counter'], active: true, status: 'active'}, false),
+    ['counter'],
+  );
+
+  // 3. Waiter-only sees Waiter only
+  assert.deepEqual(
+    getAuthorizedPortals({role: 'waiter', roles: ['waiter'], active: true, status: 'active'}, false),
+    ['waiter'],
+  );
+
+  // 4. Rider-only sees Rider only
+  assert.deepEqual(
+    getAuthorizedPortals({role: 'rider', roles: ['rider'], active: true, status: 'active'}, false),
+    ['rider'],
+  );
+
+  // 5. Multi-role Counter + Waiter sees Counter & Waiter only
+  assert.deepEqual(
+    getAuthorizedPortals({role: 'counter', roles: ['counter', 'waiter'], active: true, status: 'active'}, false),
+    ['counter', 'waiter'],
+  );
+
+  // 6. Unapproved / suspended sees none
+  assert.deepEqual(getAuthorizedPortals(null, false), []);
+  assert.deepEqual(
+    getAuthorizedPortals({role: 'counter', roles: ['counter'], active: false, status: 'suspended'}, false),
+    [],
+  );
+
+  // 7. CustomerSettingsPanel defines all 4 portal labels
+  const settingsPanel = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/CustomerSettingsPanel.tsx'),
+    'utf8',
+  );
+  for (const label of ['Admin App', 'Counter App', 'Waiter App', 'Rider App']) {
+    assert.ok(settingsPanel.includes(label), `Missing portal label: ${label}`);
+  }
+});
+
+

@@ -262,6 +262,7 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
   const [staffAuthLoading, setStaffAuthLoading] = useState(false);
   const [legacyWaiterStatus, setLegacyWaiterStatus] = useState<string | null>(null);
   const [legacyRiderStatus, setLegacyRiderStatus] = useState<string | null>(null);
+  const [legacyAdminRole, setLegacyAdminRole] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
 
@@ -272,6 +273,7 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
         setStaffAuthRecord(null);
         setLegacyWaiterStatus(null);
         setLegacyRiderStatus(null);
+        setLegacyAdminRole(null);
         return;
       }
       setProfile((prev) => {
@@ -307,31 +309,47 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
     }
     setStaffAuthLoading(true);
     let active = true;
+    const fetchLegacyDocs = () =>
+      Promise.all([
+        getDoc(doc(db, 'waiters', googleUser.uid)).catch(() => null),
+        getDoc(doc(db, 'riders', googleUser.uid)).catch(() => null),
+        getDoc(doc(db, 'admins', googleUser.uid)).catch(() => null),
+      ]).then(([wSnap, rSnap, aSnap]) => {
+        if (!active) return;
+        setLegacyWaiterStatus(wSnap?.exists() ? String(wSnap.data()?.status || '') : null);
+        setLegacyRiderStatus(rSnap?.exists() ? String(rSnap.data()?.status || '') : null);
+        const aData = aSnap?.exists() ? (aSnap.data() as Record<string, unknown>) : null;
+        setLegacyAdminRole(
+          aData && aData.active === true && typeof aData.role === 'string' ? aData.role : null,
+        );
+      });
+
     const unsub = onSnapshot(
       doc(db, 'authorizedEmails', emailLower),
       (snap) => {
         if (!active) return;
         if (snap.exists()) {
-          setStaffAuthRecord({
+          const authRec = {
             id: snap.id,
             ...(snap.data() as Omit<AuthorizedStaffEmail, 'id'>),
-          });
-          setStaffAuthLoading(false);
+          };
+          setStaffAuthRecord(authRec);
+          if (authRec.active === true && authRec.status === 'active') {
+            void fetchLegacyDocs().finally(() => {
+              if (active) setStaffAuthLoading(false);
+            });
+          } else {
+            setLegacyWaiterStatus(null);
+            setLegacyRiderStatus(null);
+            setLegacyAdminRole(null);
+            setStaffAuthLoading(false);
+          }
           return;
         }
         setStaffAuthRecord(null);
-        void Promise.all([
-          getDoc(doc(db, 'waiters', googleUser.uid)).catch(() => null),
-          getDoc(doc(db, 'riders', googleUser.uid)).catch(() => null),
-        ])
-          .then(([wSnap, rSnap]) => {
-            if (!active) return;
-            setLegacyWaiterStatus(wSnap?.exists() ? String(wSnap.data()?.status || '') : null);
-            setLegacyRiderStatus(rSnap?.exists() ? String(rSnap.data()?.status || '') : null);
-          })
-          .finally(() => {
-            if (active) setStaffAuthLoading(false);
-          });
+        void fetchLegacyDocs().finally(() => {
+          if (active) setStaffAuthLoading(false);
+        });
       },
       () => {
         if (!active) return;
@@ -660,7 +678,9 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
       onOpenAdminPortal();
       return;
     }
-    window.location.assign(`/${portal}`);
+    const rawBase = import.meta.env.BASE_URL || '/';
+    const basePrefix = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+    window.location.assign(`${basePrefix}${portal}`);
   };
 
   const displayName = profile.name || savedAddress?.name || googleUser?.displayName || 'Guest Diner';
@@ -1454,17 +1474,29 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                   (() => {
                     const emailLower = normalizeAuthorizedEmailKey(googleUser.email);
                     const isOwnerAccount = isPrimaryOwnerEmail(emailLower);
+                    const isRevokedOrSuspended = Boolean(
+                      staffAuthRecord &&
+                        (staffAuthRecord.active !== true ||
+                          staffAuthRecord.status === 'suspended' ||
+                          staffAuthRecord.status === 'revoked'),
+                    );
                     const portalKeys = new Set<PortalKey>(
                       getAuthorizedPortals(staffAuthRecord, isOwnerAccount),
                     );
-                    if (!staffAuthRecord) {
+                    if (!isRevokedOrSuspended) {
                       if (legacyWaiterStatus === 'approved') portalKeys.add('waiter');
                       if (legacyRiderStatus === 'approved') portalKeys.add('rider');
+                      if (
+                        legacyAdminRole &&
+                        ['counter', 'cashier', 'kitchen', 'manager'].includes(legacyAdminRole)
+                      ) {
+                        portalKeys.add('counter');
+                      }
                     }
                     const allowedButtons = (
                       [
-                        {key: 'admin' as PortalKey, label: 'Admin Portal'},
-                        {key: 'counter' as PortalKey, label: 'Counter POS'},
+                        {key: 'admin' as PortalKey, label: 'Admin App'},
+                        {key: 'counter' as PortalKey, label: 'Counter App'},
                         {key: 'waiter' as PortalKey, label: 'Waiter App'},
                         {key: 'rider' as PortalKey, label: 'Rider App'},
                       ] as const
