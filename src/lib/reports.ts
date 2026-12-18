@@ -18,7 +18,7 @@ import {
   type RestaurantSettings,
   type StockMovement,
 } from '../types';
-import {formatKarachiTime, formatPkr, getKarachiDateKey} from './format';
+import {compareDateDesc, formatKarachiTime, formatPkr, getKarachiDateKey} from './format';
 
 export interface DepartmentItemSale {
   name: string;
@@ -314,7 +314,7 @@ export function computeStationLiveQueues(
 
   const sortedActive = orders
     .filter((o) => activeStatuses.has(o.status))
-    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    .sort((a, b) => compareDateDesc(a.createdAt, b.createdAt));
 
   for (const ord of sortedActive) {
     const grouped = new Map<

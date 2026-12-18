@@ -56,9 +56,11 @@ import {
   registerWebPushFcmToken,
 } from '../firebase';
 import {
+  compareDateDesc,
   formatKarachiTime,
   formatPkr,
   normalizePkPhone,
+  toSafeIsoString,
   toWhatsAppNumber,
 } from '../lib/format';
 import {
@@ -492,9 +494,17 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
       q,
       (snap) => {
         const list = snap.docs
-          .map((d) => ({id: d.id, ...(d.data() as Omit<RiderAssignment, 'id'>)}))
+          .map((d) => {
+            const raw = d.data() as Omit<RiderAssignment, 'id'> & {assignedAt?: unknown; updatedAt?: unknown};
+            return {
+              ...raw,
+              id: d.id,
+              assignedAt: toSafeIsoString(raw.assignedAt),
+              updatedAt: toSafeIsoString(raw.updatedAt),
+            };
+          })
           .filter((a) => a.riderId === user.uid)
-          .sort((a, b) => (b.assignedAt || b.updatedAt || '').localeCompare(a.assignedAt || a.updatedAt || ''));
+          .sort((a, b) => compareDateDesc(a.assignedAt || a.updatedAt, b.assignedAt || b.updatedAt));
 
         void saveLocalCacheKv(cacheKey, list);
 

@@ -89,11 +89,13 @@ import {
 } from '../lib/customerStore';
 import {resolveDishDisplayImage, resolveDishFallbackImage} from '../lib/dishAssets';
 import {
+  compareDateDesc,
   formatKarachiTime,
   formatPkr,
   normalizePkPhone,
   safeExternalUrl,
   sanitizeId,
+  toSafeIsoString,
   toWhatsAppNumber,
 } from '../lib/format';
 import {applyDefaultCatalogVariants} from '../lib/localCache';
@@ -474,8 +476,16 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       query(collection(db, 'reviews'), limit(150)),
       (snap) => {
         const list = snap.docs
-          .map((d) => ({id: d.id, ...(d.data() as Omit<OrderReview, 'id'>)}))
-          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+          .map((d) => {
+            const raw = d.data() as Omit<OrderReview, 'id'> & {createdAt?: unknown; updatedAt?: unknown};
+            return {
+              ...raw,
+              id: d.id,
+              createdAt: toSafeIsoString(raw.createdAt),
+              ...(raw.updatedAt !== undefined ? {updatedAt: toSafeIsoString(raw.updatedAt) || undefined} : {}),
+            };
+          })
+          .sort((a, b) => compareDateDesc(a.createdAt, b.createdAt));
         setPublicReviews(list);
         writePublicReviewsCache(list);
       },
@@ -1887,7 +1897,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     const map = new Map<string, OrderReview>();
     for (const r of publicReviews) map.set(r.orderId || r.id, r);
     for (const r of Object.values(mySubmittedReviews)) map.set(r.orderId || r.id, r);
-    return Array.from(map.values()).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    return Array.from(map.values()).sort((a, b) => compareDateDesc(a.createdAt, b.createdAt));
   }, [publicReviews, mySubmittedReviews]);
 
   const itemRatingsMap = useMemo(() => {
@@ -1907,7 +1917,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
             customerName: rev.customerName || 'Customer',
             rating: rev.itemRating,
             comment: rev.itemComment.trim(),
-            createdAt: rev.createdAt,
+            createdAt: toSafeIsoString(rev.createdAt),
           });
         }
       }

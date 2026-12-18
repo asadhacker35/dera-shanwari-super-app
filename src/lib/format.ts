@@ -52,6 +52,14 @@ export function toSafeIsoString(input: unknown, fallback = ''): string {
   return d ? d.toISOString() : fallback;
 }
 
+export function compareDateAsc(a: unknown, b: unknown): number {
+  return toSafeIsoString(a).localeCompare(toSafeIsoString(b));
+}
+
+export function compareDateDesc(a: unknown, b: unknown): number {
+  return toSafeIsoString(b).localeCompare(toSafeIsoString(a));
+}
+
 export function getKarachiDateKey(input?: unknown): string {
   const date = input === undefined ? new Date() : toSafeDate(input);
   if (!date) return '';

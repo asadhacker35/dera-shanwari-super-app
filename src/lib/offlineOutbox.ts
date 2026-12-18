@@ -7,6 +7,8 @@
  * and idempotent queued write operations with exponential backoff & manual retry.
  */
 
+import {compareDateAsc} from './format';
+
 export type OutboxSyncState = 'pending' | 'syncing' | 'failed' | 'conflict';
 export type OutboxSyncStatus = 'pending' | 'syncing' | 'synced' | 'failed';
 export type OutboxSourcePortal = 'counter' | 'waiter' | 'rider' | 'admin' | 'customer';
@@ -85,7 +87,7 @@ export function sortOutboxByPriority(items: DurableOutboxItem[]): DurableOutboxI
     const pa = getOutboxCollectionPriority(a.collectionName);
     const pb = getOutboxCollectionPriority(b.collectionName);
     if (pa !== pb) return pa - pb;
-    return (a.createdAt || '').localeCompare(b.createdAt || '');
+    return compareDateAsc(a.createdAt, b.createdAt);
   });
 }
 

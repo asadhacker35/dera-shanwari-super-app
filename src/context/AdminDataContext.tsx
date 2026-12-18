@@ -2713,6 +2713,15 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           'customers',
           query(collection(db, 'customers'), limit(300)),
           setCustomers,
+          (id, d) => ({
+            ...(d as unknown as CustomerRecord),
+            id,
+            locationUpdatedAt: toSafeIsoString(d.locationUpdatedAt) || undefined,
+            loggedInAt: toSafeIsoString(d.loggedInAt) || undefined,
+            lastKhataAt: toSafeIsoString(d.lastKhataAt) || undefined,
+            lastOrderAt: toSafeIsoString(d.lastOrderAt) || undefined,
+            updatedAt: toSafeIsoString(d.updatedAt) || undefined,
+          }),
         );
         listen<KhataTransaction>(
           'khataTransactions',

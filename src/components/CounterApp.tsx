@@ -35,7 +35,14 @@ import {deleteUser} from 'firebase/auth';
 import {deleteDoc, doc, runTransaction} from 'firebase/firestore';
 import {useAdminData} from '../context/AdminDataContext';
 import {auth, db} from '../firebase';
-import {formatPkr, formatTimeOnly, normalizePkPhone} from '../lib/format';
+import {
+  compareDateAsc,
+  compareDateDesc,
+  formatPkr,
+  formatTimeOnly,
+  normalizePkPhone,
+  toSafeIsoString,
+} from '../lib/format';
 import {isOfferCurrentlyValid, resolveValidatedOfferPrice} from '../lib/offers';
 import {resolveOrderDocId} from '../lib/orderDocumentRef';
 import {
@@ -379,7 +386,7 @@ export const CounterApp: React.FC<{
       grouped[col].push(ord);
     }
     for (const key of Object.keys(grouped) as OnlineBoardColumnKey[]) {
-      grouped[key].sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+      grouped[key].sort((a, b) => compareDateAsc(a.createdAt, b.createdAt));
     }
     return grouped;
   }, [onlineBoardScope, orders]);
@@ -528,7 +535,7 @@ export const CounterApp: React.FC<{
     () =>
       orders
         .filter((o) => isOrderVisibleInCounterActiveBoard(o))
-        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
+        .sort((a, b) => compareDateDesc(a.createdAt, b.createdAt)),
     [orders],
   );
 
@@ -564,10 +571,8 @@ export const CounterApp: React.FC<{
       .filter((o) => resolveCounterSixQueue(o) === boardStage)
       .sort((a, b) =>
         boardStage === 'completed'
-          ? (b.completedAt || b.updatedAt || b.createdAt || '').localeCompare(
-              a.completedAt || a.updatedAt || a.createdAt || '',
-            )
-          : (b.createdAt || '').localeCompare(a.createdAt || ''),
+          ? compareDateDesc(a.completedAt || a.updatedAt || a.createdAt, b.completedAt || b.updatedAt || b.createdAt)
+          : compareDateDesc(a.createdAt, b.createdAt),
       );
 
     if (boardStage !== 'completed') return stageOrders;
@@ -1484,12 +1489,12 @@ export const CounterApp: React.FC<{
     const filteredTx = khataTransactions
       .filter((t) => t.customerId === targetCust.id)
       .filter((t) => {
-        const d = (t.createdAt || '').slice(0, 10);
+        const d = toSafeIsoString(t.createdAt).slice(0, 10);
         if (khataDateFrom && d < khataDateFrom) return false;
         if (khataDateTo && d > khataDateTo) return false;
         return true;
       })
-      .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+      .sort((a, b) => compareDateAsc(a.createdAt, b.createdAt));
 
     if (mode === 'pdf') {
       downloadCustomerKhataStatementPdf({
@@ -5219,12 +5224,12 @@ export const CounterApp: React.FC<{
           ? khataTransactions
               .filter((t) => t.customerId === activeCust.id)
               .filter((t) => {
-                const d = (t.createdAt || '').slice(0, 10);
+                const d = toSafeIsoString(t.createdAt).slice(0, 10);
                 if (khataDateFrom && d < khataDateFrom) return false;
                 if (khataDateTo && d > khataDateTo) return false;
                 return true;
               })
-              .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+              .sort((a, b) => compareDateDesc(a.createdAt, b.createdAt))
           : [];
 
         return (

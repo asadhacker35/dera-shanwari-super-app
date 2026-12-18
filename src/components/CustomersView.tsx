@@ -22,7 +22,15 @@ import {
   X,
 } from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
-import {formatKarachiTime, formatPkr, getKarachiDateKey, normalizePkPhone, toWhatsAppNumber} from '../lib/format';
+import {
+  compareDateDesc,
+  formatKarachiTime,
+  formatPkr,
+  getKarachiDateKey,
+  normalizePkPhone,
+  toSafeIsoString,
+  toWhatsAppNumber,
+} from '../lib/format';
 import {resolveOrderDisplayStatusLabel} from '../lib/orderStateMachine';
 import {evaluateCustomerCreditLimit} from '../lib/paymentLedger';
 import {
@@ -229,7 +237,7 @@ export const CustomersView: React.FC = () => {
     const list: UnifiedCustomerSummary[] = [];
     for (const entry of byKey.values()) {
       const sortedOrders = [...entry.orders].sort((a, b) =>
-        (b.createdAt || '').localeCompare(a.createdAt || ''),
+        compareDateDesc(a.createdAt, b.createdAt),
       );
       const nonCancelled = sortedOrders.filter((o) => o.status !== 'cancelled');
       const totalBuyPkr = nonCancelled.reduce((s, o) => s + (o.totalPkr || 0), 0);
@@ -320,7 +328,7 @@ export const CustomersView: React.FC = () => {
     }
 
     return list.sort((a, b) => {
-      const dtCmp = (b.lastOrderAt || b.loggedInAt || '').localeCompare(a.lastOrderAt || a.loggedInAt || '');
+      const dtCmp = compareDateDesc(a.lastOrderAt || a.loggedInAt, b.lastOrderAt || b.loggedInAt);
       if (dtCmp !== 0) return dtCmp;
       return b.totalBuyPkr - a.totalBuyPkr;
     });
@@ -367,7 +375,7 @@ export const CustomersView: React.FC = () => {
           activeCustomer.normalizedPhone &&
           normalizePkPhone(tx.customerPhone || '') === activeCustomer.normalizedPhone;
         if (!matchDoc && !matchNorm) return false;
-        const txDate = tx.dateKey || (tx.createdAt || '').slice(0, 10);
+        const txDate = tx.dateKey || toSafeIsoString(tx.createdAt).slice(0, 10);
         if (fromDate && txDate && txDate < fromDate) return false;
         if (toDate && txDate && txDate > toDate) return false;
         if (!fromDate && !toDate) {
@@ -376,7 +384,7 @@ export const CustomersView: React.FC = () => {
         }
         return true;
       })
-      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      .sort((a, b) => compareDateDesc(a.createdAt, b.createdAt));
   }, [activeCustomer, khataTransactions, ledgerPeriod, todayKey, monthKey, fromDate, toDate]);
 
   const globalFilteredTransactions = useMemo(() => {
@@ -393,7 +401,7 @@ export const CustomersView: React.FC = () => {
           (tx.referenceNote || '').toLowerCase().includes(q)
         );
       })
-      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      .sort((a, b) => compareDateDesc(a.createdAt, b.createdAt));
   }, [khataTransactions, ledgerPeriod, globalLedgerSearch, todayKey, monthKey]);
 
   const stats = useMemo(() => {

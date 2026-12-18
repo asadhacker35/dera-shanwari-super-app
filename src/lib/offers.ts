@@ -10,6 +10,7 @@ import {
 import {getDownloadURL, ref, uploadBytes} from 'firebase/storage';
 import {db, storage} from '../firebase';
 import type {DailyOffer} from '../types';
+import {toSafeIsoString} from './format';
 
 const OFFERS_IDB_NAME = 'dera_shanwari_offers_cache_v1';
 const OFFERS_IDB_STORE = 'offers';
@@ -242,10 +243,22 @@ export function subscribePublicDailyOffers(
     q,
     (snap) => {
       if (cancelled) return;
-      const allPublished = snap.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<DailyOffer, 'id'>),
-      }));
+      const allPublished = snap.docs.map((d) => {
+        const raw = d.data() as Omit<DailyOffer, 'id'> & {
+          startAt?: unknown;
+          expiresAt?: unknown;
+          createdAt?: unknown;
+          updatedAt?: unknown;
+        };
+        return {
+          ...raw,
+          id: d.id,
+          startAt: toSafeIsoString(raw.startAt),
+          expiresAt: toSafeIsoString(raw.expiresAt),
+          createdAt: toSafeIsoString(raw.createdAt),
+          updatedAt: toSafeIsoString(raw.updatedAt),
+        };
+      });
       void writeCachedDailyOffers(allPublished);
       const valid = allPublished
         .filter((o) => isOfferCurrentlyValid(o))
@@ -281,7 +294,22 @@ export function subscribeAllDailyOffers(
     (snap) => {
       if (cancelled) return;
       const list = snap.docs
-        .map((d) => ({id: d.id, ...(d.data() as Omit<DailyOffer, 'id'>)}))
+        .map((d) => {
+          const raw = d.data() as Omit<DailyOffer, 'id'> & {
+            startAt?: unknown;
+            expiresAt?: unknown;
+            createdAt?: unknown;
+            updatedAt?: unknown;
+          };
+          return {
+            ...raw,
+            id: d.id,
+            startAt: toSafeIsoString(raw.startAt),
+            expiresAt: toSafeIsoString(raw.expiresAt),
+            createdAt: toSafeIsoString(raw.createdAt),
+            updatedAt: toSafeIsoString(raw.updatedAt),
+          };
+        })
         .sort((a, b) => Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt));
       void writeCachedDailyOffers(list);
       onUpdate(list);
