@@ -1,4 +1,5 @@
 import {normalizePkPhone} from './format';
+import {buildGoogleMapsUrl, isValidLatLng} from './locationSharing';
 import {getSelectableDishOptions, type MenuItem, type OrderLineItem, type OrderType} from '../types';
 
 export interface ParsedWhatsAppOrder {
@@ -36,25 +37,29 @@ function extractLatLngFromText(text: string): {
   mapUrl?: string;
 } {
   const urlMatch = text.match(/https?:\/\/[^\s]+(?:maps\.google\.com|google\.com\/maps|goo\.gl\/maps|maps\.app\.goo\.gl)[^\s]*/i);
-  const mapUrl = urlMatch ? urlMatch[0].replace(/[),.;]+$/, '') : undefined;
+  const rawUrl = urlMatch ? urlMatch[0].replace(/[),.;]+$/, '') : undefined;
 
   const qMatch = text.match(/[?&](?:q|query|ll)=(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/i);
   if (qMatch) {
+    const lat = Number(qMatch[1]);
+    const lng = Number(qMatch[2]);
     return {
-      lat: Number(qMatch[1]),
-      lng: Number(qMatch[2]),
-      mapUrl: mapUrl || `https://maps.google.com/?q=${qMatch[1]},${qMatch[2]}`,
+      lat,
+      lng,
+      mapUrl: isValidLatLng(lat, lng) ? buildGoogleMapsUrl(lat, lng) : rawUrl,
     };
   }
   const atMatch = text.match(/@(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/);
   if (atMatch) {
+    const lat = Number(atMatch[1]);
+    const lng = Number(atMatch[2]);
     return {
-      lat: Number(atMatch[1]),
-      lng: Number(atMatch[2]),
-      mapUrl: mapUrl || `https://maps.google.com/?q=${atMatch[1]},${atMatch[2]}`,
+      lat,
+      lng,
+      mapUrl: isValidLatLng(lat, lng) ? buildGoogleMapsUrl(lat, lng) : rawUrl,
     };
   }
-  return {mapUrl};
+  return {mapUrl: rawUrl};
 }
 
 function normalizeText(str: string): string {

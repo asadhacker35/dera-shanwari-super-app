@@ -80,6 +80,7 @@ import {
   type RawBtAvailabilityStatus,
 } from '../lib/rawbtPrint';
 import {downloadCustomerKhataStatementPdf} from '../lib/reports';
+import {isValidLatLng, normalizeGoogleMapsUrl} from '../lib/locationSharing';
 import {
   getSelectableDishOptions,
   MENU_PRIMARY_CATEGORIES,
@@ -99,6 +100,7 @@ import {
   type RiderAssignment,
   type RiderRecord,
 } from '../types';
+import {LocationShareControls} from './LocationShareControls';
 import {OffersManagerView} from './OffersManagerView';
 
 type CounterTab = 'new_order' | 'online_orders' | 'board' | 'tables' | 'offers' | 'cod';
@@ -2149,6 +2151,51 @@ export const CounterApp: React.FC<{
                                 )}
                               </div>
 
+                              {/* Delivery Customer & Rider Location Links */}
+                              {order.orderType === 'delivery' && (() => {
+                                const ordAssignment = riderAssignments.find((a) => a.orderId === order.id);
+                                const ordRider = order.riderId ? riders.find((r) => r.id === order.riderId) : undefined;
+                                const rLat = ordAssignment?.riderLat ?? ordRider?.lastLat;
+                                const rLng = ordAssignment?.riderLng ?? ordRider?.lastLng;
+                                const rUpdatedAt = ordAssignment?.riderLocationUpdatedAt ?? ordRider?.lastSeenAt;
+                                const hasCustLoc = isValidLatLng(order.deliveryLat, order.deliveryLng) || Boolean(order.locationMapUrl);
+                                const hasRiderLoc = col.activeStage && isValidLatLng(rLat, rLng);
+                                if (!hasCustLoc && !hasRiderLoc) return null;
+                                return (
+                                  <div className="space-y-1.5 pt-1">
+                                    {hasCustLoc && (
+                                      <LocationShareControls
+                                        theme="dark"
+                                        compact
+                                        lat={order.deliveryLat}
+                                        lng={order.deliveryLng}
+                                        mapUrl={normalizeGoogleMapsUrl(order.locationMapUrl, order.deliveryLat, order.deliveryLng) || undefined}
+                                        label="Customer Delivery Pin"
+                                        orderNumber={order.orderNumber}
+                                        onFeedback={(msg) => pushToast('info', msg)}
+                                      />
+                                    )}
+                                    {hasRiderLoc && (
+                                      <LocationShareControls
+                                        theme="dark"
+                                        compact
+                                        lat={rLat}
+                                        lng={rLng}
+                                        timestamp={rUpdatedAt}
+                                        label={order.riderName ? `Rider: ${order.riderName}` : 'Rider Shared Location'}
+                                        orderNumber={order.orderNumber}
+                                        trackingStatus={
+                                          getLocationFreshness(rUpdatedAt).status === 'live'
+                                            ? 'live_tracking'
+                                            : 'single_snapshot'
+                                        }
+                                        onFeedback={(msg) => pushToast('info', msg)}
+                                      />
+                                    )}
+                                  </div>
+                                );
+                              })()}
+
                               {/* Stage Quick Actions */}
                               <div className="pt-1.5 border-t border-slate-700/60 flex flex-wrap gap-1.5">
                                 {col.key === 'new' && (
@@ -2492,6 +2539,48 @@ export const CounterApp: React.FC<{
                             </span>
                           </div>
                         )}
+                        {order.orderType === 'delivery' && (() => {
+                          const ordRider = order.riderId ? riders.find((r) => r.id === order.riderId) : undefined;
+                          const rLat = assignment?.riderLat ?? ordRider?.lastLat;
+                          const rLng = assignment?.riderLng ?? ordRider?.lastLng;
+                          const rUpdatedAt = assignment?.riderLocationUpdatedAt ?? ordRider?.lastSeenAt;
+                          const hasCustLoc = isValidLatLng(order.deliveryLat, order.deliveryLng) || Boolean(order.locationMapUrl);
+                          const hasRiderLoc = stageKey !== 'completed' && isValidLatLng(rLat, rLng);
+                          if (!hasCustLoc && !hasRiderLoc) return null;
+                          return (
+                            <div className="pt-1.5 border-t border-slate-800 space-y-1.5">
+                              {hasCustLoc && (
+                                <LocationShareControls
+                                  theme="dark"
+                                  compact
+                                  lat={order.deliveryLat}
+                                  lng={order.deliveryLng}
+                                  mapUrl={normalizeGoogleMapsUrl(order.locationMapUrl, order.deliveryLat, order.deliveryLng) || undefined}
+                                  label="Customer Delivery Pin"
+                                  orderNumber={order.orderNumber}
+                                  onFeedback={(msg) => pushToast('info', msg)}
+                                />
+                              )}
+                              {hasRiderLoc && (
+                                <LocationShareControls
+                                  theme="dark"
+                                  compact
+                                  lat={rLat}
+                                  lng={rLng}
+                                  timestamp={rUpdatedAt}
+                                  label={order.riderName ? `Rider: ${order.riderName}` : 'Rider Shared Location'}
+                                  orderNumber={order.orderNumber}
+                                  trackingStatus={
+                                    getLocationFreshness(rUpdatedAt).status === 'live'
+                                      ? 'live_tracking'
+                                      : 'single_snapshot'
+                                  }
+                                  onFeedback={(msg) => pushToast('info', msg)}
+                                />
+                              )}
+                            </div>
+                          );
+                        })()}
                         {/* Live Payment & Remaining Balance Strip */}
                         <div className="pt-1.5 mt-1 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                           <div className="flex flex-wrap items-center gap-2">

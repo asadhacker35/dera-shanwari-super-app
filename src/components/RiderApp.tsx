@@ -80,6 +80,14 @@ import {
   saveLocalCacheKv,
 } from '../lib/offlineOutbox';
 import {
+  buildGoogleMapsUrl,
+  isValidLatLng,
+  requestCurrentLocation,
+  shouldAutoStopRiderLiveSharing,
+  type LocationShareMode,
+  type LocationTrackingStatus,
+} from '../lib/locationSharing';
+import {
   getLocationFreshness,
   getOrCreateDeviceId,
   isRiderAuthorizedForCustomerDetails,
@@ -87,6 +95,7 @@ import {
 } from '../lib/orderStateMachine';
 import type {AuthorizedStaffEmail, CashHandoverStatus, RiderAssignment, RiderRecord} from '../types';
 import {LiveDeliveryMap} from './LiveDeliveryMap';
+import {LocationShareControls} from './LocationShareControls';
 
 interface RiderAppProps {
   onBackToAdmin?: () => void;
@@ -188,7 +197,17 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
   const [gmailAuthEntry, setGmailAuthEntry] = useState<AuthorizedStaffEmail | null>(null);
   const [fcmStatus, setFcmStatus] = useState<'idle' | 'active' | 'fallback'>('idle');
   const [gpsStatus, setGpsStatus] = useState<'idle' | 'watching' | 'error'>('idle');
-  const [liveCoords, setLiveCoords] = useState<{lat: number; lng: number; updatedAt: string} | null>(null);
+  const [isLiveSharing, setIsLiveSharing] = useState(false);
+  const [locationMode, setLocationMode] = useState<LocationTrackingStatus>('idle');
+  const [locatingOnce, setLocatingOnce] = useState(false);
+  const [locationErrorMsg, setLocationErrorMsg] = useState<string | null>(null);
+  const [liveCoords, setLiveCoords] = useState<{
+    lat: number;
+    lng: number;
+    accuracy?: number;
+    updatedAt: string;
+    mode: LocationShareMode;
+  } | null>(null);
   const [notifPerm, setNotifPerm] = useState<SystemNotificationPermission>(() =>
     getNotificationPermissionState(),
   );
@@ -197,6 +216,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
   const initialAssignmentsLoadedRef = useRef(false);
   const lastGpsPushMsRef = useRef(0);
   const activeAssignmentsRef = useRef<RiderAssignment[]>([]);
+  const prevActiveCountRef = useRef(0);
   const flushingOutboxRef = useRef(false);
 
   const showToast = useCallback((type: 'success' | 'error' | 'info', text: string) => {
@@ -614,24 +634,36 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
     return {withRiderPkr, submittedPkr, receivedAtCounterPkr, withRiderCount};
   }, [codDeliveredList]);
 
-  // Push live GPS coordinates to rider profile, active assignments, and publicOrderTracking
+  // Push GPS coordinates to rider profile, own active assignments, and publicOrderTracking (only when explicitly shared)
   const pushLiveGpsCoords = useCallback(
-    async (lat: number, lng: number, accuracy?: number, force = false) => {
+    async (
+      lat: number,
+      lng: number,
+      accuracy?: number,
+      force = false,
+      mode: LocationShareMode = 'single_snapshot',
+      capturedAtIso?: string,
+    ) => {
       if (!user || !profile || profile.status !== 'approved') return;
+      if (!isValidLatLng(lat, lng)) return;
       const nowMs = Date.now();
       if (!force && nowMs - lastGpsPushMsRef.current < 9_000) return;
       lastGpsPushMsRef.current = nowMs;
 
-      const nowIso = new Date(nowMs).toISOString();
-      setLiveCoords({lat, lng, updatedAt: nowIso});
+      const nowIso = capturedAtIso || new Date(nowMs).toISOString();
+      const roundedAccuracy =
+        typeof accuracy === 'number' && Number.isFinite(accuracy)
+          ? Math.min(50000, Math.max(0, Math.round(accuracy)))
+          : undefined;
+      setLiveCoords({lat, lng, accuracy: roundedAccuracy, updatedAt: nowIso, mode});
+      setLocationErrorMsg(null);
+      setLocationMode(mode === 'live_tracking' ? 'live_tracking' : 'single_snapshot');
 
       try {
         await updateDoc(doc(db, 'riders', user.uid), {
           lastLat: lat,
           lastLng: lng,
-          ...(typeof accuracy === 'number' && Number.isFinite(accuracy)
-            ? {locationAccuracyMeters: Math.min(50000, Math.max(0, Math.round(accuracy)))}
-            : {}),
+          ...(roundedAccuracy !== undefined ? {locationAccuracyMeters: roundedAccuracy} : {}),
           lastSeenAt: nowIso,
           updatedAt: nowIso,
         });
@@ -639,7 +671,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
         console.warn('Rider GPS rider doc update failed:', err);
       }
 
-      const active = activeAssignmentsRef.current;
+      const active = activeAssignmentsRef.current.filter((a) => a.riderId === user.uid);
       for (const a of active) {
         try {
           await updateDoc(doc(db, 'riderAssignments', a.id), {
@@ -668,15 +700,93 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
     [user, profile],
   );
 
-  // Automatic GPS watcher whenever rider is approved & online (or has active deliveries)
-  useEffect(() => {
-    if (!user || !profile || profile.status !== 'approved') {
-      setGpsStatus('idle');
+  // Explicit 1-tap Share Location (single snapshot — never silently triggers live tracking)
+  const handleShareCurrentLocationOnce = useCallback(async () => {
+    setLocatingOnce(true);
+    setLocationErrorMsg(null);
+    const res = await requestCurrentLocation({
+      enableHighAccuracy: true,
+      timeout: 14_000,
+      maximumAge: 0,
+      mode: 'single_snapshot',
+    });
+    setLocatingOnce(false);
+    if (!res.ok) {
+      setGpsStatus('error');
+      setLocationMode('error');
+      setLocationErrorMsg(res.message);
+      showToast('error', res.message);
       return;
     }
-    const shouldStream = profile.isOnline || activeAssignments.length > 0;
-    if (!shouldStream || typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+    setGpsStatus('idle');
+    await pushLiveGpsCoords(
+      res.location.lat,
+      res.location.lng,
+      res.location.accuracy,
+      true,
+      'single_snapshot',
+      res.location.timestamp,
+    );
+    showToast(
+      'success',
+      `Location snapshot captured (${res.location.lat.toFixed(5)}, ${res.location.lng.toFixed(5)}) and linked to active delivery.`,
+    );
+  }, [pushLiveGpsCoords, showToast]);
+
+  // Explicit Live Location Sharing start/stop control
+  const handleToggleLiveLocationSharing = useCallback(async () => {
+    if (isLiveSharing) {
+      setIsLiveSharing(false);
       setGpsStatus('idle');
+      setLocationMode('stopped');
+      showToast('info', 'Live location sharing stopped.');
+      return;
+    }
+    if (!user || !profile || profile.status !== 'approved') return;
+    if (activeAssignments.length === 0) {
+      showToast('info', 'Accept a delivery order before starting continuous live delivery tracking (or tap Share Location for a single pin).');
+      return;
+    }
+    setLocatingOnce(true);
+    setLocationErrorMsg(null);
+    const initial = await requestCurrentLocation({
+      enableHighAccuracy: true,
+      timeout: 14_000,
+      maximumAge: 0,
+      mode: 'live_tracking',
+    });
+    setLocatingOnce(false);
+    if (!initial.ok) {
+      setGpsStatus('error');
+      setLocationMode('error');
+      setLocationErrorMsg(initial.message);
+      showToast('error', initial.message);
+      return;
+    }
+    await pushLiveGpsCoords(
+      initial.location.lat,
+      initial.location.lng,
+      initial.location.accuracy,
+      true,
+      'live_tracking',
+      initial.location.timestamp,
+    );
+    setIsLiveSharing(true);
+    setLocationMode('live_tracking');
+    showToast('success', 'Live delivery tracking started. Sharing will auto-stop when delivery completes.');
+  }, [activeAssignments.length, isLiveSharing, profile, pushLiveGpsCoords, showToast, user]);
+
+  // Consent-based Live GPS watcher — runs ONLY when Rider explicitly starts live sharing
+  useEffect(() => {
+    if (!user || !profile || profile.status !== 'approved' || !isLiveSharing) {
+      if (gpsStatus === 'watching') setGpsStatus('idle');
+      return;
+    }
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      setIsLiveSharing(false);
+      setGpsStatus('error');
+      setLocationMode('error');
+      setLocationErrorMsg('Geolocation is not supported on this device/browser.');
       return;
     }
 
@@ -684,11 +794,24 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
         setGpsStatus('watching');
-        void pushLiveGpsCoords(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy);
+        void pushLiveGpsCoords(
+          pos.coords.latitude,
+          pos.coords.longitude,
+          pos.coords.accuracy,
+          false,
+          'live_tracking',
+        );
       },
       (err) => {
         console.warn('Geolocation watch error:', err);
         setGpsStatus('error');
+        setLocationMode('error');
+        setIsLiveSharing(false);
+        setLocationErrorMsg(
+          err.code === 1
+            ? 'GPS permission denied — live sharing stopped.'
+            : 'GPS signal unavailable — live sharing paused.',
+        );
       },
       {enableHighAccuracy: true, maximumAge: 5_000, timeout: 15_000},
     );
@@ -696,7 +819,22 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
     return () => {
       navigator.geolocation.clearWatch(watchId);
     };
-  }, [user, profile, activeAssignments.length, pushLiveGpsCoords]);
+  }, [user, profile, isLiveSharing, gpsStatus, pushLiveGpsCoords]);
+
+  // Auto-stop live location sharing if all active deliveries conclude or rider goes offline
+  useEffect(() => {
+    const prevCount = prevActiveCountRef.current;
+    prevActiveCountRef.current = activeAssignments.length;
+    if (
+      isLiveSharing &&
+      ((prevCount > 0 && activeAssignments.length === 0) || !profile?.isOnline)
+    ) {
+      setIsLiveSharing(false);
+      setGpsStatus('idle');
+      setLocationMode('stopped');
+      showToast('info', 'Delivery complete / offline — live location sharing stopped automatically.');
+    }
+  }, [activeAssignments.length, isLiveSharing, profile?.isOnline, showToast]);
 
   const handleGoogleLogin = async () => {
     setAuthBusy(true);
@@ -1204,6 +1342,20 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
         }
       }
 
+      // Stop live location sharing automatically when delivery completes or fails
+      const remainingActiveCount = activeAssignmentsRef.current.filter((a) => a.id !== assignment.id).length;
+      if (
+        shouldAutoStopRiderLiveSharing({
+          isLiveActive: isLiveSharing,
+          activeAssignmentCount: remainingActiveCount,
+          transitionedStatus: nextStatus,
+        })
+      ) {
+        setIsLiveSharing(false);
+        setGpsStatus('idle');
+        setLocationMode('stopped');
+      }
+
       showToast(
         'success',
         nextStatus === 'delivered'
@@ -1586,23 +1738,29 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
                     <>
                       <span
                         className={`w-2 h-2 rounded-full ${
-                          gpsStatus === 'error'
+                          locationMode === 'error' || gpsStatus === 'error'
                             ? 'bg-rose-400'
-                            : fresh.status === 'live'
+                            : isLiveSharing
                               ? 'bg-emerald-400 animate-pulse'
-                              : fresh.status === 'stale'
-                                ? 'bg-amber-400'
-                                : 'bg-slate-500'
+                              : locationMode === 'single_snapshot'
+                                ? 'bg-cyan-400'
+                                : locationMode === 'stopped'
+                                  ? 'bg-slate-400'
+                                  : fresh.status === 'live'
+                                    ? 'bg-emerald-400'
+                                    : 'bg-slate-500'
                         }`}
                       />
                       <span>
-                        {gpsStatus === 'error'
-                          ? 'GPS Permission Needed'
-                          : fresh.status === 'live'
-                            ? `Heartbeat ${fresh.label}`
-                            : fresh.status === 'stale'
-                              ? `Heartbeat ${fresh.label}`
-                              : 'No GPS Heartbeat'}
+                        {locationMode === 'error' || gpsStatus === 'error'
+                          ? 'GPS Error / Permission Denied'
+                          : isLiveSharing
+                            ? `Live Tracking Active (${fresh.label})`
+                            : locationMode === 'single_snapshot'
+                              ? `Snapshot Shared (${fresh.label})`
+                              : locationMode === 'stopped'
+                                ? 'Location Sharing Stopped'
+                                : 'Location Not Shared Yet'}
                       </span>
                     </>
                   );
@@ -1832,6 +1990,79 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
           </button>
         </div>
 
+        {/* Explicit Rider Location Sharing Control Card (Never silent — consent required) */}
+        <div className="rounded-3xl bg-[#0b1222] border border-slate-800 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-extrabold uppercase tracking-wider text-cyan-300">
+                Delivery Location Sharing
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {isLiveSharing
+                  ? 'Live coordinates updating for active order(s). Stops automatically when delivery completes.'
+                  : locationMode === 'single_snapshot'
+                    ? 'Single location snapshot shared (not live tracking).'
+                    : locationMode === 'stopped'
+                      ? 'Location sharing stopped.'
+                      : 'Location is not shared automatically. Tap below to share with permission.'}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={locatingOnce}
+                onClick={() => void handleShareCurrentLocationOnce()}
+                data-testid="rider-share-location-btn"
+                className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <MapPin className="w-3.5 h-3.5" />
+                <span>{locatingOnce ? 'Locating...' : 'Share Location'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={locatingOnce}
+                onClick={() => void handleToggleLiveLocationSharing()}
+                data-testid="rider-live-toggle-btn"
+                className={`px-3.5 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer border disabled:opacity-60 ${
+                  isLiveSharing
+                    ? 'bg-rose-500/20 hover:bg-rose-500/30 border-rose-400/50 text-rose-200'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-100'
+                }`}
+              >
+                <Navigation className="w-3.5 h-3.5" />
+                <span>{isLiveSharing ? 'Stop Sharing' : 'Start Live Sharing'}</span>
+              </button>
+            </div>
+          </div>
+
+          {locationErrorMsg && (
+            <div className="rounded-xl bg-rose-500/15 border border-rose-500/40 px-3 py-2 text-xs text-rose-200 font-medium">
+              {locationErrorMsg}
+            </div>
+          )}
+
+          {isValidLatLng(liveCoords?.lat ?? profile.lastLat, liveCoords?.lng ?? profile.lastLng) && (
+            <LocationShareControls
+              theme="dark"
+              lat={liveCoords?.lat ?? profile.lastLat}
+              lng={liveCoords?.lng ?? profile.lastLng}
+              accuracyMeters={liveCoords?.accuracy ?? profile.locationAccuracyMeters}
+              timestamp={liveCoords?.updatedAt ?? profile.lastSeenAt}
+              label="Rider Current Delivery Location"
+              orderNumber={selectedAssignment?.orderNumber || activeAssignments[0]?.orderNumber}
+              trackingStatus={
+                isLiveSharing
+                  ? 'live_tracking'
+                  : locationMode === 'stopped'
+                    ? 'stopped'
+                    : 'single_snapshot'
+              }
+              onFeedback={(msg) => showToast('info', msg)}
+              testIdPrefix="rider-own-location"
+            />
+          )}
+        </div>
+
         {/* DETAIL VIEW FOR SELECTED ORDER */}
         {selectedAssignment ? (
           <div className="space-y-4">
@@ -1903,23 +2134,25 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
                         <span>WhatsApp</span>
                       </a>
                     )}
-                    {typeof selectedAssignment.deliveryLat === 'number' &&
-                      typeof selectedAssignment.deliveryLng === 'number' && (
-                        <a
-                          href={`https://www.google.com/maps/dir/?api=1&destination=${selectedAssignment.deliveryLat},${selectedAssignment.deliveryLng}&travelmode=driving`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="col-span-2 sm:col-span-1 py-3 px-3 rounded-2xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5"
-                        >
-                          <Navigation className="w-4 h-4" />
-                          <span>Navigate</span>
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
-                      )}
+                    {isValidLatLng(selectedAssignment.deliveryLat, selectedAssignment.deliveryLng) && (
+                      <a
+                        href={buildGoogleMapsUrl(
+                          selectedAssignment.deliveryLat as number,
+                          selectedAssignment.deliveryLng as number,
+                        )}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="col-span-2 sm:col-span-1 py-3 px-3 rounded-2xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5"
+                      >
+                        <Navigation className="w-4 h-4" />
+                        <span>Open in Google Maps</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    )}
                   </div>
 
-                  {/* Address & Items */}
-                  <div className="rounded-2xl bg-slate-900/80 border border-slate-800 p-3.5 space-y-2 text-xs">
+                  {/* Customer Delivery Address + Direct Google Maps / Share Controls */}
+                  <div className="rounded-2xl bg-slate-900/80 border border-slate-800 p-3.5 space-y-2.5 text-xs">
                     <div className="flex items-start gap-2 text-slate-200">
                       <MapPin className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
                       <div>
@@ -1935,6 +2168,20 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
                       </div>
                     </div>
 
+                    {isValidLatLng(selectedAssignment.deliveryLat, selectedAssignment.deliveryLng) && (
+                      <LocationShareControls
+                        theme="dark"
+                        compact
+                        lat={selectedAssignment.deliveryLat}
+                        lng={selectedAssignment.deliveryLng}
+                        label="Customer Delivery Location Pin"
+                        orderNumber={selectedAssignment.orderNumber}
+                        whatsappPhone={selectedAssignment.customerPhone}
+                        onFeedback={(msg) => showToast('info', msg)}
+                        testIdPrefix="rider-customer-location"
+                      />
+                    )}
+
                     {selectedAssignment.itemsSummary && (
                       <div className="pt-2 border-t border-slate-800 flex items-start gap-2 text-slate-200">
                         <Package className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
@@ -1946,7 +2193,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
                     )}
                   </div>
 
-                  {/* Live Google Map (Customer Delivery Pin + Live Rider GPS) */}
+                  {/* Live Google Map (Customer Delivery Pin + Shared Rider GPS) */}
                   <LiveDeliveryMap
                     theme="dark"
                     riderLat={liveCoords?.lat ?? selectedAssignment.riderLat ?? profile.lastLat}

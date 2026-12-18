@@ -8,6 +8,7 @@ import {
 } from '@vis.gl/react-google-maps';
 import {AlertTriangle, ExternalLink, MapPin, Navigation, Truck} from 'lucide-react';
 import {formatKarachiTime} from '../lib/format';
+import {buildGoogleMapsUrl} from '../lib/locationSharing';
 import {getLocationFreshness} from '../lib/orderStateMachine';
 
 export interface LiveDeliveryMapProps {
@@ -86,6 +87,13 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
 }) => {
   const hasRider = typeof riderLat === 'number' && Number.isFinite(riderLat) && typeof riderLng === 'number' && Number.isFinite(riderLng);
   const hasDelivery = typeof deliveryLat === 'number' && Number.isFinite(deliveryLat) && typeof deliveryLng === 'number' && Number.isFinite(deliveryLng);
+  const [mapsJsBlocked, setMapsJsBlocked] = useState(false);
+
+  useEffect(() => {
+    const onQuotaOrAuthError = () => setMapsJsBlocked(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaOrAuthError);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaOrAuthError);
+  }, []);
 
   const center = useMemo(() => {
     if (hasRider && hasDelivery) {
@@ -101,15 +109,15 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
     return haversineKm(riderLat!, riderLng!, deliveryLat!, deliveryLng!);
   }, [hasRider, hasDelivery, riderLat, riderLng, deliveryLat, deliveryLng]);
 
-  const navUrl = useMemo(() => {
-    if (hasDelivery) {
-      return `https://www.google.com/maps/dir/?api=1&destination=${deliveryLat},${deliveryLng}&travelmode=driving`;
-    }
-    if (hasRider) {
-      return `https://www.google.com/maps/search/?api=1&query=${riderLat},${riderLng}`;
-    }
-    return null;
-  }, [hasDelivery, hasRider, deliveryLat, deliveryLng, riderLat, riderLng]);
+  const deliveryMapsUrl = useMemo(
+    () => (hasDelivery ? buildGoogleMapsUrl(deliveryLat!, deliveryLng!) : null),
+    [hasDelivery, deliveryLat, deliveryLng],
+  );
+  const riderMapsUrl = useMemo(
+    () => (hasRider ? buildGoogleMapsUrl(riderLat!, riderLng!) : null),
+    [hasRider, riderLat, riderLng],
+  );
+  const navUrl = deliveryMapsUrl || riderMapsUrl;
 
   const isDark = theme === 'dark';
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -132,7 +140,7 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
         }`}
       >
         <MapPin className="w-4 h-4 text-emerald-500 shrink-0" />
-        <span>Waiting for live GPS signal from rider or customer delivery pin...</span>
+        <span>Waiting for shared GPS location from rider or customer delivery pin...</span>
       </div>
     );
   }
@@ -160,14 +168,14 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
             <span className="inline-flex items-center gap-1.5 font-bold text-amber-500">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
               <span>
-                {riderName ? `${riderName} · STALE GPS` : 'STALE GPS'} ({gpsFreshness.label})
+                {riderName ? `${riderName} · Last Snapshot` : 'Last Snapshot'} ({gpsFreshness.label})
               </span>
             </span>
           )}
           {hasRider && gpsFreshness.status === 'offline' && (
             <span className="inline-flex items-center gap-1.5 font-bold text-slate-400">
               <span className="w-2 h-2 rounded-full bg-slate-400" />
-              <span>{riderName ? `${riderName} · GPS Timestamp Unknown` : 'GPS Timestamp Unknown'}</span>
+              <span>{riderName ? `${riderName} · Location Pin` : 'Rider Location Pin'}</span>
             </span>
           )}
           {distanceKm !== null && (
@@ -194,14 +202,14 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold shrink-0"
           >
             <Navigation className="w-3.5 h-3.5" />
-            <span>Open Navigation</span>
+            <span>Open in Google Maps</span>
             <ExternalLink className="w-3 h-3" />
           </a>
         )}
       </div>
 
-      {/* Map Viewport (explicit height satisfies CF2; mapId="DEMO_MAP_ID" satisfies CF9) */}
-      {MAPS_API_KEY ? (
+      {/* Map Viewport when API key is configured & unblocked; clean direct-link coordinate fallback otherwise */}
+      {MAPS_API_KEY && !mapsJsBlocked ? (
         <div className={`w-full ${heightClass} relative`}>
           <APIProvider apiKey={MAPS_API_KEY} libraries={['marker']} region="PK" language="en">
             <GoogleMap
@@ -246,24 +254,46 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
         </div>
       ) : (
         <div
-          className={`p-4 space-y-2 text-xs ${
+          className={`p-3.5 space-y-2 text-xs ${
             isDark ? 'text-slate-300 bg-slate-950' : 'text-stone-700 bg-stone-50'
           }`}
         >
-          {hasRider && (
-            <div className="flex items-center gap-2">
-              <Truck className="w-4 h-4 text-emerald-500 shrink-0" />
-              <span>
-                Rider GPS: <strong className="font-mono">{riderLat!.toFixed(5)}, {riderLng!.toFixed(5)}</strong>
-              </span>
+          {hasRider && riderMapsUrl && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Truck className="w-4 h-4 text-emerald-500 shrink-0" />
+                <span>
+                  Rider Location: <strong className="font-mono">{riderLat!.toFixed(5)}, {riderLng!.toFixed(5)}</strong>
+                </span>
+              </div>
+              <a
+                href={riderMapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-600 hover:underline"
+              >
+                <span>Open Rider in Google Maps</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
             </div>
           )}
-          {hasDelivery && (
-            <div className="flex items-center gap-2">
-              <MapPin className="w-4 h-4 text-orange-500 shrink-0" />
-              <span>
-                Customer Pin: <strong className="font-mono">{deliveryLat!.toFixed(5)}, {deliveryLng!.toFixed(5)}</strong>
-              </span>
+          {hasDelivery && deliveryMapsUrl && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-orange-500 shrink-0" />
+                <span>
+                  Customer Pin: <strong className="font-mono">{deliveryLat!.toFixed(5)}, {deliveryLng!.toFixed(5)}</strong>
+                </span>
+              </div>
+              <a
+                href={deliveryMapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-orange-600 hover:underline"
+              >
+                <span>Open Pin in Google Maps</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
             </div>
           )}
         </div>

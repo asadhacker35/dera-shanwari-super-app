@@ -24,6 +24,7 @@ import {
   sanitizeId,
   toWhatsAppNumber,
 } from '../lib/format';
+import {buildGoogleMapsUrl} from '../lib/locationSharing';
 import {parseWhatsAppOrderText, type ParsedWhatsAppOrder} from '../lib/whatsappOrderParser';
 import type {AdminTab, CustomerRecord, OrderLineItem, OrderRecord, OrderType} from '../types';
 
@@ -45,7 +46,7 @@ Name: Bilal Ahmed
 Phone: 03001234567
 Address: House 14, Street 5, Gulshan Block 4
 Landmark: Near Al-Noor Masjid
-GPS Pin: https://maps.google.com/?q=24.9204,67.0882
+GPS Pin: https://www.google.com/maps?q=24.9204,67.0882
 
 *Items:*
 - 1x Special Mutton Karahi (Half) @ Rs 2,300 = Rs 2,300
@@ -124,8 +125,7 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
       if (typeof parsed.deliveryLat === 'number' && typeof parsed.deliveryLng === 'number') {
         custRecord.lastLat = parsed.deliveryLat;
         custRecord.lastLng = parsed.deliveryLng;
-        custRecord.locationMapUrl =
-          parsed.locationMapUrl || `https://maps.google.com/?q=${parsed.deliveryLat},${parsed.deliveryLng}`;
+        custRecord.locationMapUrl = buildGoogleMapsUrl(parsed.deliveryLat, parsed.deliveryLng);
         custRecord.locationUpdatedAt = nowIso;
       } else if (parsed.locationMapUrl) {
         custRecord.locationMapUrl = parsed.locationMapUrl.slice(0, 400);

@@ -58,6 +58,7 @@ import {db} from '../firebase';
 import {useOnlineStatus} from '../hooks/usePWA';
 import {ThemeToggleButton} from '../lib/theme';
 import {LiveDeliveryMap} from './LiveDeliveryMap';
+import {LocationShareControls} from './LocationShareControls';
 import {ReceiptScannerModal} from './ReceiptScannerModal';
 import {
   CustomerSettingsPanel,
@@ -100,10 +101,17 @@ import {
 } from '../lib/format';
 import {applyDefaultCatalogVariants} from '../lib/localCache';
 import {
+  buildGoogleMapsUrl,
+  canViewRiderLocationForOrder,
+  isValidLatLng,
+  requestCurrentLocation,
+} from '../lib/locationSharing';
+import {
   isOfferCurrentlyValid,
   resolveValidatedOfferPrice,
   subscribePublicDailyOffers,
 } from '../lib/offers';
+import {getLocationFreshness} from '../lib/orderStateMachine';
 import {
   getItemStartingPricePkr,
   getSelectableDishOptions,
@@ -537,7 +545,9 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
         payload.lastLat = profile.lat;
         payload.lastLng = profile.lng;
         payload.locationMapUrl =
-          profile.mapUrl || `https://maps.google.com/?q=${profile.lat.toFixed(6)},${profile.lng.toFixed(6)}`;
+          isValidLatLng(profile.lat, profile.lng)
+            ? buildGoogleMapsUrl(profile.lat, profile.lng)
+            : profile.mapUrl;
         payload.locationUpdatedAt = nowIso;
       }
       if (options?.loggedIn || profile.loggedIn) {
@@ -584,7 +594,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     showToast('GPS location turned off & cleared.');
   }, [addrForm, savedAddress, showToast, syncCustomerProfileToFirestore]);
 
-  // Live Location Sharing Watcher (when customer enables Live Location Share while logged in)
+  // Live Location Sharing Watcher (only when customer explicitly enabled Live Location Share while logged in)
   useEffect(() => {
     if (!isOnline || !savedAddress?.loggedIn || !savedAddress?.liveLocationEnabled) return;
     if (typeof navigator === 'undefined' || !navigator.geolocation) return;
@@ -596,16 +606,32 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
         lastLiveLocPushRef.current = now;
         const lat = pos.coords.latitude;
         const lng = pos.coords.longitude;
-        const mapUrl = `https://maps.google.com/?q=${lat.toFixed(6)},${lng.toFixed(6)}`;
+        if (!isValidLatLng(lat, lng)) return;
+        const mapUrl = buildGoogleMapsUrl(lat, lng);
+        const nowIso = new Date().toISOString();
+        const accuracy =
+          typeof pos.coords.accuracy === 'number' && Number.isFinite(pos.coords.accuracy)
+            ? Math.round(pos.coords.accuracy)
+            : undefined;
         const updated: SavedCustomerAddress = {
           ...savedAddress,
           lat,
           lng,
           mapUrl,
-          updatedAt: new Date().toISOString(),
+          locationAccuracyMeters: accuracy,
+          locationCapturedAt: nowIso,
+          updatedAt: nowIso,
         };
         setSavedAddress(updated);
-        setAddrForm((prev) => ({...prev, lat, lng, mapUrl, updatedAt: updated.updatedAt}));
+        setAddrForm((prev) => ({
+          ...prev,
+          lat,
+          lng,
+          mapUrl,
+          locationAccuracyMeters: accuracy,
+          locationCapturedAt: nowIso,
+          updatedAt: nowIso,
+        }));
         writeSavedCustomerAddress(updated);
         void syncCustomerProfileToFirestore(updated, {loggedIn: true});
       },
@@ -938,54 +964,56 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     [orderHistory],
   );
 
-  // GPS Current Location Handler — detects exact customer position and saves directly into address
+  // GPS Share Location Handler — requests browser permission, captures lat/lng/accuracy/timestamp & Google Maps link
   const handleUseCurrentLocation = async () => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setGpsStatusMsg({
-        type: 'err',
-        text: 'GPS Location is not supported by this browser. Please enter your street address below.',
-      });
-      return;
-    }
     setLocatingGps(true);
     setGpsStatusMsg(null);
 
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const lat = pos.coords.latitude;
-        const lng = pos.coords.longitude;
-        const mapUrl = `https://maps.google.com/?q=${lat.toFixed(6)},${lng.toFixed(6)}`;
-        const resolvedAddress = await reverseGeocodeCoordinates(lat, lng);
+    const res = await requestCurrentLocation({
+      enableHighAccuracy: true,
+      timeout: 14000,
+      maximumAge: 0,
+      mode: 'single_snapshot',
+    });
 
-        const nextAddr: SavedCustomerAddress = {
-          ...addrForm,
-          address: resolvedAddress,
-          lat,
-          lng,
-          mapUrl,
-          updatedAt: new Date().toISOString(),
-        };
-        setAddrForm(nextAddr);
-        writeSavedCustomerAddress(nextAddr);
-        setSavedAddress(nextAddr);
-        void syncCustomerProfileToFirestore(nextAddr);
-        setLocatingGps(false);
-        setGpsStatusMsg({
-          type: 'ok',
-          text: 'Current location detected & saved directly to your address.',
-        });
-        showToast('Current GPS location saved to address!');
-      },
-      (err) => {
-        setLocatingGps(false);
-        const msg =
-          err.code === 1
-            ? 'Please turn ON device Location / GPS permission and tap Use Current Location again.'
-            : 'Unable to lock GPS right now. Make sure device Location is turned ON or type your street address.';
-        setGpsStatusMsg({type: 'err', text: msg});
-      },
-      {enableHighAccuracy: true, timeout: 14000, maximumAge: 0},
-    );
+    if (!res.ok) {
+      setLocatingGps(false);
+      setGpsStatusMsg({type: 'err', text: res.message});
+      return;
+    }
+
+    const {lat, lng, accuracy, timestamp, mapUrl} = res.location;
+    const baseAddr = isEditingAddress ? addrForm : savedAddress || addrForm;
+    const existingManual = (baseAddr.address || '').trim();
+    const shouldAutoFillAddr = !existingManual || /^Pinned Location\s*\(/i.test(existingManual);
+    const resolvedAddress = shouldAutoFillAddr
+      ? await reverseGeocodeCoordinates(lat, lng)
+      : existingManual;
+
+    const nextAddr: SavedCustomerAddress = {
+      ...baseAddr,
+      address: resolvedAddress,
+      lat,
+      lng,
+      mapUrl,
+      locationAccuracyMeters: accuracy,
+      locationCapturedAt: timestamp,
+      updatedAt: timestamp,
+    };
+    setAddrForm(nextAddr);
+    if (savedAddress) {
+      writeSavedCustomerAddress(nextAddr);
+      setSavedAddress(nextAddr);
+      void syncCustomerProfileToFirestore(nextAddr);
+    }
+    setLocatingGps(false);
+    setGpsStatusMsg({
+      type: 'ok',
+      text: `GPS location captured (${lat.toFixed(5)}, ${lng.toFixed(5)}${
+        typeof accuracy === 'number' ? `, ±${accuracy}m` : ''
+      }) and linked to Google Maps.`,
+    });
+    showToast('Location captured & ready to share with your order!');
   };
 
   const handleSaveAddressForm = () => {
@@ -998,7 +1026,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       return;
     }
     if (orderType === 'delivery' && !addrForm.address.trim()) {
-      setCheckoutError('Please enter your address or tap "Use Current Location".');
+      setCheckoutError('Please enter your address or tap "Share Location (Optional GPS Pin)".');
       return;
     }
     setCheckoutError(null);
@@ -1334,11 +1362,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       if (savedProfile.instructions) {
         cleanOrderDoc.deliveryInstructions = savedProfile.instructions.slice(0, 300);
       }
-      if (typeof savedProfile.lat === 'number' && typeof savedProfile.lng === 'number') {
+      if (isValidLatLng(savedProfile.lat, savedProfile.lng)) {
         cleanOrderDoc.deliveryLat = savedProfile.lat;
         cleanOrderDoc.deliveryLng = savedProfile.lng;
-        cleanOrderDoc.locationMapUrl =
-          savedProfile.mapUrl || `https://maps.google.com/?q=${savedProfile.lat},${savedProfile.lng}`;
+        cleanOrderDoc.locationMapUrl = buildGoogleMapsUrl(
+          savedProfile.lat as number,
+          savedProfile.lng as number,
+        );
       }
     }
     if (transactionId.trim()) {
@@ -1808,11 +1838,9 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     const orderNumber = `WA-${String(Date.now()).slice(-4)}-${Math.floor(100 + Math.random() * 899)}`;
     const paymentMethodLabel =
       paymentMethod === 'Cash on Delivery' && orderType !== 'delivery' ? 'Cash' : paymentMethod;
-    const mapUrl =
-      savedProfile.mapUrl ||
-      (typeof savedProfile.lat === 'number' && typeof savedProfile.lng === 'number'
-        ? `https://maps.google.com/?q=${savedProfile.lat},${savedProfile.lng}`
-        : undefined);
+    const mapUrl = isValidLatLng(savedProfile.lat, savedProfile.lng)
+      ? buildGoogleMapsUrl(savedProfile.lat as number, savedProfile.lng as number)
+      : savedProfile.mapUrl || undefined;
     const combinedNote = [
       qrDetectedTable && orderType === 'dine_in' ? `QR Table: ${tableBadge}` : '',
       `Spice: ${spiceLevel}`,
@@ -2383,23 +2411,29 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                 {savedAddress.instructions && (
                   <p className="text-stone-500">Landmark: {savedAddress.instructions}</p>
                 )}
-                {typeof savedAddress.lat === 'number' && typeof savedAddress.lng === 'number' && (
-                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-stone-100">
-                    <span className="text-[11px] text-emerald-700 font-medium truncate">
-                      GPS Pin Saved ({savedAddress.lat.toFixed(4)}, {savedAddress.lng.toFixed(4)})
-                    </span>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <a
-                        href={
-                          savedAddress.mapUrl ||
-                          `https://maps.google.com/?q=${savedAddress.lat},${savedAddress.lng}`
-                        }
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-[11px] font-semibold text-orange-600 underline"
+                {isValidLatLng(savedAddress.lat, savedAddress.lng) ? (
+                  <div className="space-y-1.5 pt-1 border-t border-stone-100">
+                    <LocationShareControls
+                      lat={savedAddress.lat}
+                      lng={savedAddress.lng}
+                      mapUrl={savedAddress.mapUrl}
+                      accuracyMeters={savedAddress.locationAccuracyMeters}
+                      timestamp={savedAddress.locationCapturedAt || savedAddress.updatedAt}
+                      label="Delivery GPS Pin (Optional)"
+                      trackingStatus={savedAddress.liveLocationEnabled ? 'live_tracking' : 'single_snapshot'}
+                      onFeedback={(msg) => showToast(msg)}
+                      testIdPrefix="customer-saved-location"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={handleUseCurrentLocation}
+                        disabled={locatingGps}
+                        data-testid="customer-share-location-btn"
+                        className="text-[11px] font-bold text-emerald-700 hover:text-emerald-800 cursor-pointer disabled:opacity-60"
                       >
-                        View Pin
-                      </a>
+                        {locatingGps ? 'Refreshing GPS...' : 'Share Location Again'}
+                      </button>
                       <button
                         type="button"
                         onClick={() => void handleClearGpsLocation()}
@@ -2409,41 +2443,99 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                       </button>
                     </div>
                   </div>
+                ) : (
+                  <div className="pt-1 border-t border-stone-100 space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={handleUseCurrentLocation}
+                      disabled={locatingGps}
+                      data-testid="customer-share-location-btn"
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-70"
+                    >
+                      {locatingGps ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Requesting GPS permission...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Crosshair className="w-3.5 h-3.5" />
+                          <span>Share Location (Optional GPS Pin)</span>
+                        </>
+                      )}
+                    </button>
+                    {gpsStatusMsg && (
+                      <p
+                        data-testid="customer-gps-status"
+                        className={`text-[11px] px-1 font-medium ${
+                          gpsStatusMsg.type === 'ok' ? 'text-emerald-700' : 'text-rose-600'
+                        }`}
+                      >
+                        {gpsStatusMsg.text}
+                      </p>
+                    )}
+                  </div>
                 )}
               </>
             )}
           </div>
         ) : (
           <div className="space-y-2.5 text-xs">
-            {/* Main GPS Current Location Button */}
+            {/* Main GPS Share Location Button (Optional — manual address always works too) */}
             {orderType === 'delivery' && (
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <button
                   type="button"
                   onClick={handleUseCurrentLocation}
                   disabled={locatingGps}
+                  data-testid="customer-share-location-btn"
                   className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition cursor-pointer disabled:opacity-70"
                 >
                   {locatingGps ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Detecting your exact GPS spot...</span>
+                      <span>Getting your current GPS location...</span>
                     </>
                   ) : (
                     <>
                       <Crosshair className="w-4 h-4" />
-                      <span>Use Current Location (Auto-Fill &amp; Save)</span>
+                      <span>Share Location (Optional GPS Pin)</span>
                     </>
                   )}
                 </button>
                 {gpsStatusMsg && (
                   <p
+                    data-testid="customer-gps-status"
                     className={`text-[11px] px-2 font-medium ${
                       gpsStatusMsg.type === 'ok' ? 'text-emerald-700' : 'text-rose-600'
                     }`}
                   >
                     {gpsStatusMsg.text}
                   </p>
+                )}
+                {isValidLatLng(addrForm.lat, addrForm.lng) && (
+                  <div className="space-y-1.5">
+                    <LocationShareControls
+                      lat={addrForm.lat}
+                      lng={addrForm.lng}
+                      mapUrl={addrForm.mapUrl}
+                      accuracyMeters={addrForm.locationAccuracyMeters}
+                      timestamp={addrForm.locationCapturedAt || addrForm.updatedAt}
+                      label="Captured Delivery Location"
+                      trackingStatus={addrForm.liveLocationEnabled ? 'live_tracking' : 'single_snapshot'}
+                      onFeedback={(msg) => showToast(msg)}
+                      testIdPrefix="customer-checkout-location"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => void handleClearGpsLocation()}
+                        className="text-[11px] font-bold text-rose-600 hover:text-rose-700 cursor-pointer"
+                      >
+                        Remove GPS Pin
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             )}
@@ -3482,21 +3574,78 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                         )}
                       </div>
 
-                      {activeOrderSummary.orderType === 'delivery' && (
-                        <LiveDeliveryMap
-                          theme="light"
-                          riderLat={liveTracking.riderLat}
-                          riderLng={liveTracking.riderLng}
-                          riderName={liveTracking.riderName}
-                          riderLocationUpdatedAt={liveTracking.riderLocationUpdatedAt}
-                          deliveryLat={liveTracking.deliveryLat ?? savedAddress?.lat}
-                          deliveryLng={liveTracking.deliveryLng ?? savedAddress?.lng}
-                          deliveryLabel={activeOrderSummary.deliveryAddress || 'Your Delivery Location'}
-                          showNavigateButton={false}
-                        />
-                      )}
+                      {activeOrderSummary.orderType === 'delivery' && (() => {
+                        const isFinished =
+                          trackedStatus === 'delivered' ||
+                          trackedStatus === 'completed' ||
+                          trackedStatus === 'cancelled';
+                        const canSeeRiderLoc = canViewRiderLocationForOrder({
+                          viewerRole: 'customer',
+                          orderId: activeOrderSummary.id,
+                          orderStatus: trackedStatus,
+                          trackingOrderId: liveTracking.id,
+                        });
+                        const riderHasCoords = isValidLatLng(liveTracking.riderLat, liveTracking.riderLng);
+                        const riderFresh = getLocationFreshness(liveTracking.riderLocationUpdatedAt);
+                        return (
+                          <div className="space-y-2.5">
+                            {isFinished ? (
+                              <div className="rounded-2xl bg-stone-100 border border-stone-200 px-3.5 py-2.5 text-xs text-stone-700 font-medium">
+                                Order completed — rider live location sharing has stopped.
+                              </div>
+                            ) : canSeeRiderLoc && riderHasCoords ? (
+                              <LocationShareControls
+                                lat={liveTracking.riderLat}
+                                lng={liveTracking.riderLng}
+                                timestamp={liveTracking.riderLocationUpdatedAt}
+                                label={
+                                  liveTracking.riderName
+                                    ? `${liveTracking.riderName}'s Shared Delivery Location`
+                                    : 'Rider Shared Delivery Location'
+                                }
+                                orderNumber={activeOrderSummary.orderNumber}
+                                whatsappPhone={liveTracking.riderPhone}
+                                trackingStatus={
+                                  riderFresh.status === 'live' ? 'live_tracking' : 'single_snapshot'
+                                }
+                                onFeedback={(msg) => showToast(msg)}
+                                testIdPrefix="track-rider-location"
+                              />
+                            ) : null}
+
+                            {!isFinished && (
+                              <LiveDeliveryMap
+                                theme="light"
+                                riderLat={canSeeRiderLoc ? liveTracking.riderLat : undefined}
+                                riderLng={canSeeRiderLoc ? liveTracking.riderLng : undefined}
+                                riderName={liveTracking.riderName}
+                                riderLocationUpdatedAt={liveTracking.riderLocationUpdatedAt}
+                                deliveryLat={liveTracking.deliveryLat ?? savedAddress?.lat}
+                                deliveryLng={liveTracking.deliveryLng ?? savedAddress?.lng}
+                                deliveryLabel={activeOrderSummary.deliveryAddress || 'Your Delivery Location'}
+                                showNavigateButton={true}
+                              />
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
+
+                  {activeOrderSummary.orderType === 'delivery' &&
+                    isValidLatLng(
+                      liveTracking?.deliveryLat ?? savedAddress?.lat,
+                      liveTracking?.deliveryLng ?? savedAddress?.lng,
+                    ) && (
+                      <LocationShareControls
+                        lat={liveTracking?.deliveryLat ?? savedAddress?.lat}
+                        lng={liveTracking?.deliveryLng ?? savedAddress?.lng}
+                        label="Order Delivery Pin"
+                        orderNumber={activeOrderSummary.orderNumber}
+                        onFeedback={(msg) => showToast(msg)}
+                        testIdPrefix="track-customer-location"
+                      />
+                    )}
 
                   {/* Items Ordered */}
                   <div className="rounded-2xl bg-stone-50 p-4 space-y-2 text-sm">

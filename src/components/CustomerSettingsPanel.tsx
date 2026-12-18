@@ -35,6 +35,7 @@ import {
   type SavedCustomerAddress,
 } from '../lib/customerStore';
 import {formatKarachiTime, formatPkr, normalizePkPhone, toWhatsAppNumber} from '../lib/format';
+import {requestCurrentLocation} from '../lib/locationSharing';
 import type {PortalKey, RestaurantSettings} from '../types';
 
 export type CustomerPaymentPreference =
@@ -406,31 +407,27 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
     setAddingAddress(true);
   };
 
-  const handleDetectGpsForAddress = () => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      onShowToast('GPS is not supported on this device.');
+  const handleDetectGpsForAddress = async () => {
+    setLocatingGps(true);
+    const res = await requestCurrentLocation({
+      enableHighAccuracy: true,
+      timeout: 12000,
+      maximumAge: 0,
+      mode: 'single_snapshot',
+    });
+    if (!res.ok) {
+      setLocatingGps(false);
+      onShowToast(res.message);
       return;
     }
-    setLocatingGps(true);
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const lat = pos.coords.latitude;
-        const lng = pos.coords.longitude;
-        const mapUrl = `https://maps.google.com/?q=${lat.toFixed(6)},${lng.toFixed(6)}`;
-        const resolved = await reverseGeocodeCoordinates(lat, lng);
-        setAddrText(resolved);
-        setAddrLat(lat);
-        setAddrLng(lng);
-        setAddrMapUrl(mapUrl);
-        setLocatingGps(false);
-        onShowToast('GPS location detected!');
-      },
-      () => {
-        setLocatingGps(false);
-        onShowToast('Unable to detect GPS right now. Please type your address.');
-      },
-      {enableHighAccuracy: true, timeout: 12000, maximumAge: 0},
-    );
+    const {lat, lng, mapUrl} = res.location;
+    const resolved = await reverseGeocodeCoordinates(lat, lng);
+    setAddrText(resolved);
+    setAddrLat(lat);
+    setAddrLng(lng);
+    setAddrMapUrl(mapUrl);
+    setLocatingGps(false);
+    onShowToast('GPS location captured & linked to Google Maps!');
   };
 
   const handleSaveAddressEntry = () => {

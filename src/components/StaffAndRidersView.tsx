@@ -2,6 +2,7 @@ import React, {useMemo, useState} from 'react';
 import {AlertTriangle, CheckCircle2, Clock, ExternalLink, MapPin, MessageCircle, Plus, Search, Smartphone, Star, Trash2, Truck, Users, Wallet, X} from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
 import {formatKarachiTime, formatPkr, getKarachiDateKey, sanitizeId} from '../lib/format';
+import {buildGoogleMapsUrl} from '../lib/locationSharing';
 import {getLocationFreshness} from '../lib/orderStateMachine';
 import type {AttendanceRecord, CashHandoverStatus, OrderReview, RiderAssignment, RiderRecord, StaffMember} from '../types';
 
@@ -780,7 +781,7 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
                   </div>
                   {sos.lat !== undefined && sos.lng !== undefined && (
                     <a
-                      href={`https://maps.google.com/?q=${sos.lat},${sos.lng}`}
+                      href={buildGoogleMapsUrl(sos.lat, sos.lng)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 text-[#DC2626] dark:text-rose-300 font-semibold hover:underline"
@@ -947,7 +948,7 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
                         </div>
                         {rider.lastLat !== undefined && rider.lastLng !== undefined && (
                           <a
-                            href={`https://maps.google.com/?q=${rider.lastLat},${rider.lastLng}`}
+                            href={buildGoogleMapsUrl(rider.lastLat, rider.lastLng)}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 text-[#2563EB] dark:text-blue-400 font-medium hover:underline"

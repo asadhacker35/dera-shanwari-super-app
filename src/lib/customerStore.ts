@@ -10,6 +10,8 @@ export interface SavedCustomerAddress {
   lat?: number;
   lng?: number;
   mapUrl?: string;
+  locationAccuracyMeters?: number;
+  locationCapturedAt?: string;
   loggedIn?: boolean;
   liveLocationEnabled?: boolean;
   updatedAt: string;

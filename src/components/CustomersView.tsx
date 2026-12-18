@@ -31,6 +31,7 @@ import {
   toSafeIsoString,
   toWhatsAppNumber,
 } from '../lib/format';
+import {buildGoogleMapsUrl, normalizeGoogleMapsUrl} from '../lib/locationSharing';
 import {resolveOrderDisplayStatusLabel} from '../lib/orderStateMachine';
 import {evaluateCustomerCreditLimit} from '../lib/paymentLedger';
 import {
@@ -271,11 +272,8 @@ export const CustomersView: React.FC = () => {
       const lastLat = doc?.lastLat ?? entry.fallbackLat;
       const lastLng = doc?.lastLng ?? entry.fallbackLng;
       const locationMapUrl =
-        doc?.locationMapUrl ||
-        entry.fallbackMapUrl ||
-        (typeof lastLat === 'number' && typeof lastLng === 'number'
-          ? `https://maps.google.com/?q=${lastLat},${lastLng}`
-          : undefined);
+        normalizeGoogleMapsUrl(doc?.locationMapUrl || entry.fallbackMapUrl, lastLat, lastLng) ||
+        undefined;
       const latestOrdAt = sortedOrders[0]?.createdAt;
       const lastOrderAt =
         doc?.lastOrderAt && latestOrdAt
@@ -1388,8 +1386,11 @@ export const CustomersView: React.FC = () => {
                         </span>
                         <a
                           href={
-                            activeCustomer.locationMapUrl ||
-                            `https://maps.google.com/?q=${activeCustomer.lastLat},${activeCustomer.lastLng}`
+                            normalizeGoogleMapsUrl(
+                              activeCustomer.locationMapUrl,
+                              activeCustomer.lastLat,
+                              activeCustomer.lastLng,
+                            ) || buildGoogleMapsUrl(activeCustomer.lastLat, activeCustomer.lastLng)
                           }
                           target="_blank"
                           rel="noopener noreferrer"

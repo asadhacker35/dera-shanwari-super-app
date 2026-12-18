@@ -23,7 +23,12 @@ import {
 import {useAdminData} from '../context/AdminDataContext';
 import {db} from '../firebase';
 import {formatKarachiTime, formatPkr, toSafeIsoString} from '../lib/format';
-import {resolveCounterBoardStage, resolveOrderDisplayStatusLabel} from '../lib/orderStateMachine';
+import {isValidLatLng, normalizeGoogleMapsUrl} from '../lib/locationSharing';
+import {
+  getLocationFreshness,
+  resolveCounterBoardStage,
+  resolveOrderDisplayStatusLabel,
+} from '../lib/orderStateMachine';
 import {formatReceiptText, triggerSystemPrintWindow} from '../lib/printer';
 import type {
   CounterStageKey,
@@ -35,6 +40,8 @@ import type {
   PaymentLedgerEntry,
 } from '../types';
 import {DeleteOrderPinModal} from './DeleteOrderPinModal';
+import {LiveDeliveryMap} from './LiveDeliveryMap';
+import {LocationShareControls} from './LocationShareControls';
 
 type StageFilter = 'all' | CounterStageKey | 'cancelled';
 
@@ -74,6 +81,7 @@ export const OrdersView: React.FC = () => {
   const {
     user,
     orders,
+    riders,
     riderAssignments,
     printJobs,
     settings,
@@ -106,6 +114,13 @@ export const OrdersView: React.FC = () => {
         ? riderAssignments.find((a) => a.orderId === selectedOrder.id) || null
         : null,
     [riderAssignments, selectedOrder],
+  );
+  const selectedOrderRider = useMemo(
+    () =>
+      selectedOrder?.riderId
+        ? riders.find((r) => r.id === selectedOrder.riderId) || null
+        : null,
+    [riders, selectedOrder],
   );
   const selectedOrderPrintJobs = useMemo(
     () => (selectedOrder ? printJobs.filter((j) => j.orderId === selectedOrder.id) : []),
@@ -962,43 +977,89 @@ export const OrdersView: React.FC = () => {
             </div>
 
             {/* Delivery & Rider Info (Read-Only Monitoring) */}
-            {selectedOrder.orderType === 'delivery' && (
-              <div className="bg-[#F8FAFC] dark:bg-slate-800/50 border border-[#E5E7EB] dark:border-slate-700 rounded-xl p-3.5 space-y-1.5 text-xs">
-                <div className="font-bold text-[#172033] dark:text-white flex items-center gap-1.5">
-                  <Truck className="w-4 h-4 text-[#2563EB]" />
-                  <span>Delivery &amp; Rider Assignment Monitor</span>
+            {selectedOrder.orderType === 'delivery' && (() => {
+              const rLat = selectedOrderAssignment?.riderLat ?? selectedOrderRider?.lastLat;
+              const rLng = selectedOrderAssignment?.riderLng ?? selectedOrderRider?.lastLng;
+              const rUpdatedAt = selectedOrderAssignment?.riderLocationUpdatedAt ?? selectedOrderRider?.lastSeenAt;
+              const hasRiderCoords = isValidLatLng(rLat, rLng);
+              const hasCustCoords =
+                isValidLatLng(selectedOrder.deliveryLat, selectedOrder.deliveryLng) ||
+                Boolean(selectedOrder.locationMapUrl);
+              const isCompletedOrder = ['delivered', 'completed', 'cancelled'].includes(selectedOrder.status);
+              return (
+                <div className="bg-[#F8FAFC] dark:bg-slate-800/50 border border-[#E5E7EB] dark:border-slate-700 rounded-xl p-3.5 space-y-2.5 text-xs">
+                  <div className="font-bold text-[#172033] dark:text-white flex items-center gap-1.5">
+                    <Truck className="w-4 h-4 text-[#2563EB]" />
+                    <span>Delivery &amp; Rider Assignment Monitor</span>
+                  </div>
+                  <div className="text-[#344054] dark:text-slate-300">
+                    Customer: <strong>{selectedOrder.customerName || '—'}</strong> · {selectedOrder.customerPhone || '—'}
+                  </div>
+                  <div className="text-[#667085] dark:text-slate-400">
+                    Address: {selectedOrder.deliveryAddress || '—'}
+                  </div>
+                  <div className="text-[#344054] dark:text-slate-300">
+                    Rider:{' '}
+                    <strong>
+                      {selectedOrder.riderName
+                        ? `${selectedOrder.riderName} (${selectedOrder.riderPhone || ''}) · ${selectedOrderAssignment?.status?.replace(/_/g, ' ').toUpperCase() || 'ASSIGNED'}`
+                        : 'Not yet assigned by Counter'}
+                    </strong>
+                  </div>
+
+                  {hasCustCoords && (
+                    <LocationShareControls
+                      lat={selectedOrder.deliveryLat}
+                      lng={selectedOrder.deliveryLng}
+                      mapUrl={
+                        normalizeGoogleMapsUrl(
+                          selectedOrder.locationMapUrl,
+                          selectedOrder.deliveryLat,
+                          selectedOrder.deliveryLng,
+                        ) || undefined
+                      }
+                      label="Customer Delivery Pin"
+                      orderNumber={selectedOrder.orderNumber}
+                      whatsappPhone={selectedOrder.customerPhone}
+                      onFeedback={(msg) => pushToast('info', msg)}
+                    />
+                  )}
+
+                  {selectedOrder.riderName && hasRiderCoords && (
+                    <LocationShareControls
+                      lat={rLat}
+                      lng={rLng}
+                      timestamp={rUpdatedAt}
+                      label={`Rider Delivery Location (${selectedOrder.riderName})`}
+                      orderNumber={selectedOrder.orderNumber}
+                      whatsappPhone={selectedOrder.riderPhone}
+                      trackingStatus={
+                        isCompletedOrder
+                          ? 'stopped'
+                          : getLocationFreshness(rUpdatedAt).status === 'live'
+                            ? 'live_tracking'
+                            : 'single_snapshot'
+                      }
+                      onFeedback={(msg) => pushToast('info', msg)}
+                    />
+                  )}
+
+                  {(hasCustCoords || hasRiderCoords) && (
+                    <LiveDeliveryMap
+                      theme="light"
+                      heightClass="h-[220px]"
+                      riderLat={hasRiderCoords ? rLat : undefined}
+                      riderLng={hasRiderCoords ? rLng : undefined}
+                      riderName={selectedOrder.riderName}
+                      riderLocationUpdatedAt={rUpdatedAt}
+                      deliveryLat={selectedOrder.deliveryLat}
+                      deliveryLng={selectedOrder.deliveryLng}
+                      deliveryLabel={selectedOrder.deliveryAddress || 'Customer Delivery Pin'}
+                    />
+                  )}
                 </div>
-                <div className="text-[#344054] dark:text-slate-300">
-                  Customer: <strong>{selectedOrder.customerName || '—'}</strong> · {selectedOrder.customerPhone || '—'}
-                </div>
-                <div className="text-[#667085] dark:text-slate-400">
-                  Address: {selectedOrder.deliveryAddress || '—'}
-                </div>
-                {(selectedOrder.locationMapUrl || (selectedOrder.deliveryLat && selectedOrder.deliveryLng)) && (
-                  <a
-                    href={
-                      selectedOrder.locationMapUrl ||
-                      `https://maps.google.com/?q=${selectedOrder.deliveryLat},${selectedOrder.deliveryLng}`
-                    }
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[#2563EB] hover:underline font-semibold"
-                  >
-                    <MapPin className="w-3.5 h-3.5" />
-                    <span>Open Customer Pin in Maps</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                )}
-                <div className="pt-1 text-[#344054] dark:text-slate-300">
-                  Rider:{' '}
-                  <strong>
-                    {selectedOrder.riderName
-                      ? `${selectedOrder.riderName} (${selectedOrder.riderPhone || ''}) · ${selectedOrderAssignment?.status?.replace(/_/g, ' ').toUpperCase() || 'ASSIGNED'}`
-                      : 'Not yet assigned by Counter'}
-                  </strong>
-                </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* Payment & Proof Verification Panel */}
             <div className="bg-[#F8FAFC] dark:bg-slate-800/60 border border-[#E5E7EB] dark:border-slate-700 rounded-xl p-3.5 space-y-3 text-xs">
