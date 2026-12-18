@@ -271,13 +271,15 @@ export const OrdersView: React.FC = () => {
       }
       if (!q) return true;
       return (
-        o.orderNumber.toLowerCase().includes(q) ||
-        (o.customerName || '').toLowerCase().includes(q) ||
-        (o.customerPhone || '').toLowerCase().includes(q) ||
-        (o.tableLabel || '').toLowerCase().includes(q) ||
-        (o.serverName || '').toLowerCase().includes(q) ||
-        (o.riderName || '').toLowerCase().includes(q) ||
-        o.items.some((i) => i.name.toLowerCase().includes(q))
+        String(o.orderNumber ?? '').toLowerCase().includes(q) ||
+        String(o.customerName ?? '').toLowerCase().includes(q) ||
+        String(o.customerPhone ?? '').toLowerCase().includes(q) ||
+        String(o.tableLabel ?? '').toLowerCase().includes(q) ||
+        String(o.serverName ?? '').toLowerCase().includes(q) ||
+        String(o.riderName ?? '').toLowerCase().includes(q) ||
+        (Array.isArray(o.items) ? o.items : []).some((i) =>
+          String(i?.name ?? '').toLowerCase().includes(q),
+        )
       );
     });
   }, [orders, channelFilter, stageFilter, typeFilter, onlyBumped, onlyNeedsReview, searchTerm]);
@@ -631,7 +633,7 @@ export const OrdersView: React.FC = () => {
                         )}
                       </div>
                       <div className="text-[11px] text-[#667085] truncate mt-0.5">
-                        {formatKarachiTime(o.createdAt)} · {formatChannelLabel(o.channel)} · {o.orderType.replace('_', ' ')}
+                        {formatKarachiTime(o.createdAt)} · {formatChannelLabel(o.channel)} · {String(o.orderType || 'delivery').replace(/_/g, ' ')}
                         {o.tableLabel ? ` · ${o.tableLabel}` : ''}
                       </div>
                     </div>
@@ -702,7 +704,7 @@ export const OrdersView: React.FC = () => {
                         </span>
                       </td>
                       <td className="py-2.5 px-3 text-[#344054] dark:text-slate-300 whitespace-nowrap">
-                        <span className="capitalize font-medium">{o.orderType.replace('_', ' ')}</span>
+                        <span className="capitalize font-medium">{String(o.orderType || 'delivery').replace(/_/g, ' ')}</span>
                         {o.tableLabel ? ` · ${o.tableLabel}` : ''}
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap">
@@ -792,7 +794,7 @@ export const OrdersView: React.FC = () => {
                   </span>
                 </div>
                 <p className="text-xs text-[#667085] dark:text-slate-400 mt-0.5">
-                  {selectedOrder.orderType.replace('_', ' ').toUpperCase()}
+                  {String(selectedOrder.orderType || 'delivery').replace(/_/g, ' ').toUpperCase()}
                   {selectedOrder.tableLabel ? ` · ${selectedOrder.tableLabel}` : ''}
                   {selectedOrder.guestCount ? ` (${selectedOrder.guestCount} guests)` : ''} ·{' '}
                   {formatKarachiTime(selectedOrder.createdAt)}
@@ -1177,7 +1179,7 @@ export const OrdersView: React.FC = () => {
                     {orderEvents.map((ev) => (
                       <div key={ev.id} className="border-s-2 border-blue-200 dark:border-blue-500/40 ps-2 py-0.5">
                         <div className="font-semibold text-[#172033] dark:text-slate-200 capitalize">
-                          {ev.action.replace(/_/g, ' ')}
+                          {String(ev.action || 'event').replace(/_/g, ' ')}
                           {ev.toStatus ? ` → ${ev.toStatus}` : ''}
                         </div>
                         {ev.note && <div className="text-[#667085] dark:text-slate-400">{ev.note}</div>}
@@ -1203,7 +1205,7 @@ export const OrdersView: React.FC = () => {
                     {selectedOrderPrintJobs.map((j) => (
                       <div key={j.id} className="flex items-center justify-between gap-2 border-b border-[#E5E7EB] dark:border-slate-800 pb-1 last:border-b-0">
                         <div>
-                          <div className="font-semibold capitalize">{j.jobType.replace(/_/g, ' ')}</div>
+                          <div className="font-semibold capitalize">{String(j.jobType || 'receipt').replace(/_/g, ' ')}</div>
                           <div className="text-[10px] text-[#667085]">{formatKarachiTime(j.createdAt)}</div>
                         </div>
                         <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${j.status === 'failed' ? 'bg-red-50 text-[#DC2626]' : 'bg-emerald-50 text-emerald-700'}`}>

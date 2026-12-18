@@ -88,7 +88,7 @@ const INLINE_SVG_FAVICON =
 
 export default defineConfig(() => {
   return {
-    base: process.env.VITE_BASE_PATH || './',
+    base: process.env.VITE_BASE_PATH || '/',
     publicDir: IS_SINGLE_FILE ? false : 'public',
     plugins: [
       react(),

@@ -1013,7 +1013,7 @@ export const StaffAccessView: React.FC = () => {
                               : 'bg-stone-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200'
                       }`}
                     >
-                      {log.action.replace(/_/g, ' ')}
+                      {String(log.action || 'update').replace(/_/g, ' ')}
                     </span>
                     <span className="font-mono font-semibold text-slate-900 dark:text-white">{log.targetEmail}</span>
                     {log.newRole && (

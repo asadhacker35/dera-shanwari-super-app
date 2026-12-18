@@ -1254,20 +1254,43 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       return;
     }
 
+    const emailLower = normalizeAuthorizedEmailKey(user.email || '');
+    const emailAuthGrantsWaiter = Boolean(
+      currentAuthRecord &&
+        currentAuthRecord.active === true &&
+        currentAuthRecord.status === 'active' &&
+        resolveEffectiveRoles(currentAuthRecord).includes('waiter'),
+    );
+    const emailAuthRevoked = Boolean(
+      currentAuthRecord &&
+        (currentAuthRecord.active !== true || currentAuthRecord.status !== 'active'),
+    );
+
+    if (emailAuthRevoked) {
+      setWaiterProfile(null);
+      setWaiterProfileLoaded(true);
+      writeCachedWaiterSession(null);
+      return;
+    }
+
     const waiterRef = doc(db, 'waiters', user.uid);
     const unsub = onSnapshot(
       waiterRef,
       (snap) => {
         if (snap.exists()) {
           const raw = snap.data() as Record<string, unknown>;
+          const rawStatus = (raw.status as WaiterRecord['status']) || 'pending';
+          // If authorizedEmails already grants active Waiter access, never downgrade to 'pending'
+          const resolvedStatus: WaiterRecord['status'] =
+            emailAuthGrantsWaiter && rawStatus === 'pending' ? 'approved' : rawStatus;
           const rec: WaiterRecord = {
             id: snap.id,
             uid: String(raw.uid || snap.id),
             email: typeof raw.email === 'string' ? raw.email : user.email || '',
             photoUrl: typeof raw.photoUrl === 'string' ? raw.photoUrl : user.photoURL || '',
-            name: String(raw.name || user.displayName || 'Waiter'),
+            name: String(raw.name || currentAuthRecord?.name || user.displayName || 'Waiter'),
             phone: typeof raw.phone === 'string' ? raw.phone : '',
-            status: (raw.status as WaiterRecord['status']) || 'pending',
+            status: resolvedStatus,
             approvedBy: typeof raw.approvedBy === 'string' ? raw.approvedBy : undefined,
             approvedAt: toSafeIsoString(raw.approvedAt) || undefined,
             lastSeenAt: toSafeIsoString(raw.lastSeenAt) || undefined,
@@ -1297,8 +1320,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           return;
         }
 
-        // No waiter doc yet — if Owner/Admin, no approval request needed
-        if (isOwner || adminProfile?.active) {
+        // No waiter doc yet — if Owner/Admin or authorizedEmails already grants waiter, no pending request needed
+        if (isOwner || adminProfile?.active || emailAuthGrantsWaiter || OWNER_EMAILS.has(emailLower)) {
           setWaiterProfileLoaded(true);
           return;
         }
@@ -1343,7 +1366,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     );
 
     return unsub;
-  }, [disableAutoPrint, user, isOnline, isOwner, adminProfile, loggedOutExplicitly]);
+  }, [disableAutoPrint, user, isOnline, isOwner, adminProfile, currentAuthRecord, loggedOutExplicitly]);
 
   const submitWaiterProfileUpdate = useCallback(
     async (name: string, phone?: string) => {

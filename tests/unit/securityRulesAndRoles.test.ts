@@ -456,3 +456,34 @@ test('storage.rules, firestore.indexes.json, and firebase.json: static security 
   assert.equal(firebaseJson.storage.rules, 'storage.rules');
   assert.ok(firebaseJson.functions.some((f) => f.source === 'functions'));
 });
+
+test('Bug A regression: Super Admin email, revocation guard, and WaitersView->authorizedEmails sync', () => {
+  const rules = fs.readFileSync(path.join(ROOT_DIR, 'firestore.rules'), 'utf8');
+  assert.ok(rules.includes('derashanwarirestaurantfastfood@gmail.com'));
+  assert.ok(rules.includes('function isEmailRevoked()'));
+  assert.ok(rules.includes('!isEmailRevoked()'));
+
+  const waitersView = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/WaitersView.tsx'),
+    'utf8',
+  );
+  assert.ok(waitersView.includes('grantOrUpdateStaffEmail'));
+  assert.ok(waitersView.includes('setStaffEmailStatus'));
+});
+
+test('Bug B regression: OrdersView and DashboardView guard all string .replace() calls on order fields', () => {
+  const ordersView = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/OrdersView.tsx'),
+    'utf8',
+  );
+  const dashboardView = fs.readFileSync(
+    path.join(ROOT_DIR, 'src/components/DashboardView.tsx'),
+    'utf8',
+  );
+  assert.equal(/\bo\.orderType\.replace\(/.test(ordersView), false);
+  assert.equal(/\bselectedOrder\.orderType\.replace\(/.test(ordersView), false);
+  assert.equal(/\bev\.action\.replace\(/.test(ordersView), false);
+  assert.equal(/\bj\.jobType\.replace\(/.test(ordersView), false);
+  assert.equal(/\bo\.channel\.replace\(/.test(dashboardView), false);
+});
+

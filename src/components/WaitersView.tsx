@@ -27,7 +27,7 @@ interface WaitersViewProps {
 }
 
 export const WaitersView: React.FC<WaitersViewProps> = ({onNavigate}) => {
-  const {waiters, orders, user, language, safeUpdateDoc, safeDeleteDoc, pushToast} = useAdminData();
+  const {waiters, authorizedEmails, orders, user, language, safeUpdateDoc, safeDeleteDoc, grantOrUpdateStaffEmail, setStaffEmailStatus, pushToast} = useAdminData();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'suspended'>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -99,6 +99,35 @@ export const WaitersView: React.FC<WaitersViewProps> = ({onNavigate}) => {
         patch.approvedAt = nowIso;
       }
       await safeUpdateDoc('waiters', waiter.id, patch);
+      const emailKey = (waiter.email || '').trim().toLowerCase();
+      if (emailKey && emailKey.includes('@')) {
+        const existingAuth = authorizedEmails.find(
+          (e) => e.id === emailKey || e.email.toLowerCase() === emailKey,
+        );
+        if (nextStatus === 'approved') {
+          const existingRoles = existingAuth
+            ? Array.from(
+                new Set([
+                  ...(Array.isArray(existingAuth.roles) ? existingAuth.roles : [existingAuth.role]),
+                  'waiter' as const,
+                ]),
+              )
+            : ['waiter' as const];
+          await grantOrUpdateStaffEmail({
+            email: emailKey,
+            name: waiter.name || existingAuth?.name || 'Waiter',
+            role: existingAuth?.role || 'waiter',
+            roles: existingRoles,
+            canManageOffers: existingAuth?.canManageOffers,
+            canReleaseTables: existingAuth?.canReleaseTables,
+            notes: 'Approved via Waiters & Approvals',
+          }).catch(() => {});
+        } else if (nextStatus === 'suspended' && existingAuth) {
+          await setStaffEmailStatus(emailKey, 'suspended', 'Suspended via Waiters & Approvals').catch(
+            () => {},
+          );
+        }
+      }
       if (nextStatus === 'approved') {
         pushToast('success', `${waiter.name} approved — Waiter App is now unlocked for them!`);
       } else if (nextStatus === 'suspended') {

@@ -678,7 +678,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
                       </span>
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {o.channel.replace(/_/g, ' ')} · {o.tableLabel || o.customerName || o.orderType} · {formatKarachiTime(o.createdAt)}
+                      {String(o.channel || 'pos_walkin').replace(/_/g, ' ')} · {o.tableLabel || o.customerName || o.orderType || 'order'} · {formatKarachiTime(o.createdAt)}
                     </div>
                   </div>
                   <div className="font-mono font-bold text-slate-900 dark:text-white shrink-0">
