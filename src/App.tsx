@@ -97,12 +97,14 @@ function AdminAppShell({
   onOpenCustomerStorefront,
   onOpenRiderApp,
   onOpenCounterApp,
+  onOpenWaiterApp,
 }: {
   onOpenCustomerStorefront?: () => void;
   onOpenRiderApp?: () => void;
   onOpenCounterApp?: () => void;
+  onOpenWaiterApp?: () => void;
 }) {
-  const {authReady, isAuthorizedAdmin, isCounterStaff} = useAdminData();
+  const {authReady, isAuthorizedAdmin, isOwner} = useAdminData();
   const [activeTab, setActiveTab] = useState<AdminTab>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -129,19 +131,23 @@ function AdminAppShell({
       <div className="min-h-screen bg-[#F5F7FA] dark:bg-[#0B1120] text-[#172033] dark:text-slate-100 flex items-center justify-center p-5">
         <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs px-5 py-4 text-sm font-medium flex items-center gap-3">
           <span className="w-4 h-4 rounded-full border-2 border-[#2563EB] border-t-transparent animate-spin shrink-0" />
-          <span>Connecting to Dera Shanwari Admin...</span>
+          <span>Verifying Super Admin authorization...</span>
         </div>
       </div>
     );
   }
 
-  // Strictly redirect Counter-only accounts to CounterApp (zero access to Admin accounting or cross-portal links)
-  if (isCounterStaff && !isAuthorizedAdmin) {
-    return <CounterApp />;
-  }
-
-  if (!isAuthorizedAdmin) {
-    return <LoginScreen onBackToCustomer={onOpenCustomerStorefront} />;
+  // Exclusive Super Admin Gate: ONLY verified Super Admin email may enter Admin App.
+  // Any other Google user (Counter, Waiter, Rider, Manager, Accountant, Customer) receives Access Denied.
+  if (!isOwner || !isAuthorizedAdmin) {
+    return (
+      <LoginScreen
+        onBackToCustomer={onOpenCustomerStorefront}
+        onOpenCounterApp={onOpenCounterApp}
+        onOpenWaiterApp={onOpenWaiterApp}
+        onOpenRiderApp={onOpenRiderApp}
+      />
+    );
   }
 
   const renderTab = () => {
@@ -353,6 +359,7 @@ export default function App() {
           onOpenCustomerStorefront={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
           onOpenRiderApp={ENV_APP_MODE === 'dual' ? () => switchMode('rider') : undefined}
           onOpenCounterApp={ENV_APP_MODE === 'dual' ? () => switchMode('counter') : undefined}
+          onOpenWaiterApp={ENV_APP_MODE === 'dual' ? () => switchMode('waiter') : undefined}
         />
       </AdminDataProvider>
     </ErrorBoundary>

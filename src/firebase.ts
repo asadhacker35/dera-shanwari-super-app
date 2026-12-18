@@ -72,12 +72,17 @@ googleProvider.setCustomParameters({prompt: 'select_account'});
 export const storage = getStorage(app);
 
 export const PRIMARY_OWNER_EMAIL = 'derashanwarirestaurantfastfood@gmail.com';
+export const SUPER_ADMIN_EMAIL = PRIMARY_OWNER_EMAIL;
 
 export const OWNER_EMAILS = new Set([PRIMARY_OWNER_EMAIL]);
 
 export function isPrimaryOwnerEmail(email?: string | null): boolean {
   if (!email) return false;
   return email.trim().toLowerCase() === PRIMARY_OWNER_EMAIL;
+}
+
+export function isSuperAdminEmail(email?: string | null): boolean {
+  return isPrimaryOwnerEmail(email);
 }
 
 export enum OperationType {

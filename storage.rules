@@ -17,22 +17,20 @@ service firebase.storage {
         : '';
     }
 
+    function isSuperAdmin() {
+      return isVerifiedUser() &&
+        authEmailLower() == 'derashanwarirestaurantfastfood@gmail.com' &&
+        (!('superAdmin' in request.auth.token) || request.auth.token.superAdmin == true);
+    }
+
     function isOwnerEmail() {
-      return isVerifiedUser() &&
-        authEmailLower() == 'derashanwarirestaurantfastfood@gmail.com';
+      return isSuperAdmin();
     }
 
-    // Staff authorization in Storage rules relies on Owner email OR Firebase Auth custom claims
-    // provisioned by the `setStaffAccess` Cloud Function (`admin`, `canManageOffers`, `active`).
-    function hasAdminClaim() {
-      return isVerifiedUser() &&
-        request.auth.token.active == true &&
-        request.auth.token.admin == true;
-    }
-
+    // Staff authorization in Storage rules relies on Master Super Admin OR explicit active `canManageOffers` claim
+    // provisioned by the `setStaffAccess` Cloud Function.
     function canManageOffersClaim() {
-      return isOwnerEmail() ||
-        hasAdminClaim() ||
+      return isSuperAdmin() ||
         (isVerifiedUser() &&
           request.auth.token.active == true &&
           request.auth.token.canManageOffers == true);
@@ -52,11 +50,11 @@ service firebase.storage {
       allow delete: if canManageOffersClaim();
     }
 
-    // Menu images: public read for Customer App, Admin/Owner write only
+    // Menu images: public read for Customer App, Master Super Admin write only
     match /menu/{allPaths=**} {
       allow read: if true;
-      allow create, update: if (isOwnerEmail() || hasAdminClaim()) && isValidImageUpload();
-      allow delete: if isOwnerEmail() || hasAdminClaim();
+      allow create, update: if isSuperAdmin() && isValidImageUpload();
+      allow delete: if isSuperAdmin();
     }
 
     // Default deny everything else

@@ -41,10 +41,15 @@ service cloud.firestore {
         : '';
     }
 
-    // Single bootstrapped primary Owner email (strictly exact spelling; never authorize misspelled variants).
-    function isOwnerEmail() {
+    // Exclusive Master Super Admin identity (strictly exact spelling; never authorize misspelled variants).
+    function isSuperAdmin() {
       return isVerifiedUser() &&
-        authEmailLower() == 'derashanwarirestaurantfastfood@gmail.com';
+        authEmailLower() == 'derashanwarirestaurantfastfood@gmail.com' &&
+        (!('superAdmin' in request.auth.token) || request.auth.token.superAdmin == true);
+    }
+
+    function isOwnerEmail() {
+      return isSuperAdmin();
     }
 
     function hasRoleInDoc(docData, allowedRoles, requireStatusActive) {
@@ -70,25 +75,23 @@ service cloud.firestore {
         hasRoleInDoc(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data, allowedRoles, false);
     }
 
-    // Strict Admin: Owner, Manager, or Accountant ONLY (NEVER cashier, kitchen, counter, waiter, or rider)
+    // Exclusive Super Admin Lock: ONLY the verified Master Super Admin holds Admin authority.
     function isAdmin() {
-      return isOwnerEmail() ||
-        hasActiveEmailRole(['owner', 'manager', 'accountant']) ||
-        hasAdminRole(['owner', 'manager', 'accountant']);
+      return isSuperAdmin();
     }
 
-    // Counter / Operational POS Staff (counter, cashier, kitchen):
+    // Counter / Operational POS Staff (counter, cashier, kitchen, manager):
     // Operational order taking, 5-stage board, table-freeing, printing, rider assignment, COD handover confirmation.
-    // Explicitly BLOCKED from owner-only financial configuration, expenses, cash sessions, payroll, menu edits, permission management, or order deletion.
+    // Explicitly BLOCKED from Super Admin configuration, expenses, cash sessions, payroll, menu edits, permission management, or order deletion.
     function isCounterStaff() {
-      return hasActiveEmailRole(['counter', 'cashier', 'kitchen']) ||
-        hasAdminRole(['counter', 'cashier', 'kitchen']);
+      return hasActiveEmailRole(['counter', 'cashier', 'kitchen', 'manager']) ||
+        hasAdminRole(['counter', 'cashier', 'kitchen', 'manager']);
     }
 
     function isAdminOrCounter() {
-      return isOwnerEmail() ||
-        hasActiveEmailRole(['owner', 'manager', 'accountant', 'counter', 'cashier', 'kitchen']) ||
-        hasAdminRole(['owner', 'manager', 'accountant', 'counter', 'cashier', 'kitchen']);
+      return isSuperAdmin() ||
+        hasActiveEmailRole(['counter', 'cashier', 'kitchen', 'manager']) ||
+        hasAdminRole(['counter', 'cashier', 'kitchen', 'manager']);
     }
 
     function isApprovedRider() {
@@ -108,11 +111,10 @@ service cloud.firestore {
     }
 
     function canManageOffers() {
-      return isOwnerEmail() ||
-        hasActiveEmailRole(['owner', 'manager']) || (
-          hasActiveEmailRole(['counter', 'cashier', 'kitchen']) &&
-          get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.get('canManageOffers', false) == true
-        );
+      return isSuperAdmin() || (
+        hasActiveEmailRole(['counter', 'cashier', 'kitchen', 'manager']) &&
+        get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.get('canManageOffers', false) == true
+      );
     }
 
     function canReleaseTables() {
@@ -1208,20 +1210,17 @@ service cloud.firestore {
 
     match /authorizedEmails/{emailKey} {
       allow get: if isValidEmailId(emailKey) && (
-        isAdmin() ||
+        isSuperAdmin() ||
         (isVerifiedUser() && authEmailLower() == emailKey)
       );
-      allow list: if isAdmin();
-      // Owner or active Manager may create staff access records (Managers cannot assign owner role or touch primary owner);
+      allow list: if isSuperAdmin();
+      // ONLY Master Super Admin may authorize/create staff records (cannot assign owner role to non-owner emails);
       // Verified users may also submit a pending access request for their own Gmail.
       allow create: if isValidEmailId(emailKey) &&
         isValidAuthorizedStaffEmail(incoming()) &&
         incoming().email.lower() == emailKey && (
-          isOwnerEmail() ||
-          (hasActiveEmailRole(['owner', 'manager']) &&
-            emailKey != 'derashanwarirestaurantfastfood@gmail.com' &&
-            incoming().role != 'owner' &&
-            !('owner' in incoming().get('roles', []))) ||
+          (isSuperAdmin() &&
+            !(emailKey != 'derashanwarirestaurantfastfood@gmail.com' && (incoming().role == 'owner' || 'owner' in incoming().get('roles', [])))) ||
           (isVerifiedUser() &&
             authEmailLower() == emailKey &&
             emailKey != 'derashanwarirestaurantfastfood@gmail.com' &&
@@ -1232,21 +1231,14 @@ service cloud.firestore {
             incoming().get('canManageOffers', false) == false &&
             incoming().get('canReleaseTables', false) == false)
         );
-      // Owner may update any staff record (primary owner cannot be demoted/suspended/revoked);
-      // Active Manager may manage non-owner staff records (cannot elevate to owner or touch primary owner);
-      // Active verified staff may ONLY bind their own UID & update login/activity timestamps.
+      // ONLY Master Super Admin may update staff permissions/roles/status (primary owner cannot be demoted/suspended/revoked);
+      // Active verified staff may ONLY bind their own UID & update login/activity timestamps without touching role/status.
       allow update: if isValidEmailId(emailKey) && (
         (isValidAuthorizedStaffEmail(incoming()) &&
-          incoming().email.lower() == emailKey && (
-            (isOwnerEmail() &&
-              !(emailKey == 'derashanwarirestaurantfastfood@gmail.com' && (incoming().status != 'active' || incoming().active != true || incoming().role != 'owner'))) ||
-            (hasActiveEmailRole(['owner', 'manager']) &&
-              emailKey != 'derashanwarirestaurantfastfood@gmail.com' &&
-              existing().get('role', '') != 'owner' &&
-              !('owner' in existing().get('roles', [])) &&
-              incoming().role != 'owner' &&
-              !('owner' in incoming().get('roles', [])))
-          )) ||
+          incoming().email.lower() == emailKey &&
+          isSuperAdmin() &&
+          !(emailKey == 'derashanwarirestaurantfastfood@gmail.com' && (incoming().status != 'active' || incoming().active != true || incoming().role != 'owner')) &&
+          !(emailKey != 'derashanwarirestaurantfastfood@gmail.com' && (incoming().role == 'owner' || 'owner' in incoming().get('roles', [])))) ||
         (isVerifiedUser() &&
           authEmailLower() == emailKey &&
           existing().get('active', false) == true &&
@@ -1265,8 +1257,8 @@ service cloud.firestore {
           (!('updatedAt' in incoming()) || isNullableDate(incoming().updatedAt)) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'photoUrl', 'lastLoginAt', 'lastActivityAt', 'updatedAt']))
       );
-      // Only Owner may delete staff entries (and cannot delete the primary owner record)
-      allow delete: if isValidEmailId(emailKey) && isOwnerEmail() && emailKey != 'derashanwarirestaurantfastfood@gmail.com';
+      // Only Master Super Admin may delete staff entries (and cannot delete the primary owner record)
+      allow delete: if isValidEmailId(emailKey) && isSuperAdmin() && emailKey != 'derashanwarirestaurantfastfood@gmail.com';
     }
 
     match /permissionAuditLogs/{logId} {

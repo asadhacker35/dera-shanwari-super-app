@@ -1,10 +1,6 @@
 import type {AdminRole, AuthorizedStaffEmail, PortalKey, StaffRoleOption} from '../types';
 
-const ADMIN_PORTAL_ROLES = new Set<StaffRoleOption>([
-  'owner',
-  'manager',
-  'accountant',
-]);
+const ADMIN_PORTAL_ROLES = new Set<StaffRoleOption>(['owner']);
 
 const COUNTER_PORTAL_ROLES = new Set<StaffRoleOption>([
   'owner',
@@ -100,12 +96,13 @@ export function hasPortalAccess(
   isOwner = false,
 ): boolean {
   if (portal === 'customer') return true;
+  if (portal === 'admin') {
+    // Exclusive Super Admin lock: NEVER grant Admin portal access via frontend/Firestore staff role docs.
+    return Boolean(isOwner);
+  }
   if (isOwner) return true;
   if (!isRecordActive(record)) return false;
   const roles = resolveEffectiveRoles(record);
-  if (portal === 'admin') {
-    return roles.some((r) => ADMIN_PORTAL_ROLES.has(r));
-  }
   if (portal === 'counter') {
     return roles.some((r) => COUNTER_PORTAL_ROLES.has(r));
   }
@@ -137,8 +134,7 @@ export function canStaffManageOffers(
   if (isOwner) return true;
   if (!isRecordActive(record)) return false;
   const roles = resolveEffectiveRoles(record);
-  if (roles.some((r) => r === 'owner' || r === 'manager')) return true;
-  if (record?.canManageOffers === true && roles.some((r) => COUNTER_PORTAL_ROLES.has(r))) {
+  if (record?.canManageOffers === true && roles.some((r) => COUNTER_PORTAL_ROLES.has(r) && !ADMIN_PORTAL_ROLES.has(r))) {
     return true;
   }
   return false;

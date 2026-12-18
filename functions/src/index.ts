@@ -13,9 +13,8 @@ const FIRESTORE_DATABASE_ID =
 const db = getFirestore(app, FIRESTORE_DATABASE_ID);
 const auth = getAuth(app);
 
-const OWNER_EMAILS = new Set<string>([
-  'derashanwarirestaurantfastfood@gmail.com',
-]);
+const SUPER_ADMIN_EMAIL = 'derashanwarirestaurantfastfood@gmail.com';
+const OWNER_EMAILS = new Set<string>([SUPER_ADMIN_EMAIL]);
 
 const VALID_ROLES = [
   'owner',
@@ -30,14 +29,6 @@ const VALID_ROLES = [
 
 type StaffRoleOption = (typeof VALID_ROLES)[number];
 type StaffAccessStatus = 'active' | 'suspended' | 'revoked';
-
-const ADMIN_CLAIM_ROLES = new Set<StaffRoleOption>([
-  'owner',
-  'manager',
-  'accountant',
-  'cashier',
-  'kitchen',
-]);
 
 const ROLE_PRIORITY: StaffRoleOption[] = [
   'owner',
@@ -61,28 +52,15 @@ function pickPrimaryRole(roles: StaffRoleOption[]): StaffRoleOption {
   return 'counter';
 }
 
-async function isCallerOwnerOrSuperAdmin(
+function isVerifiedSuperAdminCaller(
   callerEmail: string,
   token: Record<string, unknown>,
-): Promise<boolean> {
-  if (OWNER_EMAILS.has(callerEmail)) {
-    return true;
-  }
-  if (
-    token.active === true &&
-    token.admin === true &&
-    Array.isArray(token.roles) &&
-    token.roles.includes('owner')
-  ) {
-    return true;
-  }
-  const snap = await db.collection('authorizedEmails').doc(callerEmail).get();
-  if (!snap.exists) return false;
-  const data = snap.data() || {};
-  if (data.active !== true || data.status !== 'active') return false;
-  if (data.role === 'owner') return true;
-  if (Array.isArray(data.roles) && data.roles.includes('owner')) return true;
-  return false;
+): boolean {
+  return (
+    token.email_verified === true &&
+    callerEmail === SUPER_ADMIN_EMAIL &&
+    (token.superAdmin === undefined || token.superAdmin === true)
+  );
 }
 
 interface SetStaffAccessInput {
@@ -116,11 +94,11 @@ export const setStaffAccess = onCall({region: 'us-east1'}, async (request) => {
     throw new HttpsError('permission-denied', 'A verified Google account is required.');
   }
 
-  const authorized = await isCallerOwnerOrSuperAdmin(callerEmailRaw, token);
+  const authorized = isVerifiedSuperAdminCaller(callerEmailRaw, token);
   if (!authorized) {
     throw new HttpsError(
       'permission-denied',
-      'Only Owner or Super Admin accounts may modify staff access and claims.',
+      'Access Denied: Only the Master Super Admin account may modify staff access and claims.',
     );
   }
 
@@ -160,6 +138,13 @@ export const setStaffAccess = onCall({region: 'us-east1'}, async (request) => {
       ? payload.status
       : 'active';
 
+  if (targetEmail !== SUPER_ADMIN_EMAIL && roles.includes('owner')) {
+    throw new HttpsError(
+      'permission-denied',
+      'Only the Master Super Admin account may hold the owner role.',
+    );
+  }
+
   // Protect primary Owner emails from being accidentally revoked or demoted
   if (OWNER_EMAILS.has(targetEmail) && (status !== 'active' || !roles.includes('owner'))) {
     throw new HttpsError(
@@ -168,15 +153,21 @@ export const setStaffAccess = onCall({region: 'us-east1'}, async (request) => {
     );
   }
 
-  const active = status === 'active';
-  const primaryRole = pickPrimaryRole(roles);
-  const isAdminClaim = active && roles.some((r) => ADMIN_CLAIM_ROLES.has(r));
+  const isTargetSuperAdmin = targetEmail === SUPER_ADMIN_EMAIL;
+  const active = isTargetSuperAdmin ? true : status === 'active';
+  const primaryRole = isTargetSuperAdmin ? 'owner' : pickPrimaryRole(roles);
+  const isAdminClaim = isTargetSuperAdmin;
+  const isSuperAdminClaim = isTargetSuperAdmin;
+  const hasCounterPrivilege =
+    isTargetSuperAdmin || (active && roles.some((r) => r === 'counter' || r === 'cashier' || r === 'kitchen' || r === 'manager'));
   const canManageOffers =
-    active &&
-    (isAdminClaim || (Boolean(payload.canManageOffers) && roles.includes('counter')));
+    isTargetSuperAdmin ||
+    (active &&
+      Boolean(payload.canManageOffers) &&
+      roles.some((r) => r === 'counter' || r === 'cashier' || r === 'kitchen' || r === 'manager'));
   const canReleaseTables =
-    active &&
-    (isAdminClaim || roles.includes('counter') || Boolean(payload.canReleaseTables));
+    isTargetSuperAdmin ||
+    (active && (hasCounterPrivilege || Boolean(payload.canReleaseTables)));
 
   const notes =
     typeof payload.notes === 'string' ? payload.notes.trim().slice(0, 300) : undefined;
@@ -202,10 +193,11 @@ export const setStaffAccess = onCall({region: 'us-east1'}, async (request) => {
       canReleaseTables,
       active,
       admin: isAdminClaim,
+      superAdmin: isSuperAdminClaim,
     });
     claimsSynced = true;
 
-    if (status === 'revoked' || status === 'suspended') {
+    if (!isTargetSuperAdmin && (status === 'revoked' || status === 'suspended')) {
       await auth.revokeRefreshTokens(userRecord.uid);
       tokensRevoked = true;
     }
@@ -281,6 +273,77 @@ export const setStaffAccess = onCall({region: 'us-east1'}, async (request) => {
     claimsSynced,
     tokensRevoked,
     auditId,
+  };
+});
+
+/**
+ * Callable Cloud Function: `syncSuperAdminClaim`
+ *
+ * Exclusively grants/refreshes the protected `superAdmin: true` custom claim
+ * ONLY for the verified Master Super Admin account (`derashanwarirestaurantfastfood@gmail.com`).
+ * All other callers are strictly denied.
+ */
+export const syncSuperAdminClaim = onCall({region: 'us-east1'}, async (request) => {
+  if (!request.auth) {
+    throw new HttpsError('unauthenticated', 'Authentication is required.');
+  }
+  const token = request.auth.token as Record<string, unknown>;
+  const callerEmail = typeof token.email === 'string' ? token.email.trim().toLowerCase() : '';
+  if (token.email_verified !== true || callerEmail !== SUPER_ADMIN_EMAIL) {
+    throw new HttpsError(
+      'permission-denied',
+      'Access Denied: Only the Master Super Admin account may sync Super Admin claims.',
+    );
+  }
+
+  await auth.setCustomUserClaims(request.auth.uid, {
+    roles: ['owner'],
+    canManageOffers: true,
+    canReleaseTables: true,
+    active: true,
+    admin: true,
+    superAdmin: true,
+  });
+
+  const nowIso = new Date().toISOString();
+  await Promise.all([
+    db.collection('authorizedEmails').doc(SUPER_ADMIN_EMAIL).set(
+      {
+        id: SUPER_ADMIN_EMAIL,
+        email: SUPER_ADMIN_EMAIL,
+        name: 'Dera Shanwari Super Admin',
+        role: 'owner',
+        roles: ['owner'],
+        canManageOffers: true,
+        canReleaseTables: true,
+        status: 'active',
+        active: true,
+        uid: request.auth.uid,
+        updatedAt: nowIso,
+      },
+      {merge: true},
+    ),
+    db.collection('admins').doc(request.auth.uid).set(
+      {
+        uid: request.auth.uid,
+        email: SUPER_ADMIN_EMAIL,
+        name: 'Dera Shanwari Super Admin',
+        role: 'owner',
+        roles: ['owner'],
+        canManageOffers: true,
+        canReleaseTables: true,
+        active: true,
+        updatedAt: nowIso,
+      },
+      {merge: true},
+    ),
+  ]);
+
+  return {
+    ok: true,
+    superAdmin: true,
+    email: SUPER_ADMIN_EMAIL,
+    uid: request.auth.uid,
   };
 });
 

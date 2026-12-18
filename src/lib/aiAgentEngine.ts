@@ -84,9 +84,9 @@ export interface RoleCapabilities {
 }
 
 export function getRoleCapabilities(role: AdminRole = 'cashier', isOwner = false): RoleCapabilities {
-  if (isOwner || role === 'owner' || role === 'manager') {
+  if (isOwner) {
     return {
-      role: isOwner ? 'owner' : role,
+      role: 'owner',
       canManageTables: true,
       canCreateDineInOrder: true,
       canEditOrRemoveItems: true,
@@ -99,18 +99,18 @@ export function getRoleCapabilities(role: AdminRole = 'cashier', isOwner = false
       canViewKitchenQueue: true,
     };
   }
-  if (role === 'cashier') {
+  if (role === 'manager' || role === 'cashier' || role === 'counter') {
     return {
-      role,
+      role: role === 'manager' ? 'manager' : 'cashier',
       canManageTables: true,
       canCreateDineInOrder: true,
       canEditOrRemoveItems: true,
       canPrintKitchen: true,
       canPrintCustomerBill: true,
       canSettleOrApprovePayment: true,
-      canViewSalesAndReports: true,
+      canViewSalesAndReports: false,
       canAssignRider: true,
-      canViewInventory: true,
+      canViewInventory: false,
       canViewKitchenQueue: true,
     };
   }
@@ -140,22 +140,22 @@ export function getRoleCapabilities(role: AdminRole = 'cashier', isOwner = false
       canSettleOrApprovePayment: false,
       canViewSalesAndReports: false,
       canAssignRider: false,
-      canViewInventory: true,
+      canViewInventory: false,
       canViewKitchenQueue: true,
     };
   }
-  // accountant
+  // accountant / fallback (denied Super Admin financial reports and owner identity unless isOwner === true)
   return {
-    role,
+    role: role === 'owner' ? 'accountant' : role,
     canManageTables: false,
     canCreateDineInOrder: false,
     canEditOrRemoveItems: false,
     canPrintKitchen: false,
     canPrintCustomerBill: false,
     canSettleOrApprovePayment: false,
-    canViewSalesAndReports: true,
+    canViewSalesAndReports: false,
     canAssignRider: false,
-    canViewInventory: true,
+    canViewInventory: false,
     canViewKitchenQueue: false,
   };
 }

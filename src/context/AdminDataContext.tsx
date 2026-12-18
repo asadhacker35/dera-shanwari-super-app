@@ -34,9 +34,11 @@ import {
   handleFirestoreError,
   isFirestoreInternalError,
   isPrimaryOwnerEmail,
+  isSuperAdminEmail,
   logFirestoreDiagnostic,
   OperationType,
   OWNER_EMAILS,
+  SUPER_ADMIN_EMAIL,
 } from '../firebase';
 import {useOnlineStatus} from '../hooks/usePWA';
 import {
@@ -50,7 +52,6 @@ import {
   applyDefaultCatalogVariants,
   getDefaultOfflineCatalog,
   getDefaultOfflineTablesAndFloors,
-  readCachedAdminSession,
   readCachedWaiterSession,
   readShiftStartedAt,
   readWorkspaceSnapshot,
@@ -542,24 +543,24 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   disableAutoPrint = false,
 }) => {
   const isOnline = useOnlineStatus();
-  const initialCachedSession = useMemo(() => readCachedAdminSession(), []);
   const initialCachedWaiterSession = useMemo(() => readCachedWaiterSession(), []);
   const initialSnapshot = useMemo(() => readWorkspaceSnapshot(), []);
   const fallbackCatalog = useMemo(() => getDefaultOfflineCatalog(), []);
   const fallbackLayout = useMemo(() => getDefaultOfflineTablesAndFloors(), []);
-  // Instant zero-loading launch once logged in (whether online OR offline)
-  const hasCachedSession = Boolean(initialCachedSession && initialCachedSession.active);
   const hasCachedWaiterSession = Boolean(
     initialCachedWaiterSession && initialCachedWaiterSession.status === 'approved',
   );
+  // Security lock: offline POS or cached localStorage sessions NEVER unlock Admin or Counter privileges.
   const [isOfflinePosMode, setIsOfflinePosMode] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('dera_offline_pos_mode_v1') === '1';
+      localStorage.removeItem('dera_offline_pos_mode_v1');
     } catch {
-      return false;
+      // ignore storage errors
     }
+    return false;
   });
-  const sessionRestoredRef = useRef<boolean>(hasCachedSession);
+  const [superAdminClaim, setSuperAdminClaim] = useState<boolean | null>(null);
+  const sessionRestoredRef = useRef<boolean>(false);
   const autoRequestedWaiterUidRef = useRef<string | null>(null);
   const syncingRef = useRef<boolean>(false);
   const deletingOrderIdsRef = useRef<Set<string>>(new Set());
@@ -567,22 +568,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const queuedDocKeysRef = useRef<Set<string>>(new Set());
 
   const [authReady, setAuthReady] = useState<boolean>(
-    () => hasCachedSession || (disableAutoPrint && hasCachedWaiterSession) || isOfflinePosMode,
+    () => Boolean(disableAutoPrint && hasCachedWaiterSession),
   );
   const [user, setUser] = useState<User | null>(null);
-  const [adminProfile, setAdminProfile] = useState<AdminUser | null>(() =>
-    initialCachedSession
-      ? {
-          uid: initialCachedSession.uid,
-          email: initialCachedSession.email,
-          name: initialCachedSession.name,
-          role: initialCachedSession.role,
-          active: initialCachedSession.active,
-        }
-      : null,
-  );
+  const [adminProfile, setAdminProfile] = useState<AdminUser | null>(null);
   const [waiterProfile, setWaiterProfile] = useState<WaiterRecord | null>(() =>
-    initialCachedWaiterSession
+    disableAutoPrint && initialCachedWaiterSession
       ? {
           id: initialCachedWaiterSession.uid,
           uid: initialCachedWaiterSession.uid,
@@ -595,7 +586,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       : null,
   );
   const [waiterProfileLoaded, setWaiterProfileLoaded] = useState<boolean>(
-    () => hasCachedWaiterSession,
+    () => Boolean(disableAutoPrint && hasCachedWaiterSession),
   );
   const [authError, setAuthError] = useState<string | null>(null);
   const [loggedOutExplicitly, setLoggedOutExplicitly] = useState(false);
@@ -789,33 +780,47 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
+  // Exclusive Super Admin check: requires live verified Firebase Auth user with exact Super Admin email
+  // and must never trust localStorage, frontend role docs, or offline mode.
   const isOwner = Boolean(
     !loggedOutExplicitly &&
-      ((user?.email && user.emailVerified && isPrimaryOwnerEmail(user.email)) ||
-        (adminProfile?.email && isPrimaryOwnerEmail(adminProfile.email))),
+      user &&
+      user.emailVerified &&
+      isSuperAdminEmail(user.email) &&
+      superAdminClaim !== false,
   );
   const assignedRoles = useMemo<StaffRoleOption[]>(() => {
     if (isOwner) return ['owner'];
+    if (!user || !user.emailVerified) return [];
     if (currentAuthRecord && currentAuthRecord.active && currentAuthRecord.status === 'active') {
-      return resolveEffectiveRoles(currentAuthRecord);
+      return resolveEffectiveRoles(currentAuthRecord).filter((r) => r !== 'owner');
     }
     if (adminProfile?.active) {
-      return resolveEffectiveRoles({role: adminProfile.role, roles: adminProfile.roles});
+      return resolveEffectiveRoles({role: adminProfile.role, roles: adminProfile.roles}).filter(
+        (r) => r !== 'owner',
+      );
     }
     if (waiterProfile?.status === 'approved') {
       return ['waiter'];
     }
     return [];
-  }, [isOwner, currentAuthRecord, adminProfile, waiterProfile]);
+  }, [isOwner, user, currentAuthRecord, adminProfile, waiterProfile]);
 
   const isCounterStaff = Boolean(
     !loggedOutExplicitly &&
       !isOwner &&
-      ((currentAuthRecord && hasPortalAccess(currentAuthRecord, 'counter', false) && !hasPortalAccess(currentAuthRecord, 'admin', false)) ||
-        (adminProfile?.active && adminProfile?.role === 'counter')),
+      user &&
+      user.emailVerified &&
+      (hasPortalAccess(currentAuthRecord, 'counter', false) ||
+        (adminProfile?.active &&
+          (adminProfile.role === 'counter' ||
+            adminProfile.role === 'cashier' ||
+            adminProfile.role === 'kitchen'))),
   );
   const isWaiterStaff = Boolean(
     !loggedOutExplicitly &&
+      user &&
+      user.emailVerified &&
       (isOwner ||
         hasPortalAccess(currentAuthRecord, 'waiter', isOwner) ||
         assignedRoles.includes('waiter') ||
@@ -823,47 +828,30 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   );
   const isRiderStaff = Boolean(
     !loggedOutExplicitly &&
+      user &&
+      user.emailVerified &&
       (isOwner || hasPortalAccess(currentAuthRecord, 'rider', isOwner) || assignedRoles.includes('rider')),
   );
-  const isFullAdminProfile = Boolean(
-    (currentAuthRecord && hasPortalAccess(currentAuthRecord, 'admin', isOwner)) ||
-      (adminProfile &&
-        adminProfile.active &&
-        (adminProfile.role === 'owner' ||
-          adminProfile.role === 'manager' ||
-          adminProfile.role === 'accountant' ||
-          (Array.isArray(adminProfile.roles) &&
-            adminProfile.roles.some((r) => r === 'owner' || r === 'manager' || r === 'accountant')))),
-  );
-  const isAuthorizedAdmin = Boolean(
-    isOfflinePosMode ||
-      (!loggedOutExplicitly &&
-        ((user && user.emailVerified && (isOwner || isFullAdminProfile)) ||
-          (sessionRestoredRef.current && isFullAdminProfile))),
-  );
+  // Strict Super Admin lock: ONLY verified Super Admin email is an authorized Admin.
+  const isFullAdminProfile = isOwner;
+  const isAuthorizedAdmin = isOwner;
   const isCounterAuthorized = Boolean(
-    isAuthorizedAdmin ||
+    isOwner ||
       isCounterStaff ||
-      isOfflinePosMode ||
       (!loggedOutExplicitly &&
         user &&
         user.emailVerified &&
-        (hasPortalAccess(currentAuthRecord, 'counter', isOwner) ||
-          (adminProfile?.active && (adminProfile?.role === 'counter' || adminProfile?.role === 'cashier')))),
+        hasPortalAccess(currentAuthRecord, 'counter', isOwner)),
   );
   const isApprovedWaiter = Boolean(
     !loggedOutExplicitly &&
-      (isOwner ||
-        isWaiterStaff ||
-        Boolean(adminProfile && adminProfile.active && isFullAdminProfile) ||
-        waiterProfile?.status === 'approved'),
+      (isOwner || isWaiterStaff || (disableAutoPrint && waiterProfile?.status === 'approved')),
   );
   const canManageOffers = Boolean(
     !loggedOutExplicitly &&
-      (isOwner ||
-        isAuthorizedAdmin ||
-        canStaffManageOffers(currentAuthRecord, isOwner) ||
-        Boolean(adminProfile?.active && adminProfile?.canManageOffers)),
+      user &&
+      user.emailVerified &&
+      (isOwner || canStaffManageOffers(currentAuthRecord, isOwner)),
   );
   const canSyncCloud = Boolean(
     user &&
@@ -910,6 +898,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         const isDisableAutoPrint = disableAutoPrintRef.current;
         const hadCachedWaiter = hasCachedWaiterSessionRef.current;
         if (!u) {
+          setSuperAdminClaim(null);
           if (loggedOutExplicitlyRef.current) {
             sessionRestoredRef.current = false;
             setCurrentAuthRecord(null);
@@ -918,7 +907,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             setWaiterProfileLoaded(false);
             writeCachedAdminSession(null);
             writeCachedWaiterSession(null);
-          } else if (!hadCachedWaiter) {
+          } else if (!hadCachedWaiter || !isDisableAutoPrint) {
             setCurrentAuthRecord(null);
             setAdminProfile(null);
             writeCachedAdminSession(null);
@@ -938,14 +927,34 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         } catch {
           // ignore storage errors
         }
+
+        let tokenSuperAdminClaim: boolean | null = null;
+        try {
+          const tokenResult = await u.getIdTokenResult();
+          if (typeof tokenResult?.claims?.superAdmin === 'boolean') {
+            tokenSuperAdminClaim = tokenResult.claims.superAdmin;
+          }
+        } catch {
+          // Offline/transient claim read error falls back strictly to verified exact Super Admin email check
+        }
+        setSuperAdminClaim(tokenSuperAdminClaim);
+
         const emailLower = normalizeAuthorizedEmailKey(u.email || '');
-        const ownerMatch = Boolean(u.emailVerified && isPrimaryOwnerEmail(emailLower));
+        const emailMatchesSuperAdmin = Boolean(u.emailVerified && isSuperAdminEmail(emailLower));
+        if (emailMatchesSuperAdmin && tokenSuperAdminClaim === false) {
+          setAdminProfile(null);
+          writeCachedAdminSession(null);
+          setAuthError('Access Denied: Super Admin claim verification failed for this account.');
+          setAuthReady(true);
+          return;
+        }
+        const ownerMatch = Boolean(emailMatchesSuperAdmin && tokenSuperAdminClaim !== false);
 
         if (ownerMatch) {
           const immediateProfile: AdminUser = {
             uid: u.uid,
             email: emailLower,
-            name: u.displayName || 'Dera Shanwari Owner',
+            name: u.displayName || 'Dera Shanwari Super Admin',
             role: 'owner',
             roles: ['owner'],
             canManageOffers: true,
@@ -955,6 +964,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           setAdminProfile(immediateProfile);
           writeCachedAdminSession({...immediateProfile, cachedAt: new Date().toISOString()});
           setAuthReady(true);
+        } else {
+          // Never preserve any cached Admin session for non-Super-Admin accounts
+          writeCachedAdminSession(null);
         }
 
         if (!navigator.onLine) {
@@ -971,7 +983,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               const authData = {id: emailAuthSnap.id, ...(emailAuthSnap.data() as Omit<AuthorizedStaffEmail, 'id'>)};
               if (authData.active === true && authData.status === 'active') {
                 const nowIso = new Date().toISOString();
-                const effRoles = resolveEffectiveRoles(authData);
+                const effRoles = resolveEffectiveRoles(authData).filter((r) => r !== 'owner');
                 setCurrentAuthRecord(authData);
                 void updateDoc(emailAuthRef, {
                   uid: u.uid,
@@ -1004,7 +1016,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                   });
                 }
                 const adminRole = toAdminRoleOrNull(effRoles);
-                if (adminRole && (hasPortalAccess(authData, 'admin', false) || hasPortalAccess(authData, 'counter', false))) {
+                if (adminRole && hasPortalAccess(authData, 'counter', false)) {
                   const profile: AdminUser = {
                     uid: u.uid,
                     email: emailLower,
@@ -1016,14 +1028,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                     active: true,
                   };
                   setAdminProfile(profile);
-                  writeCachedAdminSession({...profile, cachedAt: nowIso});
                   setAuthReady(true);
                   return;
                 }
-                if (effRoles.includes('waiter') && isDisableAutoPrint) {
-                  setAuthReady(true);
-                  return;
-                }
+                setAdminProfile(null);
+                setAuthReady(true);
+                return;
               } else if (authData.status === 'pending') {
                 setCurrentAuthRecord(authData);
                 setAdminProfile(null);
@@ -1075,19 +1085,28 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               if (!rawProfile.active || rawProfile.role !== 'owner') {
                 void setDoc(adminRef, {...ownerProfile, updatedAt: new Date().toISOString()}, {merge: true}).catch(() => {});
               }
-            } else if (rawProfile.active) {
-              setAdminProfile(rawProfile);
-              writeCachedAdminSession({...rawProfile, cachedAt: new Date().toISOString()});
+            } else if (
+              rawProfile.active &&
+              (rawProfile.role === 'counter' || rawProfile.role === 'cashier' || rawProfile.role === 'kitchen')
+            ) {
+              setAdminProfile({
+                ...rawProfile,
+                roles: [rawProfile.role],
+              });
             } else {
               setAdminProfile(null);
               writeCachedAdminSession(null);
-              setAuthError('Your account has been deactivated by the Dera Shanwari Admin.');
+              if (!isDisableAutoPrint) {
+                setAuthError(
+                  `Access Denied: Only the Master Super Admin (${SUPER_ADMIN_EMAIL}) can access Admin.`,
+                );
+              }
             }
           } else if (ownerMatch) {
             const ownerDoc: AdminUser = {
               uid: u.uid,
               email: emailLower,
-              name: u.displayName || 'Dera Shanwari Owner',
+              name: u.displayName || 'Dera Shanwari Super Admin',
               role: 'owner',
               roles: ['owner'],
               canManageOffers: true,
@@ -1104,7 +1123,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             writeCachedAdminSession(null);
             if (!isDisableAutoPrint) {
               setAuthError(
-                'This Google account is not authorized for Dera Shanwari Admin or Counter access. Ask the Owner to add your Gmail address in Staff Access Control.',
+                `Access Denied: ${emailLower || 'This Google account'} is not authorized for this portal.`,
               );
             }
           }
@@ -1181,7 +1200,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           return;
         }
         setCurrentAuthRecord(authData);
-        const effRoles = resolveEffectiveRoles(authData);
+        const effRoles = resolveEffectiveRoles(authData).filter((r) => r !== 'owner');
         if (effRoles.includes('waiter')) {
           setWaiterProfile((prev) => ({
             ...(prev || {id: user.uid, uid: user.uid, email: emailLower}),
@@ -1194,7 +1213,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           writeCachedWaiterSession(null);
         }
         const adminRole = toAdminRoleOrNull(effRoles);
-        if (adminRole && (hasPortalAccess(authData, 'admin', false) || hasPortalAccess(authData, 'counter', false))) {
+        if (adminRole && hasPortalAccess(authData, 'counter', false)) {
           const updatedProfile: AdminUser = {
             uid: user.uid,
             email: emailLower,
@@ -1207,7 +1226,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           };
           setAdminProfile(updatedProfile);
           setAuthError(null);
-          writeCachedAdminSession({...updatedProfile, cachedAt: new Date().toISOString()});
         } else {
           setAdminProfile(null);
           writeCachedAdminSession(null);
@@ -1452,17 +1470,13 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   }, [pushToast, formatAuthErrorMessage]);
 
   const enterOfflinePosMode = useCallback(() => {
-    loggedOutExplicitlyRef.current = false;
-    setLoggedOutExplicitly(false);
-    setAuthError(null);
-    setIsOfflinePosMode(true);
-    setAuthReady(true);
+    setIsOfflinePosMode(false);
     try {
-      localStorage.setItem('dera_offline_pos_mode_v1', '1');
+      localStorage.removeItem('dera_offline_pos_mode_v1');
     } catch {
       // ignore storage errors
     }
-    pushToast('info', 'Offline Local POS active — orders save locally and auto-sync when online.');
+    pushToast('error', 'Offline Admin bypass is disabled. Sign in with the authorized Google account.');
   }, [pushToast]);
 
   const exitOfflinePosMode = useCallback(() => {
@@ -1477,6 +1491,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const logout = useCallback(async () => {
     loggedOutExplicitlyRef.current = true;
     setLoggedOutExplicitly(true);
+    setSuperAdminClaim(null);
     setIsOfflinePosMode(false);
     try {
       localStorage.removeItem('dera_offline_pos_mode_v1');
@@ -2333,6 +2348,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
   const deleteOrderWithCleanup = useCallback(
     async (order: OrderRecord) => {
+      if (!isOwner) {
+        throw new Error('Only the verified Super Admin may delete orders.');
+      }
       if (!order?.id) {
         throw new Error('Cannot delete order: missing order ID.');
       }
@@ -2363,13 +2381,13 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         deletingOrderIdsRef.current.delete(order.id);
       }
     },
-    [safeDeleteDoc, safeUpdateDoc, isOnline, user, tables, pushToast],
+    [isOwner, safeDeleteDoc, safeUpdateDoc, isOnline, user, tables, pushToast],
   );
 
   const deleteRiderProfile = useCallback(
     async (riderId: string, reason?: string): Promise<{ok: boolean; message: string}> => {
-      if (!isAuthorizedAdmin && !isOwner) {
-        pushToast('error', 'Only Owner and Authorized Admins can delete rider profiles.');
+      if (!isOwner) {
+        pushToast('error', 'Only the verified Super Admin can delete rider profiles.');
         return {ok: false, message: 'Unauthorized'};
       }
       try {
@@ -2399,13 +2417,13 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         return {ok: false, message: msg};
       }
     },
-    [isAuthorizedAdmin, isOwner, user, adminProfile, isOnline, safeSetDoc, safeDeleteDoc, pushToast],
+    [isOwner, user, adminProfile, isOnline, safeSetDoc, safeDeleteDoc, pushToast],
   );
 
   const deleteCustomerRecord = useCallback(
     async (customerId: string, reason?: string): Promise<{ok: boolean; message: string}> => {
-      if (!isAuthorizedAdmin && !isOwner) {
-        pushToast('error', 'Only Owner and Authorized Admins can delete customer records.');
+      if (!isOwner) {
+        pushToast('error', 'Only the verified Super Admin can delete customer records.');
         return {ok: false, message: 'Unauthorized'};
       }
       try {
@@ -2432,7 +2450,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         return {ok: false, message: msg};
       }
     },
-    [isAuthorizedAdmin, isOwner, user, adminProfile, safeSetDoc, safeDeleteDoc, pushToast],
+    [isOwner, user, adminProfile, safeSetDoc, safeDeleteDoc, pushToast],
   );
 
   const dailyReports = useMemo(() => {
@@ -2515,6 +2533,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
   const closeCurrentBusinessDay = useCallback(
     async (downloadPdf = true): Promise<DailyReportRecord> => {
+      if (!isOwner) {
+        throw new Error('Only the verified Super Admin may close the business day.');
+      }
       const nowIso = new Date().toISOString();
       const startIso = businessCycle.effectiveStartIso;
       const cycleOrders = orders.filter((o) => {
@@ -2570,6 +2591,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       return report;
     },
     [
+      isOwner,
       businessCycle,
       orders,
       expenses,
@@ -4238,8 +4260,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       canReleaseTables?: boolean;
       notes?: string;
     }) => {
-      if (!isOwner && !isAuthorizedAdmin) {
-        throw new Error('Only authorized Admins may manage staff Gmail access.');
+      if (!isOwner) {
+        throw new Error('Only the verified Super Admin may manage staff Gmail access.');
       }
       const emailKey = normalizeAuthorizedEmailKey(input.email);
       if (!isValidStaffEmailFormat(emailKey)) {
@@ -4263,9 +4285,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           : [input.role];
       const effectiveRoles: StaffRoleOption[] = isPrimaryOwnerEmail(emailKey)
         ? ['owner']
-        : isOwner
-          ? rawRoles
-          : rawRoles.filter((r) => r !== 'owner');
+        : rawRoles.filter((r) => r !== 'owner');
       if (effectiveRoles.length === 0) {
         throw new Error('Select at least one valid staff role.');
       }
@@ -4415,8 +4435,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
   const setStaffEmailStatus = useCallback(
     async (emailKeyRaw: string, status: StaffAccessStatus, reason?: string) => {
-      if (!isOwner && !isAuthorizedAdmin) {
-        throw new Error('Only authorized Admins may update staff access status.');
+      if (!isOwner) {
+        throw new Error('Only the verified Super Admin may update staff access status.');
       }
       const emailKey = normalizeAuthorizedEmailKey(emailKeyRaw);
       if (isPrimaryOwnerEmail(emailKey) && status !== 'active') {
@@ -4565,8 +4585,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       sourceUid?: string;
       sourceType?: 'waiter' | 'rider' | 'email';
     }) => {
-      if (!isOwner && !isAuthorizedAdmin) {
-        throw new Error('Only authorized Admins may reject staff requests.');
+      if (!isOwner) {
+        throw new Error('Only the verified Super Admin may reject staff requests.');
       }
       const emailKey = normalizeAuthorizedEmailKey(input.email);
       const nowIso = new Date().toISOString();
@@ -4647,8 +4667,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       },
       reason: string,
     ) => {
-      if (!isAuthorizedAdmin) {
-        throw new Error('Only authorized Admins may perform an emergency override.');
+      if (!isOwner) {
+        throw new Error('Only the verified Super Admin may perform an emergency override.');
       }
       const cleanReason = reason.trim().slice(0, 350);
       if (cleanReason.length < 4) {
@@ -5783,8 +5803,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       creditLimitPkr: number;
       creditStatus?: CustomerRecord['creditStatus'];
     }) => {
-      if (!isAuthorizedAdmin) {
-        throw new Error('Only authorized Admins may update customer credit limits.');
+      if (!isOwner) {
+        throw new Error('Only the verified Super Admin may update customer credit limits.');
       }
       const existing = customers.find((c) => c.id === params.customerId);
       const limitVal = Math.max(0, Math.round(Number(params.creditLimitPkr) || 0));
@@ -5940,8 +5960,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   );
 
   const runLegacyOrdersMigration = useCallback(async () => {
-    if (!isAuthorizedAdmin) {
-      throw new Error('Only authorized Admins may run legacy order migration.');
+    if (!isOwner) {
+      throw new Error('Only the verified Super Admin may run legacy order migration.');
     }
     const nowIso = new Date().toISOString();
     const actor = user?.email || adminProfile?.email || 'admin';
@@ -6289,6 +6309,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   }, [isOnline, user, safeSetDoc, pushToast]);
 
   const runDryRunMenuAudit = useCallback(async (): Promise<DryRunSummary> => {
+    if (!isOwner) {
+      throw new Error('Only the verified Super Admin may run a menu audit.');
+    }
     const [liveCatSnap, liveItemSnap] = await Promise.all([
       getDocs(query(collection(db, 'menuCategories'), limit(500))),
       getDocs(query(collection(db, 'menuItems'), limit(500))),

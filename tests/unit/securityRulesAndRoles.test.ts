@@ -183,7 +183,9 @@ test('staffRoles: offer management and printing permissions enforce strict role 
   assert.equal(canStaffManageOffers(counterWithoutOffers), false);
   assert.equal(canStaffManageOffers(waiterWithFlag), false);
   assert.equal(canStaffManageOffers(revokedCounterWithOffers), false);
-  assert.equal(canStaffManageOffers(manager), true);
+  assert.equal(canStaffManageOffers(manager), false);
+  assert.equal(hasPortalAccess(manager, 'admin', false), false);
+  assert.equal(hasPortalAccess(manager, 'counter', false), true);
   assert.equal(canStaffManageOffers(null, true), true);
 
   assert.equal(canStaffPrint(['counter']), true);
@@ -276,9 +278,11 @@ test('firestore.rules & app code: strictly enforce exact Primary Owner Gmail (re
   // Global default deny
   assert.ok(rules.includes('allow read, write: if false;'));
 
-  // Strict Admin separation (no cashier/kitchen/waiter in isAdmin)
-  assert.ok(rules.includes("hasActiveEmailRole(['owner', 'manager', 'accountant'])"));
-  assert.ok(rules.includes("hasAdminRole(['owner', 'manager', 'accountant'])"));
+  // Strict Super Admin separation (ONLY Super Admin email holds isAdmin())
+  assert.ok(rules.includes('function isSuperAdmin()'));
+  assert.ok(rules.includes('return isSuperAdmin();'));
+  assert.equal(rules.includes("hasActiveEmailRole(['owner', 'manager', 'accountant'])"), false);
+  assert.equal(rules.includes("hasAdminRole(['owner', 'manager', 'accountant'])"), false);
 
   // Multi-role support
   assert.ok(rules.includes('docData.roles is list'));
@@ -292,7 +296,7 @@ test('firestore.rules & app code: strictly enforce exact Primary Owner Gmail (re
   assert.ok(rules.includes('allow get, list: if isAdminOrCounter() || isApprovedWaiter();'));
   assert.ok(rules.includes('match /private/{docId}'));
 
-  // authorizedEmails allowlist supports pending + multi-role + manager non-owner management
+  // authorizedEmails allowlist supports pending + multi-role and is locked to Master Super Admin
   assert.ok(rules.includes("'roles', 'canManageOffers', 'canReleaseTables'"));
   assert.ok(rules.includes("data.status in ['pending', 'active', 'suspended', 'revoked']"));
   assert.ok(rules.includes('data.roles is list && data.roles.size() <= 8'));

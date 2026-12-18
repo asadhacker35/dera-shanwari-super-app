@@ -46,21 +46,21 @@ const ROLE_OPTIONS: {value: StaffRoleOption; label: string; shortLabel: string; 
   },
   {
     value: 'manager',
-    label: 'Manager',
-    shortLabel: 'Manager',
-    desc: 'Admin monitoring dashboard, operations oversight, offers & reports',
+    label: 'Supervisor (Counter Ops)',
+    shortLabel: 'Supervisor',
+    desc: 'Counter POS operations supervisor (cannot enter Admin App or edit staff/settings)',
   },
   {
     value: 'cashier',
     label: 'Cashier',
     shortLabel: 'Cashier',
-    desc: 'Counter billing, cash drawer & payment collection oversight',
+    desc: 'Counter billing, cash drawer & payment collection operations',
   },
   {
     value: 'accountant',
-    label: 'Accountant',
-    shortLabel: 'Accountant',
-    desc: 'Finance, khata ledger, daily closing & profit reports',
+    label: 'Accounts Helper',
+    shortLabel: 'Accounts',
+    desc: 'Shift cash reconciliation notes only (Super Admin retains exclusive Admin & Financial lock)',
   },
 ];
 
@@ -451,7 +451,7 @@ export const StaffAccessView: React.FC = () => {
               {activeOwnerEmail}
             </div>
             <p className="text-[11px] text-slate-300 mt-0.5">
-              Full unrestricted control across Admin, Counter, Waiter, Rider, Daily Offers &amp; Staff Gmail RBAC. Cannot be suspended or revoked.
+              Exclusive Master Super Admin: the only account permitted inside the Admin App, staff permissions, financial reports, and Firebase security settings.
             </p>
           </div>
         </div>
@@ -702,8 +702,8 @@ export const StaffAccessView: React.FC = () => {
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
                   {hasCounterLikeRole
-                    ? 'Allows Counter staff to create, edit, publish & expire Daily Offers.'
-                    : 'Applies to Counter/Cashier users (Managers & Owners always have access).'}
+                    ? 'Allows Counter staff to create, edit, publish & expire Daily Offers inside Counter POS.'
+                    : 'Applies to Counter/Cashier users when enabled by Super Admin.'}
                 </div>
               </div>
             </div>
@@ -805,7 +805,7 @@ export const StaffAccessView: React.FC = () => {
 
         {filteredEmails.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-            No authorized staff emails found matching your filters. Add a Counter, Waiter, Rider, or Manager Gmail address above.
+            No authorized staff emails found matching your filters. Add a Counter, Waiter, Rider, or Cashier Gmail address above.
           </div>
         ) : (
           <div className="overflow-x-auto">
