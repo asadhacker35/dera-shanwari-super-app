@@ -80,6 +80,7 @@ service cloud.firestore {
 
     function hasAdminRole(allowedRoles) {
       return isVerifiedUser() &&
+        !isEmailRevoked() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
         hasRoleInDoc(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data, allowedRoles, false);
     }
