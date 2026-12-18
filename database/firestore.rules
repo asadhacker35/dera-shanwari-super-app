@@ -42,19 +42,21 @@ service cloud.firestore {
     }
 
     function isOwnerEmail() {
-      return isVerifiedUser() && (
-        authEmailLower() == 'derashanwariresturantfastfood@gmail.com' ||
-        authEmailLower() == 'derashanwarirestaurantfastfood@gmail.com'
-      );
+      return isVerifiedUser() &&
+        authEmailLower() == 'derashanwarirestaurantfastfood@gmail.com';
     }
 
     function hasActiveEmailRole(allowedRoles) {
       return isVerifiedUser() &&
         authEmailLower() != '' &&
         exists(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())) &&
-        get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.active == true &&
-        get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.status == 'active' &&
-        get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.role in allowedRoles;
+        get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.get('active', false) == true &&
+        get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.get('status', '') == 'active' && (
+          get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.get('role', '') in allowedRoles ||
+          ('roles' in get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data &&
+            get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.roles is list &&
+            get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.roles.hasAny(allowedRoles))
+        );
     }
 
     // Full Admin/Owner/Manager/Accountant/Cashier/Kitchen (excludes restricted Counter-only staff)
@@ -177,13 +179,17 @@ service cloud.firestore {
     function isValidAuthorizedStaffEmail(data) {
       return data.keys().hasAll(['email', 'name', 'role', 'status', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'email', 'name', 'role', 'status', 'active', 'uid', 'photoUrl', 'notes',
+          'id', 'email', 'name', 'role', 'roles', 'canManageOffers', 'canReleaseTables',
+          'status', 'active', 'uid', 'photoUrl', 'notes',
           'createdBy', 'createdAt', 'updatedAt', 'lastLoginAt', 'lastActivityAt'
         ]) &&
         isNonEmptyString(data.email, 200) &&
         isNonEmptyString(data.name, 120) &&
         data.role in ['owner', 'manager', 'cashier', 'counter', 'waiter', 'kitchen', 'accountant', 'rider'] &&
-        data.status in ['active', 'suspended', 'revoked'] &&
+        (!('roles' in data) || (data.roles is list && data.roles.size() <= 8)) &&
+        (!('canManageOffers' in data) || data.canManageOffers is bool) &&
+        (!('canReleaseTables' in data) || data.canReleaseTables is bool) &&
+        data.status in ['pending', 'active', 'suspended', 'revoked'] &&
         data.active is bool &&
         isNonEmptyString(data.createdBy, 200) &&
         isNullableDate(data.createdAt) &&
@@ -202,14 +208,14 @@ service cloud.firestore {
           'id', 'action', 'targetEmail', 'targetName', 'previousRole', 'newRole',
           'previousStatus', 'newStatus', 'reason', 'actorEmail', 'actorUid', 'createdAt'
         ]) &&
-        data.action in ['grant', 'activate', 'deactivate', 'suspend', 'revoke', 'role_change', 'delete'] &&
+        data.action in ['grant', 'approve', 'reject', 'activate', 'deactivate', 'suspend', 'revoke', 'role_change', 'delete'] &&
         isNonEmptyString(data.targetEmail, 200) &&
         isNonEmptyString(data.actorEmail, 200) &&
         isNullableDate(data.createdAt) &&
         (!('id' in data) || isNullableString(data.id, 128)) &&
         (!('targetName' in data) || isNullableString(data.targetName, 120)) &&
-        (!('previousRole' in data) || isNullableString(data.previousRole, 40)) &&
-        (!('newRole' in data) || isNullableString(data.newRole, 40)) &&
+        (!('previousRole' in data) || isNullableString(data.previousRole, 120)) &&
+        (!('newRole' in data) || isNullableString(data.newRole, 120)) &&
         (!('previousStatus' in data) || isNullableString(data.previousStatus, 40)) &&
         (!('newStatus' in data) || isNullableString(data.newStatus, 40)) &&
         (!('reason' in data) || isNullableString(data.reason, 400)) &&
@@ -793,7 +799,16 @@ service cloud.firestore {
       );
       allow list: if isAdmin();
       allow create, update: if isValidEmailId(emailKey) && (
-        (isAdmin() && isValidAuthorizedStaffEmail(incoming())) ||
+        (isOwnerEmail() &&
+          isValidAuthorizedStaffEmail(incoming()) &&
+          incoming().email.lower() == emailKey &&
+          !(emailKey == 'derashanwarirestaurantfastfood@gmail.com' && (incoming().status != 'active' || incoming().active != true || incoming().role != 'owner'))) ||
+        (hasActiveEmailRole(['owner', 'manager']) &&
+          isValidAuthorizedStaffEmail(incoming()) &&
+          incoming().email.lower() == emailKey &&
+          emailKey != 'derashanwarirestaurantfastfood@gmail.com' &&
+          incoming().role != 'owner' &&
+          (!('roles' in incoming()) || !incoming().roles.hasAny(['owner']))) ||
         // Verified user may ONLY record their own login/activity timestamp & UID binding when active (NEVER alter role/status/active)
         (isVerifiedUser() &&
           authEmailLower() == emailKey &&
@@ -805,7 +820,7 @@ service cloud.firestore {
           incoming().active == existing().active &&
           incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'photoUrl', 'lastLoginAt', 'lastActivityAt', 'updatedAt']))
       );
-      allow delete: if isValidEmailId(emailKey) && isOwnerEmail();
+      allow delete: if isValidEmailId(emailKey) && isOwnerEmail() && emailKey != 'derashanwarirestaurantfastfood@gmail.com';
     }
 
     match /permissionAuditLogs/{logId} {

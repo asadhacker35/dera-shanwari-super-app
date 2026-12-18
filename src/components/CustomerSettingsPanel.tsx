@@ -28,7 +28,8 @@ import {
   Wallet,
 } from 'lucide-react';
 import {onAuthStateChanged, signInWithPopup, signOut, type User as FirebaseUser} from 'firebase/auth';
-import {auth, googleProvider} from '../firebase';
+import {doc, getDoc, onSnapshot} from 'firebase/firestore';
+import {auth, db, googleProvider, isPrimaryOwnerEmail} from '../firebase';
 import {
   reverseGeocodeCoordinates,
   type LocalCustomerOrderSummary,
@@ -36,7 +37,9 @@ import {
 } from '../lib/customerStore';
 import {formatKarachiTime, formatPkr, normalizePkPhone, toWhatsAppNumber} from '../lib/format';
 import {requestCurrentLocation} from '../lib/locationSharing';
-import type {PortalKey, RestaurantSettings} from '../types';
+import {isValidStaffEmailFormat, normalizeAuthorizedEmailKey} from '../lib/orderStateMachine';
+import {getAuthorizedPortals} from '../lib/staffRoles';
+import type {AuthorizedStaffEmail, PortalKey, RestaurantSettings} from '../types';
 
 export type CustomerPaymentPreference =
   | 'Cash on Delivery'
@@ -255,28 +258,92 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
     null | 'addresses' | 'orders' | 'payment' | 'about' | 'contact' | 'privacy' | 'terms'
   >(null);
   const [staffExpanded, setStaffExpanded] = useState(false);
+  const [staffAuthRecord, setStaffAuthRecord] = useState<AuthorizedStaffEmail | null>(null);
+  const [staffAuthLoading, setStaffAuthLoading] = useState(false);
+  const [legacyWaiterStatus, setLegacyWaiterStatus] = useState<string | null>(null);
+  const [legacyRiderStatus, setLegacyRiderStatus] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       setGoogleUser(user);
-      if (user) {
-        setProfile((prev) => {
-          const next: CustomerExtendedProfile = {
-            ...prev,
-            name: prev.name || user.displayName || '',
-            email: prev.email || user.email || '',
-            photoUrl: user.photoURL || prev.photoUrl,
-            updatedAt: new Date().toISOString(),
-          };
-          writeCustomerExtendedProfile(next);
-          return next;
-        });
+      if (!user) {
+        setStaffAuthRecord(null);
+        setLegacyWaiterStatus(null);
+        setLegacyRiderStatus(null);
+        return;
       }
+      setProfile((prev) => {
+        const next: CustomerExtendedProfile = {
+          ...prev,
+          name: prev.name || user.displayName || '',
+          email: prev.email || user.email || '',
+          photoUrl: user.photoURL || prev.photoUrl,
+          updatedAt: new Date().toISOString(),
+        };
+        writeCustomerExtendedProfile(next);
+        return next;
+      });
     });
     return unsub;
   }, []);
+
+  // Verify Staff Gmail authorization ONLY when Staff Portal section is expanded & user is Google-verified
+  useEffect(() => {
+    if (!staffExpanded || !googleUser || !googleUser.emailVerified || !googleUser.email) {
+      setStaffAuthLoading(false);
+      return;
+    }
+    const emailLower = normalizeAuthorizedEmailKey(googleUser.email);
+    if (isPrimaryOwnerEmail(emailLower)) {
+      setStaffAuthRecord(null);
+      setStaffAuthLoading(false);
+      return;
+    }
+    if (!isOnline || !isValidStaffEmailFormat(emailLower)) {
+      setStaffAuthLoading(false);
+      return;
+    }
+    setStaffAuthLoading(true);
+    let active = true;
+    const unsub = onSnapshot(
+      doc(db, 'authorizedEmails', emailLower),
+      (snap) => {
+        if (!active) return;
+        if (snap.exists()) {
+          setStaffAuthRecord({
+            id: snap.id,
+            ...(snap.data() as Omit<AuthorizedStaffEmail, 'id'>),
+          });
+          setStaffAuthLoading(false);
+          return;
+        }
+        setStaffAuthRecord(null);
+        void Promise.all([
+          getDoc(doc(db, 'waiters', googleUser.uid)).catch(() => null),
+          getDoc(doc(db, 'riders', googleUser.uid)).catch(() => null),
+        ])
+          .then(([wSnap, rSnap]) => {
+            if (!active) return;
+            setLegacyWaiterStatus(wSnap?.exists() ? String(wSnap.data()?.status || '') : null);
+            setLegacyRiderStatus(rSnap?.exists() ? String(rSnap.data()?.status || '') : null);
+          })
+          .finally(() => {
+            if (active) setStaffAuthLoading(false);
+          });
+      },
+      () => {
+        if (!active) return;
+        setStaffAuthRecord(null);
+        setStaffAuthLoading(false);
+      },
+    );
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [staffExpanded, googleUser, isOnline]);
 
   // Keep profile synced if savedAddress updates externally (e.g. from Checkout)
   useEffect(() => {
@@ -1337,7 +1404,7 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
         </div>
       </div>
 
-      {/* Discreet Staff Portal Footer Section (Unobtrusive, authorized personnel only) */}
+      {/* Strict Role-Gated Staff Portal Section (Verified Staff Gmail Only) */}
       {(onOpenPortal || onOpenAdminPortal) && (
         <div className="pt-2">
           <div className="rounded-2xl bg-stone-100/80 border border-stone-200/70 px-4 py-3">
@@ -1357,24 +1424,104 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
               )}
             </button>
             {staffExpanded && (
-              <div className="mt-3 pt-3 border-t border-stone-200/70 grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {(
-                  [
-                    {key: 'admin' as PortalKey, label: 'Admin Portal'},
-                    {key: 'counter' as PortalKey, label: 'Counter POS'},
-                    {key: 'waiter' as PortalKey, label: 'Waiter App'},
-                    {key: 'rider' as PortalKey, label: 'Rider App'},
-                  ]
-                ).map((p) => (
-                  <button
-                    key={p.key}
-                    type="button"
-                    onClick={() => handleNavigatePortal(p.key)}
-                    className="min-h-[36px] px-3 rounded-xl bg-white border border-stone-200 hover:border-stone-400 text-[11px] font-bold text-stone-700 cursor-pointer transition"
-                  >
-                    {p.label}
-                  </button>
-                ))}
+              <div className="mt-3 pt-3 border-t border-stone-200/70 space-y-2.5">
+                {!googleUser || !googleUser.emailVerified || !googleUser.email ? (
+                  <div className="rounded-xl bg-white border border-stone-200 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="text-[11px] text-stone-600">
+                      <span className="font-bold text-stone-900 block">Staff Verification Required</span>
+                      Sign in with your authorized Gmail account to see your assigned portal.
+                    </div>
+                    <button
+                      type="button"
+                      disabled={signingInGoogle || !isOnline}
+                      onClick={() => void handleGoogleSignIn()}
+                      className="min-h-[36px] px-3.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-60"
+                    >
+                      {signingInGoogle ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <LogIn className="w-3.5 h-3.5" />
+                      )}
+                      <span>Sign in with Google</span>
+                    </button>
+                  </div>
+                ) : staffAuthLoading ? (
+                  <div className="rounded-xl bg-white border border-stone-200 p-3 text-[11px] text-stone-600 flex items-center gap-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
+                    <span>Verifying staff authorization for {googleUser.email}...</span>
+                  </div>
+                ) : (
+                  (() => {
+                    const emailLower = normalizeAuthorizedEmailKey(googleUser.email);
+                    const isOwnerAccount = isPrimaryOwnerEmail(emailLower);
+                    const portalKeys = new Set<PortalKey>(
+                      getAuthorizedPortals(staffAuthRecord, isOwnerAccount),
+                    );
+                    if (!staffAuthRecord) {
+                      if (legacyWaiterStatus === 'approved') portalKeys.add('waiter');
+                      if (legacyRiderStatus === 'approved') portalKeys.add('rider');
+                    }
+                    const allowedButtons = (
+                      [
+                        {key: 'admin' as PortalKey, label: 'Admin Portal'},
+                        {key: 'counter' as PortalKey, label: 'Counter POS'},
+                        {key: 'waiter' as PortalKey, label: 'Waiter App'},
+                        {key: 'rider' as PortalKey, label: 'Rider App'},
+                      ] as const
+                    ).filter((p) => portalKeys.has(p.key));
+
+                    if (allowedButtons.length > 0) {
+                      return (
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          {allowedButtons.map((p) => (
+                            <button
+                              key={p.key}
+                              type="button"
+                              onClick={() => handleNavigatePortal(p.key)}
+                              className="min-h-[36px] px-3 rounded-xl bg-white border border-stone-200 hover:border-stone-400 text-[11px] font-bold text-stone-700 cursor-pointer transition"
+                            >
+                              {p.label}
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    }
+
+                    const isPending =
+                      staffAuthRecord?.status === 'pending' ||
+                      legacyWaiterStatus === 'pending' ||
+                      legacyRiderStatus === 'pending';
+                    const isSuspendedOrRevoked =
+                      staffAuthRecord?.status === 'suspended' ||
+                      staffAuthRecord?.status === 'revoked' ||
+                      staffAuthRecord?.active === false ||
+                      legacyWaiterStatus === 'suspended' ||
+                      legacyRiderStatus === 'suspended';
+
+                    if (isPending) {
+                      return (
+                        <div className="rounded-xl bg-sky-50 border border-sky-200 p-3 text-[11px] text-sky-900">
+                          <span className="font-bold block">Pending Admin Approval</span>
+                          Your staff request ({emailLower}) is awaiting confirmation from Dera Shanwari Owner/Admin.
+                        </div>
+                      );
+                    }
+                    if (isSuspendedOrRevoked) {
+                      return (
+                        <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-[11px] text-rose-900">
+                          <span className="font-bold block">Staff Access {staffAuthRecord?.status || 'Paused'}</span>
+                          Access for {emailLower} has been suspended or revoked. Contact Dera Shanwari Admin.
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="rounded-xl bg-white border border-stone-200 p-3 text-[11px] text-stone-600">
+                        <span className="font-bold text-stone-900 block">Not Authorized for Staff Portals</span>
+                        Signed in as <span className="font-mono">{emailLower}</span>. This Gmail account is registered for Customer ordering only.
+                      </div>
+                    );
+                  })()
+                )}
               </div>
             )}
           </div>

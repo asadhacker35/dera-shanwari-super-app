@@ -304,6 +304,35 @@ export function getLocationFreshness(
   return {status: 'stale', ageSeconds, label};
 }
 
+export function getOperationalStateRank(state: OperationalOrderState): number {
+  switch (state) {
+    case 'NEW':
+      return 10;
+    case 'CONFIRMED':
+      return 20;
+    case 'PREPARING':
+      return 30;
+    case 'READY':
+      return 40;
+    case 'ASSIGNED_TO_RIDER':
+      return 50;
+    case 'PICKED_UP':
+    case 'OUT_FOR_DELIVERY':
+      return 60;
+    case 'DELIVERED_PENDING_HANDOVER':
+      return 70;
+    case 'COMPLETED':
+      return 80;
+    case 'BUMPED_INCOMPLETE':
+      return 90;
+    case 'CANCELLED':
+    case 'ABANDONED':
+      return 100;
+    default:
+      return 0;
+  }
+}
+
 export function isValidCounterTransition(
   from: OperationalOrderState,
   to: OperationalOrderState,
@@ -313,11 +342,11 @@ export function isValidCounterTransition(
     return from !== 'COMPLETED' && from !== 'CANCELLED' && from !== 'ABANDONED';
   }
   const allowed: Record<OperationalOrderState, OperationalOrderState[]> = {
-    NEW: ['CONFIRMED', 'PREPARING', 'BUMPED_INCOMPLETE', 'CANCELLED'],
+    NEW: ['CONFIRMED', 'PREPARING', 'READY', 'BUMPED_INCOMPLETE', 'CANCELLED'],
     CONFIRMED: ['PREPARING', 'READY', 'BUMPED_INCOMPLETE', 'CANCELLED'],
     PREPARING: ['READY', 'BUMPED_INCOMPLETE', 'CANCELLED'],
     READY: ['ASSIGNED_TO_RIDER', 'OUT_FOR_DELIVERY', 'COMPLETED', 'BUMPED_INCOMPLETE', 'CANCELLED'],
-    ASSIGNED_TO_RIDER: ['PICKED_UP', 'OUT_FOR_DELIVERY', 'READY', 'BUMPED_INCOMPLETE', 'CANCELLED'],
+    ASSIGNED_TO_RIDER: ['PICKED_UP', 'OUT_FOR_DELIVERY', 'COMPLETED', 'BUMPED_INCOMPLETE', 'CANCELLED'],
     PICKED_UP: ['OUT_FOR_DELIVERY', 'DELIVERED_PENDING_HANDOVER', 'COMPLETED', 'BUMPED_INCOMPLETE'],
     OUT_FOR_DELIVERY: ['DELIVERED_PENDING_HANDOVER', 'COMPLETED', 'BUMPED_INCOMPLETE'],
     DELIVERED_PENDING_HANDOVER: ['COMPLETED', 'BUMPED_INCOMPLETE'],

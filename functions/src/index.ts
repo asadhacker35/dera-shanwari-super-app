@@ -14,7 +14,6 @@ const db = getFirestore(app, FIRESTORE_DATABASE_ID);
 const auth = getAuth(app);
 
 const OWNER_EMAILS = new Set<string>([
-  'derashanwariresturantfastfood@gmail.com',
   'derashanwarirestaurantfastfood@gmail.com',
 ]);
 

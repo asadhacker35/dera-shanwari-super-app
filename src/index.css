@@ -120,6 +120,23 @@ html:not(.dark) .admin-surface .text-rose-200,
 html:not(.dark) .admin-surface .text-rose-100 {
   color: #B91C1C;
 }
+/* Explicit dark banner islands inside Admin Light Mode retain crisp white & luminous accents */
+html:not(.dark) .admin-surface .dark-banner .text-white {
+  color: #FFFFFF;
+}
+html:not(.dark) .admin-surface .dark-banner .text-slate-300,
+html:not(.dark) .admin-surface .dark-banner .text-slate-200 {
+  color: #E2E8F0;
+}
+html:not(.dark) .admin-surface .dark-banner .text-amber-200,
+html:not(.dark) .admin-surface .dark-banner .text-amber-200\/90,
+html:not(.dark) .admin-surface .dark-banner .text-amber-300 {
+  color: #FDE68A;
+}
+html:not(.dark) .admin-surface .dark-banner .text-emerald-200,
+html:not(.dark) .admin-surface .dark-banner .text-emerald-300 {
+  color: #A7F3D0;
+}
 html:not(.dark) .admin-surface .bg-slate-950,
 html:not(.dark) .admin-surface .bg-slate-950\/90,
 html:not(.dark) .admin-surface .bg-slate-950\/80,

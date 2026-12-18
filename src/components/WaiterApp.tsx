@@ -86,8 +86,6 @@ interface WaiterAppProps {
 }
 
 export const WaiterApp: React.FC<WaiterAppProps> = ({
-  onBackToAdmin,
-  onOpenCustomerMenu,
   embedded = false,
 }) => {
   const {
@@ -1115,16 +1113,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       {!embedded && (
         <header className="sticky top-0 z-30 w-full bg-[#0c1427]/95 backdrop-blur-md border-b border-cyan-500/25 px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            {onBackToAdmin && (
-              <button
-                type="button"
-                onClick={onBackToAdmin}
-                className="w-9 h-9 rounded-xl bg-slate-800/90 border border-slate-700 text-slate-200 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
-                title="Back to Admin Dashboard"
-              >
-                <ArrowLeft className="w-4 h-4" />
-              </button>
-            )}
             <img
               src="./branding/waiter/waiter-logo.svg"
               alt="Dera Waiter"
@@ -1163,17 +1151,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               >
                 <Download className="w-3.5 h-3.5" />
                 <span className="hidden min-[380px]:inline">Install</span>
-              </button>
-            )}
-            {onOpenCustomerMenu && (
-              <button
-                type="button"
-                onClick={onOpenCustomerMenu}
-                className="h-9 px-2.5 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                title="Customer Menu"
-              >
-                <UtensilsCrossed className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Menu</span>
               </button>
             )}
             <button
@@ -1537,16 +1514,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               {/* Row 1: Table Summary + Guest Counter + Waiter Badge */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
-                  {embedded && onBackToAdmin && (
-                    <button
-                      type="button"
-                      onClick={onBackToAdmin}
-                      className="w-9 h-9 rounded-xl bg-slate-800/90 border border-slate-700 text-slate-300 hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
-                      title="Back to Dashboard"
-                    >
-                      <ArrowLeft className="w-4 h-4" />
-                    </button>
-                  )}
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span className="text-sm font-extrabold text-white whitespace-nowrap">

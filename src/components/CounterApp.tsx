@@ -213,7 +213,7 @@ const PAYMENT_OPTIONS = ['Cash', 'EasyPaisa', 'JazzCash', 'Bank Transfer', 'Card
 export const CounterApp: React.FC<{
   onBackToAdmin?: () => void;
   onOpenCustomerMenu?: () => void;
-}> = ({onBackToAdmin, onOpenCustomerMenu}) => {
+}> = () => {
   const {
     authReady,
     user,
@@ -749,45 +749,34 @@ export const CounterApp: React.FC<{
       }
     }
     setBusyOrderId(orderDocId);
-    const nowIso = new Date().toISOString();
-    const actor = user?.email || adminProfile?.email || activeCashier;
     try {
-      if (action === 'accept') {
-        await safeUpdateDoc('orders', orderDocId, {
-          status: 'accepted',
-          operationalState: 'CONFIRMED',
-          acceptedAt: order.acceptedAt || nowIso,
-          acceptedBy: actor,
-          updatedBy: actor,
-          updatedAt: nowIso,
-        });
-        pushToast('success', `Order #${order.orderNumber} accepted.`);
-      } else if (action === 'send_kitchen') {
-        await safeUpdateDoc('orders', orderDocId, {
-          status: 'accepted',
-          operationalState: 'CONFIRMED',
-          acceptedAt: order.acceptedAt || nowIso,
-          kitchenSentAt: nowIso,
-          updatedBy: actor,
-          updatedAt: nowIso,
-        });
-        void handlePrintViaRawBt(order, 'kitchen_ticket', false);
-        pushToast('success', `Order #${order.orderNumber} sent to Kitchen.`);
-      } else if (action === 'preparing') {
-        await transitionOrderStage(order, 'PREPARING');
-      } else if (action === 'ready') {
-        await transitionOrderStage(order, 'READY');
-      } else if (action === 'dispatch') {
-        await safeUpdateDoc('orders', orderDocId, {
-          status: 'dispatched',
-          operationalState: 'OUT_FOR_DELIVERY',
-          dispatchedAt: nowIso,
-          updatedBy: actor,
-          updatedAt: nowIso,
-        });
-        pushToast('success', `Order #${order.orderNumber} moved to Dispatch.`);
-      } else if (action === 'complete') {
-        await transitionOrderStage(order, 'COMPLETED');
+      const targetStage =
+        action === 'accept'
+          ? 'CONFIRMED'
+          : action === 'send_kitchen'
+            ? 'SENT_TO_KITCHEN'
+            : action === 'preparing'
+              ? 'PREPARING'
+              : action === 'ready'
+                ? 'READY'
+                : action === 'dispatch'
+                  ? 'DISPATCHED'
+                  : 'COMPLETED';
+      const res = await transitionOrderStage(order, targetStage);
+      if (res.ok) {
+        if (action === 'send_kitchen') {
+          void handlePrintViaRawBt(order, 'kitchen_ticket', false);
+        }
+        if (res.message) {
+          pushToast('success', res.message);
+        }
+      } else {
+        if (action === 'send_kitchen' && res.alreadyHandled) {
+          void handlePrintViaRawBt(order, 'kitchen_ticket', false);
+        }
+        if (res.message) {
+          pushToast(res.notFound ? 'warning' : 'info', res.message);
+        }
       }
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : 'Failed to update order stage.');
@@ -1588,15 +1577,6 @@ export const CounterApp: React.FC<{
                 Sign Out ({user.email})
               </button>
             )}
-            {onOpenCustomerMenu && (
-              <button
-                type="button"
-                onClick={onOpenCustomerMenu}
-                className="w-full py-2 text-xs text-slate-400 hover:text-white transition cursor-pointer"
-              >
-                ← Back to Customer Menu
-              </button>
-            )}
           </div>
         </div>
       </div>
@@ -1794,16 +1774,6 @@ export const CounterApp: React.FC<{
               )}
               <span>{counterSyncBadge.label}</span>
             </button>
-
-            {isAuthorizedAdmin && onBackToAdmin && (
-              <button
-                type="button"
-                onClick={onBackToAdmin}
-                className="min-h-[38px] px-2.5 rounded-xl bg-[#1E3A8A] border border-[#3B82F6]/40 text-[11px] font-bold text-blue-100 cursor-pointer"
-              >
-                Admin
-              </button>
-            )}
           </div>
         </div>
       </header>

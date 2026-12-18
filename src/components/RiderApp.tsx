@@ -52,7 +52,7 @@ import {
   authPersistenceReady,
   db,
   googleProvider,
-  OWNER_EMAILS,
+  isPrimaryOwnerEmail,
   registerWebPushFcmToken,
 } from '../firebase';
 import {
@@ -151,7 +151,7 @@ function playRiderChime() {
   }
 }
 
-export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomerMenu}) => {
+export const RiderApp: React.FC<RiderAppProps> = () => {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
@@ -372,7 +372,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
     return () => window.removeEventListener('dera-notification-order-click', handleNotifClick);
   }, []);
 
-  // Wait for persistent auth before listening
+  // Wait for persistent auth before listening (attach once per mount)
   useEffect(() => {
     let unsub: (() => void) | null = null;
     let active = true;
@@ -381,8 +381,8 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
       unsub = onAuthStateChanged(auth, (u) => {
         setUser(u);
         setAuthReady(true);
-        if (u && !regName) {
-          setRegName(u.displayName || '');
+        if (u?.displayName) {
+          setRegName((prev) => prev || u.displayName || '');
         }
       });
     });
@@ -390,7 +390,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
       active = false;
       unsub?.();
     };
-  }, [regName]);
+  }, []);
 
   // Real-time Gmail RBAC authorization & instant revocation watcher
   useEffect(() => {
@@ -408,7 +408,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
         }
         const data = {id: snap.id, ...(snap.data() as Omit<AuthorizedStaffEmail, 'id'>)};
         setGmailAuthEntry(data);
-        if (data.status === 'suspended' || data.status === 'revoked' || data.active === false) {
+        if (data.status === 'suspended' || data.status === 'revoked') {
           setAuthError('Your rider Gmail access was suspended or revoked by Admin.');
           void signOut(auth);
         }
@@ -903,7 +903,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
     setBusyAction('register');
     try {
       const nowIso = new Date().toISOString();
-      const isOwner = Boolean(user.email && OWNER_EMAILS.has(user.email.toLowerCase()));
+      const isOwner = isPrimaryOwnerEmail(user.email);
       const isGmailPreAuthorizedRider =
         gmailAuthEntry?.active === true &&
         gmailAuthEntry.status === 'active' &&
@@ -1527,26 +1527,9 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
             <span>{authBusy ? 'Signing In...' : 'Sign In with Google (Rider)'}</span>
           </button>
 
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2 text-xs">
-            {onBackToAdmin && (
-              <button
-                type="button"
-                onClick={onBackToAdmin}
-                className="text-cyan-300 hover:text-cyan-200 font-semibold cursor-pointer"
-              >
-                ← Back to Admin Panel
-              </button>
-            )}
-            {onOpenCustomerMenu && (
-              <button
-                type="button"
-                onClick={onOpenCustomerMenu}
-                className="text-slate-400 hover:text-slate-200 font-semibold cursor-pointer"
-              >
-                Open Customer Website
-              </button>
-            )}
-          </div>
+          <p className="text-[11px] text-slate-500 pt-1">
+            Dedicated Rider Delivery Portal · Authorized Riders Only
+          </p>
         </div>
       </div>
     );
@@ -1566,7 +1549,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
 
   // Registration screen (no riders/{uid} doc yet)
   if (!profile) {
-    const isOwner = Boolean(user.email && OWNER_EMAILS.has(user.email.toLowerCase()));
+    const isOwner = Boolean(user.email && user.emailVerified && isPrimaryOwnerEmail(user.email));
     return (
       <div className="min-h-screen bg-[#060913] text-slate-100 flex items-center justify-center p-4">
         <div className="max-w-md w-full rounded-3xl bg-[#0b1222] border border-slate-800 p-6 space-y-5 shadow-2xl">
@@ -1684,15 +1667,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
               : `Assalam-o-Alaikum ${profile.name}! Your registration (${profile.phone}) is sent. Once Admin taps Approve in Riders & Dispatch, this screen unlocks automatically.`}
           </p>
           <div className="flex items-center justify-center gap-3 pt-2">
-            {onBackToAdmin && (
-              <button
-                type="button"
-                onClick={onBackToAdmin}
-                className="px-4 py-2 rounded-xl bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 text-xs font-bold cursor-pointer"
-              >
-                Open Admin Panel
-              </button>
-            )}
             <button
               type="button"
               onClick={() => void signOut(auth)}
@@ -1816,17 +1790,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({onBackToAdmin, onOpenCustomer
               <Power className="w-3.5 h-3.5" />
               <span>{profile.isOnline ? 'ONLINE' : 'OFFLINE'}</span>
             </button>
-
-            {onBackToAdmin && (
-              <button
-                type="button"
-                onClick={onBackToAdmin}
-                title="Switch to Admin"
-                className="w-9 h-9 rounded-xl bg-slate-900 border border-slate-700 text-cyan-300 flex items-center justify-center cursor-pointer"
-              >
-                <Store className="w-4 h-4" />
-              </button>
-            )}
 
             <button
               type="button"

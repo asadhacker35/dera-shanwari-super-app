@@ -18,10 +18,8 @@ service firebase.storage {
     }
 
     function isOwnerEmail() {
-      return isVerifiedUser() && (
-        authEmailLower() == 'derashanwariresturantfastfood@gmail.com' ||
-        authEmailLower() == 'derashanwarirestaurantfastfood@gmail.com'
-      );
+      return isVerifiedUser() &&
+        authEmailLower() == 'derashanwarirestaurantfastfood@gmail.com';
     }
 
     // Staff authorization in Storage rules relies on Owner email OR Firebase Auth custom claims

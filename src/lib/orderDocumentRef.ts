@@ -13,12 +13,19 @@ import type {OperationalOrderState, OrderRecord, OrderStatus} from '../types';
 import {computeOrderPaymentSummary} from './paymentLedger';
 import {
   canCounterCompleteOrderDirectly,
+  getOperationalStateRank,
   isValidCounterTransition,
   isVerifiedOnlinePaid,
   resolveOperationalState,
 } from './orderStateMachine';
 
-export type CounterTargetStage = 'PREPARING' | 'READY' | 'COMPLETED';
+export type CounterTargetStage =
+  | 'CONFIRMED'
+  | 'SENT_TO_KITCHEN'
+  | 'PREPARING'
+  | 'READY'
+  | 'DISPATCHED'
+  | 'COMPLETED';
 
 /**
  * Returns the authoritative Firestore document ID for an order.
@@ -165,16 +172,23 @@ export function validateOrderStatusTransition(
     };
   }
 
+  if (targetStage === 'CONFIRMED' || targetStage === 'SENT_TO_KITCHEN') {
+    if (getOperationalStateRank(currentState) >= getOperationalStateRank('CONFIRMED')) {
+      if (targetStage === 'SENT_TO_KITCHEN' && currentState === 'CONFIRMED' && !liveOrder.kitchenSentAt) {
+        return {allowed: true, currentState};
+      }
+      return {
+        allowed: false,
+        alreadyAtOrBeyondTarget: true,
+        currentState,
+        reason: `Order #${liveOrder.orderNumber} is already at ${currentState.replace(/_/g, ' ')}.`,
+      };
+    }
+    return {allowed: true, currentState};
+  }
+
   if (targetStage === 'PREPARING') {
-    if (
-      currentState === 'PREPARING' ||
-      currentState === 'READY' ||
-      currentState === 'ASSIGNED_TO_RIDER' ||
-      currentState === 'PICKED_UP' ||
-      currentState === 'OUT_FOR_DELIVERY' ||
-      currentState === 'DELIVERED_PENDING_HANDOVER' ||
-      currentState === 'COMPLETED'
-    ) {
+    if (getOperationalStateRank(currentState) >= getOperationalStateRank('PREPARING')) {
       return {
         allowed: false,
         alreadyAtOrBeyondTarget: true,
@@ -186,14 +200,7 @@ export function validateOrderStatusTransition(
   }
 
   if (targetStage === 'READY') {
-    if (
-      currentState === 'READY' ||
-      currentState === 'ASSIGNED_TO_RIDER' ||
-      currentState === 'PICKED_UP' ||
-      currentState === 'OUT_FOR_DELIVERY' ||
-      currentState === 'DELIVERED_PENDING_HANDOVER' ||
-      currentState === 'COMPLETED'
-    ) {
+    if (getOperationalStateRank(currentState) >= getOperationalStateRank('READY')) {
       return {
         allowed: false,
         alreadyAtOrBeyondTarget: true,
@@ -206,6 +213,18 @@ export function validateOrderStatusTransition(
         allowed: false,
         currentState,
         reason: `Order #${liveOrder.orderNumber} cannot transition from ${currentState} to READY.`,
+      };
+    }
+    return {allowed: true, currentState};
+  }
+
+  if (targetStage === 'DISPATCHED') {
+    if (getOperationalStateRank(currentState) >= getOperationalStateRank('OUT_FOR_DELIVERY')) {
+      return {
+        allowed: false,
+        alreadyAtOrBeyondTarget: true,
+        currentState,
+        reason: `Order #${liveOrder.orderNumber} is already ${currentState.replace(/_/g, ' ')}.`,
       };
     }
     return {allowed: true, currentState};
@@ -232,6 +251,67 @@ export function validateOrderStatusTransition(
 }
 
 /**
+ * Strips any stale status/operationalState/orderRevision fields from an offline queue payload
+ * if the authoritative Firestore order document has already reached an equal or higher lifecycle rank
+ * or higher revision, preventing offline sync races from ever reversing Counter status.
+ */
+export function guardAgainstStaleOrderSyncPatch(
+  liveOrder: OrderRecord,
+  queuedPayload: Record<string, unknown>,
+): Record<string, unknown> | null {
+  const liveState = resolveOperationalState(liveOrder);
+  const liveRank = getOperationalStateRank(liveState);
+  const liveRevision = Number(liveOrder.orderRevision) || 1;
+
+  const queuedOpState =
+    typeof queuedPayload.operationalState === 'string'
+      ? (queuedPayload.operationalState as OperationalOrderState)
+      : undefined;
+  const queuedLegacyStatus =
+    typeof queuedPayload.status === 'string' ? (queuedPayload.status as OrderStatus) : undefined;
+  const queuedState =
+    queuedOpState || queuedLegacyStatus
+      ? resolveOperationalState({
+          ...liveOrder,
+          operationalState: queuedOpState,
+          status: queuedLegacyStatus || liveOrder.status,
+        })
+      : liveState;
+  const queuedRank = getOperationalStateRank(queuedState);
+  const queuedRevision =
+    typeof queuedPayload.orderRevision === 'number' ? queuedPayload.orderRevision : undefined;
+
+  const isStaleRevision = queuedRevision !== undefined && queuedRevision < liveRevision;
+  const isRegressingRank =
+    (queuedOpState !== undefined || queuedLegacyStatus !== undefined) && queuedRank <= liveRank && queuedState !== liveState;
+
+  if (!isStaleRevision && !isRegressingRank) {
+    return queuedPayload;
+  }
+
+  // Strip status-regressing keys while retaining safe non-status updates if any remain
+  const safeClone: Record<string, unknown> = {...queuedPayload};
+  delete safeClone.status;
+  delete safeClone.operationalState;
+  delete safeClone.orderRevision;
+  delete safeClone.readyAt;
+  delete safeClone.readyBy;
+  delete safeClone.completedAt;
+  delete safeClone.completedBy;
+  delete safeClone.dispatchedAt;
+  delete safeClone.acceptedAt;
+  delete safeClone.acceptedBy;
+
+  const remainingMeaningfulKeys = Object.keys(safeClone).filter(
+    (k) => k !== 'updatedAt' && k !== 'updatedBy' && k !== 'pendingSync',
+  );
+  if (remainingMeaningfulKeys.length === 0) {
+    return null;
+  }
+  return safeClone;
+}
+
+/**
  * Builds the targeted Firestore update payload for a verified stage transition.
  * Preserves all existing customer, payment, receipt, KOT, and rider fields.
  */
@@ -253,6 +333,29 @@ export function buildOrderStageTransitionPatch(params: {
   const {liveOrder, targetStage, actor, nowIso, prepTargetMinutes, collectFullCashOnComplete} = params;
   const nextRevision = (Number(liveOrder.orderRevision) || 1) + 1;
   const docId = resolveOrderDocId(liveOrder);
+
+  if (targetStage === 'CONFIRMED' || targetStage === 'SENT_TO_KITCHEN') {
+    const patch: Record<string, unknown> = {
+      status: 'accepted',
+      operationalState: 'CONFIRMED',
+      acceptedAt: liveOrder.acceptedAt || nowIso,
+      acceptedBy: liveOrder.acceptedBy || actor,
+      orderRevision: nextRevision,
+      updatedBy: actor,
+      updatedAt: nowIso,
+    };
+    if (targetStage === 'SENT_TO_KITCHEN') {
+      patch.kitchenSentAt = liveOrder.kitchenSentAt || nowIso;
+    }
+    return {
+      nextLegacyStatus: 'accepted',
+      nextOperationalState: 'CONFIRMED',
+      nextRevision,
+      deterministicEventId: `evt_${targetStage.toLowerCase()}_${docId}_r${nextRevision}`,
+      deterministicNotificationId: `notif_${targetStage.toLowerCase()}_${docId}_r${nextRevision}`,
+      orderPatch: patch,
+    };
+  }
 
   if (targetStage === 'PREPARING') {
     return {
@@ -290,6 +393,28 @@ export function buildOrderStageTransitionPatch(params: {
         preparationStartedAt: liveOrder.preparationStartedAt || nowIso,
         readyAt: liveOrder.readyAt || nowIso,
         readyBy: actor,
+        orderRevision: nextRevision,
+        updatedBy: actor,
+        updatedAt: nowIso,
+      },
+    };
+  }
+
+  if (targetStage === 'DISPATCHED') {
+    return {
+      nextLegacyStatus: 'dispatched',
+      nextOperationalState: 'OUT_FOR_DELIVERY',
+      nextRevision,
+      deterministicEventId: `evt_dispatched_${docId}_r${nextRevision}`,
+      deterministicNotificationId: `notif_dispatched_${docId}_r${nextRevision}`,
+      orderPatch: {
+        status: 'dispatched',
+        operationalState: 'OUT_FOR_DELIVERY',
+        acceptedAt: liveOrder.acceptedAt || nowIso,
+        acceptedBy: liveOrder.acceptedBy || actor,
+        preparationStartedAt: liveOrder.preparationStartedAt || nowIso,
+        readyAt: liveOrder.readyAt || nowIso,
+        dispatchedAt: liveOrder.dispatchedAt || nowIso,
         orderRevision: nextRevision,
         updatedBy: actor,
         updatedAt: nowIso,

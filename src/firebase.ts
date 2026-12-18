@@ -71,10 +71,14 @@ export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({prompt: 'select_account'});
 export const storage = getStorage(app);
 
-export const OWNER_EMAILS = new Set([
-  'derashanwariresturantfastfood@gmail.com',
-  'derashanwarirestaurantfastfood@gmail.com',
-]);
+export const PRIMARY_OWNER_EMAIL = 'derashanwarirestaurantfastfood@gmail.com';
+
+export const OWNER_EMAILS = new Set([PRIMARY_OWNER_EMAIL]);
+
+export function isPrimaryOwnerEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return email.trim().toLowerCase() === PRIMARY_OWNER_EMAIL;
+}
 
 export enum OperationType {
   CREATE = 'create',

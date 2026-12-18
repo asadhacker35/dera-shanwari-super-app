@@ -5,8 +5,10 @@ import test from 'node:test';
 import {
   canStaffManageOffers,
   canStaffPrint,
+  getAuthorizedPortals,
   hasPortalAccess,
   isRecordActive,
+  isRecordPending,
   pickPrimaryRole,
   resolveEffectiveRoles,
   toAdminRoleOrNull,
@@ -18,7 +20,16 @@ import {
   resolveValidatedOfferPrice,
   validateOfferDraft,
 } from '../../src/lib/offers.ts';
-import type {AuthorizedStaffEmail, DailyOffer} from '../../src/types.ts';
+import {
+  isPrimaryOwnerEmail,
+  PRIMARY_OWNER_EMAIL,
+} from '../../src/firebase.ts';
+import {
+  buildOrderStageTransitionPatch,
+  guardAgainstStaleOrderSyncPatch,
+  validateOrderStatusTransition,
+} from '../../src/lib/orderDocumentRef.ts';
+import type {AuthorizedStaffEmail, DailyOffer, OrderRecord} from '../../src/types.ts';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '../..');
 
@@ -34,7 +45,7 @@ function makeOffer(overrides: Partial<DailyOffer> = {}): DailyOffer {
     expiresAt: '2026-12-18T23:59:59.000Z',
     available: true,
     published: true,
-    createdBy: 'derashanwariresturantfastfood@gmail.com',
+    createdBy: PRIMARY_OWNER_EMAIL,
     createdAt: '2026-12-18T00:00:00.000Z',
     updatedAt: '2026-12-18T00:00:00.000Z',
     ...overrides,
@@ -49,9 +60,46 @@ function makeStaff(overrides: Partial<AuthorizedStaffEmail> = {}): AuthorizedSta
     role: 'counter',
     status: 'active',
     active: true,
-    createdBy: 'derashanwariresturantfastfood@gmail.com',
+    createdBy: PRIMARY_OWNER_EMAIL,
     createdAt: '2026-12-18T00:00:00.000Z',
     updatedAt: '2026-12-18T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function makeOrder(overrides: Partial<OrderRecord> = {}): OrderRecord {
+  return {
+    id: 'order_1001',
+    firestoreDocId: 'order_1001',
+    orderNumber: 'DS-1001',
+    channel: 'counter_app',
+    orderType: 'delivery',
+    status: 'pending',
+    operationalState: 'NEW',
+    orderRevision: 1,
+    customerName: 'Bilal Khan',
+    customerPhone: '03001234567',
+    items: [
+      {
+        lineId: 'line_1',
+        itemId: 'item_1',
+        name: 'Chicken Karahi',
+        quantity: 1,
+        unitPricePkr: 1600,
+        lineTotalPkr: 1600,
+      },
+    ],
+    subtotalPkr: 1600,
+    discountPkr: 0,
+    taxPkr: 0,
+    deliveryFeePkr: 150,
+    extraChargesPkr: 0,
+    totalPkr: 1750,
+    paidPkr: 0,
+    paymentMethod: 'Cash on Delivery',
+    paymentStatus: 'unpaid',
+    createdAt: '2026-12-18T09:00:00.000Z',
+    updatedAt: '2026-12-18T09:00:00.000Z',
     ...overrides,
   };
 }
@@ -201,23 +249,40 @@ test('offers: validity, expiry blocking, status labels, and price validation', (
   );
 });
 
-test('firestore.rules: static assertions on single owner email, multi-role RBAC, dailyOffers, printJobs, tables, and audit hardening', () => {
-  const rules = fs.readFileSync(path.join(ROOT_DIR, 'firestore.rules'), 'utf8');
+test('firestore.rules & app code: strictly enforce exact Primary Owner Gmail (restaurant) and reject misspelled resturant', () => {
+  assert.equal(PRIMARY_OWNER_EMAIL, 'derashanwarirestaurantfastfood@gmail.com');
+  assert.equal(isPrimaryOwnerEmail('derashanwarirestaurantfastfood@gmail.com'), true);
+  assert.equal(isPrimaryOwnerEmail('  DERASHANWARIRESTAURANTFASTFOOD@GMAIL.COM  '), true);
+  assert.equal(isPrimaryOwnerEmail('derashanwariresturantfastfood@gmail.com'), false);
+  assert.equal(isPrimaryOwnerEmail(''), false);
+  assert.equal(isPrimaryOwnerEmail(null), false);
 
-  // Single bootstrapped primary owner email
-  assert.ok(rules.includes("authEmailLower() == 'derashanwariresturantfastfood@gmail.com'"));
-  assert.equal(rules.includes("'derashanwarirestaurantfastfood@gmail.com'"), false);
+  const rules = fs.readFileSync(path.join(ROOT_DIR, 'firestore.rules'), 'utf8');
+  const dbRules = fs.readFileSync(path.join(ROOT_DIR, 'database/firestore.rules'), 'utf8');
+  const storageRules = fs.readFileSync(path.join(ROOT_DIR, 'storage.rules'), 'utf8');
+  const firebaseTs = fs.readFileSync(path.join(ROOT_DIR, 'src/firebase.ts'), 'utf8');
+  const serverTs = fs.readFileSync(path.join(ROOT_DIR, 'server.ts'), 'utf8');
+
+  // Single bootstrapped primary owner email (correct spelling only)
+  assert.ok(rules.includes("authEmailLower() == 'derashanwarirestaurantfastfood@gmail.com'"));
+  assert.equal(rules.includes('derashanwariresturantfastfood@gmail.com'), false);
+  assert.ok(dbRules.includes("authEmailLower() == 'derashanwarirestaurantfastfood@gmail.com'"));
+  assert.equal(dbRules.includes('derashanwariresturantfastfood@gmail.com'), false);
+  assert.ok(storageRules.includes("authEmailLower() == 'derashanwarirestaurantfastfood@gmail.com'"));
+  assert.equal(storageRules.includes('derashanwariresturantfastfood@gmail.com'), false);
+  assert.equal(firebaseTs.includes('derashanwariresturantfastfood@gmail.com'), false);
+  assert.equal(serverTs.includes('derashanwariresturantfastfood@gmail.com'), false);
 
   // Global default deny
   assert.ok(rules.includes('allow read, write: if false;'));
 
   // Strict Admin separation (no cashier/kitchen/waiter in isAdmin)
   assert.ok(rules.includes("hasActiveEmailRole(['owner', 'manager', 'accountant'])"));
-  assert.ok(rules.includes("activeAdminDoc().get('role', '') in ['owner', 'manager', 'accountant']"));
+  assert.ok(rules.includes("hasAdminRole(['owner', 'manager', 'accountant'])"));
 
   // Multi-role support
-  assert.ok(rules.includes('activeEmailRecord().roles is list'));
-  assert.ok(rules.includes('activeEmailRecord().roles.hasAny(allowedRoles)'));
+  assert.ok(rules.includes('docData.roles is list'));
+  assert.ok(rules.includes('docData.roles.hasAny(allowedRoles)'));
   assert.ok(rules.includes('function canManageOffers()'));
   assert.ok(rules.includes('function canReleaseTables()'));
 
@@ -227,12 +292,14 @@ test('firestore.rules: static assertions on single owner email, multi-role RBAC,
   assert.ok(rules.includes('allow get, list: if isAdminOrCounter() || isApprovedWaiter();'));
   assert.ok(rules.includes('match /private/{docId}'));
 
-  // authorizedEmails allowlist extended & owner-only writes
+  // authorizedEmails allowlist supports pending + multi-role + manager non-owner management
   assert.ok(rules.includes("'roles', 'canManageOffers', 'canReleaseTables'"));
+  assert.ok(rules.includes("data.status in ['pending', 'active', 'suspended', 'revoked']"));
   assert.ok(rules.includes('data.roles is list && data.roles.size() <= 8'));
   assert.ok(rules.includes('match /permissionAuditLogs/{logId}'));
   assert.ok(rules.includes('incoming().actorEmail.lower() == authEmailLower()'));
   assert.ok(rules.includes('allow update, delete: if false;'));
+  assert.ok(rules.includes("'kitchenSentAt'"));
 
   // dailyOffers rules, schema, and immutability
   assert.ok(rules.includes('match /dailyOffers/{offerId}'));
@@ -274,13 +341,74 @@ test('firestore.rules: static assertions on single owner email, multi-role RBAC,
   assert.ok(rules.includes("isApprovedRider() && existing().get('riderId', '') == request.auth.uid"));
 });
 
+test('staffRoles: strict 5-portal filtering & pending status handling', () => {
+  const pendingStaff = makeStaff({status: 'pending', active: false, role: 'counter', roles: ['counter']});
+  assert.equal(isRecordPending(pendingStaff), true);
+  assert.equal(isRecordActive(pendingStaff), false);
+  assert.deepEqual(getAuthorizedPortals(pendingStaff, false), []);
+  assert.deepEqual(getAuthorizedPortals(null, false), []);
+
+  const ownerPortals = getAuthorizedPortals(null, true);
+  assert.deepEqual(ownerPortals, ['admin', 'counter', 'waiter', 'rider']);
+
+  const waiterOnly = makeStaff({role: 'waiter', roles: ['waiter']});
+  assert.deepEqual(getAuthorizedPortals(waiterOnly, false), ['waiter']);
+
+  const counterRider = makeStaff({role: 'counter', roles: ['counter', 'rider']});
+  assert.deepEqual(getAuthorizedPortals(counterRider, false), ['counter', 'rider']);
+});
+
+test('orderDocumentRef: enforces monotonic non-reversing Counter transitions and strips stale offline queue status patches', () => {
+  // Forward progression across all 6 stages
+  const newOrder = makeOrder({status: 'pending', operationalState: 'NEW', orderRevision: 1});
+  assert.equal(validateOrderStatusTransition(newOrder, 'CONFIRMED').allowed, true);
+  const patch1 = buildOrderStageTransitionPatch({
+    liveOrder: newOrder,
+    targetStage: 'CONFIRMED',
+    actor: PRIMARY_OWNER_EMAIL,
+    nowIso: '2026-12-18T09:05:00.000Z',
+  });
+  assert.equal(patch1.nextOperationalState, 'CONFIRMED');
+  assert.equal(patch1.nextRevision, 2);
+
+  // Ready order cannot move backward to PREPARING or CONFIRMED or SENT_TO_KITCHEN
+  const readyOrder = makeOrder({status: 'ready', operationalState: 'READY', orderRevision: 4});
+  assert.equal(validateOrderStatusTransition(readyOrder, 'CONFIRMED').allowed, false);
+  assert.equal(validateOrderStatusTransition(readyOrder, 'SENT_TO_KITCHEN').allowed, false);
+  assert.equal(validateOrderStatusTransition(readyOrder, 'PREPARING').allowed, false);
+  assert.equal(validateOrderStatusTransition(readyOrder, 'READY').allowed, false);
+  assert.equal(validateOrderStatusTransition(readyOrder, 'DISPATCHED').allowed, true);
+
+  // Stale queued offline write from revision 2 attempting to set status='accepted' onto live revision 4 ('ready') is blocked
+  const strippedOnlyStatus = guardAgainstStaleOrderSyncPatch(readyOrder, {
+    status: 'accepted',
+    operationalState: 'CONFIRMED',
+    orderRevision: 2,
+    updatedAt: '2026-12-18T09:02:00.000Z',
+  });
+  assert.equal(strippedOnlyStatus, null);
+
+  // Stale queued write containing non-status notes keeps notes while stripping status regression
+  const sanitized = guardAgainstStaleOrderSyncPatch(readyOrder, {
+    status: 'preparing',
+    operationalState: 'PREPARING',
+    orderRevision: 2,
+    notes: 'Extra green chutney',
+    updatedAt: '2026-12-18T09:03:00.000Z',
+  });
+  assert.ok(sanitized);
+  assert.equal(sanitized.notes, 'Extra green chutney');
+  assert.equal('status' in sanitized, false);
+  assert.equal('operationalState' in sanitized, false);
+});
+
 test('storage.rules, firestore.indexes.json, and firebase.json: static security & production config assertions', () => {
   const storageRules = fs.readFileSync(path.join(ROOT_DIR, 'storage.rules'), 'utf8');
   assert.ok(storageRules.includes('match /dailyOffers/{offerId}/{fileName}'));
   assert.ok(storageRules.includes('match /menu/{allPaths=**}'));
   assert.ok(storageRules.includes('request.resource.size < 5 * 1024 * 1024'));
   assert.ok(storageRules.includes("request.resource.contentType.matches('image/.*')"));
-  assert.ok(storageRules.includes("'derashanwariresturantfastfood@gmail.com'"));
+  assert.equal(storageRules.includes('derashanwariresturantfastfood@gmail.com'), false);
   assert.ok(storageRules.includes("'derashanwarirestaurantfastfood@gmail.com'"));
   assert.ok(storageRules.includes('allow read, write: if false;'));
 

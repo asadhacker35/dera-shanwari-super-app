@@ -249,7 +249,7 @@ export type OrderStatus =
 export type CounterStageKey = 'new' | 'preparing' | 'ready' | 'delivery' | 'completed';
 export type CounterSixQueueKey = 'new' | 'preparing' | 'ready' | 'dispatch' | 'cash_due' | 'completed';
 
-export type StaffAccessStatus = 'active' | 'suspended' | 'revoked';
+export type StaffAccessStatus = 'pending' | 'active' | 'suspended' | 'revoked';
 
 export type StaffRoleOption = AdminRole | 'rider';
 
@@ -299,7 +299,16 @@ export interface DailyOffer {
 
 export interface PermissionAuditLog {
   id: string;
-  action: 'grant' | 'activate' | 'deactivate' | 'suspend' | 'revoke' | 'role_change' | 'delete';
+  action:
+    | 'grant'
+    | 'approve'
+    | 'reject'
+    | 'activate'
+    | 'deactivate'
+    | 'suspend'
+    | 'revoke'
+    | 'role_change'
+    | 'delete';
   targetEmail: string;
   targetName?: string;
   previousRole?: string;
@@ -838,6 +847,7 @@ export interface OrderRecord {
   bumpResolutionNote?: string;
   acceptedAt?: string;
   acceptedBy?: string;
+  kitchenSentAt?: string;
   readyBy?: string;
   dispatchedAt?: string;
   deliveredAt?: string;

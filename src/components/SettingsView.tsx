@@ -211,7 +211,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
   }, [adminProfile?.name, user?.displayName]);
 
   const adminName = adminProfile?.name || user?.displayName || 'Dera Shanwari Admin';
-  const adminEmail = user?.email || adminProfile?.email || 'derashanwariresturantfastfood@gmail.com';
+  const adminEmail = user?.email || adminProfile?.email || 'derashanwarirestaurantfastfood@gmail.com';
   const adminInitials = useMemo(() => {
     const parts = adminName.trim().split(/\s+/).filter(Boolean);
     if (parts.length === 0) return 'DS';

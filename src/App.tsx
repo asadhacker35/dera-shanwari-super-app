@@ -135,9 +135,9 @@ function AdminAppShell({
     );
   }
 
-  // Strictly redirect Counter-only accounts to CounterApp (zero access to Admin accounting)
+  // Strictly redirect Counter-only accounts to CounterApp (zero access to Admin accounting or cross-portal links)
   if (isCounterStaff && !isAuthorizedAdmin) {
-    return <CounterApp onOpenCustomerMenu={onOpenCustomerStorefront} />;
+    return <CounterApp />;
   }
 
   if (!isAuthorizedAdmin) {
@@ -306,10 +306,7 @@ export default function App() {
     return (
       <ErrorBoundary>
         {quotaBanner}
-        <RiderApp
-          onBackToAdmin={ENV_APP_MODE === 'dual' ? () => switchMode('admin') : undefined}
-          onOpenCustomerMenu={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
-        />
+        <RiderApp />
       </ErrorBoundary>
     );
   }
@@ -319,10 +316,7 @@ export default function App() {
       <ErrorBoundary>
         {quotaBanner}
         <AdminDataProvider disableAutoPrint>
-          <CounterApp
-            onBackToAdmin={ENV_APP_MODE === 'dual' ? () => switchMode('admin') : undefined}
-            onOpenCustomerMenu={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
-          />
+          <CounterApp />
         </AdminDataProvider>
       </ErrorBoundary>
     );
@@ -333,10 +327,7 @@ export default function App() {
       <ErrorBoundary>
         {quotaBanner}
         <AdminDataProvider disableAutoPrint>
-          <WaiterApp
-            onBackToAdmin={ENV_APP_MODE === 'dual' ? () => switchMode('admin') : undefined}
-            onOpenCustomerMenu={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
-          />
+          <WaiterApp />
         </AdminDataProvider>
       </ErrorBoundary>
     );

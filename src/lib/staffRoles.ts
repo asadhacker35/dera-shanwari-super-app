@@ -87,6 +87,13 @@ export function isRecordActive(
   return record.active === true && record.status === 'active';
 }
 
+export function isRecordPending(
+  record?: Pick<AuthorizedStaffEmail, 'active' | 'status'> | null,
+): boolean {
+  if (!record) return false;
+  return record.status === 'pending';
+}
+
 export function hasPortalAccess(
   record: Pick<AuthorizedStaffEmail, 'role' | 'roles' | 'active' | 'status'> | null | undefined,
   portal: PortalKey,
@@ -109,6 +116,18 @@ export function hasPortalAccess(
     return roles.some((r) => RIDER_PORTAL_ROLES.has(r));
   }
   return false;
+}
+
+export function getAuthorizedPortals(
+  record: Pick<AuthorizedStaffEmail, 'role' | 'roles' | 'active' | 'status'> | null | undefined,
+  isOwner = false,
+): Exclude<PortalKey, 'customer'>[] {
+  const portals: Exclude<PortalKey, 'customer'>[] = [];
+  if (hasPortalAccess(record, 'admin', isOwner)) portals.push('admin');
+  if (hasPortalAccess(record, 'counter', isOwner)) portals.push('counter');
+  if (hasPortalAccess(record, 'waiter', isOwner)) portals.push('waiter');
+  if (hasPortalAccess(record, 'rider', isOwner)) portals.push('rider');
+  return portals;
 }
 
 export function canStaffManageOffers(

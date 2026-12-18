@@ -33,6 +33,7 @@ import {
   googleProvider,
   handleFirestoreError,
   isFirestoreInternalError,
+  isPrimaryOwnerEmail,
   logFirestoreDiagnostic,
   OperationType,
   OWNER_EMAILS,
@@ -86,6 +87,7 @@ import {downloadDailyReportArchivePdf} from '../lib/reports';
 import {
   attachFirestoreDocIdentity,
   buildOrderStageTransitionPatch,
+  guardAgainstStaleOrderSyncPatch,
   resolveAuthoritativeOrderRef,
   resolveOrderDocId,
   validateOrderStatusTransition,
@@ -105,10 +107,12 @@ import {
 import {
   buildSafeRiderAssignmentPushPayload,
   evaluateCodHandover,
+  getOperationalStateRank,
   getOrCreateDeviceId,
   isValidStaffEmailFormat,
   isVerifiedOnlinePaid,
   normalizeAuthorizedEmailKey,
+  resolveOperationalState,
 } from '../lib/orderStateMachine';
 import {buildLegacyOrderMigrationPlan} from '../lib/legacyMigration';
 import {
@@ -347,6 +351,23 @@ interface AdminDataContextValue {
     reason?: string,
   ) => Promise<void>;
   revokeStaffEmail: (emailKey: string, reason: string) => Promise<void>;
+  approveStaffRequest: (input: {
+    email: string;
+    name: string;
+    roles: StaffRoleOption[];
+    canManageOffers?: boolean;
+    canReleaseTables?: boolean;
+    notes?: string;
+    sourceUid?: string;
+    sourceType?: 'waiter' | 'rider' | 'email';
+  }) => Promise<void>;
+  rejectStaffRequest: (input: {
+    email: string;
+    name?: string;
+    reason: string;
+    sourceUid?: string;
+    sourceType?: 'waiter' | 'rider' | 'email';
+  }) => Promise<void>;
   saveDailyOffer: (input: Omit<DailyOffer, 'createdBy' | 'createdAt' | 'updatedAt' | 'updatedBy'>) => Promise<void>;
   deleteDailyOffer: (offerId: string) => Promise<void>;
   toggleDailyOfferPublished: (offerId: string, published: boolean) => Promise<void>;
@@ -578,6 +599,18 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   );
   const [authError, setAuthError] = useState<string | null>(null);
   const [loggedOutExplicitly, setLoggedOutExplicitly] = useState(false);
+  const loggedOutExplicitlyRef = useRef<boolean>(false);
+  const disableAutoPrintRef = useRef<boolean>(disableAutoPrint);
+  const hasCachedWaiterSessionRef = useRef<boolean>(hasCachedWaiterSession);
+  useEffect(() => {
+    loggedOutExplicitlyRef.current = loggedOutExplicitly;
+  }, [loggedOutExplicitly]);
+  useEffect(() => {
+    disableAutoPrintRef.current = disableAutoPrint;
+  }, [disableAutoPrint]);
+  useEffect(() => {
+    hasCachedWaiterSessionRef.current = hasCachedWaiterSession;
+  }, [hasCachedWaiterSession]);
 
   const [isSyncing, setIsSyncing] = useState(false);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
@@ -757,8 +790,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   }, []);
 
   const isOwner = Boolean(
-    (user?.email && user.emailVerified && OWNER_EMAILS.has(user.email.toLowerCase())) ||
-      (adminProfile?.email && OWNER_EMAILS.has(adminProfile.email.toLowerCase())),
+    !loggedOutExplicitly &&
+      ((user?.email && user.emailVerified && isPrimaryOwnerEmail(user.email)) ||
+        (adminProfile?.email && isPrimaryOwnerEmail(adminProfile.email))),
   );
   const assignedRoles = useMemo<StaffRoleOption[]>(() => {
     if (isOwner) return ['owner'];
@@ -863,7 +897,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   }, []);
 
   useEffect(() => {
-    const fastFallbackTimer = setTimeout(() => setAuthReady(true), 450);
+    const fastFallbackTimer = setTimeout(() => setAuthReady(true), 3000);
     let cancelled = false;
     let unsubAuth: (() => void) | null = null;
 
@@ -873,8 +907,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         clearTimeout(fastFallbackTimer);
         setUser(u);
         setAuthError(null);
+        const isDisableAutoPrint = disableAutoPrintRef.current;
+        const hadCachedWaiter = hasCachedWaiterSessionRef.current;
         if (!u) {
-          if (loggedOutExplicitly) {
+          if (loggedOutExplicitlyRef.current) {
             sessionRestoredRef.current = false;
             setCurrentAuthRecord(null);
             setAdminProfile(null);
@@ -882,7 +918,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             setWaiterProfileLoaded(false);
             writeCachedAdminSession(null);
             writeCachedWaiterSession(null);
-          } else if (!hasCachedWaiterSession) {
+          } else if (!hadCachedWaiter) {
+            setCurrentAuthRecord(null);
+            setAdminProfile(null);
+            writeCachedAdminSession(null);
             setWaiterProfile(null);
             setWaiterProfileLoaded(true);
           }
@@ -891,6 +930,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         }
 
         sessionRestoredRef.current = true;
+        loggedOutExplicitlyRef.current = false;
         setLoggedOutExplicitly(false);
         setIsOfflinePosMode(false);
         try {
@@ -899,12 +939,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           // ignore storage errors
         }
         const emailLower = normalizeAuthorizedEmailKey(u.email || '');
-        const ownerMatch = Boolean(u.emailVerified && OWNER_EMAILS.has(emailLower));
+        const ownerMatch = Boolean(u.emailVerified && isPrimaryOwnerEmail(emailLower));
 
         if (ownerMatch) {
           const immediateProfile: AdminUser = {
             uid: u.uid,
-            email: u.email || '',
+            email: emailLower,
             name: u.displayName || 'Dera Shanwari Owner',
             role: 'owner',
             roles: ['owner'],
@@ -923,7 +963,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         }
 
         try {
-          // 1. Check Gmail-based staff authorization registry first (supports multi-role: Counter+Waiter, etc. + revocation)
+          // 1. Check Gmail-based staff authorization registry first (supports multi-role: Counter+Waiter, etc. + pending/revocation)
           if (emailLower && isValidStaffEmailFormat(emailLower) && !ownerMatch) {
             const emailAuthRef = doc(db, 'authorizedEmails', emailLower);
             const emailAuthSnap = await getDoc(emailAuthRef).catch(() => null);
@@ -945,7 +985,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                   const approvedWaiter: WaiterRecord = {
                     id: u.uid,
                     uid: u.uid,
-                    email: u.email || emailLower,
+                    email: emailLower,
                     name: authData.name || u.displayName || 'Waiter',
                     photoUrl: u.photoURL || '',
                     status: 'approved',
@@ -967,7 +1007,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                 if (adminRole && (hasPortalAccess(authData, 'admin', false) || hasPortalAccess(authData, 'counter', false))) {
                   const profile: AdminUser = {
                     uid: u.uid,
-                    email: u.email || emailLower,
+                    email: emailLower,
                     name: authData.name || u.displayName || 'Staff',
                     role: adminRole,
                     roles: effRoles,
@@ -980,13 +1020,26 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                   setAuthReady(true);
                   return;
                 }
-                if (effRoles.includes('waiter') && disableAutoPrint) {
+                if (effRoles.includes('waiter') && isDisableAutoPrint) {
                   setAuthReady(true);
                   return;
                 }
+              } else if (authData.status === 'pending') {
+                setCurrentAuthRecord(authData);
+                setAdminProfile(null);
+                setWaiterProfile(null);
+                writeCachedAdminSession(null);
+                writeCachedWaiterSession(null);
+                if (!isDisableAutoPrint) {
+                  setAuthError(
+                    `Access Pending: Your Gmail account (${emailLower}) is waiting for Owner/Admin approval in Staff Access Control.`,
+                  );
+                }
+                setAuthReady(true);
+                return;
               } else {
                 // Explicitly suspended or revoked — immediately deny access & clear cached session
-                setCurrentAuthRecord(null);
+                setCurrentAuthRecord(authData);
                 setAdminProfile(null);
                 setWaiterProfile(null);
                 writeCachedAdminSession(null);
@@ -1004,10 +1057,27 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           const adminRef = doc(db, 'admins', u.uid);
           const found = await getDoc(adminRef);
           if (found.exists()) {
-            const profile = {uid: found.id, ...(found.data() as Omit<AdminUser, 'uid'>)};
-            if (profile.active) {
-              setAdminProfile(profile);
-              writeCachedAdminSession({...profile, cachedAt: new Date().toISOString()});
+            const rawProfile = {uid: found.id, ...(found.data() as Omit<AdminUser, 'uid'>)};
+            if (ownerMatch) {
+              // Owner can NEVER be suspended, demoted, or locked out
+              const ownerProfile: AdminUser = {
+                ...rawProfile,
+                uid: u.uid,
+                email: emailLower,
+                role: 'owner',
+                roles: ['owner'],
+                canManageOffers: true,
+                canReleaseTables: true,
+                active: true,
+              };
+              setAdminProfile(ownerProfile);
+              writeCachedAdminSession({...ownerProfile, cachedAt: new Date().toISOString()});
+              if (!rawProfile.active || rawProfile.role !== 'owner') {
+                void setDoc(adminRef, {...ownerProfile, updatedAt: new Date().toISOString()}, {merge: true}).catch(() => {});
+              }
+            } else if (rawProfile.active) {
+              setAdminProfile(rawProfile);
+              writeCachedAdminSession({...rawProfile, cachedAt: new Date().toISOString()});
             } else {
               setAdminProfile(null);
               writeCachedAdminSession(null);
@@ -1016,7 +1086,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           } else if (ownerMatch) {
             const ownerDoc: AdminUser = {
               uid: u.uid,
-              email: u.email || '',
+              email: emailLower,
               name: u.displayName || 'Dera Shanwari Owner',
               role: 'owner',
               roles: ['owner'],
@@ -1026,13 +1096,13 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               createdAt: new Date().toISOString(),
               updatedAt: new Date().toISOString(),
             };
-            await setDoc(adminRef, ownerDoc, {merge: true});
+            await setDoc(adminRef, ownerDoc, {merge: true}).catch(() => {});
             setAdminProfile(ownerDoc);
             writeCachedAdminSession({...ownerDoc, cachedAt: new Date().toISOString()});
           } else {
             setAdminProfile(null);
             writeCachedAdminSession(null);
-            if (!disableAutoPrint) {
+            if (!isDisableAutoPrint) {
               setAuthError(
                 'This Google account is not authorized for Dera Shanwari Admin or Counter access. Ask the Owner to add your Gmail address in Staff Access Control.',
               );
@@ -1042,7 +1112,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           if (ownerMatch) {
             const fallbackProfile: AdminUser = {
               uid: u.uid,
-              email: u.email || '',
+              email: emailLower,
               name: u.displayName || 'Owner',
               role: 'owner',
               roles: ['owner'],
@@ -1052,7 +1122,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             };
             setAdminProfile(fallbackProfile);
             writeCachedAdminSession({...fallbackProfile, cachedAt: new Date().toISOString()});
-          } else if (!sessionRestoredRef.current && !disableAutoPrint) {
+          } else if (!sessionRestoredRef.current && !isDisableAutoPrint) {
             setAuthError(err instanceof Error ? err.message : 'Unable to verify staff role.');
           }
         } finally {
@@ -1071,13 +1141,13 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       clearTimeout(fastFallbackTimer);
       if (unsubAuth) unsubAuth();
     };
-  }, [disableAutoPrint, hasCachedWaiterSession, loggedOutExplicitly]);
+  }, []);
 
   // Real-time session revalidation watcher: if Admin suspends/revokes a Gmail account, kick out immediately!
   useEffect(() => {
     if (!user || !user.emailVerified || !isOnline) return;
     const emailLower = normalizeAuthorizedEmailKey(user.email || '');
-    if (!emailLower || OWNER_EMAILS.has(emailLower) || !isValidStaffEmailFormat(emailLower)) return;
+    if (!emailLower || isPrimaryOwnerEmail(emailLower) || !isValidStaffEmailFormat(emailLower)) return;
 
     const emailAuthRef = doc(db, 'authorizedEmails', emailLower);
     const unsub = onSnapshot(
@@ -1088,9 +1158,18 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           return;
         }
         const authData = {id: snap.id, ...(snap.data() as Omit<AuthorizedStaffEmail, 'id'>)};
+        if (authData.status === 'pending') {
+          setCurrentAuthRecord(authData);
+          setAdminProfile(null);
+          setWaiterProfile(null);
+          writeCachedAdminSession(null);
+          writeCachedWaiterSession(null);
+          setAuthError(`Access Pending: Your Gmail (${emailLower}) is waiting for Admin approval.`);
+          return;
+        }
         if (authData.active !== true || authData.status !== 'active') {
           sessionRestoredRef.current = false;
-          setCurrentAuthRecord(null);
+          setCurrentAuthRecord(authData);
           setAdminProfile(null);
           setWaiterProfile(null);
           writeCachedAdminSession(null);
@@ -1118,7 +1197,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         if (adminRole && (hasPortalAccess(authData, 'admin', false) || hasPortalAccess(authData, 'counter', false))) {
           const updatedProfile: AdminUser = {
             uid: user.uid,
-            email: user.email || emailLower,
+            email: emailLower,
             name: authData.name || user.displayName || 'Staff',
             role: adminRole,
             roles: effRoles,
@@ -1319,6 +1398,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
+    loggedOutExplicitlyRef.current = false;
     setLoggedOutExplicitly(false);
     if (typeof window !== 'undefined') {
       const proto = window.location.protocol;
@@ -1354,6 +1434,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
   const signInWithGoogleRedirect = useCallback(async () => {
     setAuthError(null);
+    loggedOutExplicitlyRef.current = false;
     setLoggedOutExplicitly(false);
     if (typeof window !== 'undefined' && window.location.protocol !== 'http:' && window.location.protocol !== 'https:') {
       const msg = 'Redirect sign-in requires https:// or http:// (cannot run on file://). Open the Live Admin Website below.';
@@ -1371,6 +1452,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   }, [pushToast, formatAuthErrorMessage]);
 
   const enterOfflinePosMode = useCallback(() => {
+    loggedOutExplicitlyRef.current = false;
     setLoggedOutExplicitly(false);
     setAuthError(null);
     setIsOfflinePosMode(true);
@@ -1393,6 +1475,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   }, []);
 
   const logout = useCallback(async () => {
+    loggedOutExplicitlyRef.current = true;
     setLoggedOutExplicitly(true);
     setIsOfflinePosMode(false);
     try {
@@ -1402,6 +1485,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     }
     sessionRestoredRef.current = false;
     autoRequestedWaiterUidRef.current = null;
+    setCurrentAuthRecord(null);
     setAdminProfile(null);
     setWaiterProfile(null);
     setWaiterProfileLoaded(false);
@@ -1664,59 +1748,93 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             });
           } else if (op.action === 'set' && op.payload) {
             const cleanPayload = stripUndefined(op.payload);
-            await setDoc(ref, cleanPayload, {merge: true});
-            if (op.collectionName === 'orders' && cleanPayload.orderNumber && cleanPayload.status) {
+            let effectiveOrderPayload: Record<string, unknown> | null = cleanPayload;
+            if (op.collectionName === 'orders') {
+              effectiveOrderPayload = await runTransaction(db, async (tx) => {
+                const snap = await tx.get(ref);
+                if (!snap.exists()) {
+                  tx.set(ref, cleanPayload, {merge: true});
+                  return cleanPayload;
+                }
+                const live = normalizeOrderDoc(snap.id, snap.data() as Record<string, unknown>);
+                const guarded = guardAgainstStaleOrderSyncPatch(live, cleanPayload);
+                if (!guarded) return null;
+                tx.update(ref, guarded);
+                return guarded;
+              });
+            } else {
+              await setDoc(ref, cleanPayload, {merge: true});
+            }
+            if (op.collectionName === 'orders' && effectiveOrderPayload && (effectiveOrderPayload.status || cleanPayload.orderNumber)) {
               const trackDoc = stripUndefined({
                 id: op.docId,
-                orderNumber: String(cleanPayload.orderNumber),
-                orderType: cleanPayload.orderType || 'delivery',
-                status: cleanPayload.status,
-                paymentMethod: cleanPayload.paymentMethod || 'Cash',
-                paymentStatus: cleanPayload.paymentStatus || 'unpaid',
-                paymentStateNormalized: cleanPayload.paymentStateNormalized,
-                paidPkr: cleanPayload.paidPkr !== undefined ? Number(cleanPayload.paidPkr) : undefined,
+                orderNumber: effectiveOrderPayload.orderNumber ? String(effectiveOrderPayload.orderNumber) : undefined,
+                orderType: effectiveOrderPayload.orderType,
+                status: effectiveOrderPayload.status,
+                paymentMethod: effectiveOrderPayload.paymentMethod,
+                paymentStatus: effectiveOrderPayload.paymentStatus,
+                paymentStateNormalized: effectiveOrderPayload.paymentStateNormalized,
+                paidPkr: effectiveOrderPayload.paidPkr !== undefined ? Number(effectiveOrderPayload.paidPkr) : undefined,
                 remainingBalancePkr:
-                  cleanPayload.remainingBalancePkr !== undefined
-                    ? Number(cleanPayload.remainingBalancePkr)
+                  effectiveOrderPayload.remainingBalancePkr !== undefined
+                    ? Number(effectiveOrderPayload.remainingBalancePkr)
                     : undefined,
-                totalPkr: Number(cleanPayload.totalPkr ?? 0) || 0,
-                preparationStartedAt: cleanPayload.preparationStartedAt,
-                preparationTargetMinutes: cleanPayload.preparationTargetMinutes,
-                readyAt: cleanPayload.readyAt,
-                completedAt: cleanPayload.completedAt,
-                riderId: cleanPayload.riderId,
-                riderName: cleanPayload.riderName,
-                riderPhone: cleanPayload.riderPhone,
-                updatedAt: String(cleanPayload.updatedAt || new Date().toISOString()),
+                totalPkr:
+                  effectiveOrderPayload.totalPkr !== undefined ? Number(effectiveOrderPayload.totalPkr) : undefined,
+                preparationStartedAt: effectiveOrderPayload.preparationStartedAt,
+                preparationTargetMinutes: effectiveOrderPayload.preparationTargetMinutes,
+                readyAt: effectiveOrderPayload.readyAt,
+                completedAt: effectiveOrderPayload.completedAt,
+                riderId: effectiveOrderPayload.riderId,
+                riderName: effectiveOrderPayload.riderName,
+                riderPhone: effectiveOrderPayload.riderPhone,
+                updatedAt: String(effectiveOrderPayload.updatedAt || new Date().toISOString()),
               });
               void setDoc(doc(db, 'publicOrderTracking', op.docId), trackDoc, {merge: true}).catch(() => {});
             }
           } else if (op.action === 'update' && op.payload) {
             const cleanPayload = stripUndefined(op.payload);
-            try {
-              await updateDoc(ref, cleanPayload);
-            } catch (updErr) {
-              const updCode = (updErr as {code?: string})?.code || '';
-              if (updCode === 'not-found') {
-                await setDoc(ref, cleanPayload, {merge: true});
-              } else {
-                throw updErr;
+            let effectiveOrderPatch: Record<string, unknown> | null = cleanPayload;
+            if (op.collectionName === 'orders') {
+              effectiveOrderPatch = await runTransaction(db, async (tx) => {
+                const snap = await tx.get(ref);
+                if (!snap.exists()) {
+                  tx.set(ref, cleanPayload, {merge: true});
+                  return cleanPayload;
+                }
+                const live = normalizeOrderDoc(snap.id, snap.data() as Record<string, unknown>);
+                const guarded = guardAgainstStaleOrderSyncPatch(live, cleanPayload);
+                if (!guarded) return null;
+                tx.update(ref, guarded);
+                return guarded;
+              });
+            } else {
+              try {
+                await updateDoc(ref, cleanPayload);
+              } catch (updErr) {
+                const updCode = (updErr as {code?: string})?.code || '';
+                if (updCode === 'not-found') {
+                  await setDoc(ref, cleanPayload, {merge: true});
+                } else {
+                  throw updErr;
+                }
               }
             }
-            if (op.collectionName === 'orders' && cleanPayload.status) {
+            if (op.collectionName === 'orders' && effectiveOrderPatch && effectiveOrderPatch.status) {
               const trackPatch = stripUndefined({
                 id: op.docId,
-                status: cleanPayload.status,
-                paymentStatus: cleanPayload.paymentStatus,
-                paymentStateNormalized: cleanPayload.paymentStateNormalized,
-                paidPkr: cleanPayload.paidPkr !== undefined ? Number(cleanPayload.paidPkr) : undefined,
+                status: effectiveOrderPatch.status,
+                paymentStatus: effectiveOrderPatch.paymentStatus,
+                paymentStateNormalized: effectiveOrderPatch.paymentStateNormalized,
+                paidPkr: effectiveOrderPatch.paidPkr !== undefined ? Number(effectiveOrderPatch.paidPkr) : undefined,
                 remainingBalancePkr:
-                  cleanPayload.remainingBalancePkr !== undefined
-                    ? Number(cleanPayload.remainingBalancePkr)
+                  effectiveOrderPatch.remainingBalancePkr !== undefined
+                    ? Number(effectiveOrderPatch.remainingBalancePkr)
                     : undefined,
-                totalPkr: cleanPayload.totalPkr !== undefined ? Number(cleanPayload.totalPkr) : undefined,
-                completedAt: cleanPayload.completedAt,
-                updatedAt: String(cleanPayload.updatedAt || new Date().toISOString()),
+                totalPkr:
+                  effectiveOrderPatch.totalPkr !== undefined ? Number(effectiveOrderPatch.totalPkr) : undefined,
+                completedAt: effectiveOrderPatch.completedAt,
+                updatedAt: String(effectiveOrderPatch.updatedAt || new Date().toISOString()),
               });
               void setDoc(doc(db, 'publicOrderTracking', op.docId), trackPatch, {merge: true}).catch(() => {});
             }
@@ -1938,6 +2056,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           break;
         case 'reviews':
           patchList(setReviews, true);
+          break;
+        case 'authorizedEmails':
+          patchList(setAuthorizedEmails, true);
+          break;
+        case 'permissionAuditLogs':
+          patchList(setPermissionAuditLogs, true);
           break;
         default:
           break;
@@ -3170,13 +3294,15 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       const tpl = mergeReceiptTemplate(settings);
       const jobs: {jobType: PrintJob['jobType']; text: string; idempotencyKey: string}[] = [];
 
-      // Automatically transition pending/accepted orders to "preparing" immediately on print so Customer site updates live
+      // Automatically transition NEW / CONFIRMED orders to PREPARING on print atomically (never backwards!)
       const nowIso = new Date().toISOString();
-      const shouldAutoStartPreparing = order.status === 'pending' || order.status === 'accepted';
+      const shouldAutoStartPreparing =
+        getOperationalStateRank(resolveOperationalState(order)) < getOperationalStateRank('PREPARING');
       const printedOrder: OrderRecord = shouldAutoStartPreparing
         ? {
             ...order,
             status: 'preparing',
+            operationalState: 'PREPARING',
             preparationStartedAt: order.preparationStartedAt || nowIso,
             preparationTargetMinutes: order.preparationTargetMinutes || settings.prepTargetMinutes || 20,
             updatedAt: nowIso,
@@ -3184,22 +3310,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         : order;
 
       if (shouldAutoStartPreparing) {
-        void safeUpdateDoc('orders', order.id, {
-          status: 'preparing',
-          preparationStartedAt: printedOrder.preparationStartedAt,
-          preparationTargetMinutes: printedOrder.preparationTargetMinutes,
-          updatedAt: nowIso,
+        void transitionOrderStage(order, 'PREPARING').then((res) => {
+          if (res.ok) {
+            dismissIncomingWebAlert(order.id);
+            pushToast('success', `Parchi printed — #${printedOrder.orderNumber} auto-updated to Preparing.`);
+          }
         });
-        void safeSetDoc(`orders/${order.id}/events`, `evt_print_${Date.now()}`, {
-          action: 'printed_auto_preparing',
-          fromStatus: order.status,
-          toStatus: 'preparing',
-          note: 'Receipt printed — automatically marked Preparing for kitchen & customer live tracking',
-          actorEmail: user?.email || 'admin',
-          createdAt: nowIso,
-        });
-        dismissIncomingWebAlert(order.id);
-        pushToast('success', `Parchi printed — #${printedOrder.orderNumber} auto-updated to Preparing.`);
       }
 
       if (mode === 'kitchen_addon') {
@@ -3999,6 +4115,119 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     [safeUpdateDoc, safeSetDoc, user, adminProfile, pushToast],
   );
 
+  const syncCrossPortalStaffRecords = useCallback(
+    async (params: {
+      emailKey: string;
+      name: string;
+      uid?: string;
+      roles: StaffRoleOption[];
+      isActive: boolean;
+      canManageOffers: boolean;
+      canReleaseTables: boolean;
+      nowIso: string;
+    }) => {
+      const {emailKey, name, uid, roles, isActive, canManageOffers: offersFlag, canReleaseTables: tablesFlag, nowIso} = params;
+      const shouldHaveWaiter = isActive && roles.includes('waiter');
+      const shouldHaveRider = isActive && roles.includes('rider');
+      const adminRole = toAdminRoleOrNull(roles);
+      const shouldHaveAdminDoc = isActive && Boolean(adminRole) && (
+        roles.includes('owner') || roles.includes('manager') || roles.includes('accountant') || roles.includes('counter') || roles.includes('cashier') || roles.includes('kitchen')
+      );
+
+      // Find all matching UIDs across state + Firestore for waiters, riders, admins
+      const waiterIds = new Set<string>();
+      const riderIds = new Set<string>();
+      const adminIds = new Set<string>();
+      if (uid) {
+        waiterIds.add(uid);
+        riderIds.add(uid);
+        adminIds.add(uid);
+      }
+      for (const w of waiters) {
+        if (normalizeAuthorizedEmailKey(w.email || '') === emailKey) waiterIds.add(w.id);
+      }
+      for (const r of riders) {
+        if (normalizeAuthorizedEmailKey(r.email || '') === emailKey) riderIds.add(r.id);
+      }
+      for (const a of admins) {
+        if (normalizeAuthorizedEmailKey(a.email || '') === emailKey) adminIds.add(a.uid);
+      }
+
+      if (isOnline && canSyncCloud) {
+        await Promise.all([
+          getDocs(query(collection(db, 'waiters'), where('email', '==', emailKey)))
+            .then((snap) => snap.forEach((d) => waiterIds.add(d.id)))
+            .catch(() => {}),
+          getDocs(query(collection(db, 'riders'), where('email', '==', emailKey)))
+            .then((snap) => snap.forEach((d) => riderIds.add(d.id)))
+            .catch(() => {}),
+          getDocs(query(collection(db, 'admins'), where('email', '==', emailKey)))
+            .then((snap) => snap.forEach((d) => adminIds.add(d.id)))
+            .catch(() => {}),
+        ]);
+      }
+
+      for (const wId of waiterIds) {
+        const ref = doc(db, 'waiters', wId);
+        const existsInState = waiters.some((w) => w.id === wId);
+        if (existsInState || isOnline) {
+          const snap = existsInState ? null : await getDoc(ref).catch(() => null);
+          if (existsInState || snap?.exists()) {
+            await updateDoc(ref, {
+              name,
+              status: shouldHaveWaiter ? 'approved' : 'suspended',
+              approvedBy: shouldHaveWaiter ? user?.email || 'admin' : undefined,
+              approvedAt: shouldHaveWaiter ? nowIso : undefined,
+              updatedAt: nowIso,
+            }).catch(() => {});
+          }
+        }
+      }
+
+      for (const rId of riderIds) {
+        const ref = doc(db, 'riders', rId);
+        const existsInState = riders.some((r) => r.id === rId);
+        if (existsInState || isOnline) {
+          const snap = existsInState ? null : await getDoc(ref).catch(() => null);
+          if (existsInState || snap?.exists()) {
+            await updateDoc(
+              ref,
+              stripUndefined({
+                name,
+                status: shouldHaveRider ? 'approved' : 'suspended',
+                isOnline: shouldHaveRider ? undefined : false,
+                updatedAt: nowIso,
+              }),
+            ).catch(() => {});
+          }
+        }
+      }
+
+      for (const aId of adminIds) {
+        const ref = doc(db, 'admins', aId);
+        const existsInState = admins.some((a) => a.uid === aId);
+        if (existsInState || isOnline) {
+          const snap = existsInState ? null : await getDoc(ref).catch(() => null);
+          if (existsInState || snap?.exists()) {
+            await updateDoc(
+              ref,
+              stripUndefined({
+                name,
+                role: adminRole || 'counter',
+                roles,
+                canManageOffers: offersFlag,
+                canReleaseTables: tablesFlag,
+                active: shouldHaveAdminDoc,
+                updatedAt: nowIso,
+              }),
+            ).catch(() => {});
+          }
+        }
+      }
+    },
+    [waiters, riders, admins, isOnline, canSyncCloud, user],
+  );
+
   const grantOrUpdateStaffEmail = useCallback(
     async (input: {
       email: string;
@@ -4009,25 +4238,38 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       canReleaseTables?: boolean;
       notes?: string;
     }) => {
-      if (!isAuthorizedAdmin) {
+      if (!isOwner && !isAuthorizedAdmin) {
         throw new Error('Only authorized Admins may manage staff Gmail access.');
       }
       const emailKey = normalizeAuthorizedEmailKey(input.email);
       if (!isValidStaffEmailFormat(emailKey)) {
         throw new Error('Enter a valid Gmail / Google email address.');
       }
+      if (isPrimaryOwnerEmail(emailKey) && !isOwner) {
+        throw new Error('Only the Primary Owner account can modify Owner permissions.');
+      }
       const cleanName = input.name.trim().slice(0, 120);
       if (!cleanName) {
         throw new Error('Staff full name is required.');
       }
       const nowIso = new Date().toISOString();
-      const actorEmail = user?.email || adminProfile?.email || 'admin';
-      const existing = authorizedEmails.find((e) => e.id === emailKey || e.email.toLowerCase() === emailKey);
-      const effectiveRoles: StaffRoleOption[] =
+      const actorEmail = normalizeAuthorizedEmailKey(user?.email || adminProfile?.email || 'admin');
+      const existing = authorizedEmails.find(
+        (e) => e.id === emailKey || normalizeAuthorizedEmailKey(e.email) === emailKey,
+      );
+      const rawRoles: StaffRoleOption[] =
         Array.isArray(input.roles) && input.roles.length > 0
           ? Array.from(new Set(input.roles))
           : [input.role];
-      const primaryRole = pickPrimaryRole(effectiveRoles, input.role);
+      const effectiveRoles: StaffRoleOption[] = isPrimaryOwnerEmail(emailKey)
+        ? ['owner']
+        : isOwner
+          ? rawRoles
+          : rawRoles.filter((r) => r !== 'owner');
+      if (effectiveRoles.length === 0) {
+        throw new Error('Select at least one valid staff role.');
+      }
+      const primaryRole = pickPrimaryRole(effectiveRoles, effectiveRoles[0]);
 
       const record: AuthorizedStaffEmail = {
         id: emailKey,
@@ -4048,14 +4290,34 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         lastLoginAt: existing?.lastLoginAt,
         lastActivityAt: existing?.lastActivityAt,
       };
-      await safeSetDoc('authorizedEmails', emailKey, record as unknown as Record<string, unknown>);
+      const cleanRecord = stripUndefined(record as unknown as Record<string, unknown>);
+      if (!isOnline || !canSyncCloud) {
+        throw new Error('Connect to the internet with your verified Admin account before saving staff permissions.');
+      }
+
+      try {
+        await setDoc(doc(db, 'authorizedEmails', emailKey), cleanRecord, {merge: true});
+      } catch (err) {
+        const msg = formatStaffFriendlyError(err, 'Failed to save staff authorization to Firestore.');
+        logFirestoreDiagnostic(OperationType.WRITE, `authorizedEmails/${emailKey}`, err);
+        pushToast('error', msg);
+        throw new Error(msg);
+      }
+
+      applyOptimisticMutation('authorizedEmails', emailKey, 'set', record as unknown as Record<string, unknown>);
 
       const auditId = `perm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const prevRolesText = existing ? resolveEffectiveRoles(existing).join('+') : undefined;
       const newRolesText = effectiveRoles.join('+');
       const auditDoc: PermissionAuditLog = {
         id: auditId,
-        action: existing ? (prevRolesText !== newRolesText ? 'role_change' : 'activate') : 'grant',
+        action: existing
+          ? existing.status === 'pending'
+            ? 'approve'
+            : prevRolesText !== newRolesText
+              ? 'role_change'
+              : 'activate'
+          : 'grant',
         targetEmail: emailKey,
         targetName: cleanName,
         previousRole: prevRolesText || existing?.role,
@@ -4067,10 +4329,38 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         actorUid: user?.uid,
         createdAt: nowIso,
       };
-      await safeSetDoc('permissionAuditLogs', auditId, auditDoc as unknown as Record<string, unknown>);
+      const cleanAudit = stripUndefined(auditDoc as unknown as Record<string, unknown>);
+      await setDoc(doc(db, 'permissionAuditLogs', auditId), cleanAudit).catch((err) => {
+        logFirestoreDiagnostic(OperationType.WRITE, `permissionAuditLogs/${auditId}`, err);
+      });
+      applyOptimisticMutation('permissionAuditLogs', auditId, 'set', auditDoc as unknown as Record<string, unknown>);
+
+      await syncCrossPortalStaffRecords({
+        emailKey,
+        name: cleanName,
+        uid: existing?.uid,
+        roles: effectiveRoles,
+        isActive: true,
+        canManageOffers: Boolean(input.canManageOffers),
+        canReleaseTables: Boolean(input.canReleaseTables),
+        nowIso,
+      });
+
+      setLastSyncedAt(nowIso);
       pushToast('success', `${cleanName} (${emailKey}) authorized as ${newRolesText.toUpperCase()}.`);
     },
-    [isAuthorizedAdmin, authorizedEmails, user, adminProfile, safeSetDoc, pushToast],
+    [
+      isOwner,
+      isAuthorizedAdmin,
+      authorizedEmails,
+      user,
+      adminProfile,
+      isOnline,
+      canSyncCloud,
+      applyOptimisticMutation,
+      syncCrossPortalStaffRecords,
+      pushToast,
+    ],
   );
 
   const saveDailyOffer = useCallback(
@@ -4125,72 +4415,107 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
   const setStaffEmailStatus = useCallback(
     async (emailKeyRaw: string, status: StaffAccessStatus, reason?: string) => {
-      if (!isAuthorizedAdmin) {
+      if (!isOwner && !isAuthorizedAdmin) {
         throw new Error('Only authorized Admins may update staff access status.');
       }
       const emailKey = normalizeAuthorizedEmailKey(emailKeyRaw);
-      const existing = authorizedEmails.find((e) => e.id === emailKey || e.email.toLowerCase() === emailKey);
+      if (isPrimaryOwnerEmail(emailKey) && status !== 'active') {
+        throw new Error('The Primary Owner account cannot be suspended or revoked.');
+      }
+      const existing = authorizedEmails.find(
+        (e) => e.id === emailKey || normalizeAuthorizedEmailKey(e.email) === emailKey,
+      );
       if (!existing) {
         throw new Error('Authorized staff email record not found.');
       }
+      if (!isOnline || !canSyncCloud) {
+        throw new Error('Connect to the internet to update staff access status.');
+      }
       const nowIso = new Date().toISOString();
-      const actorEmail = user?.email || adminProfile?.email || 'admin';
+      const actorEmail = normalizeAuthorizedEmailKey(user?.email || adminProfile?.email || 'admin');
       const isActive = status === 'active';
-
-      await safeSetDoc('authorizedEmails', emailKey, {
+      const updatedRecord: AuthorizedStaffEmail = {
         ...existing,
         id: emailKey,
         email: emailKey,
         status,
         active: isActive,
         updatedAt: nowIso,
-      });
+      };
+      const cleanRecord = stripUndefined(updatedRecord as unknown as Record<string, unknown>);
+
+      try {
+        await setDoc(doc(db, 'authorizedEmails', emailKey), cleanRecord, {merge: true});
+      } catch (err) {
+        const msg = formatStaffFriendlyError(err, 'Failed to update staff status in Firestore.');
+        logFirestoreDiagnostic(OperationType.WRITE, `authorizedEmails/${emailKey}`, err);
+        pushToast('error', msg);
+        throw new Error(msg);
+      }
+
+      applyOptimisticMutation('authorizedEmails', emailKey, 'set', updatedRecord as unknown as Record<string, unknown>);
 
       const auditId = `perm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const action: PermissionAuditLog['action'] =
-        status === 'active' ? 'activate' : status === 'suspended' ? 'suspend' : 'revoke';
-      await safeSetDoc('permissionAuditLogs', auditId, {
+        status === 'active'
+          ? existing.status === 'pending'
+            ? 'approve'
+            : 'activate'
+          : status === 'suspended'
+            ? 'suspend'
+            : existing.status === 'pending'
+              ? 'reject'
+              : 'revoke';
+      const effRoles = resolveEffectiveRoles(existing);
+      const rolesText = effRoles.join('+');
+      const auditDoc: PermissionAuditLog = {
         id: auditId,
         action,
         targetEmail: emailKey,
         targetName: existing.name,
-        previousRole: existing.role,
-        newRole: existing.role,
+        previousRole: rolesText || existing.role,
+        newRole: rolesText || existing.role,
         previousStatus: existing.status,
         newStatus: status,
         reason: (reason || '').trim().slice(0, 350) || `Status changed to ${status}`,
         actorEmail,
         actorUid: user?.uid,
         createdAt: nowIso,
+      };
+      await setDoc(doc(db, 'permissionAuditLogs', auditId), stripUndefined(auditDoc as unknown as Record<string, unknown>)).catch(
+        (err) => logFirestoreDiagnostic(OperationType.WRITE, `permissionAuditLogs/${auditId}`, err),
+      );
+      applyOptimisticMutation('permissionAuditLogs', auditId, 'set', auditDoc as unknown as Record<string, unknown>);
+
+      await syncCrossPortalStaffRecords({
+        emailKey,
+        name: existing.name,
+        uid: existing.uid,
+        roles: effRoles,
+        isActive,
+        canManageOffers: Boolean(existing.canManageOffers),
+        canReleaseTables: Boolean(existing.canReleaseTables),
+        nowIso,
       });
 
-      // Also sync legacy waiters/riders/admins doc if linked by UID
-      if (existing.uid) {
-        if (existing.role === 'waiter') {
-          await safeUpdateDoc('waiters', existing.uid, {
-            status: isActive ? 'approved' : 'suspended',
-            updatedAt: nowIso,
-          }).catch(() => {});
-        } else if (existing.role === 'rider') {
-          await safeUpdateDoc('riders', existing.uid, {
-            status: isActive ? 'approved' : 'suspended',
-            isOnline: isActive ? undefined : false,
-            updatedAt: nowIso,
-          }).catch(() => {});
-        } else {
-          await safeUpdateDoc('admins', existing.uid, {
-            active: isActive,
-            updatedAt: nowIso,
-          }).catch(() => {});
-        }
-      }
-
+      setLastSyncedAt(nowIso);
       pushToast(
         isActive ? 'success' : 'warning',
         `${existing.email} marked ${status.toUpperCase()} — takes effect immediately.`,
       );
     },
-    [isAuthorizedAdmin, authorizedEmails, user, adminProfile, safeSetDoc, safeUpdateDoc, pushToast],
+    [
+      isOwner,
+      isAuthorizedAdmin,
+      authorizedEmails,
+      user,
+      adminProfile,
+      isOnline,
+      canSyncCloud,
+      applyOptimisticMutation,
+      syncCrossPortalStaffRecords,
+      pushToast,
+    ],
   );
 
   const revokeStaffEmail = useCallback(
@@ -4198,6 +4523,117 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       await setStaffEmailStatus(emailKey, 'revoked', reason || 'Revoked by Admin');
     },
     [setStaffEmailStatus],
+  );
+
+  const approveStaffRequest = useCallback(
+    async (input: {
+      email: string;
+      name: string;
+      roles: StaffRoleOption[];
+      canManageOffers?: boolean;
+      canReleaseTables?: boolean;
+      notes?: string;
+      sourceUid?: string;
+      sourceType?: 'waiter' | 'rider' | 'email';
+    }) => {
+      const emailKey = normalizeAuthorizedEmailKey(input.email);
+      await grantOrUpdateStaffEmail({
+        email: emailKey,
+        name: input.name,
+        role: pickPrimaryRole(input.roles, input.roles[0] || 'counter'),
+        roles: input.roles,
+        canManageOffers: input.canManageOffers,
+        canReleaseTables: input.canReleaseTables,
+        notes: input.notes || `Approved ${input.sourceType || 'staff'} request`,
+      });
+      if (input.sourceUid) {
+        await setDoc(
+          doc(db, 'authorizedEmails', emailKey),
+          {uid: input.sourceUid, updatedAt: new Date().toISOString()},
+          {merge: true},
+        ).catch(() => {});
+      }
+    },
+    [grantOrUpdateStaffEmail],
+  );
+
+  const rejectStaffRequest = useCallback(
+    async (input: {
+      email: string;
+      name?: string;
+      reason: string;
+      sourceUid?: string;
+      sourceType?: 'waiter' | 'rider' | 'email';
+    }) => {
+      if (!isOwner && !isAuthorizedAdmin) {
+        throw new Error('Only authorized Admins may reject staff requests.');
+      }
+      const emailKey = normalizeAuthorizedEmailKey(input.email);
+      const nowIso = new Date().toISOString();
+      const actorEmail = normalizeAuthorizedEmailKey(user?.email || adminProfile?.email || 'admin');
+      if (emailKey && isValidStaffEmailFormat(emailKey) && !isPrimaryOwnerEmail(emailKey)) {
+        const existing = authorizedEmails.find(
+          (e) => e.id === emailKey || normalizeAuthorizedEmailKey(e.email) === emailKey,
+        );
+        const rejectedRecord: AuthorizedStaffEmail = {
+          id: emailKey,
+          email: emailKey,
+          name: input.name?.trim() || existing?.name || emailKey.split('@')[0],
+          role: existing?.role || (input.sourceType === 'rider' ? 'rider' : input.sourceType === 'waiter' ? 'waiter' : 'counter'),
+          roles: existing?.roles || [input.sourceType === 'rider' ? 'rider' : input.sourceType === 'waiter' ? 'waiter' : 'counter'],
+          canManageOffers: false,
+          canReleaseTables: false,
+          status: 'revoked',
+          active: false,
+          uid: input.sourceUid || existing?.uid,
+          photoUrl: existing?.photoUrl,
+          notes: input.reason.trim().slice(0, 300),
+          createdBy: existing?.createdBy || actorEmail,
+          createdAt: existing?.createdAt || nowIso,
+          updatedAt: nowIso,
+        };
+        await setDoc(
+          doc(db, 'authorizedEmails', emailKey),
+          stripUndefined(rejectedRecord as unknown as Record<string, unknown>),
+          {merge: true},
+        );
+        applyOptimisticMutation('authorizedEmails', emailKey, 'set', rejectedRecord as unknown as Record<string, unknown>);
+
+        const auditId = `perm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const auditDoc: PermissionAuditLog = {
+          id: auditId,
+          action: 'reject',
+          targetEmail: emailKey,
+          targetName: rejectedRecord.name,
+          previousRole: rejectedRecord.role,
+          newRole: rejectedRecord.role,
+          previousStatus: existing?.status || 'pending',
+          newStatus: 'revoked',
+          reason: input.reason.trim().slice(0, 350) || 'Request rejected by Admin',
+          actorEmail,
+          actorUid: user?.uid,
+          createdAt: nowIso,
+        };
+        await setDoc(
+          doc(db, 'permissionAuditLogs', auditId),
+          stripUndefined(auditDoc as unknown as Record<string, unknown>),
+        ).catch(() => {});
+        applyOptimisticMutation('permissionAuditLogs', auditId, 'set', auditDoc as unknown as Record<string, unknown>);
+      }
+      if (input.sourceUid) {
+        if (input.sourceType === 'waiter') {
+          await updateDoc(doc(db, 'waiters', input.sourceUid), {status: 'suspended', updatedAt: nowIso}).catch(() => {});
+        } else if (input.sourceType === 'rider') {
+          await updateDoc(doc(db, 'riders', input.sourceUid), {
+            status: 'suspended',
+            isOnline: false,
+            updatedAt: nowIso,
+          }).catch(() => {});
+        }
+      }
+      pushToast('warning', `Rejected staff request for ${input.email || input.name || 'applicant'}.`);
+    },
+    [isOwner, isAuthorizedAdmin, user, adminProfile, authorizedEmails, applyOptimisticMutation, pushToast],
   );
 
   const adminEmergencyOrderOverride = useCallback(
@@ -4354,11 +4790,17 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         }
         await safeSetDoc(`orders/${primaryDocId}/events`, built.deterministicEventId.slice(0, 120), {
           action:
-            targetStage === 'PREPARING'
+            targetStage === 'CONFIRMED'
               ? 'counter_order_accepted'
-              : targetStage === 'READY'
-                ? 'counter_order_ready'
-                : 'counter_order_completed',
+              : targetStage === 'SENT_TO_KITCHEN'
+                ? 'counter_sent_to_kitchen'
+                : targetStage === 'PREPARING'
+                  ? 'counter_order_preparing'
+                  : targetStage === 'READY'
+                    ? 'counter_order_ready'
+                    : targetStage === 'DISPATCHED'
+                      ? 'counter_order_dispatched'
+                      : 'counter_order_completed',
           fromStatus: order.status,
           toStatus: built.nextLegacyStatus,
           note: `Queued offline transition to ${targetStage} by ${actor}`,
@@ -4385,7 +4827,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       // Verify exact Firestore document reference (doc.id first, safe read-only fallback by orderNumber)
       const resolved = await resolveAuthoritativeOrderRef(db, order);
       if (!resolved.found) {
-        // Order genuinely no longer exists on Firestore -> clean up stale card and refresh list
         applyOptimisticMutation('orders', primaryDocId, 'delete');
         void refreshOrdersNow();
         return {
@@ -4399,58 +4840,77 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       const verifiedDocId = resolved.docId;
       const verifiedRef = resolved.ref;
 
-      const txOutcome = await runTransaction(db, async (tx) => {
-        const snap = await tx.get(verifiedRef);
-        if (!snap.exists()) {
-          return {outcome: 'not_found' as const};
-        }
-        const liveOrder = normalizeOrderDoc(snap.id, snap.data() as Record<string, unknown>);
-        const check = validateOrderStatusTransition(liveOrder, targetStage);
-        if (!check.allowed) {
-          return {
-            outcome: 'rejected' as const,
-            alreadyHandled: check.alreadyAtOrBeyondTarget,
-            message: check.reason,
-          };
-        }
+      const txPromise = (async () => {
+        return runTransaction(db, async (tx) => {
+          const snap = await tx.get(verifiedRef);
+          if (!snap.exists()) {
+            return {outcome: 'not_found' as const};
+          }
+          const liveOrder = normalizeOrderDoc(snap.id, snap.data() as Record<string, unknown>);
+          const check = validateOrderStatusTransition(liveOrder, targetStage);
+          if (!check.allowed) {
+            return {
+              outcome: 'rejected' as const,
+              alreadyHandled: check.alreadyAtOrBeyondTarget,
+              message: check.reason,
+            };
+          }
 
-        const built = buildOrderStageTransitionPatch({
-          liveOrder,
-          targetStage,
-          actor,
-          nowIso,
-          prepTargetMinutes: settings.prepTargetMinutes,
-        });
-
-        // Firestore transactions require all reads before writes
-        let tableSnapExists = false;
-        const tableRef =
-          targetStage === 'COMPLETED' && liveOrder.orderType === 'dine_in' && liveOrder.tableId
-            ? doc(db, 'tables', liveOrder.tableId)
-            : null;
-        if (tableRef) {
-          const tableSnap = await tx.get(tableRef);
-          tableSnapExists = tableSnap.exists();
-        }
-
-        tx.update(verifiedRef, stripUndefined(built.orderPatch));
-
-        if (tableRef && tableSnapExists) {
-          tx.update(tableRef, {
-            status: 'free',
-            guestCount: 0,
-            activeOrderId: '',
-            serverName: '',
-            updatedAt: nowIso,
+          const built = buildOrderStageTransitionPatch({
+            liveOrder,
+            targetStage,
+            actor,
+            nowIso,
+            prepTargetMinutes: settings.prepTargetMinutes,
           });
-        }
 
-        return {
-          outcome: 'updated' as const,
-          liveOrder,
-          built,
-        };
-      });
+          let tableSnapExists = false;
+          const tableRef =
+            targetStage === 'COMPLETED' && liveOrder.orderType === 'dine_in' && liveOrder.tableId
+              ? doc(db, 'tables', liveOrder.tableId)
+              : null;
+          if (tableRef) {
+            const tableSnap = await tx.get(tableRef);
+            tableSnapExists = tableSnap.exists();
+          }
+
+          tx.update(verifiedRef, stripUndefined(built.orderPatch));
+
+          if (tableRef && tableSnapExists) {
+            tx.update(tableRef, {
+              status: 'free',
+              guestCount: 0,
+              activeOrderId: '',
+              serverName: '',
+              updatedAt: nowIso,
+            });
+          }
+
+          return {
+            outcome: 'updated' as const,
+            liveOrder,
+            built,
+          };
+        });
+      })();
+
+      const trackPromise = txPromise.then(() => undefined, () => undefined);
+      inFlightOrderWritesRef.current.set(primaryDocId, trackPromise);
+      if (verifiedDocId !== primaryDocId) {
+        inFlightOrderWritesRef.current.set(verifiedDocId, trackPromise);
+      }
+
+      let txOutcome: Awaited<typeof txPromise>;
+      try {
+        txOutcome = await txPromise;
+      } finally {
+        if (inFlightOrderWritesRef.current.get(primaryDocId) === trackPromise) {
+          inFlightOrderWritesRef.current.delete(primaryDocId);
+        }
+        if (inFlightOrderWritesRef.current.get(verifiedDocId) === trackPromise) {
+          inFlightOrderWritesRef.current.delete(verifiedDocId);
+        }
+      }
 
       if (txOutcome.outcome === 'not_found') {
         applyOptimisticMutation('orders', primaryDocId, 'delete');
@@ -4477,7 +4937,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
       const {liveOrder, built} = txOutcome;
 
-      // Sync customer publicOrderTracking doc using exact verified Firestore doc ID
       const completedSummary = computeOrderPaymentSummary(liveOrder);
       const trackDoc = stripUndefined({
         id: verifiedDocId,
@@ -4505,21 +4964,32 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       });
       void setDoc(doc(db, 'publicOrderTracking', verifiedDocId), trackDoc, {merge: true}).catch(() => {});
 
-      // Idempotent audit event (deterministic ID per orderRevision prevents duplicate events)
       const eventAction =
-        targetStage === 'PREPARING'
+        targetStage === 'CONFIRMED'
           ? 'counter_order_accepted'
-          : targetStage === 'READY'
-            ? 'counter_order_ready'
-            : 'counter_order_completed';
+          : targetStage === 'SENT_TO_KITCHEN'
+            ? 'counter_sent_to_kitchen'
+            : targetStage === 'PREPARING'
+              ? 'counter_order_preparing'
+              : targetStage === 'READY'
+                ? 'counter_order_ready'
+                : targetStage === 'DISPATCHED'
+                  ? 'counter_order_dispatched'
+                  : 'counter_order_completed';
       const eventNote =
-        targetStage === 'PREPARING'
-          ? 'Accepted at Counter & sent to Kitchen'
-          : targetStage === 'READY'
-            ? liveOrder.orderType === 'delivery'
-              ? 'Marked READY for Rider Dispatch by Counter'
-              : `Marked READY for Pickup/Service (${liveOrder.tableLabel || liveOrder.orderType}) by Counter`
-            : `Completed & settled at Counter (${liveOrder.paymentMethod})${liveOrder.tableLabel ? ` · ${liveOrder.tableLabel} freed` : ''}`;
+        targetStage === 'CONFIRMED'
+          ? `Accepted & confirmed at Counter by ${actor}`
+          : targetStage === 'SENT_TO_KITCHEN'
+            ? `Sent to Kitchen (KOT) at Counter by ${actor}`
+            : targetStage === 'PREPARING'
+              ? `Marked PREPARING at Counter by ${actor}`
+              : targetStage === 'READY'
+                ? liveOrder.orderType === 'delivery'
+                  ? 'Marked READY for Rider Dispatch by Counter'
+                  : `Marked READY for Pickup/Service (${liveOrder.tableLabel || liveOrder.orderType}) by Counter`
+                : targetStage === 'DISPATCHED'
+                  ? `Moved to DISPATCH at Counter by ${actor}`
+                  : `Completed & settled at Counter (${liveOrder.paymentMethod})${liveOrder.tableLabel ? ` · ${liveOrder.tableLabel} freed` : ''}`;
 
       void safeSetDoc(`orders/${verifiedDocId}/events`, built.deterministicEventId.slice(0, 120), {
         action: eventAction,
@@ -4530,7 +5000,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         createdAt: nowIso,
       });
 
-      // Trigger idempotent kitchen/admin/dispatch notification when marking READY
       if (targetStage === 'READY') {
         const notifId = built.deterministicNotificationId.slice(0, 120);
         const notifDoc: NotificationLog = {
@@ -4558,11 +5027,17 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         ok: true,
         docId: verifiedDocId,
         message:
-          targetStage === 'PREPARING'
-            ? `#${liveOrder.orderNumber} accepted & moved to PREPARING.`
-            : targetStage === 'READY'
-              ? `#${liveOrder.orderNumber} marked READY${liveOrder.orderType === 'delivery' ? ' for dispatch' : ' for pickup/service'}.`
-              : `#${liveOrder.orderNumber} moved to COMPLETED${liveOrder.tableLabel ? ` & ${liveOrder.tableLabel} freed` : ''}.`,
+          targetStage === 'CONFIRMED'
+            ? `#${liveOrder.orderNumber} accepted & confirmed.`
+            : targetStage === 'SENT_TO_KITCHEN'
+              ? `#${liveOrder.orderNumber} sent to Kitchen.`
+              : targetStage === 'PREPARING'
+                ? `#${liveOrder.orderNumber} moved to PREPARING.`
+                : targetStage === 'READY'
+                  ? `#${liveOrder.orderNumber} marked READY${liveOrder.orderType === 'delivery' ? ' for dispatch' : ' for pickup/service'}.`
+                  : targetStage === 'DISPATCHED'
+                    ? `#${liveOrder.orderNumber} moved to DISPATCH.`
+                    : `#${liveOrder.orderNumber} moved to COMPLETED${liveOrder.tableLabel ? ` & ${liveOrder.tableLabel} freed` : ''}.`,
       };
     },
     [
@@ -6109,6 +6584,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     grantOrUpdateStaffEmail,
     setStaffEmailStatus,
     revokeStaffEmail,
+    approveStaffRequest,
+    rejectStaffRequest,
     saveDailyOffer,
     deleteDailyOffer,
     toggleDailyOfferPublished,

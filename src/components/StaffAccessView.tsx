@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
-import {OWNER_EMAILS} from '../firebase';
+import {isPrimaryOwnerEmail, PRIMARY_OWNER_EMAIL} from '../firebase';
 import {formatKarachiTime} from '../lib/format';
 import {isValidStaffEmailFormat, normalizeAuthorizedEmailKey} from '../lib/orderStateMachine';
 import {pickPrimaryRole, resolveEffectiveRoles} from '../lib/staffRoles';
@@ -89,10 +89,24 @@ function statusBadgeClass(status: StaffAccessStatus): string {
   if (status === 'active') {
     return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/40';
   }
+  if (status === 'pending') {
+    return 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/40';
+  }
   if (status === 'suspended') {
     return 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/40';
   }
   return 'bg-red-50 text-red-700 border-red-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/40';
+}
+
+interface PendingApprovalItem {
+  key: string;
+  email: string;
+  name: string;
+  defaultRole: StaffRoleOption;
+  sourceType: 'waiter' | 'rider' | 'email';
+  sourceUid?: string;
+  notes?: string;
+  createdAt?: string;
 }
 
 export const StaffAccessView: React.FC = () => {
@@ -101,9 +115,13 @@ export const StaffAccessView: React.FC = () => {
     adminProfile,
     authorizedEmails,
     permissionAuditLogs,
+    waiters,
+    riders,
     grantOrUpdateStaffEmail,
     setStaffEmailStatus,
     revokeStaffEmail,
+    approveStaffRequest,
+    rejectStaffRequest,
     pushToast,
   } = useAdminData();
 
@@ -126,16 +144,82 @@ export const StaffAccessView: React.FC = () => {
   const [busyEmail, setBusyEmail] = useState<string | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<AuthorizedStaffEmail | null>(null);
   const [revokeReason, setRevokeReason] = useState('');
+  const [approvalRolesMap, setApprovalRolesMap] = useState<Record<string, StaffRoleOption>>({});
+  const [busyRequestKey, setBusyRequestKey] = useState<string | null>(null);
 
-  const ownerEmailsList = useMemo(() => Array.from(OWNER_EMAILS), []);
   const activeOwnerEmail = useMemo(() => {
-    const current = (user?.email || adminProfile?.email || '').toLowerCase();
-    if (current && OWNER_EMAILS.has(current)) return current;
-    return ownerEmailsList[0] || 'derashanwariresturantfastfood@gmail.com';
-  }, [user?.email, adminProfile?.email, ownerEmailsList]);
+    const current = normalizeAuthorizedEmailKey(user?.email || adminProfile?.email || '');
+    if (current && isPrimaryOwnerEmail(current)) return current;
+    return PRIMARY_OWNER_EMAIL;
+  }, [user?.email, adminProfile?.email]);
+
+  const pendingRequests = useMemo<PendingApprovalItem[]>(() => {
+    const map = new Map<string, PendingApprovalItem>();
+    const activeSet = new Set(
+      authorizedEmails
+        .filter((e) => e.status === 'active' && e.active)
+        .map((e) => normalizeAuthorizedEmailKey(e.email || e.id)),
+    );
+
+    for (const entry of authorizedEmails) {
+      if (entry.status !== 'pending') continue;
+      const emailKey = normalizeAuthorizedEmailKey(entry.email || entry.id);
+      if (!emailKey) continue;
+      const roles = resolveEffectiveRoles(entry).filter((r) => r !== 'owner');
+      map.set(emailKey, {
+        key: `email:${emailKey}`,
+        email: emailKey,
+        name: entry.name || emailKey.split('@')[0],
+        defaultRole: roles[0] || 'counter',
+        sourceType: 'email',
+        sourceUid: entry.uid,
+        notes: entry.notes,
+        createdAt: entry.updatedAt || entry.createdAt,
+      });
+    }
+
+    for (const w of waiters) {
+      if (w.status !== 'pending') continue;
+      const emailKey = normalizeAuthorizedEmailKey(w.email || '');
+      if (!emailKey || activeSet.has(emailKey)) continue;
+      if (!map.has(emailKey)) {
+        map.set(emailKey, {
+          key: `waiter:${w.id}`,
+          email: emailKey,
+          name: w.name || emailKey.split('@')[0],
+          defaultRole: 'waiter',
+          sourceType: 'waiter',
+          sourceUid: w.uid || w.id,
+          notes: w.phone ? `Phone: ${w.phone}` : 'Requested Waiter App access',
+          createdAt: w.createdAt,
+        });
+      }
+    }
+
+    for (const r of riders) {
+      if (r.status !== 'pending') continue;
+      const emailKey = normalizeAuthorizedEmailKey(r.email || '');
+      if (!emailKey || activeSet.has(emailKey)) continue;
+      if (!map.has(emailKey)) {
+        map.set(emailKey, {
+          key: `rider:${r.id}`,
+          email: emailKey,
+          name: r.name || emailKey.split('@')[0],
+          defaultRole: 'rider',
+          sourceType: 'rider',
+          sourceUid: r.uid || r.id,
+          notes: r.phone ? `Phone: ${r.phone} · ${r.vehicleType || 'Bike'}` : 'Requested Rider App access',
+          createdAt: r.createdAt,
+        });
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }, [authorizedEmails, waiters, riders]);
 
   const summary = useMemo(() => {
     let active = 0;
+    let pending = pendingRequests.length;
     let counter = 0;
     let waiter = 0;
     let rider = 0;
@@ -150,20 +234,21 @@ export const StaffAccessView: React.FC = () => {
         if (roles.includes('waiter')) waiter += 1;
         if (roles.includes('rider')) rider += 1;
         if (roles.length > 1) multiRole += 1;
-      } else {
+      } else if (entry.status === 'suspended' || entry.status === 'revoked') {
         suspendedOrRevoked += 1;
       }
     }
     return {
       total: authorizedEmails.length,
       active,
+      pending,
       counter,
       waiter,
       rider,
       multiRole,
       suspendedOrRevoked,
     };
-  }, [authorizedEmails]);
+  }, [authorizedEmails, pendingRequests.length]);
 
   const filteredEmails = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -258,6 +343,8 @@ export const StaffAccessView: React.FC = () => {
         notes: notesInput.trim() || undefined,
       });
       resetForm();
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Unable to save staff permissions.');
     } finally {
       setSaving(false);
     }
@@ -267,7 +354,7 @@ export const StaffAccessView: React.FC = () => {
     entry: AuthorizedStaffEmail,
     nextStatus: StaffAccessStatus,
   ) => {
-    if (OWNER_EMAILS.has(entry.email.toLowerCase())) {
+    if (isPrimaryOwnerEmail(entry.email)) {
       pushToast('warning', 'Primary owner accounts cannot be suspended or revoked here.');
       return;
     }
@@ -282,6 +369,8 @@ export const StaffAccessView: React.FC = () => {
             ? 'Suspended by Admin'
             : 'Revoked by Admin',
       );
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to update staff status.');
     } finally {
       setBusyEmail(null);
     }
@@ -298,8 +387,46 @@ export const StaffAccessView: React.FC = () => {
       await revokeStaffEmail(revokeTarget.id, revokeReason.trim());
       setRevokeTarget(null);
       setRevokeReason('');
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to revoke access.');
     } finally {
       setBusyEmail(null);
+    }
+  };
+
+  const handleApproveRequest = async (req: PendingApprovalItem) => {
+    const chosenRole = approvalRolesMap[req.key] || req.defaultRole;
+    setBusyRequestKey(req.key);
+    try {
+      await approveStaffRequest({
+        email: req.email,
+        name: req.name,
+        roles: [chosenRole],
+        sourceUid: req.sourceUid,
+        sourceType: req.sourceType,
+        notes: req.notes || `Approved ${req.sourceType} access request`,
+      });
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to approve staff request.');
+    } finally {
+      setBusyRequestKey(null);
+    }
+  };
+
+  const handleRejectRequest = async (req: PendingApprovalItem) => {
+    setBusyRequestKey(req.key);
+    try {
+      await rejectStaffRequest({
+        email: req.email,
+        name: req.name,
+        reason: 'Request rejected by Admin',
+        sourceUid: req.sourceUid,
+        sourceType: req.sourceType,
+      });
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to reject staff request.');
+    } finally {
+      setBusyRequestKey(null);
     }
   };
 
@@ -308,7 +435,7 @@ export const StaffAccessView: React.FC = () => {
   return (
     <div className="space-y-4">
       {/* Super Admin / Owner Gmail Account Banner */}
-      <div className="bg-gradient-to-r from-slate-900 via-slate-900 to-amber-950/90 dark:from-[#0F1623] dark:via-[#141D2F] dark:to-amber-950/40 border border-amber-500/40 rounded-xl p-4 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-white">
+      <div className="dark-banner bg-gradient-to-r from-slate-900 via-slate-900 to-amber-950/90 dark:from-[#0F1623] dark:via-[#141D2F] dark:to-amber-950/40 border border-amber-500/40 rounded-xl p-4 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-white">
         <div className="flex items-start gap-3 min-w-0">
           <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-300 flex items-center justify-center shrink-0">
             <Crown className="w-5 h-5" />
@@ -335,10 +462,11 @@ export const StaffAccessView: React.FC = () => {
       </div>
 
       {/* Header & Summary KPI Row */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
         {[
           {label: 'Total Accounts', value: summary.total, tone: 'text-slate-900 dark:text-white'},
           {label: 'Active Access', value: summary.active, tone: 'text-emerald-600 dark:text-emerald-400'},
+          {label: 'Pending Approval', value: summary.pending, tone: 'text-sky-600 dark:text-sky-400'},
           {label: 'Counter / POS', value: summary.counter, tone: 'text-blue-600 dark:text-blue-400'},
           {label: 'Waiters', value: summary.waiter, tone: 'text-amber-600 dark:text-amber-400'},
           {label: 'Riders', value: summary.rider, tone: 'text-emerald-700 dark:text-emerald-300'},
@@ -354,6 +482,86 @@ export const StaffAccessView: React.FC = () => {
           </div>
         ))}
       </div>
+
+      {/* Pending Staff Approval Requests */}
+      {pendingRequests.length > 0 && (
+        <div className="bg-white dark:bg-[#0F1623] border border-sky-300 dark:border-sky-500/40 rounded-xl p-4 shadow-xs space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Pending Staff Approval Requests ({pendingRequests.length})
+              </h3>
+            </div>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              Approve with assigned role or reject request immediately
+            </span>
+          </div>
+          <div className="divide-y divide-stone-200 dark:divide-slate-800">
+            {pendingRequests.map((req) => {
+              const selectedRole = approvalRolesMap[req.key] || req.defaultRole;
+              const isReqBusy = busyRequestKey === req.key;
+              return (
+                <div
+                  key={req.key}
+                  className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white">{req.name}</span>
+                      <span className="px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/40">
+                        pending · {req.sourceType}
+                      </span>
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">{req.email}</div>
+                    {req.notes && (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{req.notes}</div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    <select
+                      value={selectedRole}
+                      disabled={isReqBusy}
+                      onChange={(e) =>
+                        setApprovalRolesMap((prev) => ({
+                          ...prev,
+                          [req.key]: e.target.value as StaffRoleOption,
+                        }))
+                      }
+                      aria-label={`Select role for ${req.email}`}
+                      className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-stone-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-200"
+                    >
+                      {ROLE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={isReqBusy}
+                      onClick={() => void handleApproveRequest(req)}
+                      className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Approve</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isReqBusy}
+                      onClick={() => void handleRejectRequest(req)}
+                      className="h-8 px-3 rounded-lg bg-red-50 hover:bg-red-100 dark:bg-rose-500/15 border border-red-200 dark:border-rose-500/40 text-red-700 dark:text-rose-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <UserX className="w-3.5 h-3.5" />
+                      <span>Reject</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Grant / Edit Multi-Role Authorized Gmail Form */}
       <form
@@ -587,6 +795,7 @@ export const StaffAccessView: React.FC = () => {
               className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-stone-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-200"
             >
               <option value="all">All Statuses</option>
+              <option value="pending">Pending Approval</option>
               <option value="active">Active</option>
               <option value="suspended">Suspended</option>
               <option value="revoked">Revoked</option>
@@ -613,7 +822,7 @@ export const StaffAccessView: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-stone-200 dark:divide-slate-800">
                 {filteredEmails.map((entry) => {
-                  const isPrimaryOwner = OWNER_EMAILS.has(entry.email.toLowerCase());
+                  const isPrimaryOwner = isPrimaryOwnerEmail(entry.email);
                   const isBusy = busyEmail === entry.id;
                   const roles = resolveEffectiveRoles(entry);
                   return (
@@ -774,6 +983,8 @@ export const StaffAccessView: React.FC = () => {
             >
               <option value="all">All Actions</option>
               <option value="grant">Grants</option>
+              <option value="approve">Approvals</option>
+              <option value="reject">Rejections</option>
               <option value="role_change">Role Changes</option>
               <option value="activate">Re-enabled</option>
               <option value="suspend">Suspensions</option>

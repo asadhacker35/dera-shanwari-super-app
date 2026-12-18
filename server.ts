@@ -104,7 +104,6 @@ const firebaseConfig = fs.existsSync(firebaseConfigPath)
   : {apiKey: ''};
 
 const ALLOWED_OWNER_EMAILS = new Set([
-  'derashanwariresturantfastfood@gmail.com',
   'derashanwarirestaurantfastfood@gmail.com',
 ]);
 
@@ -185,7 +184,7 @@ async function verifyFirebaseIdToken(req: Request, res: Response, next: NextFunc
       return;
     }
 
-    const emailLower = rawUser.email.toLowerCase();
+    const emailLower = rawUser.email.trim().toLowerCase();
     const isOwner = ALLOWED_OWNER_EMAILS.has(emailLower);
     let resolvedRole: VerifiedUser['role'] | null = isOwner ? 'owner' : null;
 
