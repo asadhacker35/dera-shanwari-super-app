@@ -178,3 +178,125 @@ export function canWaiterReleaseTable(params: {
 }): boolean {
   return Boolean(params.isAuthorizedAdmin || params.canReleaseTablesFlag === true);
 }
+
+export type CounterPipelineStage = 'new' | 'preparing' | 'ready' | 'on_way' | 'cod_unpaid';
+
+/**
+ * Returns true if the order belongs to a dining table (dine_in or has a tableId).
+ * Table orders stay strictly in the Tables section and are excluded from the Orders pipeline.
+ */
+export function isTableOrderForCounter(
+  order: Pick<OrderRecord, 'orderType' | 'tableId'>,
+): boolean {
+  if (order.orderType === 'dine_in') return true;
+  return Boolean(order.tableId && String(order.tableId).trim().length > 0);
+}
+
+/**
+ * Returns true if an order is terminal (completed, cancelled, bumped, or abandoned).
+ */
+export function isTerminalCounterOrder(order: OrderRecord): boolean {
+  const st = order.status;
+  const op = order.operationalState;
+  return (
+    st === 'completed' ||
+    st === 'cancelled' ||
+    op === 'COMPLETED' ||
+    op === 'CANCELLED' ||
+    op === 'BUMPED_INCOMPLETE' ||
+    op === 'ABANDONED'
+  );
+}
+
+/**
+ * Classifies ONLY non-table active orders into the 5 Counter Orders Pipeline panes:
+ * 'new' | 'preparing' | 'ready' | 'on_way' | 'cod_unpaid'.
+ * Returns null for all table (dine_in) orders and all terminal/settled orders.
+ */
+export function classifyCounterPipelineStage(order: OrderRecord): CounterPipelineStage | null {
+  if (isTableOrderForCounter(order)) return null;
+  if (isTerminalCounterOrder(order)) return null;
+
+  const st = String(order.status || 'pending').toLowerCase();
+  const op = order.operationalState;
+  const isPaid = String(order.paymentStatus || '').toLowerCase() === 'paid';
+
+  if (st === 'delivered' || op === 'DELIVERED_PENDING_HANDOVER') {
+    return isPaid ? null : 'cod_unpaid';
+  }
+  if (
+    st === 'dispatched' ||
+    op === 'ASSIGNED_TO_RIDER' ||
+    op === 'PICKED_UP' ||
+    op === 'OUT_FOR_DELIVERY'
+  ) {
+    return 'on_way';
+  }
+  if (st === 'ready' || op === 'READY') {
+    return 'ready';
+  }
+  if (st === 'preparing' || st === 'accepted' || op === 'PREPARING' || op === 'CONFIRMED') {
+    return 'preparing';
+  }
+  return 'new';
+}
+
+/**
+ * Buckets ONLY non-table active orders into the 5 Orders Pipeline panes.
+ */
+export function getActiveOrdersByStage(
+  orders: readonly OrderRecord[],
+): Record<CounterPipelineStage, OrderRecord[]> {
+  const buckets: Record<CounterPipelineStage, OrderRecord[]> = {
+    new: [],
+    preparing: [],
+    ready: [],
+    on_way: [],
+    cod_unpaid: [],
+  };
+  for (const order of orders) {
+    const stage = classifyCounterPipelineStage(order);
+    if (stage) {
+      buckets[stage].push(order);
+    }
+  }
+  return buckets;
+}
+
+/**
+ * Total count of active non-table orders shown in the Counter Orders badge and trigger.
+ */
+export function getCounterNonTableActiveCount(orders: readonly OrderRecord[]): number {
+  const buckets = getActiveOrdersByStage(orders);
+  return (
+    buckets.new.length +
+    buckets.preparing.length +
+    buckets.ready.length +
+    buckets.on_way.length +
+    buckets.cod_unpaid.length
+  );
+}
+
+/**
+ * Matches a dining table with its currently active non-terminal dine-in order.
+ */
+export function getTableActiveOrder(
+  table: DiningTable,
+  orders: readonly OrderRecord[],
+): OrderRecord | null {
+  const activeTableOrders = orders.filter(
+    (o) => isTableOrderForCounter(o) && !isTerminalCounterOrder(o),
+  );
+  if (table.activeOrderId) {
+    const byId = activeTableOrders.find(
+      (o) => o.id === table.activeOrderId || o.firestoreDocId === table.activeOrderId,
+    );
+    if (byId) return byId;
+  }
+  return (
+    activeTableOrders.find(
+      (o) => o.tableId === table.id || o.tableLabel === `Table ${table.number}`,
+    ) || null
+  );
+}
+

@@ -6,8 +6,13 @@ import {
   BUMP_QUICK_REASONS,
   RAWBT_WIFI_WS_URL,
   canWaiterReleaseTable,
+  classifyCounterPipelineStage,
   computeDailyItemCounts,
+  getActiveOrdersByStage,
+  getCounterNonTableActiveCount,
   getOccupiedTablesForBumpStrip,
+  getTableActiveOrder,
+  isTableOrderForCounter,
 } from '../../src/lib/counterOperations.ts';
 import type {DiningTable, OrderRecord} from '../../src/types.ts';
 
@@ -216,4 +221,71 @@ test('Unified portals preserve strict security invariants and avoid competing SW
   assert.doesNotMatch(counterSrc, />\s*Bump All\s*</i);
   assert.match(counterSrc, /Active table bump strip/);
   assert.match(counterSrc, /Today&apos;s Item Counts/);
+
+  // Counter POS Command Desk theme & Busy Table actions
+  assert.match(counterSrc, /Dark Glass/);
+  assert.match(counterSrc, /Light Glass/);
+  assert.match(counterSrc, /\+ Add Items/);
+  assert.match(counterSrc, /Kitchen Print/);
+  assert.match(counterSrc, /Print Bill/);
+  assert.match(counterSrc, /Paid (?:&|&amp;) Clear/);
+  assert.match(counterSrc, /Bump Table/);
+  assert.match(counterSrc, /classifyCounterPipelineStage|getActiveOrdersByStage/);
+  assert.doesNotMatch(counterSrc, /\bwindow\.open\s*\(/);
 });
+
+test('isTableOrderForCounter and classifyCounterPipelineStage strictly keep table orders out of Orders pipeline', () => {
+  assert.equal(isTableOrderForCounter({orderType: 'dine_in'}), true);
+  assert.equal(isTableOrderForCounter({orderType: 'takeaway', tableId: 'table_3'}), true);
+  assert.equal(isTableOrderForCounter({orderType: 'takeaway'}), false);
+  assert.equal(isTableOrderForCounter({orderType: 'delivery'}), false);
+
+  // Every dine_in status must return null (NEVER enter Orders pipeline)
+  for (const status of ['pending', 'accepted', 'preparing', 'ready', 'dispatched', 'delivered'] as const) {
+    assert.equal(
+      classifyCounterPipelineStage(makeOrder({orderType: 'dine_in', tableId: 't1', status})),
+      null,
+      `dine_in order with status=${status} must not appear in Orders pipeline`,
+    );
+  }
+
+  // Non-table orders classify into exact pipeline stages
+  const orders: OrderRecord[] = [
+    makeOrder({id: 't_ord', orderType: 'dine_in', tableId: 't1', status: 'preparing'}),
+    makeOrder({id: 't_ord2', orderType: 'takeaway', tableId: 't2', status: 'ready'}),
+    makeOrder({id: 'n1', orderType: 'delivery', status: 'pending'}),
+    makeOrder({id: 'p1', orderType: 'takeaway', status: 'preparing'}),
+    makeOrder({id: 'p2', orderType: 'delivery', status: 'accepted'}),
+    makeOrder({id: 'r1', orderType: 'delivery', status: 'ready'}),
+    makeOrder({id: 'w1', orderType: 'delivery', status: 'dispatched'}),
+    makeOrder({id: 'c1', orderType: 'delivery', status: 'delivered', paymentStatus: 'unpaid'}),
+    makeOrder({id: 'done1', orderType: 'delivery', status: 'delivered', paymentStatus: 'paid'}),
+    makeOrder({id: 'done2', orderType: 'takeaway', status: 'completed'}),
+    makeOrder({id: 'bumped1', orderType: 'takeaway', status: 'preparing', operationalState: 'BUMPED_INCOMPLETE'}),
+  ];
+
+  const buckets = getActiveOrdersByStage(orders);
+  assert.deepEqual(buckets.new.map((o) => o.id), ['n1']);
+  assert.deepEqual(buckets.preparing.map((o) => o.id), ['p1', 'p2']);
+  assert.deepEqual(buckets.ready.map((o) => o.id), ['r1']);
+  assert.deepEqual(buckets.on_way.map((o) => o.id), ['w1']);
+  assert.deepEqual(buckets.cod_unpaid.map((o) => o.id), ['c1']);
+  assert.equal(getCounterNonTableActiveCount(orders), 6);
+});
+
+test('getTableActiveOrder matches occupied table via activeOrderId, tableId, or tableLabel and ignores terminal orders', () => {
+  const table1: DiningTable = {id: 'table_1', floorId: 'hall', number: '1', shape: 'square', seats: 4, status: 'occupied', activeOrderId: 'ord_live_1'};
+  const table2: DiningTable = {id: 'table_2', floorId: 'hall', number: '2', shape: 'square', seats: 4, status: 'occupied'};
+  const table3: DiningTable = {id: 'table_3', floorId: 'hall', number: '3', shape: 'square', seats: 4, status: 'occupied'};
+  const orders: OrderRecord[] = [
+    makeOrder({id: 'ord_live_1', orderType: 'dine_in', status: 'preparing', tableId: 'table_1'}),
+    makeOrder({id: 'ord_lbl_2', orderType: 'dine_in', status: 'ready', tableLabel: 'Table 2'}),
+    makeOrder({id: 'ord_done_3', orderType: 'dine_in', status: 'completed', tableId: 'table_3'}),
+    makeOrder({id: 'ord_bmp_3', orderType: 'dine_in', status: 'preparing', operationalState: 'BUMPED_INCOMPLETE', tableId: 'table_3'}),
+  ];
+
+  assert.equal(getTableActiveOrder(table1, orders)?.id, 'ord_live_1');
+  assert.equal(getTableActiveOrder(table2, orders)?.id, 'ord_lbl_2');
+  assert.equal(getTableActiveOrder(table3, orders), null);
+});
+
