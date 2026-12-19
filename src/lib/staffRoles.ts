@@ -96,10 +96,7 @@ export function hasPortalAccess(
   isOwner = false,
 ): boolean {
   if (portal === 'customer') return true;
-  if (portal === 'admin') {
-    // Exclusive Super Admin lock: NEVER grant Admin portal access via frontend/Firestore staff role docs.
-    return Boolean(isOwner);
-  }
+  if (portal === 'admin') return Boolean(isOwner);
   if (isOwner) return true;
   if (!isRecordActive(record)) return false;
   const roles = resolveEffectiveRoles(record);
@@ -134,7 +131,8 @@ export function canStaffManageOffers(
   if (isOwner) return true;
   if (!isRecordActive(record)) return false;
   const roles = resolveEffectiveRoles(record);
-  if (record?.canManageOffers === true && roles.some((r) => COUNTER_PORTAL_ROLES.has(r) && !ADMIN_PORTAL_ROLES.has(r))) {
+  if (roles.some((r) => r === 'manager')) return true;
+  if (record?.canManageOffers === true && roles.some((r) => COUNTER_PORTAL_ROLES.has(r))) {
     return true;
   }
   return false;

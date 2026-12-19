@@ -389,7 +389,7 @@ export const KdsAndPrintView: React.FC = () => {
                           {order.orderNumber}
                         </span>
                         <span className="px-1.5 py-0.5 rounded bg-[#F5F7FA] dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 text-[10px] font-semibold uppercase text-[#344054] dark:text-slate-300">
-                          {order.orderType.replace('_', ' ')}
+                          {String(order.orderType || 'dine_in').replace(/_/g, ' ')}
                         </span>
                       </div>
                       <div className="text-xs text-[#667085] dark:text-slate-400 mt-0.5 truncate">

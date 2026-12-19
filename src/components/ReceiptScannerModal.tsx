@@ -37,12 +37,15 @@ export const ReceiptScannerModal: React.FC<ReceiptScannerModalProps> = ({
       return;
     }
 
-    const found = orders.find(
-      (o: OrderRecord) =>
-        o.id.toLowerCase() === clean ||
-        o.orderNumber.toLowerCase() === clean ||
-        o.orderNumber.toLowerCase().replace(/[^a-z0-9]/g, '').includes(clean.replace(/[^a-z0-9]/g, '')),
-    );
+    const found = orders.find((o: OrderRecord) => {
+      const idStr = String(o?.id || '').toLowerCase();
+      const numStr = String(o?.orderNumber || '').toLowerCase();
+      return (
+        idStr === clean ||
+        numStr === clean ||
+        numStr.replace(/[^a-z0-9]/g, '').includes(clean.replace(/[^a-z0-9]/g, ''))
+      );
+    });
 
     if (found) {
       setScannedOrder(found);

@@ -54,6 +54,7 @@ import {
 } from '../lib/offlineOutbox';
 import {getOrCreateDeviceId} from '../lib/orderStateMachine';
 import {computeOrderPaymentSummary} from '../lib/paymentLedger';
+import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
 import {
   checkRawBtAvailability,
   dispatchRawBtPrint,
@@ -61,8 +62,11 @@ import {
   formatThermalCustomerReceipt,
   formatThermalKitchenTicket,
   getPaperWidthSetting,
+  getRawBtTransportSetting,
   setPaperWidthSetting,
+  setRawBtTransportSetting,
   type RawBtAvailabilityStatus,
+  type RawBtTransportMode,
 } from '../lib/rawbtPrint';
 import {
   getItemStartingPricePkr,
@@ -237,6 +241,9 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
   } | null>(null);
   const [printerModalOpen, setPrinterModalOpen] = useState(false);
   const [rawbtStatus, setRawbtStatus] = useState<RawBtAvailabilityStatus | null>(null);
+  const [rawbtTransport, setRawbtTransport] = useState<RawBtTransportMode>(() =>
+    getRawBtTransportSetting(),
+  );
   const [testingPrint, setTestingPrint] = useState(false);
 
   // Sync waiter display name & pending request form from approved/pending profile
@@ -260,6 +267,18 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     }, 45_000);
     return () => window.clearInterval(interval);
   }, [isApprovedWaiter, pendingSyncCount, reportDeviceSyncHeartbeat]);
+
+  // Report suspended/denied Waiter entry attempts directly to Admin Security Alerts
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified || !user.email) return;
+    if (isApprovedWaiter || waiterProfile?.status !== 'suspended') return;
+    void reportUnauthorizedAccessAttempt({
+      user,
+      portal: 'waiter',
+      reason: `Suspended Gmail (${user.email}) attempted to enter the Waiter Portal.`,
+      source: 'waiter_login_gate',
+    });
+  }, [authReady, user, isApprovedWaiter, waiterProfile?.status]);
 
   const handleSaveWaiterDetails = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -310,6 +329,19 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     setPaperWidth(next);
     setPaperWidthSetting(next);
     pushToast('info', `Printer width set to ${next}`);
+  };
+
+  const handleChangeRawbtTransport = (mode: RawBtTransportMode) => {
+    setRawbtTransport(mode);
+    setRawBtTransportSetting(mode);
+    pushToast(
+      'info',
+      mode === 'wifi'
+        ? 'RawBT mode: Wi-Fi Local (ws://localhost:40213/)'
+        : mode === 'bluetooth'
+          ? 'RawBT mode: Bluetooth / Android Intent'
+          : 'RawBT mode: Auto (Wi-Fi then Bluetooth)',
+    );
   };
 
   const handleRunTestPrint = async () => {
@@ -659,16 +691,16 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           updatedAt: nowIso,
         };
 
-        await occupyTableImmediately(activeRunningOrder.id, false);
+        void occupyTableImmediately(activeRunningOrder.id, false);
 
         if (isLocalOfflineMode) {
-          await safeSetDoc(
+          void safeSetDoc(
             'orders',
             activeRunningOrder.id,
             updatedOrderDoc as unknown as Record<string, unknown>,
           );
         } else {
-          await safeUpdateDoc('orders', activeRunningOrder.id, {
+          void safeUpdateDoc('orders', activeRunningOrder.id, {
             items: updatedItems,
             lastAddOnId: addOnId,
             lastAddOnItems: roundItems,
@@ -690,14 +722,14 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           });
         }
 
-        await safeSetDoc(`orders/${activeRunningOrder.id}/events`, `evt_${Date.now()}`, {
+        void safeSetDoc(`orders/${activeRunningOrder.id}/events`, `evt_${Date.now()}`, {
           action: isLocalOfflineMode ? 'waiter_items_added_offline' : 'waiter_items_added',
           note: `Waiter ${cleanWaiter} added ${cart.length} round item(s) for ${guestCount} guests at ${tableLabel} (kept ${preservedStatus})`,
           actorEmail: cleanWaiter,
           createdAt: nowIso,
         });
 
-        await handleDirectPrintOrder(updatedOrderDoc, false);
+        void handleDirectPrintOrder(updatedOrderDoc, false);
 
         setOrderSentSuccess({
           orderNumber: activeRunningOrder.orderNumber,
@@ -2429,7 +2461,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="rounded-xl bg-slate-900 border border-slate-800 p-3 space-y-2 text-xs">
+            <div className="rounded-xl bg-slate-900 border border-slate-800 p-3 space-y-2.5 text-xs">
               <div className="flex items-center justify-between">
                 <span className="text-slate-400">RawBT Bridge:</span>
                 <span className="font-bold text-cyan-300">
@@ -2445,6 +2477,31 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                 >
                   {paperWidth} (Switch)
                 </button>
+              </div>
+              <div className="space-y-1.5 pt-1 border-t border-slate-800">
+                <span className="text-slate-400 block">RawBT Transport Mode:</span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      {id: 'auto', label: 'Auto'},
+                      {id: 'wifi', label: 'Wi-Fi 40213'},
+                      {id: 'bluetooth', label: 'Bluetooth'},
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => handleChangeRawbtTransport(m.id)}
+                      className={`py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
+                        rawbtTransport === m.id
+                          ? 'bg-cyan-400 border-cyan-300 text-slate-950'
+                          : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-cyan-500/60'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
             <button

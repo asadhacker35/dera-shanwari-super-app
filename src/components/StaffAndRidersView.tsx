@@ -621,7 +621,7 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
                           </span>
                         ) : (
                           <span className="text-[#667085] dark:text-slate-400">
-                            On Delivery ({a.status.replace(/_/g, ' ')})
+                            On Delivery ({String(a.status || 'assigned').replace(/_/g, ' ')})
                           </span>
                         )}
                       </td>
@@ -1132,7 +1132,7 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
                     </td>
                     <td className="py-2.5 px-3">
                       <span className="text-[#2563EB] dark:text-blue-400 font-semibold capitalize">
-                        {a.status.replace(/_/g, ' ')}
+                        {String(a.status || 'assigned').replace(/_/g, ' ')}
                       </span>
                       {(a.failureReason || a.declineReason || a.cashMismatchNote) && (
                         <div className="text-[11px] text-[#D97706] dark:text-amber-300">

@@ -99,9 +99,10 @@ export function getRoleCapabilities(role: AdminRole = 'cashier', isOwner = false
       canViewKitchenQueue: true,
     };
   }
-  if (role === 'manager' || role === 'cashier' || role === 'counter') {
+  const effectiveRole: AdminRole = role === 'owner' ? 'cashier' : role;
+  if (effectiveRole === 'manager') {
     return {
-      role: role === 'manager' ? 'manager' : 'cashier',
+      role: 'manager',
       canManageTables: true,
       canCreateDineInOrder: true,
       canEditOrRemoveItems: true,
@@ -110,13 +111,28 @@ export function getRoleCapabilities(role: AdminRole = 'cashier', isOwner = false
       canSettleOrApprovePayment: true,
       canViewSalesAndReports: false,
       canAssignRider: true,
-      canViewInventory: false,
+      canViewInventory: true,
       canViewKitchenQueue: true,
     };
   }
-  if (role === 'waiter') {
+  if (effectiveRole === 'cashier') {
     return {
-      role,
+      role: 'cashier',
+      canManageTables: true,
+      canCreateDineInOrder: true,
+      canEditOrRemoveItems: true,
+      canPrintKitchen: true,
+      canPrintCustomerBill: true,
+      canSettleOrApprovePayment: true,
+      canViewSalesAndReports: false,
+      canAssignRider: true,
+      canViewInventory: true,
+      canViewKitchenQueue: true,
+    };
+  }
+  if (effectiveRole === 'waiter') {
+    return {
+      role: 'waiter',
       canManageTables: true,
       canCreateDineInOrder: true,
       canEditOrRemoveItems: false,
@@ -129,9 +145,9 @@ export function getRoleCapabilities(role: AdminRole = 'cashier', isOwner = false
       canViewKitchenQueue: true,
     };
   }
-  if (role === 'kitchen') {
+  if (effectiveRole === 'kitchen') {
     return {
-      role,
+      role: 'kitchen',
       canManageTables: false,
       canCreateDineInOrder: false,
       canEditOrRemoveItems: false,
@@ -140,13 +156,13 @@ export function getRoleCapabilities(role: AdminRole = 'cashier', isOwner = false
       canSettleOrApprovePayment: false,
       canViewSalesAndReports: false,
       canAssignRider: false,
-      canViewInventory: false,
+      canViewInventory: true,
       canViewKitchenQueue: true,
     };
   }
-  // accountant / fallback (denied Super Admin financial reports and owner identity unless isOwner === true)
+  // accountant (financial summaries remain Super Admin only)
   return {
-    role: role === 'owner' ? 'accountant' : role,
+    role: effectiveRole,
     canManageTables: false,
     canCreateDineInOrder: false,
     canEditOrRemoveItems: false,
@@ -155,7 +171,7 @@ export function getRoleCapabilities(role: AdminRole = 'cashier', isOwner = false
     canSettleOrApprovePayment: false,
     canViewSalesAndReports: false,
     canAssignRider: false,
-    canViewInventory: false,
+    canViewInventory: true,
     canViewKitchenQueue: false,
   };
 }

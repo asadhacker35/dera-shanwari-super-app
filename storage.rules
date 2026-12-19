@@ -17,18 +17,21 @@ service firebase.storage {
         : '';
     }
 
-    function isSuperAdmin() {
+    function isOwnerEmail() {
       return isVerifiedUser() &&
-        authEmailLower() == 'derashanwarirestaurantfastfood@gmail.com' &&
+        authEmailLower() == 'derashanwariresturantfastfood@gmail.com';
+    }
+
+    function isSuperAdmin() {
+      return isOwnerEmail() &&
         (!('superAdmin' in request.auth.token) || request.auth.token.superAdmin == true);
     }
 
-    function isOwnerEmail() {
+    // EXCLUSIVE SUPER ADMIN LOCK: Admin storage paths (/menu/**) are restricted strictly to Master Super Admin.
+    function hasAdminClaim() {
       return isSuperAdmin();
     }
 
-    // Staff authorization in Storage rules relies on Master Super Admin OR explicit active `canManageOffers` claim
-    // provisioned by the `setStaffAccess` Cloud Function.
     function canManageOffersClaim() {
       return isSuperAdmin() ||
         (isVerifiedUser() &&
@@ -50,7 +53,7 @@ service firebase.storage {
       allow delete: if canManageOffersClaim();
     }
 
-    // Menu images: public read for Customer App, Master Super Admin write only
+    // Menu images: public read for Customer App, exclusive Super Admin write only
     match /menu/{allPaths=**} {
       allow read: if true;
       allow create, update: if isSuperAdmin() && isValidImageUpload();

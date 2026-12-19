@@ -1,5 +1,6 @@
 import React, {useMemo, useRef, useState} from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Clock,
   Crown,
@@ -20,7 +21,7 @@ import {
 } from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
 import {isPrimaryOwnerEmail, PRIMARY_OWNER_EMAIL} from '../firebase';
-import {formatKarachiTime} from '../lib/format';
+import {compareDateDesc, formatKarachiTime} from '../lib/format';
 import {isValidStaffEmailFormat, normalizeAuthorizedEmailKey} from '../lib/orderStateMachine';
 import {pickPrimaryRole, resolveEffectiveRoles} from '../lib/staffRoles';
 import type {AuthorizedStaffEmail, PermissionAuditLog, StaffAccessStatus, StaffRoleOption} from '../types';
@@ -46,21 +47,21 @@ const ROLE_OPTIONS: {value: StaffRoleOption; label: string; shortLabel: string; 
   },
   {
     value: 'manager',
-    label: 'Supervisor (Counter Ops)',
-    shortLabel: 'Supervisor',
-    desc: 'Counter POS operations supervisor (cannot enter Admin App or edit staff/settings)',
+    label: 'Manager',
+    shortLabel: 'Manager',
+    desc: 'Counter operations oversight, Daily Offers & Kitchen monitor (Admin Portal remains Owner-only)',
   },
   {
     value: 'cashier',
     label: 'Cashier',
     shortLabel: 'Cashier',
-    desc: 'Counter billing, cash drawer & payment collection operations',
+    desc: 'Counter billing, cash drawer & payment collection oversight',
   },
   {
     value: 'accountant',
-    label: 'Accounts Helper',
-    shortLabel: 'Accounts',
-    desc: 'Shift cash reconciliation notes only (Super Admin retains exclusive Admin & Financial lock)',
+    label: 'Accountant',
+    shortLabel: 'Accountant',
+    desc: 'Operational billing records only (Admin Portal & system config remain Owner-only)',
   },
 ];
 
@@ -115,15 +116,22 @@ export const StaffAccessView: React.FC = () => {
     adminProfile,
     authorizedEmails,
     permissionAuditLogs,
+    securityAlerts,
     waiters,
     riders,
     grantOrUpdateStaffEmail,
     setStaffEmailStatus,
     revokeStaffEmail,
+    reviewSecurityAlert,
     approveStaffRequest,
     rejectStaffRequest,
     pushToast,
   } = useAdminData();
+  const [busyAlertId, setBusyAlertId] = useState<string | null>(null);
+  const openSecurityAlerts = useMemo(
+    () => securityAlerts.filter((a) => a.status === 'open'),
+    [securityAlerts],
+  );
 
   const formRef = useRef<HTMLFormElement | null>(null);
   const [editingEmailId, setEditingEmailId] = useState<string | null>(null);
@@ -214,7 +222,7 @@ export const StaffAccessView: React.FC = () => {
       }
     }
 
-    return Array.from(map.values()).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    return Array.from(map.values()).sort((a, b) => compareDateDesc(a.createdAt, b.createdAt));
   }, [authorizedEmails, waiters, riders]);
 
   const summary = useMemo(() => {
@@ -322,20 +330,26 @@ export const StaffAccessView: React.FC = () => {
       pushToast('warning', 'Please enter a valid Gmail or Google account email address.');
       return;
     }
-    if (!nameInput.trim()) {
-      pushToast('warning', 'Please enter the staff member full name.');
-      return;
-    }
     if (selectedRoles.length === 0) {
       pushToast('warning', 'Select at least one role for this staff member.');
       return;
     }
+    const derivedName = (() => {
+      const explicit = nameInput.trim();
+      if (explicit) return explicit.slice(0, 120);
+      const local = normalized.split('@')[0] || 'Staff';
+      const cleaned = local
+        .replace(/[._-]+/g, ' ')
+        .trim()
+        .replace(/\b\w/g, (ch) => ch.toUpperCase());
+      return (cleaned || 'Staff Member').slice(0, 120);
+    })();
     const primaryRole = pickPrimaryRole(selectedRoles, selectedRoles[0]);
     setSaving(true);
     try {
       await grantOrUpdateStaffEmail({
         email: normalized,
-        name: nameInput.trim(),
+        name: derivedName,
         role: primaryRole,
         roles: selectedRoles,
         canManageOffers: canManageOffersInput,
@@ -451,7 +465,7 @@ export const StaffAccessView: React.FC = () => {
               {activeOwnerEmail}
             </div>
             <p className="text-[11px] text-slate-300 mt-0.5">
-              Exclusive Master Super Admin: the only account permitted inside the Admin App, staff permissions, financial reports, and Firebase security settings.
+              Exclusive Master Super Admin for Admin Portal, Firebase RBAC, Financial Reports &amp; System Config. Staff accounts never receive Admin Portal access.
             </p>
           </div>
         </div>
@@ -460,6 +474,98 @@ export const StaffAccessView: React.FC = () => {
           <span>Firebase Google Sign-In · Zero Passwords Stored</span>
         </div>
       </div>
+
+      {/* Live Unauthorized Access Attempt Security Alerts (Reported Automatically from Staff Portals) */}
+      {openSecurityAlerts.length > 0 && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-300 dark:border-rose-500/50 bg-rose-50 dark:bg-rose-950/35 p-4 space-y-3 shadow-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0" />
+              <div>
+                <h3 className="text-sm font-bold text-rose-900 dark:text-rose-100">
+                  Unauthorized Portal Access Alerts ({openSecurityAlerts.length})
+                </h3>
+                <p className="text-[11px] text-rose-700 dark:text-rose-300">
+                  Accounts that attempted to enter a staff portal without authorization. Repeated attempts (3+) are flagged Critical.
+                </p>
+              </div>
+            </div>
+          </div>
+          <div className="divide-y divide-rose-200 dark:divide-rose-500/25 max-h-64 overflow-y-auto rounded-lg bg-white/90 dark:bg-slate-950/70 border border-rose-200 dark:border-rose-500/30">
+            {openSecurityAlerts.map((alert) => (
+              <div
+                key={alert.id}
+                className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`px-1.5 py-0.5 rounded font-bold uppercase text-[10px] ${
+                        alert.severity === 'critical' || alert.attemptCount >= 3
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-amber-200 text-amber-900 dark:bg-amber-500/25 dark:text-amber-200'
+                      }`}
+                    >
+                      {alert.attemptCount >= 3 ? `CRITICAL · ${alert.attemptCount}x` : `${alert.attemptCount}x Attempt`}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold uppercase text-[10px]">
+                      {alert.portal}
+                    </span>
+                    <span className="font-mono font-bold text-slate-900 dark:text-white break-all">
+                      {alert.email}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 break-words">
+                    {alert.reason}
+                  </p>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                    Last attempt: {formatKarachiTime(alert.lastAttemptAt)}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busyAlertId === alert.id}
+                    onClick={async () => {
+                      setBusyAlertId(alert.id);
+                      try {
+                        await reviewSecurityAlert(alert.id, 'reviewed');
+                      } catch (err) {
+                        pushToast('error', err instanceof Error ? err.message : 'Unable to update alert.');
+                      } finally {
+                        setBusyAlertId(null);
+                      }
+                    }}
+                    className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer disabled:opacity-60"
+                  >
+                    Reviewed
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAlertId === alert.id}
+                    onClick={async () => {
+                      setBusyAlertId(alert.id);
+                      try {
+                        await reviewSecurityAlert(alert.id, 'dismissed');
+                      } catch (err) {
+                        pushToast('error', err instanceof Error ? err.message : 'Unable to dismiss alert.');
+                      } finally {
+                        setBusyAlertId(null);
+                      }
+                    }}
+                    className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-[11px] cursor-pointer disabled:opacity-60"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Header & Summary KPI Row */}
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
@@ -618,14 +724,13 @@ export const StaffAccessView: React.FC = () => {
           </div>
           <div className="md:col-span-4">
             <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Full Name *
+              Full Name (Optional)
             </label>
             <input
               type="text"
-              required
               value={nameInput}
               onChange={(e) => setNameInput(e.target.value)}
-              placeholder="e.g. Bilal Ahmed"
+              placeholder="Auto-filled from Gmail if blank"
               className="w-full h-9 px-3 rounded-lg bg-white dark:bg-slate-950 border border-stone-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
             />
           </div>
@@ -650,7 +755,7 @@ export const StaffAccessView: React.FC = () => {
               Assigned Portal Roles (Multi-Role Supported — select 1 or more) *
             </label>
             <span className="text-[11px] text-amber-700 dark:text-amber-400 font-medium">
-              Example: select Counter + Waiter for dual-portal access
+              Staff receive Counter / Waiter / Rider access only — Admin Portal is Super Admin only
             </span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
@@ -702,8 +807,8 @@ export const StaffAccessView: React.FC = () => {
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
                   {hasCounterLikeRole
-                    ? 'Allows Counter staff to create, edit, publish & expire Daily Offers inside Counter POS.'
-                    : 'Applies to Counter/Cashier users when enabled by Super Admin.'}
+                    ? 'Allows Counter staff to create, edit, publish & expire Daily Offers.'
+                    : 'Applies to Counter/Cashier users (Managers & Owners always have access).'}
                 </div>
               </div>
             </div>
@@ -805,7 +910,7 @@ export const StaffAccessView: React.FC = () => {
 
         {filteredEmails.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-            No authorized staff emails found matching your filters. Add a Counter, Waiter, Rider, or Cashier Gmail address above.
+            No authorized staff emails found matching your filters. Add a Counter, Waiter, Rider, or Manager Gmail address above.
           </div>
         ) : (
           <div className="overflow-x-auto">

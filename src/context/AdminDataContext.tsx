@@ -37,8 +37,6 @@ import {
   isSuperAdminEmail,
   logFirestoreDiagnostic,
   OperationType,
-  OWNER_EMAILS,
-  SUPER_ADMIN_EMAIL,
 } from '../firebase';
 import {useOnlineStatus} from '../hooks/usePWA';
 import {
@@ -47,11 +45,12 @@ import {
   resolveOpeningCashPkr,
   type BusinessCycleBounds,
 } from '../lib/businessDay';
-import {normalizePkPhone, toSafeDate, toSafeIsoString} from '../lib/format';
+import {compareDateAsc, compareDateDesc, normalizePkPhone, toSafeDate, toSafeIsoString} from '../lib/format';
 import {
   applyDefaultCatalogVariants,
   getDefaultOfflineCatalog,
   getDefaultOfflineTablesAndFloors,
+  readCachedAdminSession,
   readCachedWaiterSession,
   readShiftStartedAt,
   readWorkspaceSnapshot,
@@ -94,6 +93,7 @@ import {
   validateOrderStatusTransition,
   type CounterTargetStage,
 } from '../lib/orderDocumentRef';
+import {normalizeOrderDoc as normalizeOrderFields} from '../lib/orderNormalizer';
 import {
   buildKhataTransactionRecord,
   buildPaymentLedgerEntry,
@@ -157,6 +157,7 @@ import type {
   OrderReview,
   PaymentLedgerEntry,
   PermissionAuditLog,
+  SecurityAlert,
   PrintJob,
   RestaurantSettings,
   RiderAssignment,
@@ -270,6 +271,7 @@ interface AdminDataContextValue {
   admins: AdminUser[];
   authorizedEmails: AuthorizedStaffEmail[];
   permissionAuditLogs: PermissionAuditLog[];
+  securityAlerts: SecurityAlert[];
   dailyOffers: DailyOffer[];
   riderDevices: RiderDeviceToken[];
   categories: MenuCategory[];
@@ -352,6 +354,7 @@ interface AdminDataContextValue {
     reason?: string,
   ) => Promise<void>;
   revokeStaffEmail: (emailKey: string, reason: string) => Promise<void>;
+  reviewSecurityAlert: (alertId: string, status: 'reviewed' | 'dismissed') => Promise<void>;
   approveStaffRequest: (input: {
     email: string;
     name: string;
@@ -485,56 +488,151 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<strin
 }
 
 function normalizeOrderDoc(id: string, raw: Record<string, unknown>): OrderRecord {
-  const createdAt = toSafeIsoString(
-    raw.createdAt ?? raw.timestamp ?? raw.created_at ?? raw.orderDate ?? raw.updatedAt,
-  );
-  const updatedAt = toSafeIsoString(raw.updatedAt ?? createdAt, createdAt);
-  const rawItems = Array.isArray(raw.items) ? raw.items : [];
-  const items = rawItems.map((entry, idx) => {
-    const li = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
-    const qty = Number(li.quantity ?? li.qty ?? 1) || 1;
-    const unit = Number(li.unitPricePkr ?? li.price ?? li.unitPrice ?? 0) || 0;
-    const lineTotal = Number(li.lineTotalPkr ?? li.total ?? unit * qty) || 0;
-    return {
-      lineId: String(li.lineId || `${id}_line_${idx}`),
-      itemId: String(li.itemId || li.productId || li.id || ''),
-      name: String(li.name || li.title || 'Item'),
-      unitPricePkr: unit,
-      quantity: qty,
-      note: typeof li.note === 'string' ? li.note : undefined,
-      modifiers: Array.isArray(li.modifiers) ? li.modifiers : undefined,
-      lineTotalPkr: lineTotal,
-      addedAt: toSafeIsoString(li.addedAt) || undefined,
-      source: typeof li.source === 'string' ? (li.source as OrderRecord['items'][number]['source']) : undefined,
-      isAddOn: typeof li.isAddOn === 'boolean' ? li.isAddOn : undefined,
-      batchId: typeof li.batchId === 'string' ? li.batchId : undefined,
-    };
-  });
+  return attachFirestoreDocIdentity(id, normalizeOrderFields(id, raw));
+}
 
-  return attachFirestoreDocIdentity(id, {
-    ...(raw as unknown as OrderRecord),
-    id,
-    firestoreDocId: id,
-    orderNumber: String(raw.orderNumber || raw.orderNo || id),
-    channel: (raw.channel as OrderRecord['channel']) || 'pos_walkin',
-    orderType: (raw.orderType as OrderRecord['orderType']) || 'delivery',
-    status: (raw.status as OrderRecord['status']) || 'pending',
-    items,
-    subtotalPkr: Number(raw.subtotalPkr ?? raw.subtotal ?? 0) || 0,
-    discountPkr: Number(raw.discountPkr ?? raw.discount ?? 0) || 0,
-    taxPkr: Number(raw.taxPkr ?? raw.tax ?? 0) || 0,
-    deliveryFeePkr: Number(raw.deliveryFeePkr ?? raw.deliveryFee ?? 0) || 0,
-    extraChargesPkr: Number(raw.extraChargesPkr ?? 0) || 0,
-    totalPkr: Number(raw.totalPkr ?? raw.total ?? raw.totalAmount ?? 0) || 0,
-    paidPkr: Number(raw.paidPkr ?? 0) || 0,
-    paymentMethod: String(raw.paymentMethod || 'Cash'),
-    paymentStatus: (raw.paymentStatus as OrderRecord['paymentStatus']) || 'unpaid',
-    preparationStartedAt: toSafeIsoString(raw.preparationStartedAt) || undefined,
-    readyAt: toSafeIsoString(raw.readyAt) || undefined,
-    completedAt: toSafeIsoString(raw.completedAt) || undefined,
-    pendingSync: false,
-    createdAt,
-    updatedAt,
+const OPERATIONAL_SETTINGS_KEYS = [
+  'id',
+  'name',
+  'urduName',
+  'descriptor',
+  'logoUrl',
+  'officialWhatsApp',
+  'phone',
+  'address',
+  'openingHours',
+  'deliveryAreas',
+  'receiptFooter',
+  'easypaisaNumber',
+  'easypaisaTitle',
+  'jazzcashNumber',
+  'jazzcashTitle',
+  'taxPercent',
+  'defaultDeliveryFeePkr',
+  'prepTargetMinutes',
+  'autoPrintWebOrders',
+  'dailyClosingTime',
+  'autoGenerateDailyPdf',
+  'customerWebUrl',
+  'riderCanAcceptDecline',
+  'deliveryFeePresets',
+  'allowCustomDeliveryFee',
+  'paymentMethods',
+  'language',
+  'printerPaperWidth',
+  'autoPrintOnAccept',
+  'localBridgeUrl',
+  'receiptTemplate',
+  'updatedAt',
+] as const;
+
+const PRIVATE_SETTINGS_KEYS = [
+  'deletePinCode',
+  'openingCashPkr',
+  'lastDayClosedAt',
+  'dailyClosingTime',
+  'autoGenerateDailyPdf',
+  'riderCommissionText',
+  'updatedBy',
+  'updatedAt',
+] as const;
+
+function toOperationalSettingsDoc(
+  raw: Record<string, unknown>,
+  fallbackName = 'Dera Shanwari',
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of OPERATIONAL_SETTINGS_KEYS) {
+    if (raw[key] !== undefined) out[key] = raw[key];
+  }
+  const cleanName = typeof out.name === 'string' && out.name.trim() ? out.name.trim() : fallbackName;
+  out.name = cleanName.slice(0, 120);
+  out.id = 'default';
+  if (typeof out.urduName === 'string') out.urduName = out.urduName.slice(0, 120);
+  if (typeof out.descriptor === 'string') out.descriptor = out.descriptor.slice(0, 160);
+  if (typeof out.logoUrl === 'string') out.logoUrl = out.logoUrl.slice(0, 1000);
+  if (typeof out.officialWhatsApp === 'string') out.officialWhatsApp = out.officialWhatsApp.slice(0, 32);
+  if (typeof out.phone === 'string') out.phone = out.phone.slice(0, 32);
+  if (typeof out.address === 'string') out.address = out.address.slice(0, 300);
+  if (typeof out.openingHours === 'string') out.openingHours = out.openingHours.slice(0, 160);
+  if (typeof out.deliveryAreas === 'string') out.deliveryAreas = out.deliveryAreas.slice(0, 500);
+  if (typeof out.receiptFooter === 'string') out.receiptFooter = out.receiptFooter.slice(0, 300);
+  if (typeof out.easypaisaNumber === 'string') out.easypaisaNumber = out.easypaisaNumber.slice(0, 32);
+  if (typeof out.easypaisaTitle === 'string') out.easypaisaTitle = out.easypaisaTitle.slice(0, 120);
+  if (typeof out.jazzcashNumber === 'string') out.jazzcashNumber = out.jazzcashNumber.slice(0, 32);
+  if (typeof out.jazzcashTitle === 'string') out.jazzcashTitle = out.jazzcashTitle.slice(0, 120);
+  if (typeof out.dailyClosingTime === 'string') out.dailyClosingTime = out.dailyClosingTime.slice(0, 10);
+  if (typeof out.customerWebUrl === 'string') out.customerWebUrl = out.customerWebUrl.slice(0, 500);
+  if (typeof out.localBridgeUrl === 'string') out.localBridgeUrl = out.localBridgeUrl.slice(0, 200);
+  if (out.taxPercent !== undefined) {
+    out.taxPercent = Math.min(100, Math.max(0, Number(out.taxPercent) || 0));
+  }
+  if (out.defaultDeliveryFeePkr !== undefined) {
+    out.defaultDeliveryFeePkr = Math.min(50000, Math.max(0, Number(out.defaultDeliveryFeePkr) || 0));
+  }
+  if (out.prepTargetMinutes !== undefined) {
+    out.prepTargetMinutes = Math.min(180, Math.max(1, Number(out.prepTargetMinutes) || 20));
+  }
+  return out;
+}
+
+function toPrivateSettingsDoc(
+  raw: Record<string, unknown>,
+  actorEmail?: string | null,
+): Record<string, unknown> | null {
+  let hasPrivateField = false;
+  const out: Record<string, unknown> = {};
+  for (const key of PRIVATE_SETTINGS_KEYS) {
+    if (raw[key] !== undefined) {
+      out[key] = raw[key];
+      if (key === 'deletePinCode' || key === 'openingCashPkr' || key === 'lastDayClosedAt' || key === 'riderCommissionText') {
+        hasPrivateField = true;
+      }
+    }
+  }
+  if (!hasPrivateField) return null;
+  if (typeof out.deletePinCode === 'string') out.deletePinCode = out.deletePinCode.slice(0, 16);
+  if (out.openingCashPkr !== undefined) {
+    out.openingCashPkr = Math.min(50000000, Math.max(0, Number(out.openingCashPkr) || 0));
+  }
+  if (typeof out.lastDayClosedAt === 'string') out.lastDayClosedAt = out.lastDayClosedAt.slice(0, 64);
+  if (typeof out.dailyClosingTime === 'string') out.dailyClosingTime = out.dailyClosingTime.slice(0, 10);
+  if (typeof out.riderCommissionText === 'string') out.riderCommissionText = out.riderCommissionText.slice(0, 200);
+  if (actorEmail) out.updatedBy = actorEmail.slice(0, 200);
+  out.updatedAt = typeof raw.updatedAt === 'string' ? raw.updatedAt.slice(0, 64) : new Date().toISOString();
+  return out;
+}
+
+function toPublicSettingsDoc(raw: Partial<RestaurantSettings> & Record<string, unknown>): Record<string, unknown> {
+  const safeStr = (val: unknown, maxLen: number): string | undefined =>
+    typeof val === 'string' ? val.slice(0, maxLen) : undefined;
+  return stripUndefined({
+    id: 'default',
+    name: (safeStr(raw.name, 120) || DEFAULT_SETTINGS.name).trim() || DEFAULT_SETTINGS.name,
+    urduName: safeStr(raw.urduName, 120),
+    descriptor: safeStr(raw.descriptor, 160),
+    logoUrl: safeStr(raw.logoUrl, 1000),
+    officialWhatsApp: safeStr(raw.officialWhatsApp, 32),
+    phone: safeStr(raw.phone, 32),
+    address: safeStr(raw.address, 300),
+    openingHours: safeStr(raw.openingHours, 160),
+    deliveryAreas: safeStr(raw.deliveryAreas, 500),
+    receiptFooter: safeStr(raw.receiptFooter, 300),
+    easypaisaNumber: safeStr(raw.easypaisaNumber, 32),
+    easypaisaTitle: safeStr(raw.easypaisaTitle, 120),
+    jazzcashNumber: safeStr(raw.jazzcashNumber, 32),
+    jazzcashTitle: safeStr(raw.jazzcashTitle, 120),
+    taxPercent: raw.taxPercent !== undefined ? Math.min(100, Math.max(0, Number(raw.taxPercent) || 0)) : undefined,
+    defaultDeliveryFeePkr:
+      raw.defaultDeliveryFeePkr !== undefined
+        ? Math.min(50000, Math.max(0, Number(raw.defaultDeliveryFeePkr) || 0))
+        : undefined,
+    prepTargetMinutes:
+      raw.prepTargetMinutes !== undefined
+        ? Math.min(180, Math.max(1, Number(raw.prepTargetMinutes) || 20))
+        : undefined,
+    customerWebUrl: safeStr(raw.customerWebUrl, 500) || DEFAULT_SETTINGS.customerWebUrl,
+    updatedAt: safeStr(raw.updatedAt, 64) || new Date().toISOString(),
   });
 }
 
@@ -543,23 +641,24 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   disableAutoPrint = false,
 }) => {
   const isOnline = useOnlineStatus();
+  const initialCachedSession = useMemo(() => readCachedAdminSession(), []);
   const initialCachedWaiterSession = useMemo(() => readCachedWaiterSession(), []);
   const initialSnapshot = useMemo(() => readWorkspaceSnapshot(), []);
   const fallbackCatalog = useMemo(() => getDefaultOfflineCatalog(), []);
   const fallbackLayout = useMemo(() => getDefaultOfflineTablesAndFloors(), []);
+  // Instant zero-loading launch ONLY for standalone Waiter App when offline; Admin portal always requires live Firebase verification
+  const hasCachedSession = Boolean(initialCachedSession && initialCachedSession.active);
   const hasCachedWaiterSession = Boolean(
     initialCachedWaiterSession && initialCachedWaiterSession.status === 'approved',
   );
-  // Security lock: offline POS or cached localStorage sessions NEVER unlock Admin or Counter privileges.
-  const [isOfflinePosMode, setIsOfflinePosMode] = useState<boolean>(() => {
+  const isOfflinePosMode = false;
+  useEffect(() => {
     try {
       localStorage.removeItem('dera_offline_pos_mode_v1');
     } catch {
       // ignore storage errors
     }
-    return false;
-  });
-  const [superAdminClaim, setSuperAdminClaim] = useState<boolean | null>(null);
+  }, []);
   const sessionRestoredRef = useRef<boolean>(false);
   const autoRequestedWaiterUidRef = useRef<string | null>(null);
   const syncingRef = useRef<boolean>(false);
@@ -568,12 +667,23 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const queuedDocKeysRef = useRef<Set<string>>(new Set());
 
   const [authReady, setAuthReady] = useState<boolean>(
-    () => Boolean(disableAutoPrint && hasCachedWaiterSession),
+    () => disableAutoPrint && hasCachedWaiterSession,
   );
+  const [superAdminClaim, setSuperAdminClaim] = useState<boolean | null>(null);
   const [user, setUser] = useState<User | null>(null);
-  const [adminProfile, setAdminProfile] = useState<AdminUser | null>(null);
+  const [adminProfile, setAdminProfile] = useState<AdminUser | null>(() =>
+    initialCachedSession
+      ? {
+          uid: initialCachedSession.uid,
+          email: initialCachedSession.email,
+          name: initialCachedSession.name,
+          role: initialCachedSession.role,
+          active: initialCachedSession.active,
+        }
+      : null,
+  );
   const [waiterProfile, setWaiterProfile] = useState<WaiterRecord | null>(() =>
-    disableAutoPrint && initialCachedWaiterSession
+    initialCachedWaiterSession
       ? {
           id: initialCachedWaiterSession.uid,
           uid: initialCachedWaiterSession.uid,
@@ -586,13 +696,15 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       : null,
   );
   const [waiterProfileLoaded, setWaiterProfileLoaded] = useState<boolean>(
-    () => Boolean(disableAutoPrint && hasCachedWaiterSession),
+    () => hasCachedWaiterSession,
   );
   const [authError, setAuthError] = useState<string | null>(null);
   const [loggedOutExplicitly, setLoggedOutExplicitly] = useState(false);
   const loggedOutExplicitlyRef = useRef<boolean>(false);
   const disableAutoPrintRef = useRef<boolean>(disableAutoPrint);
   const hasCachedWaiterSessionRef = useRef<boolean>(hasCachedWaiterSession);
+  const authorizedWaiterEmailRef = useRef<boolean>(false);
+  const publicSettingsSyncedOnceRef = useRef<boolean>(false);
   useEffect(() => {
     loggedOutExplicitlyRef.current = loggedOutExplicitly;
   }, [loggedOutExplicitly]);
@@ -625,6 +737,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const [admins, setAdmins] = useState<AdminUser[]>(() => initialSnapshot?.admins || []);
   const [authorizedEmails, setAuthorizedEmails] = useState<AuthorizedStaffEmail[]>([]);
   const [permissionAuditLogs, setPermissionAuditLogs] = useState<PermissionAuditLog[]>([]);
+  const [securityAlerts, setSecurityAlerts] = useState<SecurityAlert[]>([]);
   const [dailyOffers, setDailyOffers] = useState<DailyOffer[]>([]);
   const [currentAuthRecord, setCurrentAuthRecord] = useState<AuthorizedStaffEmail | null>(null);
   const [riderDevices, setRiderDevices] = useState<RiderDeviceToken[]>([]);
@@ -641,16 +754,40 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     initialSnapshot?.tables?.length ? initialSnapshot.tables : fallbackLayout.tables,
   );
   const [heldSales, setHeldSales] = useState<HeldSale[]>(() => initialSnapshot?.heldSales || []);
-  const [orders, setOrders] = useState<OrderRecord[]>(() => initialSnapshot?.orders || []);
-  const [printJobs, setPrintJobs] = useState<PrintJob[]>(() => initialSnapshot?.printJobs || []);
-  const [customers, setCustomers] = useState<CustomerRecord[]>(() => initialSnapshot?.customers || []);
-  const [khataTransactions, setKhataTransactions] = useState<KhataTransaction[]>(
-    () => initialSnapshot?.khataTransactions || [],
+  const [orders, setOrders] = useState<OrderRecord[]>(() =>
+    (initialSnapshot?.orders || []).map((o, idx) =>
+      normalizeOrderDoc(
+        String(o?.id || o?.firestoreDocId || `cached_ord_${idx}`),
+        (o && typeof o === 'object' ? o : {}) as unknown as Record<string, unknown>,
+      ),
+    ),
+  );
+  const [printJobs, setPrintJobs] = useState<PrintJob[]>(() =>
+    (initialSnapshot?.printJobs || []).map((j) => ({
+      ...j,
+      jobType: j?.jobType || 'customer_receipt',
+      status: j?.status || 'printed',
+    })),
+  );
+  const [customers, setCustomers] = useState<CustomerRecord[]>(() =>
+    (initialSnapshot?.customers || []).map((c) => ({
+      ...c,
+      creditStatus: c?.creditStatus || 'good',
+    })),
+  );
+  const [khataTransactions, setKhataTransactions] = useState<KhataTransaction[]>(() =>
+    (initialSnapshot?.khataTransactions || []).map((k) => ({
+      ...k,
+      type: k?.type || 'credit_charge',
+    })),
   );
   const [waiters, setWaiters] = useState<WaiterRecord[]>(() => initialSnapshot?.waiters || []);
   const [riders, setRiders] = useState<RiderRecord[]>(() => initialSnapshot?.riders || []);
-  const [riderAssignments, setRiderAssignments] = useState<RiderAssignment[]>(
-    () => initialSnapshot?.riderAssignments || [],
+  const [riderAssignments, setRiderAssignments] = useState<RiderAssignment[]>(() =>
+    (initialSnapshot?.riderAssignments || []).map((r) => ({
+      ...r,
+      status: r?.status || 'assigned',
+    })),
   );
   const [riderSOS, setRiderSOS] = useState<RiderSOS[]>(() => initialSnapshot?.riderSOS || []);
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>(
@@ -780,18 +917,15 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
-  // Exclusive Super Admin check: requires live verified Firebase Auth user with exact Super Admin email
-  // and must never trust localStorage, frontend role docs, or offline mode.
   const isOwner = Boolean(
     !loggedOutExplicitly &&
-      user &&
+      user?.email &&
       user.emailVerified &&
       isSuperAdminEmail(user.email) &&
       superAdminClaim !== false,
   );
   const assignedRoles = useMemo<StaffRoleOption[]>(() => {
     if (isOwner) return ['owner'];
-    if (!user || !user.emailVerified) return [];
     if (currentAuthRecord && currentAuthRecord.active && currentAuthRecord.status === 'active') {
       return resolveEffectiveRoles(currentAuthRecord).filter((r) => r !== 'owner');
     }
@@ -804,23 +938,16 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       return ['waiter'];
     }
     return [];
-  }, [isOwner, user, currentAuthRecord, adminProfile, waiterProfile]);
+  }, [isOwner, currentAuthRecord, adminProfile, waiterProfile]);
 
   const isCounterStaff = Boolean(
     !loggedOutExplicitly &&
       !isOwner &&
-      user &&
-      user.emailVerified &&
-      (hasPortalAccess(currentAuthRecord, 'counter', false) ||
-        (adminProfile?.active &&
-          (adminProfile.role === 'counter' ||
-            adminProfile.role === 'cashier' ||
-            adminProfile.role === 'kitchen'))),
+      ((currentAuthRecord && hasPortalAccess(currentAuthRecord, 'counter', false)) ||
+        (adminProfile?.active && (adminProfile?.role === 'counter' || adminProfile?.role === 'cashier'))),
   );
   const isWaiterStaff = Boolean(
     !loggedOutExplicitly &&
-      user &&
-      user.emailVerified &&
       (isOwner ||
         hasPortalAccess(currentAuthRecord, 'waiter', isOwner) ||
         assignedRoles.includes('waiter') ||
@@ -828,30 +955,30 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   );
   const isRiderStaff = Boolean(
     !loggedOutExplicitly &&
-      user &&
-      user.emailVerified &&
       (isOwner || hasPortalAccess(currentAuthRecord, 'rider', isOwner) || assignedRoles.includes('rider')),
   );
-  // Strict Super Admin lock: ONLY verified Super Admin email is an authorized Admin.
   const isFullAdminProfile = isOwner;
   const isAuthorizedAdmin = isOwner;
   const isCounterAuthorized = Boolean(
-    isOwner ||
+    isAuthorizedAdmin ||
       isCounterStaff ||
       (!loggedOutExplicitly &&
         user &&
         user.emailVerified &&
-        hasPortalAccess(currentAuthRecord, 'counter', isOwner)),
+        (hasPortalAccess(currentAuthRecord, 'counter', isOwner) ||
+          (adminProfile?.active && (adminProfile?.role === 'counter' || adminProfile?.role === 'cashier')))),
   );
   const isApprovedWaiter = Boolean(
     !loggedOutExplicitly &&
-      (isOwner || isWaiterStaff || (disableAutoPrint && waiterProfile?.status === 'approved')),
+      (isOwner ||
+        isWaiterStaff ||
+        waiterProfile?.status === 'approved'),
   );
   const canManageOffers = Boolean(
     !loggedOutExplicitly &&
-      user &&
-      user.emailVerified &&
-      (isOwner || canStaffManageOffers(currentAuthRecord, isOwner)),
+      (isOwner ||
+        canStaffManageOffers(currentAuthRecord, isOwner) ||
+        Boolean(adminProfile?.active && adminProfile?.canManageOffers)),
   );
   const canSyncCloud = Boolean(
     user &&
@@ -907,7 +1034,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             setWaiterProfileLoaded(false);
             writeCachedAdminSession(null);
             writeCachedWaiterSession(null);
-          } else if (!hadCachedWaiter || !isDisableAutoPrint) {
+          } else if (!hadCachedWaiter) {
             setCurrentAuthRecord(null);
             setAdminProfile(null);
             writeCachedAdminSession(null);
@@ -918,43 +1045,34 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           return;
         }
 
-        sessionRestoredRef.current = true;
         loggedOutExplicitlyRef.current = false;
         setLoggedOutExplicitly(false);
-        setIsOfflinePosMode(false);
         try {
           localStorage.removeItem('dera_offline_pos_mode_v1');
         } catch {
           // ignore storage errors
         }
-
+        const emailLower = normalizeAuthorizedEmailKey(u.email || '');
         let tokenSuperAdminClaim: boolean | null = null;
-        try {
-          const tokenResult = await u.getIdTokenResult();
-          if (typeof tokenResult?.claims?.superAdmin === 'boolean') {
-            tokenSuperAdminClaim = tokenResult.claims.superAdmin;
+        if (u.emailVerified && isSuperAdminEmail(emailLower)) {
+          try {
+            const tokenResult = await u.getIdTokenResult();
+            if (typeof tokenResult?.claims?.superAdmin === 'boolean') {
+              tokenSuperAdminClaim = tokenResult.claims.superAdmin;
+            }
+          } catch {
+            // Keep null if offline/token fetch fails while emailVerified & canonical email already match
           }
-        } catch {
-          // Offline/transient claim read error falls back strictly to verified exact Super Admin email check
         }
         setSuperAdminClaim(tokenSuperAdminClaim);
-
-        const emailLower = normalizeAuthorizedEmailKey(u.email || '');
-        const emailMatchesSuperAdmin = Boolean(u.emailVerified && isSuperAdminEmail(emailLower));
-        if (emailMatchesSuperAdmin && tokenSuperAdminClaim === false) {
-          setAdminProfile(null);
-          writeCachedAdminSession(null);
-          setAuthError('Access Denied: Super Admin claim verification failed for this account.');
-          setAuthReady(true);
-          return;
-        }
-        const ownerMatch = Boolean(emailMatchesSuperAdmin && tokenSuperAdminClaim !== false);
+        const ownerMatch = Boolean(u.emailVerified && isSuperAdminEmail(emailLower) && tokenSuperAdminClaim !== false);
+        sessionRestoredRef.current = ownerMatch;
 
         if (ownerMatch) {
           const immediateProfile: AdminUser = {
             uid: u.uid,
             email: emailLower,
-            name: u.displayName || 'Dera Shanwari Super Admin',
+            name: u.displayName || 'Dera Shanwari Owner',
             role: 'owner',
             roles: ['owner'],
             canManageOffers: true,
@@ -965,7 +1083,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           writeCachedAdminSession({...immediateProfile, cachedAt: new Date().toISOString()});
           setAuthReady(true);
         } else {
-          // Never preserve any cached Admin session for non-Super-Admin accounts
+          setAdminProfile(null);
           writeCachedAdminSession(null);
         }
 
@@ -983,7 +1101,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               const authData = {id: emailAuthSnap.id, ...(emailAuthSnap.data() as Omit<AuthorizedStaffEmail, 'id'>)};
               if (authData.active === true && authData.status === 'active') {
                 const nowIso = new Date().toISOString();
-                const effRoles = resolveEffectiveRoles(authData).filter((r) => r !== 'owner');
+                const effRoles = resolveEffectiveRoles(authData);
                 setCurrentAuthRecord(authData);
                 void updateDoc(emailAuthRef, {
                   uid: u.uid,
@@ -994,6 +1112,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                 }).catch(() => {});
 
                 if (effRoles.includes('waiter')) {
+                  authorizedWaiterEmailRef.current = true;
                   const approvedWaiter: WaiterRecord = {
                     id: u.uid,
                     uid: u.uid,
@@ -1014,9 +1133,11 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                     status: 'approved',
                     cachedAt: nowIso,
                   });
+                } else {
+                  authorizedWaiterEmailRef.current = false;
                 }
                 const adminRole = toAdminRoleOrNull(effRoles);
-                if (adminRole && hasPortalAccess(authData, 'counter', false)) {
+                if (adminRole && (hasPortalAccess(authData, 'admin', false) || hasPortalAccess(authData, 'counter', false))) {
                   const profile: AdminUser = {
                     uid: u.uid,
                     email: emailLower,
@@ -1028,12 +1149,14 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                     active: true,
                   };
                   setAdminProfile(profile);
+                  writeCachedAdminSession({...profile, cachedAt: nowIso});
                   setAuthReady(true);
                   return;
                 }
-                setAdminProfile(null);
-                setAuthReady(true);
-                return;
+                if (effRoles.includes('waiter') && isDisableAutoPrint) {
+                  setAuthReady(true);
+                  return;
+                }
               } else if (authData.status === 'pending') {
                 setCurrentAuthRecord(authData);
                 setAdminProfile(null);
@@ -1087,26 +1210,28 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               }
             } else if (
               rawProfile.active &&
-              (rawProfile.role === 'counter' || rawProfile.role === 'cashier' || rawProfile.role === 'kitchen')
+              rawProfile.role !== 'owner' &&
+              (!Array.isArray(rawProfile.roles) || !rawProfile.roles.includes('owner'))
             ) {
-              setAdminProfile({
-                ...rawProfile,
-                roles: [rawProfile.role],
-              });
+              setAdminProfile(rawProfile);
+              writeCachedAdminSession({...rawProfile, cachedAt: new Date().toISOString()});
+            } else if (
+              rawProfile.role === 'owner' ||
+              (Array.isArray(rawProfile.roles) && rawProfile.roles.includes('owner'))
+            ) {
+              setAdminProfile(null);
+              writeCachedAdminSession(null);
+              setAuthError('Access Denied: Only the verified Master Super Admin may hold Owner privileges.');
             } else {
               setAdminProfile(null);
               writeCachedAdminSession(null);
-              if (!isDisableAutoPrint) {
-                setAuthError(
-                  `Access Denied: Only the Master Super Admin (${SUPER_ADMIN_EMAIL}) can access Admin.`,
-                );
-              }
+              setAuthError('Your account has been deactivated by the Dera Shanwari Admin.');
             }
           } else if (ownerMatch) {
             const ownerDoc: AdminUser = {
               uid: u.uid,
               email: emailLower,
-              name: u.displayName || 'Dera Shanwari Super Admin',
+              name: u.displayName || 'Dera Shanwari Owner',
               role: 'owner',
               roles: ['owner'],
               canManageOffers: true,
@@ -1123,7 +1248,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             writeCachedAdminSession(null);
             if (!isDisableAutoPrint) {
               setAuthError(
-                `Access Denied: ${emailLower || 'This Google account'} is not authorized for this portal.`,
+                'This Google account is not authorized for Dera Shanwari Admin or Counter access. Ask the Owner to add your Gmail address in Staff Access Control.',
               );
             }
           }
@@ -1200,8 +1325,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           return;
         }
         setCurrentAuthRecord(authData);
-        const effRoles = resolveEffectiveRoles(authData).filter((r) => r !== 'owner');
+        const effRoles = resolveEffectiveRoles(authData);
         if (effRoles.includes('waiter')) {
+          authorizedWaiterEmailRef.current = true;
           setWaiterProfile((prev) => ({
             ...(prev || {id: user.uid, uid: user.uid, email: emailLower}),
             name: authData.name || prev?.name || user.displayName || 'Waiter',
@@ -1209,11 +1335,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           }));
           setWaiterProfileLoaded(true);
         } else {
+          authorizedWaiterEmailRef.current = false;
           setWaiterProfile(null);
           writeCachedWaiterSession(null);
         }
         const adminRole = toAdminRoleOrNull(effRoles);
-        if (adminRole && hasPortalAccess(authData, 'counter', false)) {
+        if (adminRole && (hasPortalAccess(authData, 'admin', false) || hasPortalAccess(authData, 'counter', false))) {
           const updatedProfile: AdminUser = {
             uid: user.uid,
             email: emailLower,
@@ -1226,6 +1353,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           };
           setAdminProfile(updatedProfile);
           setAuthError(null);
+          writeCachedAdminSession({...updatedProfile, cachedAt: new Date().toISOString()});
         } else {
           setAdminProfile(null);
           writeCachedAdminSession(null);
@@ -1254,43 +1382,23 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       return;
     }
 
-    const emailLower = normalizeAuthorizedEmailKey(user.email || '');
-    const emailAuthGrantsWaiter = Boolean(
-      currentAuthRecord &&
-        currentAuthRecord.active === true &&
-        currentAuthRecord.status === 'active' &&
-        resolveEffectiveRoles(currentAuthRecord).includes('waiter'),
-    );
-    const emailAuthRevoked = Boolean(
-      currentAuthRecord &&
-        (currentAuthRecord.active !== true || currentAuthRecord.status !== 'active'),
-    );
-
-    if (emailAuthRevoked) {
-      setWaiterProfile(null);
-      setWaiterProfileLoaded(true);
-      writeCachedWaiterSession(null);
-      return;
-    }
-
     const waiterRef = doc(db, 'waiters', user.uid);
     const unsub = onSnapshot(
       waiterRef,
       (snap) => {
         if (snap.exists()) {
           const raw = snap.data() as Record<string, unknown>;
-          const rawStatus = (raw.status as WaiterRecord['status']) || 'pending';
-          // If authorizedEmails already grants active Waiter access, never downgrade to 'pending'
-          const resolvedStatus: WaiterRecord['status'] =
-            emailAuthGrantsWaiter && rawStatus === 'pending' ? 'approved' : rawStatus;
+          const effectiveStatus: WaiterRecord['status'] = authorizedWaiterEmailRef.current
+            ? 'approved'
+            : ((raw.status as WaiterRecord['status']) || 'pending');
           const rec: WaiterRecord = {
             id: snap.id,
             uid: String(raw.uid || snap.id),
             email: typeof raw.email === 'string' ? raw.email : user.email || '',
             photoUrl: typeof raw.photoUrl === 'string' ? raw.photoUrl : user.photoURL || '',
-            name: String(raw.name || currentAuthRecord?.name || user.displayName || 'Waiter'),
+            name: String(raw.name || user.displayName || 'Waiter'),
             phone: typeof raw.phone === 'string' ? raw.phone : '',
-            status: resolvedStatus,
+            status: effectiveStatus,
             approvedBy: typeof raw.approvedBy === 'string' ? raw.approvedBy : undefined,
             approvedAt: toSafeIsoString(raw.approvedAt) || undefined,
             lastSeenAt: toSafeIsoString(raw.lastSeenAt) || undefined,
@@ -1320,13 +1428,13 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           return;
         }
 
-        // No waiter doc yet — if Owner/Admin or authorizedEmails already grants waiter, no pending request needed
-        if (isOwner || adminProfile?.active || emailAuthGrantsWaiter || OWNER_EMAILS.has(emailLower)) {
+        // No waiter doc yet — if Owner/Admin, no approval request needed
+        if (isOwner || adminProfile?.active) {
           setWaiterProfileLoaded(true);
           return;
         }
 
-        // Auto-submit approval request to Admin as soon as waiter signs in with Google
+        // Auto-register Waiter doc: pre-authorized Gmail waiters get status 'approved' (permitted by Firestore rules), others request 'pending'
         if (autoRequestedWaiterUidRef.current !== user.uid) {
           autoRequestedWaiterUidRef.current = user.uid;
           const nowIso = new Date().toISOString();
@@ -1337,7 +1445,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             photoUrl: user.photoURL || '',
             name: (user.displayName || user.email?.split('@')[0] || 'Waiter').slice(0, 120),
             phone: '',
-            status: 'pending',
+            status: authorizedWaiterEmailRef.current ? 'approved' : 'pending',
             lastSeenAt: nowIso,
             createdAt: nowIso,
             updatedAt: nowIso,
@@ -1346,9 +1454,11 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           setWaiterProfileLoaded(true);
           void setDoc(waiterRef, newReq).catch((err) => {
             autoRequestedWaiterUidRef.current = null;
-            setAuthError(
-              err instanceof Error ? err.message : 'Unable to send Waiter approval request.',
-            );
+            if (!authorizedWaiterEmailRef.current) {
+              setAuthError(
+                err instanceof Error ? err.message : 'Unable to send Waiter approval request.',
+              );
+            }
           });
         } else {
           setWaiterProfileLoaded(true);
@@ -1366,7 +1476,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     );
 
     return unsub;
-  }, [disableAutoPrint, user, isOnline, isOwner, adminProfile, currentAuthRecord, loggedOutExplicitly]);
+  }, [disableAutoPrint, user, isOnline, isOwner, adminProfile, loggedOutExplicitly]);
 
   const submitWaiterProfileUpdate = useCallback(
     async (name: string, phone?: string) => {
@@ -1493,17 +1603,15 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   }, [pushToast, formatAuthErrorMessage]);
 
   const enterOfflinePosMode = useCallback(() => {
-    setIsOfflinePosMode(false);
     try {
       localStorage.removeItem('dera_offline_pos_mode_v1');
     } catch {
       // ignore storage errors
     }
-    pushToast('error', 'Offline Admin bypass is disabled. Sign in with the authorized Google account.');
+    pushToast('error', 'Offline Admin bypass is disabled under Super Admin Lock. Sign in with the Super Admin Google account.');
   }, [pushToast]);
 
   const exitOfflinePosMode = useCallback(() => {
-    setIsOfflinePosMode(false);
     try {
       localStorage.removeItem('dera_offline_pos_mode_v1');
     } catch {
@@ -1515,7 +1623,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     loggedOutExplicitlyRef.current = true;
     setLoggedOutExplicitly(true);
     setSuperAdminClaim(null);
-    setIsOfflinePosMode(false);
     try {
       localStorage.removeItem('dera_offline_pos_mode_v1');
     } catch {
@@ -1549,9 +1656,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     setIsSyncing(true);
     try {
       const ops = (await getOfflineOps()).sort((a, b) => {
-        const tDiff = (a.createdAt || '').localeCompare(b.createdAt || '');
+        const tDiff = compareDateAsc(a.createdAt, b.createdAt);
         if (tDiff !== 0) return tDiff;
-        return a.id.localeCompare(b.id);
+        return String(a.id || '').localeCompare(String(b.id || ''));
       });
       setPendingSyncCount(ops.length);
       if (ops.length === 0) {
@@ -1972,10 +2079,14 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       }
     };
     window.addEventListener('online', triggerAutoSync);
+    window.addEventListener('focus', triggerAutoSync);
     document.addEventListener('visibilitychange', onVisibility);
+    const hourlySyncId = window.setInterval(triggerAutoSync, 60 * 60 * 1000);
     return () => {
       window.removeEventListener('online', triggerAutoSync);
+      window.removeEventListener('focus', triggerAutoSync);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(hourlySyncId);
     };
   }, [flushSyncQueue]);
 
@@ -2101,6 +2212,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         case 'permissionAuditLogs':
           patchList(setPermissionAuditLogs, true);
           break;
+        case 'securityAlerts':
+          patchList(setSecurityAlerts, true);
+          break;
         default:
           break;
       }
@@ -2139,11 +2253,18 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       data: Record<string, unknown>,
       options?: {awaitCloud?: boolean},
     ) => {
-      const clean = stripUndefined(data);
+      const isMainSettingsSave = collectionName === 'restaurantSettings' && docId === 'default';
+      const rawClean = stripUndefined(data);
+      const clean = isMainSettingsSave
+        ? stripUndefined(toOperationalSettingsDoc(rawClean, settings.name || DEFAULT_SETTINGS.name))
+        : rawClean;
+      const privateSettingsPayload = isMainSettingsSave
+        ? toPrivateSettingsDoc(rawClean, user?.email)
+        : null;
       const offline = !isOnline || !canSyncCloud;
       // 0ms optimistic state update — every table, order, customer & rider change is instant
       applyOptimisticMutation(collectionName, docId, 'set', {
-        ...clean,
+        ...(isMainSettingsSave ? rawClean : clean),
         ...(collectionName === 'orders' ? {firestoreDocId: docId} : {}),
         pendingSync: offline,
       });
@@ -2167,6 +2288,18 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         12000,
       )
         .then(() => {
+          if (isMainSettingsSave && isAuthorizedAdmin) {
+            const mergedSettings = {...settings, ...(rawClean as Partial<RestaurantSettings>)};
+            const pubPayload = toPublicSettingsDoc(mergedSettings as Partial<RestaurantSettings> & Record<string, unknown>);
+            void setDoc(doc(db, 'publicSettings', 'default'), pubPayload, {merge: true}).catch(() => {});
+            if (privateSettingsPayload) {
+              void setDoc(
+                doc(db, 'restaurantSettings', 'default', 'private', 'config'),
+                stripUndefined(privateSettingsPayload),
+                {merge: true},
+              ).catch(() => {});
+            }
+          }
           if (collectionName === 'orders') {
             applyOptimisticMutation('orders', docId, 'update', {
               firestoreDocId: docId,
@@ -2238,7 +2371,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         await writePromise;
       }
     },
-    [isOnline, canSyncCloud, applyOptimisticMutation, refreshPendingCount, pushToast],
+    [isOnline, canSyncCloud, applyOptimisticMutation, refreshPendingCount, pushToast, settings, user, isAuthorizedAdmin],
   );
 
   const safeUpdateDoc = useCallback(
@@ -2371,7 +2504,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
   const deleteOrderWithCleanup = useCallback(
     async (order: OrderRecord) => {
-      if (!isOwner) {
+      if (!isOwner || !isAuthorizedAdmin) {
         throw new Error('Only the verified Super Admin may delete orders.');
       }
       if (!order?.id) {
@@ -2404,12 +2537,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         deletingOrderIdsRef.current.delete(order.id);
       }
     },
-    [isOwner, safeDeleteDoc, safeUpdateDoc, isOnline, user, tables, pushToast],
+    [isOwner, isAuthorizedAdmin, safeDeleteDoc, safeUpdateDoc, isOnline, user, tables, pushToast],
   );
 
   const deleteRiderProfile = useCallback(
     async (riderId: string, reason?: string): Promise<{ok: boolean; message: string}> => {
-      if (!isOwner) {
+      if (!isOwner || !isAuthorizedAdmin) {
         pushToast('error', 'Only the verified Super Admin can delete rider profiles.');
         return {ok: false, message: 'Unauthorized'};
       }
@@ -2440,12 +2573,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         return {ok: false, message: msg};
       }
     },
-    [isOwner, user, adminProfile, isOnline, safeSetDoc, safeDeleteDoc, pushToast],
+    [isAuthorizedAdmin, isOwner, user, adminProfile, isOnline, safeSetDoc, safeDeleteDoc, pushToast],
   );
 
   const deleteCustomerRecord = useCallback(
     async (customerId: string, reason?: string): Promise<{ok: boolean; message: string}> => {
-      if (!isOwner) {
+      if (!isOwner || !isAuthorizedAdmin) {
         pushToast('error', 'Only the verified Super Admin can delete customer records.');
         return {ok: false, message: 'Unauthorized'};
       }
@@ -2473,7 +2606,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         return {ok: false, message: msg};
       }
     },
-    [isOwner, user, adminProfile, safeSetDoc, safeDeleteDoc, pushToast],
+    [isAuthorizedAdmin, isOwner, user, adminProfile, safeSetDoc, safeDeleteDoc, pushToast],
   );
 
   const dailyReports = useMemo(() => {
@@ -2495,9 +2628,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         }
       }
     }
-    return Array.from(byKey.values()).sort((a, b) =>
-      (b.createdAt || '').localeCompare(a.createdAt || ''),
-    );
+    return Array.from(byKey.values()).sort((a, b) => compareDateDesc(a.createdAt, b.createdAt));
   }, [localDailyReports, backupLogs]);
 
   const businessCycle = useMemo(
@@ -2556,7 +2687,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
   const closeCurrentBusinessDay = useCallback(
     async (downloadPdf = true): Promise<DailyReportRecord> => {
-      if (!isOwner) {
+      if (!isOwner || !isAuthorizedAdmin) {
         throw new Error('Only the verified Super Admin may close the business day.');
       }
       const nowIso = new Date().toISOString();
@@ -2615,6 +2746,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     },
     [
       isOwner,
+      isAuthorizedAdmin,
       businessCycle,
       orders,
       expenses,
@@ -2865,7 +2997,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             id,
             assignedAt: toSafeIsoString(d.assignedAt),
           }),
-          (a, b) => (b.assignedAt || '').localeCompare(a.assignedAt || ''),
+          (a, b) => compareDateDesc(a.assignedAt, b.assignedAt),
         );
         listen<NotificationLog>(
           'notifications',
@@ -2876,7 +3008,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             id,
             createdAt: toSafeIsoString(d.createdAt),
           }),
-          (a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''),
+          (a, b) => compareDateDesc(a.createdAt, b.createdAt),
         );
         listen<CustomerRecord>(
           'customers',
@@ -2901,7 +3033,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             id,
             createdAt: toSafeIsoString(d.createdAt),
           }),
-          (a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''),
+          (a, b) => compareDateDesc(a.createdAt, b.createdAt),
         );
       }
 
@@ -2921,7 +3053,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             lastLoginAt: toSafeIsoString(d.lastLoginAt) || undefined,
             lastActivityAt: toSafeIsoString(d.lastActivityAt) || undefined,
           }),
-          (a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''),
+          (a, b) => compareDateDesc(a.updatedAt, b.updatedAt),
         );
         listen<PermissionAuditLog>(
           'permissionAuditLogs',
@@ -2932,7 +3064,23 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             id,
             createdAt: toSafeIsoString(d.createdAt) || '',
           }),
-          (a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''),
+          (a, b) => compareDateDesc(a.createdAt, b.createdAt),
+        );
+        listen<SecurityAlert>(
+          'securityAlerts',
+          query(collection(db, 'securityAlerts'), orderBy('lastAttemptAt', 'desc'), limit(50)),
+          setSecurityAlerts,
+          (id, d) => ({
+            ...(d as unknown as SecurityAlert),
+            id,
+            email: String(d.email || ''),
+            attemptCount: Number(d.attemptCount || 1),
+            firstAttemptAt: toSafeIsoString(d.firstAttemptAt) || '',
+            lastAttemptAt: toSafeIsoString(d.lastAttemptAt) || '',
+            reviewedAt: toSafeIsoString(d.reviewedAt) || undefined,
+            updatedAt: toSafeIsoString(d.updatedAt) || '',
+          }),
+          (a, b) => compareDateDesc(a.lastAttemptAt, b.lastAttemptAt),
         );
         listen<RiderDeviceToken>(
           'riderDevices',
@@ -2945,7 +3093,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             lastRefreshedAt: toSafeIsoString(d.lastRefreshedAt) || '',
             updatedAt: toSafeIsoString(d.updatedAt) || '',
           }),
-          (a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''),
+          (a, b) => compareDateDesc(a.updatedAt, b.updatedAt),
         );
         listen<HeldSale>('heldSales', query(collection(db, 'heldSales'), limit(50)), setHeldSales);
         listen<WaiterRecord>(
@@ -2960,7 +3108,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             approvedAt: toSafeIsoString(d.approvedAt) || undefined,
             lastSeenAt: toSafeIsoString(d.lastSeenAt) || undefined,
           }),
-          (a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''),
+          (a, b) => compareDateDesc(a.createdAt, b.createdAt),
         );
         listen<DeviceSyncRecord>(
           'deviceSyncState',
@@ -2975,14 +3123,14 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             lastSyncedAt: toSafeIsoString(d.lastSyncedAt) || undefined,
             updatedAt: toSafeIsoString(d.updatedAt || d.lastSeenAt),
           }),
-          (a, b) => (b.lastSeenAt || b.lastHeartbeatAt || '').localeCompare(a.lastSeenAt || a.lastHeartbeatAt || ''),
+          (a, b) => compareDateDesc(a.lastSeenAt || a.lastHeartbeatAt, b.lastSeenAt || b.lastHeartbeatAt),
         );
         listen<RiderSOS>(
           'riderSOS',
           query(collection(db, 'riderSOS'), limit(50)),
           setRiderSOS,
           (id, d) => ({...(d as unknown as RiderSOS), id, createdAt: toSafeIsoString(d.createdAt)}),
-          (a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''),
+          (a, b) => compareDateDesc(a.createdAt, b.createdAt),
         );
         listen<InventoryItem>(
           'inventoryItems',
@@ -2998,7 +3146,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             id,
             createdAt: toSafeIsoString(d.createdAt),
           }),
-          (a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''),
+          (a, b) => compareDateDesc(a.createdAt, b.createdAt),
         );
         listen<SupplierRecord>(
           'suppliers',
@@ -3015,7 +3163,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             createdAt: toSafeIsoString(d.createdAt),
             dateKey: String(d.dateKey || ''),
           }),
-          (a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''),
+          (a, b) => compareDateDesc(a.createdAt, b.createdAt),
         );
         listen<CashSession>(
           'cashSessions',
@@ -3027,7 +3175,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             openedAt: toSafeIsoString(d.openedAt),
             closedAt: toSafeIsoString(d.closedAt) || undefined,
           }),
-          (a, b) => (b.openedAt || '').localeCompare(a.openedAt || ''),
+          (a, b) => compareDateDesc(a.openedAt, b.openedAt),
         );
         listen<StaffMember>('staff', query(collection(db, 'staff'), limit(100)), setStaff);
         listen<AttendanceRecord>(
@@ -3035,7 +3183,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           query(collection(db, 'attendance'), limit(300)),
           setAttendance,
           undefined,
-          (a, b) => (b.dateKey || '').localeCompare(a.dateKey || ''),
+          (a, b) => String(b.dateKey || '').localeCompare(String(a.dateKey || '')),
         );
         listen<BackupLog>(
           'backupLogs',
@@ -3046,7 +3194,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             id,
             createdAt: toSafeIsoString(d.createdAt),
           }),
-          (a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''),
+          (a, b) => compareDateDesc(a.createdAt, b.createdAt),
         );
         listen<AiActionLog>(
           'aiActionLogs',
@@ -3057,7 +3205,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             id,
             createdAt: toSafeIsoString(d.createdAt),
           }),
-          (a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''),
+          (a, b) => compareDateDesc(a.createdAt, b.createdAt),
         );
         listen<OrderReview>(
           'reviews',
@@ -3082,7 +3230,32 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             id,
             createdAt: toSafeIsoString(d.createdAt),
           }),
-          (a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''),
+          (a, b) => compareDateDesc(a.createdAt, b.createdAt),
+        );
+        unsubs.push(
+          onSnapshot(
+            doc(db, 'restaurantSettings', 'default', 'private', 'config'),
+            (privSnap) => {
+              if (!privSnap.exists()) return;
+              const p = privSnap.data() as Record<string, unknown>;
+              setSettings((prev) => ({
+                ...prev,
+                ...(typeof p.deletePinCode === 'string' ? {deletePinCode: p.deletePinCode} : {}),
+                ...(typeof p.openingCashPkr === 'number' ? {openingCashPkr: p.openingCashPkr} : {}),
+                ...(typeof p.lastDayClosedAt === 'string' ? {lastDayClosedAt: p.lastDayClosedAt} : {}),
+                ...(typeof p.dailyClosingTime === 'string' ? {dailyClosingTime: p.dailyClosingTime} : {}),
+                ...(typeof p.autoGenerateDailyPdf === 'boolean'
+                  ? {autoGenerateDailyPdf: p.autoGenerateDailyPdf}
+                  : {}),
+                ...(typeof p.riderCommissionText === 'string'
+                  ? {riderCommissionText: p.riderCommissionText}
+                  : {}),
+              }));
+            },
+            () => {
+              // Ignore transient private config errors
+            },
+          ),
         );
       }
     };
@@ -3094,11 +3267,25 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         (snap) => {
           if (snap.exists()) {
             const d = snap.data() as Partial<RestaurantSettings>;
-            setSettings({
-              ...DEFAULT_SETTINGS,
-              ...d,
-              customerWebUrl: (d.customerWebUrl || '').trim() || DEFAULT_SETTINGS.customerWebUrl,
-              id: 'default',
+            setSettings((prev) => {
+              const merged: RestaurantSettings = {
+                ...DEFAULT_SETTINGS,
+                ...(prev.deletePinCode ? {deletePinCode: prev.deletePinCode} : {}),
+                ...(prev.openingCashPkr !== undefined ? {openingCashPkr: prev.openingCashPkr} : {}),
+                ...(prev.lastDayClosedAt ? {lastDayClosedAt: prev.lastDayClosedAt} : {}),
+                ...d,
+                customerWebUrl: (d.customerWebUrl || '').trim() || DEFAULT_SETTINGS.customerWebUrl,
+                id: 'default',
+              };
+              if (canAttachAdmin && !publicSettingsSyncedOnceRef.current) {
+                publicSettingsSyncedOnceRef.current = true;
+                void setDoc(
+                  doc(db, 'publicSettings', 'default'),
+                  toPublicSettingsDoc(merged as Partial<RestaurantSettings> & Record<string, unknown>),
+                  {merge: true},
+                ).catch(() => {});
+              }
+              return merged;
             });
           }
           attachSecondaryListeners();
@@ -3131,14 +3318,14 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         : query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(250)),
       setOrders,
       normalizeOrderDoc,
-      (a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''),
+      (a, b) => compareDateDesc(a.createdAt, b.createdAt),
     );
     listen<PrintJob>(
       'printJobs',
       query(collection(db, 'printJobs'), orderBy('createdAt', 'desc'), limit(100)),
       setPrintJobs,
       (id, d) => ({...(d as unknown as PrintJob), id, createdAt: toSafeIsoString(d.createdAt)}),
-      (a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''),
+      (a, b) => compareDateDesc(a.createdAt, b.createdAt),
     );
 
     const wave2Timer = setTimeout(attachSecondaryListeners, 600);
@@ -4283,7 +4470,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       canReleaseTables?: boolean;
       notes?: string;
     }) => {
-      if (!isOwner) {
+      if (!isOwner || !isAuthorizedAdmin) {
         throw new Error('Only the verified Super Admin may manage staff Gmail access.');
       }
       const emailKey = normalizeAuthorizedEmailKey(input.email);
@@ -4458,7 +4645,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
   const setStaffEmailStatus = useCallback(
     async (emailKeyRaw: string, status: StaffAccessStatus, reason?: string) => {
-      if (!isOwner) {
+      if (!isOwner || !isAuthorizedAdmin) {
         throw new Error('Only the verified Super Admin may update staff access status.');
       }
       const emailKey = normalizeAuthorizedEmailKey(emailKeyRaw);
@@ -4568,6 +4755,26 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     [setStaffEmailStatus],
   );
 
+  const reviewSecurityAlert = useCallback(
+    async (alertId: string, status: 'reviewed' | 'dismissed') => {
+      if (!isOwner || !isAuthorizedAdmin) {
+        throw new Error('Only Master Super Admin can review security alerts.');
+      }
+      const nowIso = new Date().toISOString();
+      const actorEmail = (user?.email || adminProfile?.email || '').trim().toLowerCase();
+      const patch = {
+        status,
+        reviewedBy: actorEmail,
+        reviewedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      await updateDoc(doc(db, 'securityAlerts', alertId), patch);
+      applyOptimisticMutation('securityAlerts', alertId, 'update', patch);
+      pushToast('success', status === 'reviewed' ? 'Security alert marked reviewed.' : 'Security alert dismissed.');
+    },
+    [isOwner, isAuthorizedAdmin, user?.email, adminProfile?.email, applyOptimisticMutation, pushToast],
+  );
+
   const approveStaffRequest = useCallback(
     async (input: {
       email: string;
@@ -4608,7 +4815,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       sourceUid?: string;
       sourceType?: 'waiter' | 'rider' | 'email';
     }) => {
-      if (!isOwner) {
+      if (!isOwner || !isAuthorizedAdmin) {
         throw new Error('Only the verified Super Admin may reject staff requests.');
       }
       const emailKey = normalizeAuthorizedEmailKey(input.email);
@@ -4690,7 +4897,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       },
       reason: string,
     ) => {
-      if (!isOwner) {
+      if (!isOwner || !isAuthorizedAdmin) {
         throw new Error('Only the verified Super Admin may perform an emergency override.');
       }
       const cleanReason = reason.trim().slice(0, 350);
@@ -4774,7 +4981,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         const byId = new Map<string, OrderRecord>();
         for (const item of liveOrders) byId.set(item.id, item);
         for (const localItem of pendingLocal) byId.set(localItem.id, localItem);
-        return Array.from(byId.values()).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+        return Array.from(byId.values()).sort((a, b) => compareDateDesc(a.createdAt, b.createdAt));
       });
       setLastSyncedAt(new Date().toISOString());
       return liveOrders;
@@ -5826,7 +6033,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       creditLimitPkr: number;
       creditStatus?: CustomerRecord['creditStatus'];
     }) => {
-      if (!isOwner) {
+      if (!isOwner || !isAuthorizedAdmin) {
         throw new Error('Only the verified Super Admin may update customer credit limits.');
       }
       const existing = customers.find((c) => c.id === params.customerId);
@@ -5848,7 +6055,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       });
       pushToast('success', `Credit limit updated to Rs ${limitVal.toLocaleString()}.`);
     },
-    [isAuthorizedAdmin, customers, safeUpdateDoc, pushToast],
+    [isOwner, isAuthorizedAdmin, customers, safeUpdateDoc, pushToast],
   );
 
   const counterEditOrderItems = useCallback(
@@ -5983,7 +6190,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   );
 
   const runLegacyOrdersMigration = useCallback(async () => {
-    if (!isOwner) {
+    if (!isOwner || !isAuthorizedAdmin) {
       throw new Error('Only the verified Super Admin may run legacy order migration.');
     }
     const nowIso = new Date().toISOString();
@@ -6030,7 +6237,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       updatedCount,
       flaggedReviewCount,
     };
-  }, [isAuthorizedAdmin, user, adminProfile, orders, riderAssignments, isOnline, canSyncCloud, safeSetDoc, safeUpdateDoc, pushToast]);
+  }, [isOwner, isAuthorizedAdmin, user, adminProfile, orders, riderAssignments, isOnline, canSyncCloud, safeSetDoc, safeUpdateDoc, pushToast]);
 
   const reportDeviceSyncHeartbeat = useCallback(
     async (appRole: DeviceSyncRecord['appRole'], overridePendingCount?: number) => {
@@ -6188,7 +6395,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           const tableNum =
             existingTable?.number ||
             (order.tableLabel || '').replace(/^Table\s*/i, '').trim() ||
-            order.tableId.replace(/^table_/i, '');
+            String(order.tableId || '').replace(/^table_/i, '');
           const numericNum = Number(tableNum);
           const alreadySynced =
             existingTable &&
@@ -6332,8 +6539,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   }, [isOnline, user, safeSetDoc, pushToast]);
 
   const runDryRunMenuAudit = useCallback(async (): Promise<DryRunSummary> => {
-    if (!isOwner) {
-      throw new Error('Only the verified Super Admin may run a menu audit.');
+    if (!isOwner || !isAuthorizedAdmin) {
+      throw new Error('Only the verified Super Admin may run menu audits.');
     }
     const [liveCatSnap, liveItemSnap] = await Promise.all([
       getDocs(query(collection(db, 'menuCategories'), limit(500))),
@@ -6372,7 +6579,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     });
 
     return summary;
-  }, [user]);
+  }, [isOwner, isAuthorizedAdmin, user]);
 
   const executeMenuResetAndImport = useCallback(
     async (confirmPhrase: string) => {
@@ -6579,6 +6786,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     admins,
     authorizedEmails,
     permissionAuditLogs,
+    securityAlerts,
     dailyOffers,
     riderDevices,
     categories,
@@ -6630,6 +6838,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     grantOrUpdateStaffEmail,
     setStaffEmailStatus,
     revokeStaffEmail,
+    reviewSecurityAlert,
     approveStaffRequest,
     rejectStaffRequest,
     saveDailyOffer,

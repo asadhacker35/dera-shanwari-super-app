@@ -65,7 +65,10 @@ const PRINTED_SIGNATURE_STORE_KEY = 'dera_printed_job_signatures_v1';
 const PAPER_WIDTH_STORE_KEY = 'dera_rawbt_paper_width_v1';
 const CUSTOM_COLS_STORE_KEY = 'dera_rawbt_custom_cols_v1';
 const CONNECTION_MODE_STORE_KEY = 'dera_printer_connection_mode_v1';
+const RAWBT_TRANSPORT_MODE_KEY = 'dera_rawbt_mode_v1';
 const WIFI_PRINTER_CONFIG_KEY = 'dera_printer_wifi_config_v1';
+export const RAWBT_WIFI_LOCAL_WS_URL = 'ws://localhost:40213/';
+export type RawBtTransportMode = 'auto' | 'wifi' | 'bluetooth';
 export const PRINT_HISTORY_DB_NAME = 'dera_shanwari_print_history_v1';
 const PRINT_HISTORY_STORE_NAME = 'print_jobs';
 const PRINT_HISTORY_LOCAL_FALLBACK_KEY = 'dera_shanwari_print_history_v1';
@@ -165,6 +168,26 @@ export function getPrinterConnectionMode(): PrinterConnectionMode {
 export function setPrinterConnectionMode(mode: PrinterConnectionMode): void {
   try {
     localStorage.setItem(CONNECTION_MODE_STORE_KEY, mode);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getRawBtTransportSetting(): RawBtTransportMode {
+  try {
+    const raw = localStorage.getItem(RAWBT_TRANSPORT_MODE_KEY);
+    if (raw === 'wifi' || raw === 'bluetooth' || raw === 'auto') {
+      return raw;
+    }
+    return 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+export function setRawBtTransportSetting(mode: RawBtTransportMode): void {
+  try {
+    localStorage.setItem(RAWBT_TRANSPORT_MODE_KEY, mode);
   } catch {
     // ignore storage errors
   }
@@ -503,9 +526,9 @@ export function formatThermalKitchenTicket(
     out.push(center('[OFFLINE QUEUED - SYNC PENDING]'));
   }
   out.push(doubleLine);
-  out.push(`Order:  #${order.orderNumber}`);
-  out.push(`Type:   ${order.orderType.replace(/_/g, ' ').toUpperCase()}`);
-  out.push(`Source: ${order.channel.replace(/_/g, ' ').toUpperCase()}`);
+  out.push(`Order:  #${String(order.orderNumber || order.id || '')}`);
+  out.push(`Type:   ${String(order.orderType || 'delivery').replace(/_/g, ' ').toUpperCase()}`);
+  out.push(`Source: ${String(order.channel || 'pos_walkin').replace(/_/g, ' ').toUpperCase()}`);
   out.push(`Time:   ${formatKarachiTime(order.createdAt)}`);
   if (order.tableLabel) {
     out.push(`Table:  ${order.tableLabel}${order.guestCount ? ` (${order.guestCount} Guests)` : ''}`);
@@ -580,9 +603,9 @@ export function formatThermalCustomerReceipt(
   out.push(doubleLine);
   out.push(center(options?.isReprint ? '*** REPRINT RECEIPT ***' : 'CUSTOMER BILL'));
   out.push(line);
-  out.push(row(`Order: #${order.orderNumber}`, order.orderType.replace(/_/g, ' ').toUpperCase()));
+  out.push(row(`Order: #${String(order.orderNumber || order.id || '')}`, String(order.orderType || 'delivery').replace(/_/g, ' ').toUpperCase()));
   out.push(`Time:   ${formatKarachiTime(order.createdAt)}`);
-  out.push(`Source: ${order.channel.replace(/_/g, ' ').toUpperCase()}`);
+  out.push(`Source: ${String(order.channel || 'pos_walkin').replace(/_/g, ' ').toUpperCase()}`);
   if (order.tableLabel) {
     out.push(`Table:  ${order.tableLabel}${order.guestCount ? ` | ${order.guestCount} Guests` : ''}`);
   }
@@ -732,7 +755,7 @@ export function formatThermalCounterPosReceipt(
   out.push(doubleLine);
   out.push(center(options?.isReprint ? '*** REPRINT POS RECEIPT ***' : 'COUNTER POS RECEIPT'));
   out.push(line);
-  out.push(row(`Order: #${order.orderNumber}`, order.orderType.replace(/_/g, ' ').toUpperCase()));
+  out.push(row(`Order: #${String(order.orderNumber || order.id || '')}`, String(order.orderType || 'delivery').replace(/_/g, ' ').toUpperCase()));
   out.push(`Time:    ${formatKarachiTime(order.createdAt)}`);
   out.push(`Counter: ${options?.counterLabel || 'Main Counter'}`);
   out.push(`Cashier: ${options?.cashierName || order.serverName || 'Counter Staff'}`);
@@ -1127,6 +1150,75 @@ function triggerAndroidRawBtUri(base64Payload: string): {ok: boolean; error?: st
   }
 }
 
+/**
+ * Attempts direct ESC/POS delivery to RawBT's local Wi-Fi/WebSocket print server
+ * running at ws://localhost:40213/ (used by RawBT Android Wi-Fi mode).
+ */
+export async function sendToRawBtWifiWebSocket(
+  escPosBytes: Uint8Array,
+  wsUrl: string = RAWBT_WIFI_LOCAL_WS_URL,
+  timeoutMs = 2200,
+): Promise<{ok: boolean; error?: string}> {
+  if (typeof WebSocket === 'undefined') {
+    return {ok: false, error: 'WebSocket API unavailable in this environment.'};
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result: {ok: boolean; error?: string}) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    let ws: WebSocket | null = null;
+    const timer = setTimeout(() => {
+      try {
+        ws?.close();
+      } catch {
+        // ignore close errors
+      }
+      finish({ok: false, error: `RawBT Wi-Fi server (${wsUrl}) timed out.`});
+    }, timeoutMs);
+
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.binaryType = 'arraybuffer';
+      ws.onopen = () => {
+        try {
+          ws?.send(escPosBytes.slice());
+          clearTimeout(timer);
+          setTimeout(() => {
+            try {
+              ws?.close();
+            } catch {
+              // ignore
+            }
+          }, 180);
+          finish({ok: true});
+        } catch (err) {
+          clearTimeout(timer);
+          finish({ok: false, error: err instanceof Error ? err.message : 'RawBT Wi-Fi send failed.'});
+        }
+      };
+      ws.onerror = () => {
+        clearTimeout(timer);
+        finish({ok: false, error: `Could not reach RawBT Wi-Fi server at ${wsUrl}.`});
+      };
+      ws.onclose = (evt) => {
+        if (!settled) {
+          clearTimeout(timer);
+          finish({
+            ok: false,
+            error: evt.reason || `RawBT Wi-Fi socket closed before sending (${evt.code}).`,
+          });
+        }
+      };
+    } catch (err) {
+      clearTimeout(timer);
+      finish({ok: false, error: err instanceof Error ? err.message : 'RawBT Wi-Fi connection failed.'});
+    }
+  });
+}
+
 export async function dispatchRawBtTextPrint(params: {
   plainText: string;
   paperWidth: PaperWidthOption;
@@ -1158,16 +1250,39 @@ export async function dispatchRawBtTextPrint(params: {
 
   const explicitMode = params.connectionMode;
 
-  // Helper to dispatch via real RawBT (Capacitor native plugin first, then Android URI intent)
+  // Helper to dispatch via real RawBT (Capacitor native plugin, Wi-Fi Local WS 40213, then Android URI intent)
   const tryRawBtDispatch = async (): Promise<{
     ok: boolean;
     honestStatus: 'sent_to_rawbt' | 'failed';
     message: string;
     lastError?: string;
   }> => {
+    const rawbtTransport = getRawBtTransportSetting();
     const capPlugin = getCapacitorRawBtPlugin();
     let lastError: string | undefined;
 
+    // 1. RawBT Wi-Fi Local WebSocket (ws://localhost:40213/) when mode is 'wifi' or 'auto'
+    if (rawbtTransport === 'wifi' || rawbtTransport === 'auto') {
+      const wsRes = await sendToRawBtWifiWebSocket(escPosBytes);
+      if (wsRes.ok) {
+        return {
+          ok: true,
+          honestStatus: 'sent_to_rawbt',
+          message: 'Sent via RawBT Wi-Fi Local (ws://localhost:40213/) — confirm paper output.',
+        };
+      }
+      lastError = wsRes.error;
+      if (rawbtTransport === 'wifi') {
+        return {
+          ok: false,
+          honestStatus: 'failed',
+          message: wsRes.error || 'RawBT Wi-Fi Local server (40213) unreachable.',
+          lastError: wsRes.error,
+        };
+      }
+    }
+
+    // 2. Capacitor Native RawBT Plugin (Bluetooth / Intent)
     if (capPlugin) {
       try {
         if (capPlugin.printBase64) {
@@ -1202,6 +1317,7 @@ export async function dispatchRawBtTextPrint(params: {
       };
     }
 
+    // 3. Android RawBT Bluetooth Intent URI
     if (isAndroidBrowser() && typeof window !== 'undefined') {
       const uriRes = triggerAndroidRawBtUri(base64Payload);
       if (uriRes.ok) {
@@ -1220,7 +1336,8 @@ export async function dispatchRawBtTextPrint(params: {
     }
 
     const notAvailableErr =
-      'RawBT Android app (ru.a402d.rawbtprinter) is unavailable on this non-Android device. Connect Bluetooth BLE, USB Serial, or Wi-Fi LAN TCP printer instead.';
+      'RawBT Android app (ru.a402d.rawbtprinter) is unavailable on this non-Android device. Connect Bluetooth BLE, USB Serial, or Wi-Fi LAN TCP printer instead.' +
+      (lastError ? ` (Wi-Fi probe: ${lastError})` : '');
     return {
       ok: false,
       honestStatus: 'failed',

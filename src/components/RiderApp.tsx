@@ -63,6 +63,7 @@ import {
   toSafeIsoString,
   toWhatsAppNumber,
 } from '../lib/format';
+import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
 import {
   getNotificationPermissionState,
   registerNotificationServiceWorker,
@@ -409,6 +410,12 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
         const data = {id: snap.id, ...(snap.data() as Omit<AuthorizedStaffEmail, 'id'>)};
         setGmailAuthEntry(data);
         if (data.status === 'suspended' || data.status === 'revoked') {
+          void reportUnauthorizedAccessAttempt({
+            user,
+            portal: 'rider',
+            reason: `Rider Gmail (${user.email || emailKey}) with status "${data.status}" attempted to enter the Rider Portal.`,
+            source: 'rider_login_gate',
+          });
           setAuthError('Your rider Gmail access was suspended or revoked by Admin.');
           void signOut(auth);
         }
@@ -451,7 +458,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
     if (!user || !profile || profile.status !== 'approved') return;
     if (getNotificationPermissionState() !== 'granted') return;
     try {
-      const token = await registerWebPushFcmToken();
+      const {token} = await registerWebPushFcmToken();
       if (!token) {
         setFcmStatus('fallback');
         return;
@@ -2193,7 +2200,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
               {!isTerminalStatus(selectedAssignment.status) && (
                 <div className="space-y-2.5 pt-1">
                   <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    Current Step: <span className="text-emerald-300">{selectedAssignment.status.replace(/_/g, ' ')}</span>
+                    Current Step: <span className="text-emerald-300">{String(selectedAssignment.status || 'assigned').replace(/_/g, ' ')}</span>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -2335,7 +2342,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
                             {a.orderNumber || a.orderId}
                           </span>
                           <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-200 text-[10px] font-bold uppercase">
-                            {a.status.replace(/_/g, ' ')}
+                            {String(a.status || 'assigned').replace(/_/g, ' ')}
                           </span>
                         </div>
                         <div className="text-base font-black text-white mt-0.5">

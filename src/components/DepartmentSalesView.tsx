@@ -478,12 +478,12 @@ export const DepartmentSalesView: React.FC = () => {
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono font-extrabold text-white">#{ticket.orderNumber}</span>
                       <span className="px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-200 text-[10px] font-bold uppercase">
-                        {ticket.status.replace('_', ' ')}
+                        {String(ticket.status || 'pending').replace(/_/g, ' ')}
                       </span>
                     </div>
                     <div className="text-[10px] text-slate-400 flex items-center justify-between gap-2">
                       <span>
-                        {ticket.source} · {ticket.tableLabel || ticket.orderType.replace('_', ' ')}
+                        {ticket.source} · {ticket.tableLabel || String(ticket.orderType || 'dine_in').replace(/_/g, ' ')}
                       </span>
                       <span>{formatKarachiTime(ticket.createdAt)}</span>
                     </div>
@@ -556,7 +556,7 @@ export const DepartmentSalesView: React.FC = () => {
                           </span>
                         </div>
                         <div className="text-[10px] text-slate-400">
-                          {tk.tableLabel || tk.orderType.replace('_', ' ')} · {tk.totalPieces} pc(s)
+                          {tk.tableLabel || String(tk.orderType || 'dine_in').replace(/_/g, ' ')} · {tk.totalPieces} pc(s)
                         </div>
                         <div className="text-slate-200 truncate">
                           {tk.items.map((i) => `${i.quantity}× ${i.name}`).join(', ')}

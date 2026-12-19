@@ -1,53 +1,33 @@
-# Dera Shanwari — Super Admin Lock & Recovery Runbook
+# Dera Shanwari Super Admin Lock — Security Architecture
 
-## Master Super Admin Identity
+## 1. Exclusive Master Super Admin Identity
+Only a single verified Google account holds Master Super Admin authority across the entire Dera Shanwari Super App:
 
-Only one verified Google account is authorized to access the Admin Portal, financial reports, staff permissions, menu administration, and privileged backend operations:
+- **Super Admin Email**: `derashanwarirestaurantfastfood@gmail.com`
+- **Verification**: Case-normalized via `trim().toLowerCase()`, requires `emailVerified === true` (and `email_verified == true` in Firebase ID tokens/rules), and rejects any token with `superAdmin === false`.
+- Misspelled variants (e.g. `derashanwariresturantfastfood@gmail.com`), unverified accounts, `localStorage` flags, and offline bypasses are strictly denied everywhere.
 
-- **Email**: `derashanwarirestaurantfastfood@gmail.com`
-- **Custom Claim**: `superAdmin: true` (assigned exclusively by server-side Firebase Admin SDK)
+## 2. Defense-in-Depth Enforcement Layers
 
-All other accounts (including Counter, Waiter, Rider, Manager, Accountant, Cashier, Kitchen, Customer, and misspelled email variants) are denied Admin Portal access (`Access Denied — Super Admin Only`), cannot write `authorizedEmails` permissions, cannot inspect financial metrics, and cannot escalate their own claims or roles.
+### Frontend (`src/`)
+- `src/firebase.ts`: Exposes `SUPER_ADMIN_EMAIL = PRIMARY_OWNER_EMAIL` and `isSuperAdminEmail(email)` with strict exact matching.
+- `src/context/AdminDataContext.tsx`:
+  - Disables offline POS bypass (`isOfflinePosMode = false` and clears `dera_offline_pos_mode_v1` on mount).
+  - Requires live Firebase Auth resolution plus `emailVerified === true`, `isSuperAdminEmail(user.email)`, and `superAdminClaim !== false` for `isOwner`, `isFullAdminProfile`, and `isAuthorizedAdmin`.
+  - Strips `'owner'` role escalation attempts from non-owner `admins/{uid}` or staff records and locks all administrative mutations (`grantOrUpdateStaffEmail`, `setStaffEmailStatus`, `rejectStaffRequest`, `deleteOrderWithCleanup`, `deleteRiderProfile`, `deleteCustomerRecord`, `closeCurrentBusinessDay`, `adminEmergencyOrderOverride`, `updateCustomerCreditLimit`, `runLegacyOrdersMigration`, `runDryRunMenuAudit`) exclusively to Super Admin.
+- `src/components/LoginScreen.tsx` & `src/App.tsx`: Removes offline local POS login bypass and renders an explicit Access Denied screen (`data-testid="admin-access-denied"`) for any non-Super-Admin authenticated account on `/admin` or `/?mode=admin`.
+- `src/lib/staffRoles.ts` & `src/lib/aiAgentEngine.ts`: Locks `hasPortalAccess(..., 'admin', isOwner)` and financial/sales report capabilities (`canViewSalesAndReports`) strictly to `isOwner === true`.
 
-## Enforcement Layers
+### Express Backend (`server.ts`)
+- Verifies incoming Bearer ID tokens via Firebase Admin SDK (`getAuth().verifyIdToken`) with Identity Toolkit `accounts:lookup` fallback and explicit test hooks for automated verification.
+- Enforces `requireSuperAdmin` on `GET /api/auth/verify-super-admin`, `POST /api/ai/enrich-menu-item`, and `GET /api/source-catalog/refresh`.
+- Blocks `rider` access to `POST /api/ai/manager`, strips all financial/expense/cash-session totals from AI Manager context for non-owners, and overrides `get_sales_report` / `get_inventory_status` actions for non-owners.
 
-1. **Client Gate (`src/firebase.ts`, `src/lib/staffRoles.ts`, `src/context/AdminDataContext.tsx`, `src/components/LoginScreen.tsx`, `src/App.tsx`)**
-   - `isSuperAdminEmail()` enforces exact trimmed lowercase equality against `derashanwarirestaurantfastfood@gmail.com`.
-   - Offline/localStorage Admin bypasses are disabled; `localStorage` caches never grant `isOwner` or `isAuthorizedAdmin`.
-   - Live Firebase ID token claims (`getIdTokenResult()`) reject any session where `superAdmin === false`.
+### Cloud Functions (`functions/src/index.ts`)
+- Locks `setStaffAccess` strictly to verified `derashanwarirestaurantfastfood@gmail.com` callers, rejects assigning the `owner` role to any non-owner email, and sets `superAdmin: true` and `admin: true` claims exclusively for the Master Super Admin.
+- Provides `syncSuperAdminClaim` (`us-east1`) to establish and refresh the Master Super Admin custom claims and registry record.
 
-2. **Express Backend (`server.ts`)**
-   - Verifies Firebase ID tokens with `firebase-admin/auth` (`verifyIdToken`).
-   - Enforces `requireSuperAdmin` middleware (`403 SUPER_ADMIN_ONLY`) on `/api/auth/verify-super-admin`, `/api/ai/enrich-menu-item`, and `/api/source-catalog/refresh`.
-   - Strips financial metrics and blocks `get_sales_report` / `get_inventory_status` actions on `/api/ai/manager` for all non-Super-Admin callers.
-
-3. **Firebase Security Rules (`firestore.rules`, `database/firestore.rules`, `storage.rules`)**
-   - `isSuperAdmin()` requires `request.auth.token.email_verified == true`, exact lowercase email `derashanwarirestaurantfastfood@gmail.com`, and `(!('superAdmin' in request.auth.token) || request.auth.token.superAdmin == true)`.
-   - `authorizedEmails/{emailKey}` writes, `admins/{uid}` writes, financial collections (`expenses`, `cashSessions`, `staff`, `attendance`, `backupLogs`, `aiActionLogs`, `inventoryItems`, `stockMovements`, `suppliers`), menu writes, settings writes, and order deletion are locked strictly to `isSuperAdmin()`.
-   - Non-Super-Admin accounts cannot receive `'owner'` role or modify `authorizedEmails` role/status fields.
-
-4. **Cloud Functions (`functions/src/index.ts`)**
-   - `setStaffAccess`: verifies caller is `derashanwarirestaurantfastfood@gmail.com`, assigns `superAdmin: false` and `admin: false` for all non-owner staff, and revokes refresh tokens when staff access is suspended/revoked.
-   - `syncSuperAdminClaim`: initializes or restores `{ superAdmin: true, admin: true, roles: ['owner'], active: true }` exclusively for the authenticated Master Super Admin.
-
-## Recovering or Assigning the `superAdmin: true` Custom Claim
-
-Option A — Call the deployed `syncSuperAdminClaim` HTTPS Callable while signed in as `derashanwarirestaurantfastfood@gmail.com`.
-
-Option B — Run an authenticated Firebase Admin SDK script using Application Default Credentials (no static private keys stored in repo):
-
-```ts
-import { initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
-
-initializeApp({ projectId: 'gen-lang-client-0720723059' });
-const user = await getAuth().getUserByEmail('derashanwarirestaurantfastfood@gmail.com');
-await getAuth().setCustomUserClaims(user.uid, {
-  roles: ['owner'],
-  canManageOffers: true,
-  canReleaseTables: true,
-  active: true,
-  admin: true,
-  superAdmin: true,
-});
-```
+### Firebase Security Rules (`firestore.rules`, `database/firestore.rules`, `storage.rules`)
+- Defines `isSuperAdmin()` (`isOwnerEmail()` + `!('superAdmin' in request.auth.token) || request.auth.token.superAdmin == true`) and locks `isAdmin()` exclusively to `isSuperAdmin()`.
+- Restricts `authorizedEmails`, `admins`, `permissionAuditLogs`, `auditLogs`, `restaurantSettings/private`, `menuCategories`, `menuItems`, `inventoryItems`, `stockMovements`, `suppliers`, `expenses`, `cashSessions`, `staff`, `attendance`, `backupLogs`, `aiActionLogs`, order deletions, and `/menu/**` storage writes exclusively to `isSuperAdmin()`.
+- Preserves operational least-privilege access for authorized Counter/Manager (`orders`, `tables`, `heldSales`, `khataTransactions`, `riderAssignments`), Waiter (`dine_in` orders and occupying tables), Rider (assigned deliveries and own location), and Customer (`customer_web` orders and public menu/offers reads).

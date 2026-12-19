@@ -23,7 +23,6 @@ import {AiManagerView, ReportsView} from './components/ReportsAndAiView';
 import {RiderApp} from './components/RiderApp';
 import {SettingsView} from './components/SettingsView';
 import {StaffAccessView} from './components/StaffAccessView';
-import {StaffPortalGateway} from './components/StaffPortalGateway';
 import {RidersView, StaffView} from './components/StaffAndRidersView';
 import {WaiterApp} from './components/WaiterApp';
 import {WaitersView} from './components/WaitersView';
@@ -31,8 +30,8 @@ import {WhatsAppOrderBotView} from './components/WhatsAppOrderBotView';
 import {AdminDataProvider, useAdminData} from './context/AdminDataContext';
 import type {AdminTab, PortalKey} from './types';
 
-type AppMode = PortalKey | 'staff-portal';
-type EnvAppMode = PortalKey | 'dual';
+type AppMode = PortalKey;
+type EnvAppMode = AppMode | 'dual';
 const ENV_APP_MODE: EnvAppMode =
   import.meta.env.VITE_APP_MODE === 'customer'
     ? 'customer'
@@ -52,14 +51,6 @@ function detectInitialMode(): AppMode {
     const params = new URLSearchParams(window.location.search);
     const modeParam = (params.get('mode') || params.get('app') || '').toLowerCase();
     const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
-    if (
-      modeParam === 'staff-portal' ||
-      modeParam === 'staff' ||
-      path === '/staff-portal' ||
-      path.endsWith('/staff-portal')
-    ) {
-      return 'staff-portal';
-    }
     if (modeParam === 'counter' || path === '/counter' || path.endsWith('/counter')) {
       return 'counter';
     }
@@ -106,14 +97,12 @@ function AdminAppShell({
   onOpenCustomerStorefront,
   onOpenRiderApp,
   onOpenCounterApp,
-  onOpenWaiterApp,
 }: {
   onOpenCustomerStorefront?: () => void;
   onOpenRiderApp?: () => void;
   onOpenCounterApp?: () => void;
-  onOpenWaiterApp?: () => void;
 }) {
-  const {authReady, isAuthorizedAdmin, isOwner} = useAdminData();
+  const {authReady, isAuthorizedAdmin} = useAdminData();
   const [activeTab, setActiveTab] = useState<AdminTab>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -140,23 +129,14 @@ function AdminAppShell({
       <div className="min-h-screen bg-[#F5F7FA] dark:bg-[#0B1120] text-[#172033] dark:text-slate-100 flex items-center justify-center p-5">
         <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs px-5 py-4 text-sm font-medium flex items-center gap-3">
           <span className="w-4 h-4 rounded-full border-2 border-[#2563EB] border-t-transparent animate-spin shrink-0" />
-          <span>Verifying Super Admin authorization...</span>
+          <span>Connecting to Dera Shanwari Admin...</span>
         </div>
       </div>
     );
   }
 
-  // Exclusive Super Admin Gate: ONLY verified Super Admin email may enter Admin App.
-  // Any other Google user (Counter, Waiter, Rider, Manager, Accountant, Customer) receives Access Denied.
-  if (!isOwner || !isAuthorizedAdmin) {
-    return (
-      <LoginScreen
-        onBackToCustomer={onOpenCustomerStorefront}
-        onOpenCounterApp={onOpenCounterApp}
-        onOpenWaiterApp={onOpenWaiterApp}
-        onOpenRiderApp={onOpenRiderApp}
-      />
-    );
+  if (!isAuthorizedAdmin) {
+    return <LoginScreen onBackToCustomer={onOpenCustomerStorefront} />;
   }
 
   const renderTab = () => {
@@ -280,13 +260,17 @@ export default function App() {
     if (ENV_APP_MODE !== 'dual') return;
     setAppMode(nextMode);
     try {
-      const rawBase = import.meta.env.BASE_URL || '/';
-      const basePrefix = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
-      const targetPath = nextMode === 'customer' ? basePrefix : `${basePrefix}${nextMode}`;
       const url = new URL(window.location.href);
-      url.pathname = targetPath;
-      url.searchParams.delete('mode');
-      url.searchParams.delete('app');
+      // Preserve subdirectory base path (e.g. /dera-shanwari-super-app/) while stripping legacy portal suffixes
+      const cleanedPath = url.pathname.replace(/\/(?:admin|counter|waiter|rider|delivery|table|order|customer|menu)\/?$/i, '/');
+      url.pathname = cleanedPath.endsWith('/') ? cleanedPath : `${cleanedPath}/`;
+      if (nextMode === 'customer') {
+        url.searchParams.delete('mode');
+        url.searchParams.delete('app');
+      } else {
+        url.searchParams.set('mode', nextMode);
+        url.searchParams.delete('app');
+      }
       window.history.pushState({mode: nextMode}, '', url.pathname + url.search);
     } catch {
       // ignore history errors
@@ -318,20 +302,6 @@ export default function App() {
       </button>
     </div>
   ) : null;
-
-  if (appMode === 'staff-portal') {
-    return (
-      <ErrorBoundary>
-        {quotaBanner}
-        <AdminDataProvider disableAutoPrint>
-          <StaffPortalGateway
-            onSelectPortal={(portal) => switchMode(portal)}
-            onBackToCustomer={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
-          />
-        </AdminDataProvider>
-      </ErrorBoundary>
-    );
-  }
 
   if (appMode === 'rider') {
     return (
@@ -384,7 +354,6 @@ export default function App() {
           onOpenCustomerStorefront={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
           onOpenRiderApp={ENV_APP_MODE === 'dual' ? () => switchMode('rider') : undefined}
           onOpenCounterApp={ENV_APP_MODE === 'dual' ? () => switchMode('counter') : undefined}
-          onOpenWaiterApp={ENV_APP_MODE === 'dual' ? () => switchMode('waiter') : undefined}
         />
       </AdminDataProvider>
     </ErrorBoundary>

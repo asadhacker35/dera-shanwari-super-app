@@ -888,7 +888,7 @@ test('14. Firestore security rules and server endpoint enforce auth & deny unaut
   assert.match(rulesText, /match \/\{document=\*\*\} \{\s*allow read, write: if false;\s*\}/);
   assert.match(rulesText, /match \/tables\/\{tableId\}[\s\S]*allow create: if isValidId\(tableId\) && isValidTable\(incoming\(\)\) && \(\s*isAdminOrCounter\(\) \|\| \(isApprovedWaiter\(\)/);
   assert.match(rulesText, /match \/tables\/\{tableId\}[\s\S]*allow delete: if isValidId\(tableId\) && isAdmin\(\);/);
-  assert.match(rulesText, /match \/aiActionLogs\/\{logId\}[\s\S]*allow get, list: if isAdmin\(\);[\s\S]*allow create: if isValidId\(logId\) && isAdmin\(\)(?: && isValidAiActionLog\(incoming\(\)\))?;[\s\S]*allow delete: if isValidId\(logId\) && isOwnerEmail\(\);/);
+  assert.match(rulesText, /match \/aiActionLogs\/\{logId\}[\s\S]*allow get, list: if isAdmin\(\);[\s\S]*allow create: if isValidId\(logId\) && isAdmin\(\)(?: && isValidAiActionLog\(incoming\(\)\))?;[\s\S]*allow delete: if isValidId\(logId\) && (?:isOwnerEmail|isSuperAdmin)\(\);/);
   const aiLogsSection = rulesText.slice(rulesText.indexOf('match /aiActionLogs/{logId}'));
   assert.equal(/allow update/i.test(aiLogsSection), false);
 
@@ -1014,7 +1014,7 @@ test('19. Firestore client uses singleton app + memoryLocalCache (prevents b815/
 
 test('20. Service Worker uses Network-First navigation & mobile notifications use ServiceWorkerRegistration', () => {
   const swSrc = fs.readFileSync(path.resolve(process.cwd(), 'public/sw-notifications.js'), 'utf8');
-  assert.match(swSrc, /dera-offline-app-v(9|10)/);
+  assert.match(swSrc, /dera-offline-app-v\d+/);
   assert.match(swSrc, /path\.startsWith\('\/api\/'\)/);
   assert.match(swSrc, /if\s*\(req\.mode\s*===\s*'navigate'\)[\s\S]*?fetch\(req,\s*\{cache:\s*'no-cache'\}\)/);
 

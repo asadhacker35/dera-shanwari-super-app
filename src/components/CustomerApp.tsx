@@ -430,7 +430,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     let cancelled = false;
 
     const unsubSettings = onSnapshot(
-      doc(db, 'restaurantSettings', 'default'),
+      doc(db, 'publicSettings', 'default'),
       (snap) => {
         if (!snap.exists() || cancelled) return;
         const d = snap.data() as Partial<RestaurantSettings>;
@@ -1256,7 +1256,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       return;
     }
 
-    const resolvedTableNumber = verifiedQrTable?.number || dineInTable;
+    const resolvedTableNumber = String(verifiedQrTable?.number || dineInTable || '');
     const resolvedTableId =
       orderType === 'dine_in'
         ? verifiedQrTable?.id || sanitizeId(`table_${resolvedTableNumber.replace(/^table[\s_-]*/i, '').trim() || '1'}`)
@@ -1815,7 +1815,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     const effectivePhone =
       trimmedPhone ||
       (orderType === 'dine_in'
-        ? `Table-${dineInTable.trim().replace(/[^a-zA-Z0-9_-]+/g, '') || '1'}`.slice(0, 32)
+        ? `Table-${String(dineInTable || '').trim().replace(/[^a-zA-Z0-9_-]+/g, '') || '1'}`.slice(0, 32)
         : '');
 
     const savedProfile: SavedCustomerAddress = {
@@ -3146,7 +3146,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                     ← Menu
                   </button>
                   <span className="text-xs font-semibold text-stone-500">
-                    {orderType.replace('_', ' ').toUpperCase()}
+                    {String(orderType || 'delivery').replace(/_/g, ' ').toUpperCase()}
                   </span>
                 </div>
                 <div className="flex items-center gap-1 p-1 rounded-xl bg-stone-100">
@@ -3393,7 +3393,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                         <span>Live Order Status</span>
                         <span aria-hidden="true">·</span>
                         <span className="capitalize">
-                          {activeOrderSummary.orderType.replace('_', ' ')}
+                          {String(activeOrderSummary.orderType || 'delivery').replace(/_/g, ' ')}
                           {activeOrderSummary.tableLabel ? ` (${activeOrderSummary.tableLabel})` : ''}
                         </span>
                         <span aria-hidden="true">·</span>

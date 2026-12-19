@@ -1,6 +1,6 @@
 /* Dera Shanwari Offline-First PWA & Background Notification Service Worker */
-const APP_CACHE_NAME = 'dera-offline-app-v10';
-const MEDIA_CACHE_NAME = 'dera-media-cache-v4';
+const APP_CACHE_NAME = 'dera-offline-app-v11';
+const MEDIA_CACHE_NAME = 'dera-media-cache-v5';
 
 function getScopeUrl(relativePath) {
   try {
@@ -13,6 +13,8 @@ function getScopeUrl(relativePath) {
 const PRECACHE_PATHS = [
   './',
   './index.html',
+  './app.js',
+  './style.css',
   './manifest.webmanifest',
   './pwa-192x192.png',
   './pwa-512x512.png',
@@ -86,6 +88,21 @@ function shouldBypassNetworkOnly(urlObj) {
   return false;
 }
 
+function isNetworkFirstCodeAsset(req, urlObj) {
+  const pathname = urlObj.pathname.toLowerCase();
+  const dest = req.destination;
+  return (
+    dest === 'script' ||
+    dest === 'style' ||
+    dest === 'manifest' ||
+    pathname.endsWith('.js') ||
+    pathname.endsWith('.mjs') ||
+    pathname.endsWith('.css') ||
+    pathname.endsWith('.html') ||
+    pathname.endsWith('manifest.webmanifest')
+  );
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
@@ -101,6 +118,16 @@ self.addEventListener('fetch', (event) => {
   if (shouldBypassNetworkOnly(urlObj)) return;
 
   const isSameOrigin = urlObj.origin === self.location.origin;
+
+  // Always bypass cache for service worker scripts so updates propagate immediately
+  if (
+    isSameOrigin &&
+    (urlObj.pathname.endsWith('sw-notifications.js') ||
+      urlObj.pathname.endsWith('sw.js') ||
+      urlObj.pathname.endsWith('firebase-messaging-sw.js'))
+  ) {
+    return;
+  }
 
   // 1. Network-First (with offline cache fallback) for HTML navigation so fresh deploys activate immediately
   if (req.mode === 'navigate') {
@@ -136,8 +163,30 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. Cache-First with background refresh for same-origin static files (manifest, icons, bundled JS/CSS)
-  if (isSameOrigin && !urlObj.pathname.endsWith('sw-notifications.js')) {
+  // 2. Network-First (with offline cache fallback) for same-origin JS, CSS, and Web App Manifest
+  // Prevents stale bundles after deployment while keeping instant offline relaunch working.
+  if (isSameOrigin && isNetworkFirstCodeAsset(req, urlObj)) {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(APP_CACHE_NAME);
+        try {
+          const fresh = await fetch(req, {cache: 'no-cache'});
+          if (fresh && fresh.ok) {
+            await cache.put(req, fresh.clone());
+            return fresh;
+          }
+        } catch {
+          // Offline or network stall — serve last known good bundle
+        }
+        const cached = (await cache.match(req)) || (await cache.match(req, {ignoreSearch: true}));
+        return cached || new Response('', {status: 504});
+      })(),
+    );
+    return;
+  }
+
+  // 3. Cache-First with background refresh for same-origin static icons & branding assets
+  if (isSameOrigin) {
     event.respondWith(
       (async () => {
         const cache = await caches.open(APP_CACHE_NAME);
@@ -162,7 +211,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. Cache-First for Dish Images & Google Fonts (so menu photos & fonts load offline)
+  // 4. Cache-First for Dish Images & Google Fonts (so menu photos & fonts load offline)
   const isCacheableMedia =
     req.destination === 'image' ||
     req.destination === 'font' ||

@@ -92,7 +92,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     user,
     adminProfile,
     isOwner,
-    isOfflinePosMode,
     signInWithGoogle,
     logout,
     language,
@@ -611,7 +610,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
             <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800/90 border border-stone-200 dark:border-slate-700 text-xs">
               <span className="truncate text-slate-600 dark:text-slate-300 font-medium">
-                {user?.email || 'Super Admin'}
+                {user?.email || adminProfile?.email || 'Super Admin'}
               </span>
               <button
                 type="button"
@@ -798,7 +797,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 <span className="font-medium leading-snug">
                   {!isOnline
                     ? `Offline Mode${pendingSyncCount > 0 ? ` · ${pendingSyncCount} item(s) queued locally — auto-syncs on reconnect` : ' · Displaying cached snapshot — sensitive actions require internet confirmation'}`
-                    : `Live Order Sync Paused — Sign in with Google to receive live Customer & Waiter orders${pendingSyncCount > 0 ? ` and sync ${pendingSyncCount} queued item(s)` : ''}.`}
+                    : `Live Order Sync Paused — Sign in with your verified Super Admin Google account to receive live Customer & Waiter orders${pendingSyncCount > 0 ? ` and sync ${pendingSyncCount} queued item(s)` : ''}.`}
                 </span>
               </div>
               {isOnline && !user && (

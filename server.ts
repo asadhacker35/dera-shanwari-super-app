@@ -7,7 +7,7 @@ import net from 'net';
 import path from 'path';
 import {fileURLToPath} from 'url';
 import {getApp, getApps, initializeApp} from 'firebase-admin/app';
-import {getAuth, type DecodedIdToken} from 'firebase-admin/auth';
+import {getAuth} from 'firebase-admin/auth';
 import {GoogleGenAI, Type} from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -105,8 +105,13 @@ const firebaseConfig = fs.existsSync(firebaseConfigPath)
   ? JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8'))
   : {apiKey: ''};
 
-export const SUPER_ADMIN_EMAIL = 'derashanwarirestaurantfastfood@gmail.com';
+export const SUPER_ADMIN_EMAIL = 'derashanwariresturantfastfood@gmail.com';
 const ALLOWED_OWNER_EMAILS = new Set([SUPER_ADMIN_EMAIL]);
+
+export function isSuperAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return ALLOWED_OWNER_EMAILS.has(email.trim().toLowerCase());
+}
 
 export interface VerifiedUser {
   localId: string;
@@ -114,49 +119,44 @@ export interface VerifiedUser {
   emailVerified: boolean;
   role: 'owner' | 'manager' | 'cashier' | 'counter' | 'waiter' | 'kitchen' | 'accountant' | 'rider';
   isOwner: boolean;
-  isSuperAdmin: boolean;
-  superAdminClaim?: boolean;
+  superAdminClaim: boolean | null;
   idToken: string;
 }
 
 const FIRESTORE_PROJECT_ID = firebaseConfig.projectId || '';
 const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId || '(default)';
 
-function getFirebaseAdminApp() {
-  if (getApps().length > 0) return getApp();
-  return initializeApp(FIRESTORE_PROJECT_ID ? {projectId: FIRESTORE_PROJECT_ID} : undefined);
-}
-
-type DecodedAuthPayload = Pick<DecodedIdToken, 'uid' | 'email' | 'email_verified'> &
-  Record<string, unknown>;
-type IdTokenVerifier = (idToken: string) => Promise<DecodedAuthPayload>;
-type DocLookupFn = (
-  collectionPath: string,
-  docId: string,
-  idToken: string,
-) => Promise<Record<string, unknown> | null>;
-
-let customIdTokenVerifier: IdTokenVerifier | null = null;
-let customDocLookup: DocLookupFn | null = null;
-
-export function __setServerAuthTestHooks(hooks: {
-  verifyIdToken?: IdTokenVerifier | null;
-  lookupDoc?: DocLookupFn | null;
-}) {
-  if ('verifyIdToken' in hooks) {
-    customIdTokenVerifier = hooks.verifyIdToken ?? null;
+function getAdminAuthInstance() {
+  if (!FIRESTORE_PROJECT_ID || FIRESTORE_PROJECT_ID === 'remixed-project-id') {
+    return null;
   }
-  if ('lookupDoc' in hooks) {
-    customDocLookup = hooks.lookupDoc ?? null;
+  try {
+    const adminApp = getApps().length > 0 ? getApp() : initializeApp({projectId: FIRESTORE_PROJECT_ID});
+    return getAuth(adminApp);
+  } catch {
+    return null;
   }
 }
 
-async function verifyIdTokenWithAdminSdk(idToken: string): Promise<DecodedAuthPayload> {
-  if (customIdTokenVerifier) {
-    return customIdTokenVerifier(idToken);
-  }
-  const adminAuth = getAuth(getFirebaseAdminApp());
-  return adminAuth.verifyIdToken(idToken);
+export interface ServerAuthTestHooks {
+  verifyToken?: (idToken: string) => Promise<{
+    uid: string;
+    email?: string;
+    email_verified?: boolean;
+    superAdmin?: unknown;
+  } | null>;
+  lookupDoc?: (collectionPath: string, docId: string, idToken: string) => Promise<Record<string, unknown> | null>;
+  aiGenerator?: (prompt: string, systemInstruction: string) => Promise<string>;
+}
+
+let serverAuthTestHooks: ServerAuthTestHooks | null = null;
+
+export function __setServerAuthTestHooks(hooks: ServerAuthTestHooks | null) {
+  serverAuthTestHooks = hooks;
+}
+
+export function __resetServerAuthTestHooks() {
+  serverAuthTestHooks = null;
 }
 
 async function lookupFirestoreDocWithToken(
@@ -164,9 +164,6 @@ async function lookupFirestoreDocWithToken(
   docId: string,
   idToken: string,
 ): Promise<Record<string, unknown> | null> {
-  if (customDocLookup) {
-    return customDocLookup(collectionPath, docId, idToken);
-  }
   if (!FIRESTORE_PROJECT_ID || !docId) return null;
   try {
     const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
@@ -186,6 +183,11 @@ async function lookupFirestoreDocWithToken(
       else if ('booleanValue' in val) out[k] = val.booleanValue;
       else if ('integerValue' in val) out[k] = Number(val.integerValue);
       else if ('doubleValue' in val) out[k] = Number(val.doubleValue);
+      else if ('arrayValue' in val && Array.isArray((val.arrayValue as {values?: unknown[]}).values)) {
+        out[k] = (val.arrayValue as {values: Record<string, unknown>[]}).values
+          .map((item) => ('stringValue' in item ? item.stringValue : null))
+          .filter((item): item is string => typeof item === 'string');
+      }
     }
     return out;
   } catch {
@@ -193,48 +195,105 @@ async function lookupFirestoreDocWithToken(
   }
 }
 
-async function verifyFirebaseIdToken(req: Request, res: Response, next: NextFunction) {
+export async function verifyFirebaseIdToken(req: Request, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     res.status(401).json({error: 'Authorization Bearer token is required.'});
     return;
   }
   const idToken = authHeader.slice(7).trim();
-  if (!idToken) {
-    res.status(401).json({error: 'Missing Firebase ID token.'});
+  if (!idToken || (!firebaseConfig.apiKey && !serverAuthTestHooks?.verifyToken)) {
+    res.status(401).json({error: 'Missing Firebase token or project configuration.'});
     return;
   }
 
   try {
-    let decoded: DecodedAuthPayload;
-    try {
-      decoded = await verifyIdTokenWithAdminSdk(idToken);
-    } catch {
-      res.status(401).json({error: 'Invalid or expired Firebase ID token.'});
-      return;
+    let localId = '';
+    let email = '';
+    let emailVerified = false;
+    let superAdminClaim: boolean | null = null;
+
+    if (serverAuthTestHooks?.verifyToken) {
+      const mocked = await serverAuthTestHooks.verifyToken(idToken);
+      if (!mocked) {
+        res.status(401).json({error: 'Invalid or expired Firebase session.'});
+        return;
+      }
+      localId = String(mocked.uid || '');
+      email = String(mocked.email || '');
+      emailVerified = mocked.email_verified === true;
+      superAdminClaim = typeof mocked.superAdmin === 'boolean' ? mocked.superAdmin : null;
+    } else {
+      let decodedFromAdmin = false;
+      const adminAuth = getAdminAuthInstance();
+      if (adminAuth) {
+        try {
+          const decoded = await adminAuth.verifyIdToken(idToken);
+          localId = decoded.uid;
+          email = String(decoded.email || '');
+          emailVerified = decoded.email_verified === true;
+          superAdminClaim =
+            typeof (decoded as Record<string, unknown>).superAdmin === 'boolean'
+              ? Boolean((decoded as Record<string, unknown>).superAdmin)
+              : null;
+          decodedFromAdmin = true;
+        } catch {
+          decodedFromAdmin = false;
+        }
+      }
+
+      if (!decodedFromAdmin) {
+        const resp = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+          {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({idToken}),
+          },
+        );
+        if (!resp.ok) {
+          res.status(401).json({error: 'Invalid or expired Firebase session.'});
+          return;
+        }
+        const data = (await resp.json()) as {
+          users?: {localId: string; email?: string; emailVerified?: boolean; customAttributes?: string}[];
+        };
+        const rawUser = data.users?.[0];
+        if (!rawUser) {
+          res.status(401).json({error: 'Invalid or expired Firebase session.'});
+          return;
+        }
+        localId = rawUser.localId;
+        email = String(rawUser.email || '');
+        emailVerified = rawUser.emailVerified === true;
+        if (typeof rawUser.customAttributes === 'string' && rawUser.customAttributes.trim()) {
+          try {
+            const claims = JSON.parse(rawUser.customAttributes) as Record<string, unknown>;
+            if (typeof claims.superAdmin === 'boolean') {
+              superAdminClaim = claims.superAdmin;
+            }
+          } catch {
+            // Ignore malformed customAttributes JSON
+          }
+        }
+      }
     }
 
-    const emailRaw = typeof decoded.email === 'string' ? decoded.email : '';
-    const emailLower = emailRaw.trim().toLowerCase();
-    const emailVerified = decoded.email_verified === true;
-    const uid = typeof decoded.uid === 'string' ? decoded.uid : '';
-    if (!uid || !emailVerified || !emailLower) {
+    if (!localId || !emailVerified || !email.trim()) {
       res.status(403).json({error: 'Verified Google account required.'});
       return;
     }
 
-    const superAdminClaim =
-      typeof decoded.superAdmin === 'boolean' ? decoded.superAdmin : undefined;
-    const isSuperAdmin =
-      emailVerified &&
-      ALLOWED_OWNER_EMAILS.has(emailLower) &&
-      superAdminClaim !== false;
-    const isOwner = isSuperAdmin;
-    let resolvedRole: VerifiedUser['role'] | null = isSuperAdmin ? 'owner' : null;
+    const emailLower = email.trim().toLowerCase();
+    // Exclusive Super Admin check: ONLY exact verified Master Owner email (and superAdmin claim not explicitly revoked)
+    const isOwner = Boolean(emailVerified && isSuperAdminEmail(emailLower) && superAdminClaim !== false);
+    let resolvedRole: VerifiedUser['role'] | null = isOwner ? 'owner' : null;
 
-    // 1. Check Gmail-based staff authorization registry (non-Super-Admin operational staff ONLY — never owner)
+    const readDoc = serverAuthTestHooks?.lookupDoc ?? lookupFirestoreDocWithToken;
+
+    // 1. Check Gmail-based staff authorization registry first (enforces immediate suspension/revocation)
     if (!resolvedRole) {
-      const emailAuthDoc = await lookupFirestoreDocWithToken('authorizedEmails', emailLower, idToken);
+      const emailAuthDoc = await readDoc('authorizedEmails', emailLower, idToken);
       if (emailAuthDoc) {
         const isActive = emailAuthDoc.active === true && emailAuthDoc.status === 'active';
         if (!isActive) {
@@ -243,54 +302,68 @@ async function verifyFirebaseIdToken(req: Request, res: Response, next: NextFunc
           });
           return;
         }
+        // Strictly block non-owner accounts from escalating via a spoofed 'owner' role in Firestore
+        const nonOwnerAllowedRoles: VerifiedUser['role'][] = [
+          'manager',
+          'cashier',
+          'counter',
+          'waiter',
+          'kitchen',
+          'accountant',
+          'rider',
+        ];
         const candidate = String(emailAuthDoc.role || 'counter') as VerifiedUser['role'];
-        if (['manager', 'cashier', 'counter', 'waiter', 'kitchen', 'accountant', 'rider'].includes(candidate)) {
+        if (nonOwnerAllowedRoles.includes(candidate)) {
           resolvedRole = candidate;
-        } else if (candidate === 'owner') {
-          res.status(403).json({error: 'Access Denied: Only the Master Super Admin holds owner privileges.'});
-          return;
+        } else if (Array.isArray(emailAuthDoc.roles)) {
+          const fallbackNonOwner = emailAuthDoc.roles.find((r): r is VerifiedUser['role'] =>
+            typeof r === 'string' && nonOwnerAllowedRoles.includes(r as VerifiedUser['role']),
+          );
+          if (fallbackNonOwner) {
+            resolvedRole = fallbackNonOwner;
+          }
         }
       }
     }
 
     if (!resolvedRole) {
-      const adminDoc = await lookupFirestoreDocWithToken('admins', uid, idToken);
+      const adminDoc = await readDoc('admins', localId, idToken);
       if (adminDoc && adminDoc.active === true) {
         const candidate = String(adminDoc.role || 'cashier') as VerifiedUser['role'];
         if (['manager', 'cashier', 'counter', 'waiter', 'kitchen', 'accountant'].includes(candidate)) {
           resolvedRole = candidate;
-        } else if (candidate !== 'owner') {
+        } else {
+          // Never allow non-owner UID doc to assert 'owner'
           resolvedRole = 'cashier';
         }
       }
     }
 
     if (!resolvedRole) {
-      const waiterDoc = await lookupFirestoreDocWithToken('waiters', uid, idToken);
+      const waiterDoc = await readDoc('waiters', localId, idToken);
       if (waiterDoc && waiterDoc.status === 'approved') {
         resolvedRole = 'waiter';
       }
     }
 
     if (!resolvedRole) {
-      const riderDoc = await lookupFirestoreDocWithToken('riders', uid, idToken);
+      const riderDoc = await readDoc('riders', localId, idToken);
       if (riderDoc && riderDoc.status === 'approved') {
         resolvedRole = 'rider';
       }
     }
 
     if (!resolvedRole) {
-      res.status(403).json({error: 'Access denied: active Staff authorization required.'});
+      res.status(403).json({error: 'Access denied: active Admin, Counter, Waiter, or Rider authorization required.'});
       return;
     }
 
     (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser = {
-      localId: uid,
+      localId,
       email: emailLower,
-      emailVerified: true,
+      emailVerified,
       role: resolvedRole,
       isOwner,
-      isSuperAdmin,
       superAdminClaim,
       idToken,
     };
@@ -300,17 +373,18 @@ async function verifyFirebaseIdToken(req: Request, res: Response, next: NextFunc
   }
 }
 
-function requireSuperAdmin(req: Request, res: Response, next: NextFunction) {
+export function requireSuperAdmin(req: Request, res: Response, next: NextFunction) {
   const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser;
   if (
     !verifiedUser ||
-    !verifiedUser.isSuperAdmin ||
-    verifiedUser.email.trim().toLowerCase() !== SUPER_ADMIN_EMAIL ||
-    verifiedUser.superAdminClaim === false
+    !verifiedUser.emailVerified ||
+    !isSuperAdminEmail(verifiedUser.email) ||
+    !verifiedUser.isOwner ||
+    verifiedUser.role !== 'owner'
   ) {
     res.status(403).json({
-      error: 'Access Denied: Exclusive Super Admin privileges required.',
-      code: 'SUPER_ADMIN_ONLY',
+      ok: false,
+      error: `Access denied: Admin portal and administrative APIs are exclusively locked to Super Admin (${SUPER_ADMIN_EMAIL}).`,
     });
     return;
   }
@@ -570,16 +644,15 @@ app.get('/api/health', (_req: Request, res: Response) => {
   res.json(buildHealthPayload());
 });
 
-// Exclusive Super Admin backend identity check endpoint
+// Exclusive Super Admin Identity Verification Endpoint
 app.get('/api/auth/verify-super-admin', verifyFirebaseIdToken, requireSuperAdmin, (req: Request, res: Response) => {
   const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
   res.json({
     ok: true,
-    isSuperAdmin: true,
+    superAdmin: true,
     email: verifiedUser.email,
     role: 'owner',
-    superAdminClaim: verifiedUser.superAdminClaim ?? null,
-    timestamp: new Date().toISOString(),
+    verifiedAt: new Date().toISOString(),
   });
 });
 
@@ -831,10 +904,11 @@ app.post('/api/ai/transcribe', verifyFirebaseIdToken, async (req: Request, res: 
 app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Response) => {
   try {
     const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
-    if (verifiedUser.role === 'rider') {
-      res.status(403).json({error: 'Rider accounts cannot access POS Operations AI Manager.'});
+    if (verifiedUser.role === 'rider' && !verifiedUser.isOwner) {
+      res.status(403).json({error: 'Riders cannot access the AI POS Operations Manager.'});
       return;
     }
+
     const {prompt, restaurantContext, ownerInstructions, history} = req.body as {
       prompt?: string;
       restaurantContext?: Record<string, unknown>;
@@ -847,13 +921,18 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
       return;
     }
 
-    // Strict financial lock: ONLY the verified Super Admin may inspect financial totals or reports.
-    const canViewFinancials = verifiedUser.isSuperAdmin === true;
+    // Exclusive Super Admin Lock: financial reports, expenses, cash sessions & inventory valuation
+    // are strictly visible ONLY to the Master Super Admin account.
+    const canViewFinancials = verifiedUser.isOwner === true && isSuperAdminEmail(verifiedUser.email);
 
     const scopedContext: Record<string, unknown> = {...(restaurantContext ?? {})};
     if (!canViewFinancials) {
       delete scopedContext.departmentSales;
       delete scopedContext.weeklySummary;
+      delete scopedContext.expenses;
+      delete scopedContext.cashSessions;
+      delete scopedContext.financialSummary;
+      delete scopedContext.inventoryValuation;
       if (scopedContext.totals && typeof scopedContext.totals === 'object') {
         const totalsCopy = {...(scopedContext.totals as Record<string, unknown>)};
         delete totalsCopy.todayNetSalesPkr;
@@ -861,6 +940,8 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
         delete totalsCopy.todayPaidSalesPkr;
         delete totalsCopy.todayPendingAmountPkr;
         delete totalsCopy.todayExpensesPkr;
+        delete totalsCopy.todayProfitPkr;
+        delete totalsCopy.cashInDrawerPkr;
         scopedContext.totals = totalsCopy;
       }
     }
@@ -885,8 +966,9 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
       '   - Price check -> "check_menu_price", searchQuery.',
       '   - Table/KDS/Order/Rider/Inventory/Sales Queries -> "get_table_status", "list_tables", "get_kitchen_queue", "search_orders", "get_rider_status", "assign_rider", "get_sales_report", "get_inventory_status".',
       '   - Takeaway / Delivery -> "create_takeaway_order" / "create_delivery_order".',
-      '4. ROLE RESTRICTION: If verified role is "waiter" or "kitchen" and user asks for sales reports, profit, payroll, payment settlement/approval, or freeing unpaid tables, set action.type = "none" and politely reply.',
-      '5. Reply concisely in the operator\'s language. Never claim printing or DB save already succeeded when confirmation is still required.',
+      '4. ROLE RESTRICTION: Only the Master Super Admin may run "get_sales_report" or "get_inventory_status". For all non-owner staff, set action.type = "none" on financial/sales/inventory requests.',
+      '5. If verified role is "waiter" or "kitchen" and user asks for payment settlement/approval or freeing unpaid tables, set action.type = "none" and politely reply.',
+      '6. Reply concisely in the operator\'s language. Never claim printing or DB save already succeeded when confirmation is still required.',
       ownerInstructions ? `Owner Operating Context: ${ownerInstructions.slice(0, 1500)}` : '',
     ]
       .filter(Boolean)
@@ -908,22 +990,27 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
       .filter(Boolean)
       .join('\n\n');
 
-    const ai = getAiClient();
-    const response = await withTimeout(
-      ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: fullPrompt,
-        config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: MANAGER_RESPONSE_SCHEMA,
-        },
-      }),
-      15000,
-      'Gemini AI Manager',
-    );
+    let rawText = '';
+    if (serverAuthTestHooks?.aiGenerator) {
+      rawText = (await serverAuthTestHooks.aiGenerator(fullPrompt, systemInstruction)).trim();
+    } else {
+      const ai = getAiClient();
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: fullPrompt,
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: MANAGER_RESPONSE_SCHEMA,
+          },
+        }),
+        15000,
+        'Gemini AI Manager',
+      );
+      rawText = (response.text ?? '').trim();
+    }
 
-    const rawText = (response.text ?? '').trim();
     let parsed: {
       reply?: string;
       interpretedIntent?: string;
@@ -952,19 +1039,19 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
       // Fallback to raw prose
     }
 
-    // Server-side post-check: enforce strict Super Admin & Waiter action boundaries
     const actionType = String(parsed.action?.type || 'none');
     if (!canViewFinancials && (actionType === 'get_sales_report' || actionType === 'get_inventory_status')) {
       parsed.action = {type: 'none'};
-      parsed.reply = 'Financial sales and inventory reports are restricted to the Super Admin.';
-    } else if (
+      parsed.requiresConfirmation = false;
+      parsed.reply = 'Financial sales reports and inventory valuations are exclusively restricted to the Super Admin.';
+    }
+    if (
       (verifiedUser.role === 'waiter' || verifiedUser.role === 'kitchen') &&
-      ['settle_free_table', 'free_table_only', 'assign_rider', 'get_sales_report', 'get_inventory_status'].includes(
-        actionType,
-      )
+      (actionType === 'settle_free_table' || actionType === 'free_table_only')
     ) {
       parsed.action = {type: 'none'};
-      parsed.reply = 'That operation is restricted to Counter or Super Admin staff.';
+      parsed.requiresConfirmation = false;
+      parsed.reply = 'Only Counter or Super Admin may settle payments or release tables.';
     }
 
     res.json({
@@ -976,7 +1063,6 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
       action: parsed.action ?? {type: 'none'},
       verifiedRole: verifiedUser.role,
       isOwner: verifiedUser.isOwner,
-      isSuperAdmin: verifiedUser.isSuperAdmin,
       timestamp: new Date().toISOString(),
     });
   } catch (err) {
@@ -986,7 +1072,7 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
 });
 
 // ---------------------------------------------------------------------------
-// Menu Enrichment & Source Catalog & Print Bridge Script (Admin-Only Routes)
+// Menu Enrichment & Source Catalog & Print Bridge Script
 // ---------------------------------------------------------------------------
 app.post('/api/ai/enrich-menu-item', verifyFirebaseIdToken, requireSuperAdmin, async (req: Request, res: Response) => {
   try {

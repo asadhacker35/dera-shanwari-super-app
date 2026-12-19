@@ -863,7 +863,7 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
                             <>
                               <div className="font-mono font-bold text-[#2563EB]">{activeJob.orderNumber}</div>
                               <div className="text-[10px] uppercase font-bold text-amber-700 dark:text-amber-300">
-                                {activeJob.status.replace(/_/g, ' ')}
+                                {String(activeJob.status || 'assigned').replace(/_/g, ' ')}
                               </div>
                             </>
                           ) : (
@@ -967,7 +967,7 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
                             #{ord.orderNumber}
                           </span>
                           <span className="text-[#667085] dark:text-slate-400 uppercase text-[10px]">
-                            {ord.status.replace(/_/g, ' ')}
+                            {String(ord.status || 'delivered').replace(/_/g, ' ')}
                           </span>
                           <span className="font-mono font-bold text-[#172033] dark:text-white">
                             {formatPkr(ord.amountPkr)}
@@ -1039,7 +1039,7 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
                             </span>
                           )}
                         </td>
-                        <td className="py-2 px-3 capitalize">{job.jobType.replace(/_/g, ' ')}</td>
+                        <td className="py-2 px-3 capitalize">{String(job.jobType || 'receipt').replace(/_/g, ' ')}</td>
                         <td className="py-2 px-3 uppercase text-[11px] text-[#667085]">{job.channel || job.printerTarget}</td>
                         <td className="py-2 px-3 text-[11px] text-[#667085] truncate max-w-[150px]">
                           {job.requestedByEmail || job.requestedByRole || 'counter'}

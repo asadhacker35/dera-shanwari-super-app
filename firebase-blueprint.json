@@ -51,6 +51,29 @@
       },
       "required": ["email", "role", "active"]
     },
+    "SecurityAlert": {
+      "title": "SecurityAlert",
+      "description": "Unauthorized staff portal entry attempts reported directly to Master Super Admin",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "portal": { "type": "string", "enum": ["admin", "counter", "waiter", "rider"] },
+        "attemptCount": { "type": "number" },
+        "severity": { "type": "string", "enum": ["warning", "critical"] },
+        "status": { "type": "string", "enum": ["open", "reviewed", "dismissed"] },
+        "reason": { "type": "string", "maxLength": 400 },
+        "source": { "type": "string", "maxLength": 60 },
+        "firstAttemptAt": { "type": "string", "format": "date-time" },
+        "lastAttemptAt": { "type": "string", "format": "date-time" },
+        "reviewedBy": { "type": "string", "maxLength": 200 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "email", "portal", "attemptCount", "severity", "status", "reason", "firstAttemptAt", "lastAttemptAt", "updatedAt"]
+    },
     "MenuCategory": {
       "title": "MenuCategory",
       "description": "Menu category shared between Admin POS and Customer Web",
@@ -751,6 +774,10 @@
     "/deviceSyncState/{deviceId}": {
       "schema": { "$ref": "#/entities/DeviceSyncState" },
       "description": "Live/stale device sync freshness and pending offline queue counts"
+    },
+    "/securityAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/SecurityAlert" },
+      "description": "Repeated unauthorized staff portal access attempts visible only to Master Super Admin"
     }
   }
 }

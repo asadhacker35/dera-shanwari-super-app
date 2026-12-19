@@ -321,6 +321,24 @@ export interface PermissionAuditLog {
   createdAt: string;
 }
 
+export interface SecurityAlert {
+  id: string;
+  uid: string;
+  email: string;
+  displayName?: string;
+  portal: 'admin' | 'counter' | 'waiter' | 'rider';
+  attemptCount: number;
+  severity: 'warning' | 'critical';
+  status: 'open' | 'reviewed' | 'dismissed';
+  reason: string;
+  source?: string;
+  firstAttemptAt: string;
+  lastAttemptAt: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  updatedAt: string;
+}
+
 export interface RiderDeviceToken {
   id: string;
   deviceId: string;

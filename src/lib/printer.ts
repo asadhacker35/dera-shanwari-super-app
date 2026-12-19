@@ -175,15 +175,17 @@ export function formatReceiptText(
 
     if (section === 'orderMeta') {
       const metaLines: string[] = [];
+      const orderTypeLabel = String(order.orderType || 'delivery').replace(/_/g, ' ').toUpperCase();
+      const orderNumLabel = String(order.orderNumber || order.id || '');
       if (tpl.showOrderNumber && tpl.showOrderType) {
-        metaLines.push(row(`Order: ${order.orderNumber}`, order.orderType.toUpperCase()));
+        metaLines.push(row(`Order: ${orderNumLabel}`, orderTypeLabel));
       } else if (tpl.showOrderNumber) {
-        metaLines.push(`Order: ${order.orderNumber}`);
+        metaLines.push(`Order: ${orderNumLabel}`);
       } else if (tpl.showOrderType) {
-        metaLines.push(`Type:  ${order.orderType.toUpperCase()}`);
+        metaLines.push(`Type:  ${orderTypeLabel}`);
       }
       if (tpl.showChannel) {
-        metaLines.push(`Channel: ${order.channel.replace('_', ' ').toUpperCase()}`);
+        metaLines.push(`Channel: ${String(order.channel || 'pos_walkin').replace(/_/g, ' ').toUpperCase()}`);
       }
       if (tpl.showDateTime) {
         metaLines.push(`Time:  ${formatKarachiTime(order.createdAt)}`);
@@ -301,7 +303,7 @@ export function formatReceiptText(
     if (section === 'paymentInfo') {
       if (isKitchen || isWaiterOrder || !tpl.showPaymentMethod) return;
       const summary = computeOrderPaymentSummary(order);
-      const statusText = summary.paymentStatusNormalized.replace(/_/g, ' ');
+      const statusText = String(summary.paymentStatusNormalized || 'unpaid').replace(/_/g, ' ');
       const methodLabel =
         summary.methodBreakdown.length > 1
           ? summary.methodBreakdown.map((m) => m.method).join(' + ')
@@ -309,7 +311,7 @@ export function formatReceiptText(
       out.push(row('Payment Status', statusText));
       out.push(row('Method(s)', methodLabel));
       if (order.paymentVerificationStatus && order.paymentVerificationStatus !== 'not_required') {
-        out.push(`Verification: ${order.paymentVerificationStatus.replace(/_/g, ' ').toUpperCase()}`);
+        out.push(`Verification: ${String(order.paymentVerificationStatus).replace(/_/g, ' ').toUpperCase()}`);
       }
       if (order.transactionId) {
         out.push(`TID: ${order.transactionId}`);

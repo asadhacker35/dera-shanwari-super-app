@@ -6,7 +6,6 @@ import {
   Copy,
   ExternalLink,
   Globe,
-  Lock,
   LogIn,
   LogOut,
   RefreshCw,
@@ -14,28 +13,22 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
-import {firebaseConfig, isSuperAdminEmail} from '../firebase';
+import {firebaseConfig, SUPER_ADMIN_EMAIL} from '../firebase';
 import {safeExternalUrl} from '../lib/format';
+import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
 
 const LIVE_ADMIN_URL = 'https://ais-pre-inwdwjhhit7sx3rsiuijum-932750413110.asia-northeast1.run.app/?mode=admin';
 const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
 
-export const LoginScreen: React.FC<{
-  onBackToCustomer?: () => void;
-  onOpenCounterApp?: () => void;
-  onOpenWaiterApp?: () => void;
-  onOpenRiderApp?: () => void;
-}> = ({onBackToCustomer, onOpenCounterApp, onOpenWaiterApp, onOpenRiderApp}) => {
+export const LoginScreen: React.FC<{onBackToCustomer?: () => void}> = ({onBackToCustomer}) => {
   const {
     signInWithGoogle,
     signInWithGoogleRedirect,
     authError,
+    isOwner,
     user,
     logout,
     settings,
-    isCounterAuthorized,
-    isApprovedWaiter,
-    isRiderStaff,
   } = useAdminData();
   const logoSrc = safeExternalUrl(settings.logoUrl);
 
@@ -91,6 +84,16 @@ export const LoginScreen: React.FC<{
     };
   }, [envInfo.isFile, envInfo.hostname]);
 
+  useEffect(() => {
+    if (!user || isOwner || !user.emailVerified || !user.email) return;
+    void reportUnauthorizedAccessAttempt({
+      user,
+      portal: 'admin',
+      reason: `Unauthorized Gmail (${user.email}) attempted to enter the Admin Portal.`,
+      source: 'admin_login_screen',
+    });
+  }, [user, isOwner]);
+
   const copyValue = async (val: string, label: string) => {
     try {
       await navigator.clipboard.writeText(val);
@@ -102,111 +105,6 @@ export const LoginScreen: React.FC<{
   };
 
   const showUnauthorizedCard = !envInfo.isFile && domainAuthorized === false;
-  const isSignedInNonSuperAdmin = Boolean(user && user.emailVerified && !isSuperAdminEmail(user.email));
-  const isSignedInClaimRejected = Boolean(user && user.emailVerified && isSuperAdminEmail(user.email) && authError);
-
-  if (isSignedInNonSuperAdmin || isSignedInClaimRejected) {
-    return (
-      <div
-        data-testid="admin-access-denied"
-        className="min-h-screen bg-[#F5F7FA] dark:bg-[#0B1120] text-[#172033] dark:text-slate-100 flex items-center justify-center p-4"
-      >
-        <div className="bg-white dark:bg-slate-900 border border-red-200 dark:border-rose-500/40 rounded-xl shadow-sm max-w-md w-full p-6 space-y-5">
-          <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-xl bg-red-50 dark:bg-rose-500/15 border border-red-200 dark:border-rose-500/40 text-[#DC2626] dark:text-rose-400 flex items-center justify-center shrink-0">
-              <ShieldAlert className="w-6 h-6" />
-            </div>
-            <div className="min-w-0">
-              <h1 className="text-lg font-bold tracking-tight text-[#DC2626] dark:text-rose-400">
-                Access Denied — Super Admin Only
-              </h1>
-              <p className="text-xs text-[#667085] dark:text-slate-400 truncate">
-                Dera Shanwari Admin Security Lock
-              </p>
-            </div>
-          </div>
-
-          <div
-            role="alert"
-            className="rounded-lg border border-red-200 dark:border-rose-500/35 bg-red-50 dark:bg-rose-500/10 p-3.5 text-xs text-red-900 dark:text-rose-100 space-y-2 leading-relaxed"
-          >
-            <p className="font-semibold">
-              Signed-in account:{' '}
-              <span className="font-mono break-all">{user?.email || 'Unknown Google account'}</span>
-            </p>
-            <p>
-              {authError ||
-                'Only the single authorized Super Admin account is permitted to enter the Dera Shanwari Admin Portal. Staff and Customer accounts are strictly blocked from Admin controls and reports.'}
-            </p>
-          </div>
-
-          <div className="space-y-2">
-            <button
-              type="button"
-              onClick={() => void logout()}
-              className="w-full h-10 rounded-lg bg-[#DC2626] hover:bg-red-700 text-white font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer transition"
-            >
-              <LogOut className="w-4 h-4" />
-              <span>Sign Out &amp; Switch Account</span>
-            </button>
-
-            {(isCounterAuthorized || isApprovedWaiter || isRiderStaff) && (
-              <div className="pt-1 space-y-2">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#667085] dark:text-slate-400">
-                  Your Assigned Operational Portal
-                </p>
-                <div className="grid grid-cols-1 gap-2">
-                  {isCounterAuthorized && onOpenCounterApp && (
-                    <button
-                      type="button"
-                      onClick={onOpenCounterApp}
-                      className="w-full h-9 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer transition"
-                    >
-                      Open Counter POS App
-                    </button>
-                  )}
-                  {isApprovedWaiter && onOpenWaiterApp && (
-                    <button
-                      type="button"
-                      onClick={onOpenWaiterApp}
-                      className="w-full h-9 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer transition"
-                    >
-                      Open Waiter Ordering App
-                    </button>
-                  )}
-                  {isRiderStaff && onOpenRiderApp && (
-                    <button
-                      type="button"
-                      onClick={onOpenRiderApp}
-                      className="w-full h-9 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer transition"
-                    >
-                      Open Rider Delivery App
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {onBackToCustomer && (
-              <button
-                type="button"
-                onClick={onBackToCustomer}
-                className="w-full h-9 rounded-lg border border-[#E5E7EB] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#172033] dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Go to Customer Ordering Website</span>
-              </button>
-            )}
-          </div>
-
-          <p className="text-[11px] text-[#667085] dark:text-slate-500 text-center flex items-center justify-center gap-1.5">
-            <Lock className="w-3 h-3" />
-            <span>Protected by Server &amp; Firestore Super Admin Rules</span>
-          </p>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-screen bg-[#F5F7FA] dark:bg-[#0B1120] text-[#172033] dark:text-slate-100 flex items-center justify-center p-4">
@@ -238,10 +136,10 @@ export const LoginScreen: React.FC<{
         <div className="rounded-lg bg-[#F8FAFC] dark:bg-slate-800/60 border border-[#E5E7EB] dark:border-slate-700/80 p-3.5 space-y-1.5 text-xs">
           <div className="flex items-center gap-2 text-[#2563EB] dark:text-blue-400 font-semibold">
             <ShieldCheck className="w-4 h-4 shrink-0" />
-            <span>Exclusive Super Admin Access</span>
+            <span>Master Super Admin Lock Active</span>
           </div>
           <p className="text-[#667085] dark:text-slate-300 leading-relaxed">
-            Restricted strictly to the single verified Super Admin Google account. Staff accounts (Counter, Waiter, Rider) must use their own portals.
+            Dera Shanwari Admin Portal is exclusively locked to the authorized Super Admin account ({SUPER_ADMIN_EMAIL}). Sign in with Google to verify identity and permissions.
           </p>
         </div>
 
@@ -324,20 +222,45 @@ export const LoginScreen: React.FC<{
           </div>
         )}
 
-        {authError && (
+        {user && !isOwner && (
+          <div
+            data-testid="admin-access-denied"
+            className="rounded-lg border border-red-300 dark:border-rose-500/45 bg-red-50 dark:bg-rose-500/15 p-4 text-xs text-red-900 dark:text-rose-100 space-y-3"
+          >
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert className="w-5 h-5 text-[#DC2626] dark:text-rose-400 shrink-0 mt-0.5" />
+              <div className="space-y-1 min-w-0">
+                <p className="font-bold text-sm text-[#B91C1C] dark:text-rose-200">
+                  Access Denied — Super Admin Only
+                </p>
+                <p className="leading-relaxed">
+                  Signed in as{' '}
+                  <span className="font-mono font-semibold break-all">{user.email || 'Unknown account'}</span>.
+                  Only the Master Super Admin (<span className="font-mono font-semibold">{SUPER_ADMIN_EMAIL}</span>) can access the Admin Portal.
+                </p>
+                {authError && (
+                  <p className="leading-relaxed text-red-800 dark:text-rose-200/90 font-medium pt-0.5">
+                    {authError}
+                  </p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={logout}
+              className="w-full h-9 rounded-lg bg-[#DC2626] hover:bg-red-700 text-white font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign Out &amp; Switch Google Account</span>
+            </button>
+          </div>
+        )}
+
+        {!user && authError && (
           <div className="rounded-lg border border-red-200 dark:border-rose-500/35 bg-red-50 dark:bg-rose-500/10 p-3.5 text-xs text-red-800 dark:text-rose-200 flex items-start gap-2.5">
             <AlertTriangle className="w-4 h-4 text-[#DC2626] dark:text-rose-400 shrink-0 mt-0.5" />
             <div className="space-y-1.5">
               <p className="leading-relaxed font-medium">{authError}</p>
-              {user && (
-                <button
-                  type="button"
-                  onClick={logout}
-                  className="text-xs font-semibold text-[#DC2626] dark:text-rose-300 underline hover:opacity-80 cursor-pointer"
-                >
-                  Sign out ({user.email})
-                </button>
-              )}
             </div>
           </div>
         )}
@@ -350,7 +273,7 @@ export const LoginScreen: React.FC<{
             className="w-full h-10 rounded-lg bg-[#2563EB] hover:bg-blue-700 disabled:opacity-45 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer transition shadow-xs"
           >
             <LogIn className="w-4 h-4" />
-            <span>Sign in as Super Admin (Google)</span>
+            <span>{user && !isOwner ? 'Sign in with Super Admin Google Account' : 'Sign in with Google'}</span>
           </button>
 
           {!envInfo.isFile && (

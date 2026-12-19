@@ -40,9 +40,16 @@ import {
   compareDateDesc,
   formatPkr,
   formatTimeOnly,
+  getKarachiDateKey,
   normalizePkPhone,
   toSafeIsoString,
 } from '../lib/format';
+import {
+  BUMP_QUICK_REASONS,
+  computeDailyItemCounts,
+  getOccupiedTablesForBumpStrip,
+} from '../lib/counterOperations';
+import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
 import {isOfferCurrentlyValid, resolveValidatedOfferPrice} from '../lib/offers';
 import {resolveOrderDocId} from '../lib/orderDocumentRef';
 import {
@@ -76,8 +83,11 @@ import {
   formatThermalCustomerReceipt,
   formatThermalKitchenTicket,
   getPaperWidthSetting,
+  getRawBtTransportSetting,
   setPaperWidthSetting,
+  setRawBtTransportSetting,
   type RawBtAvailabilityStatus,
+  type RawBtTransportMode,
 } from '../lib/rawbtPrint';
 import {downloadCustomerKhataStatementPdf} from '../lib/reports';
 import {isValidLatLng, normalizeGoogleMapsUrl} from '../lib/locationSharing';
@@ -474,6 +484,10 @@ export const CounterApp: React.FC<{
   } | null>(null);
   const [printerSettingsOpen, setPrinterSettingsOpen] = useState<boolean>(false);
   const [rawbtStatus, setRawbtStatus] = useState<RawBtAvailabilityStatus | null>(null);
+  const [rawbtTransport, setRawbtTransport] = useState<RawBtTransportMode>(() =>
+    getRawBtTransportSetting(),
+  );
+  const [itemCountsOpen, setItemCountsOpen] = useState<boolean>(false);
   const [testingPrint, setTestingPrint] = useState<boolean>(false);
   const [khataDrawerOpen, setKhataDrawerOpen] = useState<boolean>(false);
   const [khataDrawerSearch, setKhataDrawerSearch] = useState<string>('');
@@ -515,6 +529,17 @@ export const CounterApp: React.FC<{
   const [handoverNote, setHandoverNote] = useState<string>('');
   const [confirmingHandover, setConfirmingHandover] = useState<boolean>(false);
 
+  // Report unauthorized Counter access attempts directly to Admin Security Alerts
+  useEffect(() => {
+    if (!authReady || !user || isCounterAuthorized || !user.emailVerified || !user.email) return;
+    void reportUnauthorizedAccessAttempt({
+      user,
+      portal: 'counter',
+      reason: `Unauthorized Gmail (${user.email}) attempted to enter the Counter Portal.`,
+      source: 'counter_login_gate',
+    });
+  }, [authReady, user, isCounterAuthorized]);
+
   // Heartbeat for Admin Device Sync Freshness
   useEffect(() => {
     if (!isCounterAuthorized) return;
@@ -531,6 +556,29 @@ export const CounterApp: React.FC<{
     setPaperWidthSetting(next);
     pushToast('info', `RawBT thermal width set to ${next}`);
   };
+
+  const handleChangeRawbtTransport = (mode: RawBtTransportMode) => {
+    setRawbtTransport(mode);
+    setRawBtTransportSetting(mode);
+    pushToast(
+      'info',
+      mode === 'wifi'
+        ? 'RawBT mode: Wi-Fi Local (ws://localhost:40213/)'
+        : mode === 'bluetooth'
+          ? 'RawBT mode: Bluetooth / Android Intent'
+          : 'RawBT mode: Auto (Wi-Fi then Bluetooth)',
+    );
+  };
+
+  const bumpStripEntries = useMemo(
+    () => getOccupiedTablesForBumpStrip(tables, orders),
+    [tables, orders],
+  );
+
+  const dailyItemCounts = useMemo(
+    () => computeDailyItemCounts(orders, getKarachiDateKey()),
+    [orders],
+  );
 
   // Active Operational Orders (for bottom nav badge & COD queue)
   const activeBoardOrders = useMemo(
@@ -1720,6 +1768,22 @@ export const CounterApp: React.FC<{
               )}
             </button>
 
+            {/* 3c. Today's Item Counts */}
+            <button
+              type="button"
+              onClick={() => setItemCountsOpen(true)}
+              className="min-h-[38px] px-2.5 rounded-xl bg-slate-800/90 border border-slate-700 text-xs font-bold text-cyan-200 hover:border-cyan-400 flex items-center gap-1 cursor-pointer"
+              title="Today's Sold Item Counts"
+            >
+              <ChefHat className="w-3.5 h-3.5 text-cyan-300" />
+              <span className="hidden lg:inline">Items</span>
+              {dailyItemCounts.length > 0 && (
+                <span className="px-1.5 min-w-[18px] h-[18px] rounded-full bg-cyan-500/20 text-cyan-200 text-[10px] font-black flex items-center justify-center">
+                  {dailyItemCounts.reduce((acc, row) => acc + row.qty, 0)}
+                </span>
+              )}
+            </button>
+
             {/* 4. Printer Settings / Test */}
             <button
               type="button"
@@ -1865,6 +1929,36 @@ export const CounterApp: React.FC<{
             ))}
           </div>
         </div>
+      )}
+
+      {/* 50px Horizontal Per-Table BUMP Strip (Individual table only — NO Bump All) */}
+      {bumpStripEntries.length > 0 && (
+        <section
+          aria-label="Active table bump strip"
+          className="w-full h-[50px] bg-slate-900/95 border-b border-rose-500/35 px-3 flex items-center gap-2 overflow-x-auto no-scrollbar"
+        >
+          <span className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-600/20 border border-rose-500/45 text-[10px] font-black tracking-wider uppercase text-rose-300">
+            <AlertTriangle className="w-3 h-3" />
+            BUMP
+          </span>
+          {bumpStripEntries.map((entry) => (
+            <button
+              key={entry.tableId}
+              type="button"
+              onClick={() => {
+                setBumpingOrder(entry.order);
+                setBumpReason('customer_walked_out');
+                setBumpNotes('');
+              }}
+              className="shrink-0 h-[34px] px-2.5 rounded-lg bg-rose-950/70 hover:bg-rose-900/80 border border-rose-500/45 text-[11px] font-bold text-rose-100 flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap"
+              title={`Bump Table ${entry.tableNumber} (#${entry.orderNumber}) to Admin`}
+            >
+              <span className="font-black text-white">{entry.tableLabel}</span>
+              <span className="text-rose-300 font-mono text-[10px]">#{entry.orderNumber}</span>
+              <span className="text-amber-300 font-mono text-[10px]">{formatPkr(entry.totalPkr)}</span>
+            </button>
+          ))}
+        </section>
       )}
 
       {/* Main Content */}
@@ -2061,7 +2155,7 @@ export const CounterApp: React.FC<{
                                       #{order.orderNumber}
                                     </span>
                                     <span className="px-1.5 py-0.5 rounded bg-slate-950 text-sky-300 text-[9px] font-bold uppercase">
-                                      {order.orderType.replace('_', ' ')}
+                                      {String(order.orderType || 'delivery').replace(/_/g, ' ')}
                                     </span>
                                     {!isOnline && (
                                       <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-bold">
@@ -4048,6 +4142,25 @@ export const CounterApp: React.FC<{
               Oversight for resolution. The order is NEVER deleted.
             </p>
             <div className="space-y-2">
+              <div className="flex flex-wrap gap-1.5">
+                {BUMP_QUICK_REASONS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      setBumpReason(preset.reason);
+                      setBumpNotes(preset.note);
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
+                      bumpReason === preset.reason && bumpNotes === preset.note
+                        ? 'bg-rose-600 border-rose-400 text-white'
+                        : 'bg-[#0f172a] border-slate-700 text-slate-300 hover:border-rose-400/60'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
               <label className="block text-xs font-bold text-slate-200">Reason *</label>
               <select
                 value={bumpReason}
@@ -5163,7 +5276,7 @@ export const CounterApp: React.FC<{
                     ordPrints.map((pj) => (
                       <div key={pj.id} className="flex items-center justify-between text-[11px] border-b border-slate-800 pb-1 last:border-b-0">
                         <span className="text-slate-300 capitalize">
-                          {pj.jobType.replace(/_/g, ' ')} ({pj.paperWidth || paperWidth}) · {formatTimeOnly(pj.createdAt)}
+                          {String(pj.jobType || 'receipt').replace(/_/g, ' ')} ({pj.paperWidth || paperWidth}) · {formatTimeOnly(pj.createdAt)}
                         </span>
                         <span className={`font-bold uppercase ${pj.status === 'failed' ? 'text-rose-400' : 'text-emerald-400'}`}>
                           {pj.status}
@@ -5223,7 +5336,7 @@ export const CounterApp: React.FC<{
               </button>
             </div>
 
-            <div className="rounded-xl bg-[#0f172a] border border-slate-700 p-3 space-y-2 text-xs">
+            <div className="rounded-xl bg-[#0f172a] border border-slate-700 p-3 space-y-2.5 text-xs">
               <div className="flex items-center justify-between">
                 <span className="text-[#94a3b8]">Bridge Detection:</span>
                 <span className={`font-bold ${rawbtStatus?.rawbtInstalled ? 'text-emerald-400' : 'text-amber-300'}`}>
@@ -5239,6 +5352,31 @@ export const CounterApp: React.FC<{
                 >
                   {paperWidth} (Tap to Switch)
                 </button>
+              </div>
+              <div className="space-y-1.5 pt-1 border-t border-slate-800">
+                <span className="text-[#94a3b8] block">RawBT Transport Mode:</span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      {id: 'auto', label: 'Auto'},
+                      {id: 'wifi', label: 'Wi-Fi 40213'},
+                      {id: 'bluetooth', label: 'Bluetooth'},
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => handleChangeRawbtTransport(m.id)}
+                      className={`py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
+                        rawbtTransport === m.id
+                          ? 'bg-emerald-600 border-emerald-400 text-white'
+                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -5257,13 +5395,71 @@ export const CounterApp: React.FC<{
               {printJobs.slice(0, 8).map((pj) => (
                 <div key={pj.id} className="flex items-center justify-between text-[11px] border-b border-slate-800 pb-1 last:border-b-0">
                   <span className="text-slate-300 truncate">
-                    #{pj.orderNumber} · {pj.jobType.replace(/_/g, ' ')}
+                    #{pj.orderNumber} · {String(pj.jobType || 'receipt').replace(/_/g, ' ')}
                   </span>
                   <span className={`font-bold uppercase ${pj.status === 'failed' ? 'text-rose-400' : 'text-emerald-400'}`}>
                     {pj.status}
                   </span>
                 </div>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ======================== TODAY'S ITEM COUNTS MODAL ======================== */}
+      {itemCountsOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-3">
+          <div className="w-full max-w-md bg-slate-800 border border-cyan-500/40 rounded-2xl p-4 space-y-3 shadow-2xl max-h-[82vh] flex flex-col">
+            <div className="flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2">
+                <ChefHat className="w-5 h-5 text-cyan-300" />
+                <div>
+                  <h3 className="text-base font-extrabold text-white">Today&apos;s Item Counts</h3>
+                  <p className="text-[11px] text-slate-400">
+                    {getKarachiDateKey()} · Total qty:{' '}
+                    <strong className="text-cyan-300">
+                      {dailyItemCounts.reduce((acc, row) => acc + row.qty, 0)}
+                    </strong>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setItemCountsOpen(false)}
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-slate-900 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="overflow-y-auto space-y-1.5 pr-1">
+              {dailyItemCounts.length === 0 ? (
+                <div className="rounded-xl bg-[#0f172a] border border-slate-700 p-4 text-center text-xs text-slate-400">
+                  No active or completed item sales recorded yet today.
+                </div>
+              ) : (
+                dailyItemCounts.map((row) => (
+                  <div
+                    key={row.key}
+                    className="rounded-xl bg-[#0f172a] border border-slate-700 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-bold text-slate-100 block truncate">{row.name}</span>
+                      {row.variantLabel && (
+                        <span className="text-[10px] text-slate-400 block truncate">{row.variantLabel}</span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <span className="text-[11px] font-mono text-amber-300">
+                        {formatPkr(row.revenuePkr)}
+                      </span>
+                      <span className="min-w-[34px] text-center px-2 py-1 rounded-lg bg-cyan-500/20 border border-cyan-500/40 font-black text-cyan-200 font-mono">
+                        {row.qty}x
+                      </span>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </div>
@@ -5439,7 +5635,7 @@ export const CounterApp: React.FC<{
                         {custTx.slice(0, 15).map((tx) => (
                           <div key={tx.id} className="flex items-center justify-between text-[11px] border-b border-slate-800 pb-1 last:border-b-0">
                             <span className="text-slate-300 truncate">
-                              {tx.type.replace('_', ' ')} · {formatTimeOnly(tx.createdAt)}
+                              {String(tx.type || 'credit_charge').replace(/_/g, ' ')} · {formatTimeOnly(tx.createdAt)}
                               {tx.orderNumber ? ` · #${tx.orderNumber}` : ''}
                             </span>
                             <span className={`font-mono font-bold ${tx.signedDeltaPkr > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>

@@ -121,21 +121,26 @@ html:not(.dark) .admin-surface .text-rose-100 {
   color: #B91C1C;
 }
 /* Explicit dark banner islands inside Admin Light Mode retain crisp white & luminous accents */
-html:not(.dark) .admin-surface .dark-banner .text-white {
+html:not(.dark) .admin-surface .dark-banner {
+  background-color: #0F172A;
   color: #FFFFFF;
 }
-html:not(.dark) .admin-surface .dark-banner .text-slate-300,
-html:not(.dark) .admin-surface .dark-banner .text-slate-200 {
-  color: #E2E8F0;
+html:not(.dark) .admin-surface .dark-banner .text-white {
+  color: #FFFFFF !important;
+}
+html:not(.dark) .admin-surface .dark-banner .text-slate-100,
+html:not(.dark) .admin-surface .dark-banner .text-slate-200,
+html:not(.dark) .admin-surface .dark-banner .text-slate-300 {
+  color: #E2E8F0 !important;
 }
 html:not(.dark) .admin-surface .dark-banner .text-amber-200,
 html:not(.dark) .admin-surface .dark-banner .text-amber-200\/90,
 html:not(.dark) .admin-surface .dark-banner .text-amber-300 {
-  color: #FDE68A;
+  color: #FDE68A !important;
 }
 html:not(.dark) .admin-surface .dark-banner .text-emerald-200,
 html:not(.dark) .admin-surface .dark-banner .text-emerald-300 {
-  color: #A7F3D0;
+  color: #A7F3D0 !important;
 }
 html:not(.dark) .admin-surface .bg-slate-950,
 html:not(.dark) .admin-surface .bg-slate-950\/90,
@@ -153,6 +158,13 @@ html:not(.dark) .admin-surface .bg-slate-800,
 html:not(.dark) .admin-surface .bg-slate-800\/90,
 html:not(.dark) .admin-surface .bg-slate-800\/80 {
   background-color: #F8FAFC;
+}
+html:not(.dark) .admin-surface button.bg-slate-900.text-white {
+  background-color: #0F172A;
+  color: #FFFFFF;
+}
+html:not(.dark) .admin-surface button.bg-slate-900.text-white:hover {
+  background-color: #1E293B;
 }
 html:not(.dark) .admin-surface .border-slate-800,
 html:not(.dark) .admin-surface .border-slate-800\/90,

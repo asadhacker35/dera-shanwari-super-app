@@ -1,6 +1,5 @@
 {
   "hosting": {
-    "site": "gen-lang-client-0720723059-d0609",
     "public": "dist",
     "ignore": [
       "firebase.json",
@@ -28,6 +27,19 @@
         ]
       },
       {
+        "source": "/sw-notifications.js",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache, no-store, must-revalidate"
+          },
+          {
+            "key": "Service-Worker-Allowed",
+            "value": "/"
+          }
+        ]
+      },
+      {
         "source": "/manifest.webmanifest",
         "headers": [
           {
@@ -42,6 +54,15 @@
           {
             "key": "Cache-Control",
             "value": "no-cache, no-store, must-revalidate"
+          }
+        ]
+      },
+      {
+        "source": "/**/*.@(js|css)",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "no-cache, must-revalidate"
           }
         ]
       },

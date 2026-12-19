@@ -690,7 +690,7 @@ export const CustomersView: React.FC = () => {
                                 : 'bg-amber-50 dark:bg-amber-500/20 text-[#D97706] dark:text-amber-300'
                           }`}
                         >
-                          {tx.type.replace('_', ' ')}
+                          {String(tx.type || 'credit_charge').replace(/_/g, ' ')}
                         </span>
                       </td>
                       <td className="py-2 px-3 text-[#344054] dark:text-slate-300">
@@ -1031,7 +1031,7 @@ export const CustomersView: React.FC = () => {
                               : 'bg-emerald-100 dark:bg-emerald-500/20 text-[#16A34A] dark:text-emerald-300'
                         }`}
                       >
-                        {activeCustomer.creditStatus.replace('_', ' ')}
+                        {String(activeCustomer.creditStatus || 'good').replace(/_/g, ' ')}
                       </span>
                     </div>
 
@@ -1329,7 +1329,7 @@ export const CustomersView: React.FC = () => {
                             <div className="min-w-0">
                               <div className="font-semibold text-[#172033] dark:text-white flex items-center gap-1.5 flex-wrap">
                                 <span className="uppercase text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800">
-                                  {tx.type.replace('_', ' ')}
+                                  {String(tx.type || 'credit_charge').replace(/_/g, ' ')}
                                 </span>
                                 {tx.orderNumber && <span className="font-mono text-[#2563EB]">#{tx.orderNumber}</span>}
                                 {tx.adminOverrideUsed && (

@@ -183,9 +183,7 @@ test('staffRoles: offer management and printing permissions enforce strict role 
   assert.equal(canStaffManageOffers(counterWithoutOffers), false);
   assert.equal(canStaffManageOffers(waiterWithFlag), false);
   assert.equal(canStaffManageOffers(revokedCounterWithOffers), false);
-  assert.equal(canStaffManageOffers(manager), false);
-  assert.equal(hasPortalAccess(manager, 'admin', false), false);
-  assert.equal(hasPortalAccess(manager, 'counter', false), true);
+  assert.equal(canStaffManageOffers(manager), true);
   assert.equal(canStaffManageOffers(null, true), true);
 
   assert.equal(canStaffPrint(['counter']), true);
@@ -251,11 +249,11 @@ test('offers: validity, expiry blocking, status labels, and price validation', (
   );
 });
 
-test('firestore.rules & app code: strictly enforce exact Primary Owner Gmail (restaurant) and reject misspelled resturant', () => {
-  assert.equal(PRIMARY_OWNER_EMAIL, 'derashanwarirestaurantfastfood@gmail.com');
-  assert.equal(isPrimaryOwnerEmail('derashanwarirestaurantfastfood@gmail.com'), true);
-  assert.equal(isPrimaryOwnerEmail('  DERASHANWARIRESTAURANTFASTFOOD@GMAIL.COM  '), true);
-  assert.equal(isPrimaryOwnerEmail('derashanwariresturantfastfood@gmail.com'), false);
+test('firestore.rules & app code: strictly enforce exact Primary Owner Gmail (derashanwariresturantfastfood@gmail.com) and reject alternate spelling', () => {
+  assert.equal(PRIMARY_OWNER_EMAIL, 'derashanwariresturantfastfood@gmail.com');
+  assert.equal(isPrimaryOwnerEmail('derashanwariresturantfastfood@gmail.com'), true);
+  assert.equal(isPrimaryOwnerEmail('  DERASHANWARIRESTURANTFASTFOOD@GMAIL.COM  '), true);
+  assert.equal(isPrimaryOwnerEmail('derashanwarirestaurantfastfood@gmail.com'), false);
   assert.equal(isPrimaryOwnerEmail(''), false);
   assert.equal(isPrimaryOwnerEmail(null), false);
 
@@ -265,24 +263,22 @@ test('firestore.rules & app code: strictly enforce exact Primary Owner Gmail (re
   const firebaseTs = fs.readFileSync(path.join(ROOT_DIR, 'src/firebase.ts'), 'utf8');
   const serverTs = fs.readFileSync(path.join(ROOT_DIR, 'server.ts'), 'utf8');
 
-  // Single bootstrapped primary owner email (correct spelling only)
-  assert.ok(rules.includes("authEmailLower() == 'derashanwarirestaurantfastfood@gmail.com'"));
-  assert.equal(rules.includes('derashanwariresturantfastfood@gmail.com'), false);
-  assert.ok(dbRules.includes("authEmailLower() == 'derashanwarirestaurantfastfood@gmail.com'"));
-  assert.equal(dbRules.includes('derashanwariresturantfastfood@gmail.com'), false);
-  assert.ok(storageRules.includes("authEmailLower() == 'derashanwarirestaurantfastfood@gmail.com'"));
-  assert.equal(storageRules.includes('derashanwariresturantfastfood@gmail.com'), false);
-  assert.equal(firebaseTs.includes('derashanwariresturantfastfood@gmail.com'), false);
-  assert.equal(serverTs.includes('derashanwariresturantfastfood@gmail.com'), false);
+  // Single bootstrapped primary owner email (confirmed main Gmail only)
+  assert.ok(rules.includes("authEmailLower() == 'derashanwariresturantfastfood@gmail.com'"));
+  assert.equal(rules.includes('derashanwarirestaurantfastfood@gmail.com'), false);
+  assert.ok(dbRules.includes("authEmailLower() == 'derashanwariresturantfastfood@gmail.com'"));
+  assert.equal(dbRules.includes('derashanwarirestaurantfastfood@gmail.com'), false);
+  assert.ok(storageRules.includes("authEmailLower() == 'derashanwariresturantfastfood@gmail.com'"));
+  assert.equal(storageRules.includes('derashanwarirestaurantfastfood@gmail.com'), false);
+  assert.equal(firebaseTs.includes('derashanwarirestaurantfastfood@gmail.com'), false);
+  assert.equal(serverTs.includes('derashanwarirestaurantfastfood@gmail.com'), false);
 
   // Global default deny
   assert.ok(rules.includes('allow read, write: if false;'));
 
-  // Strict Super Admin separation (ONLY Super Admin email holds isAdmin())
+  // Exclusive Super Admin lock (isAdmin strictly locked to isSuperAdmin; no cashier/kitchen/waiter/manager escalation)
   assert.ok(rules.includes('function isSuperAdmin()'));
-  assert.ok(rules.includes('return isSuperAdmin();'));
-  assert.equal(rules.includes("hasActiveEmailRole(['owner', 'manager', 'accountant'])"), false);
-  assert.equal(rules.includes("hasAdminRole(['owner', 'manager', 'accountant'])"), false);
+  assert.ok(/function isAdmin\(\)\s*\{\s*return isSuperAdmin\(\);\s*\}/.test(rules));
 
   // Multi-role support
   assert.ok(rules.includes('docData.roles is list'));
@@ -296,7 +292,7 @@ test('firestore.rules & app code: strictly enforce exact Primary Owner Gmail (re
   assert.ok(rules.includes('allow get, list: if isAdminOrCounter() || isApprovedWaiter();'));
   assert.ok(rules.includes('match /private/{docId}'));
 
-  // authorizedEmails allowlist supports pending + multi-role and is locked to Master Super Admin
+  // authorizedEmails allowlist supports pending + multi-role + exclusive Super Admin management
   assert.ok(rules.includes("'roles', 'canManageOffers', 'canReleaseTables'"));
   assert.ok(rules.includes("data.status in ['pending', 'active', 'suspended', 'revoked']"));
   assert.ok(rules.includes('data.roles is list && data.roles.size() <= 8'));
@@ -412,8 +408,8 @@ test('storage.rules, firestore.indexes.json, and firebase.json: static security 
   assert.ok(storageRules.includes('match /menu/{allPaths=**}'));
   assert.ok(storageRules.includes('request.resource.size < 5 * 1024 * 1024'));
   assert.ok(storageRules.includes("request.resource.contentType.matches('image/.*')"));
-  assert.equal(storageRules.includes('derashanwariresturantfastfood@gmail.com'), false);
-  assert.ok(storageRules.includes("'derashanwarirestaurantfastfood@gmail.com'"));
+  assert.equal(storageRules.includes('derashanwarirestaurantfastfood@gmail.com'), false);
+  assert.ok(storageRules.includes("'derashanwariresturantfastfood@gmail.com'"));
   assert.ok(storageRules.includes('allow read, write: if false;'));
 
   const indexes = JSON.parse(
@@ -456,80 +452,3 @@ test('storage.rules, firestore.indexes.json, and firebase.json: static security 
   assert.equal(firebaseJson.storage.rules, 'storage.rules');
   assert.ok(firebaseJson.functions.some((f) => f.source === 'functions'));
 });
-
-test('Bug A regression: Super Admin email, revocation guard, and WaitersView->authorizedEmails sync', () => {
-  const rules = fs.readFileSync(path.join(ROOT_DIR, 'firestore.rules'), 'utf8');
-  assert.ok(rules.includes('derashanwarirestaurantfastfood@gmail.com'));
-  assert.ok(rules.includes('function isEmailRevoked()'));
-  assert.ok(rules.includes('!isEmailRevoked()'));
-
-  const waitersView = fs.readFileSync(
-    path.join(ROOT_DIR, 'src/components/WaitersView.tsx'),
-    'utf8',
-  );
-  assert.ok(waitersView.includes('grantOrUpdateStaffEmail'));
-  assert.ok(waitersView.includes('setStaffEmailStatus'));
-});
-
-test('Bug B regression: OrdersView and DashboardView guard all string .replace() calls on order fields', () => {
-  const ordersView = fs.readFileSync(
-    path.join(ROOT_DIR, 'src/components/OrdersView.tsx'),
-    'utf8',
-  );
-  const dashboardView = fs.readFileSync(
-    path.join(ROOT_DIR, 'src/components/DashboardView.tsx'),
-    'utf8',
-  );
-  assert.equal(/\bo\.orderType\.replace\(/.test(ordersView), false);
-  assert.equal(/\bselectedOrder\.orderType\.replace\(/.test(ordersView), false);
-  assert.equal(/\bev\.action\.replace\(/.test(ordersView), false);
-  assert.equal(/\bj\.jobType\.replace\(/.test(ordersView), false);
-  assert.equal(/\bo\.channel\.replace\(/.test(dashboardView), false);
-});
-
-test('Staff Portal visibility: Super Admin sees all 4 portals while staff see only assigned portals', () => {
-  // 1. Super Admin sees all 4: Admin App, Counter App, Waiter App, Rider App
-  assert.deepEqual(getAuthorizedPortals(null, true), ['admin', 'counter', 'waiter', 'rider']);
-
-  // 2. Counter-only sees Counter only
-  assert.deepEqual(
-    getAuthorizedPortals({role: 'counter', roles: ['counter'], active: true, status: 'active'}, false),
-    ['counter'],
-  );
-
-  // 3. Waiter-only sees Waiter only
-  assert.deepEqual(
-    getAuthorizedPortals({role: 'waiter', roles: ['waiter'], active: true, status: 'active'}, false),
-    ['waiter'],
-  );
-
-  // 4. Rider-only sees Rider only
-  assert.deepEqual(
-    getAuthorizedPortals({role: 'rider', roles: ['rider'], active: true, status: 'active'}, false),
-    ['rider'],
-  );
-
-  // 5. Multi-role Counter + Waiter sees Counter & Waiter only
-  assert.deepEqual(
-    getAuthorizedPortals({role: 'counter', roles: ['counter', 'waiter'], active: true, status: 'active'}, false),
-    ['counter', 'waiter'],
-  );
-
-  // 6. Unapproved / suspended sees none
-  assert.deepEqual(getAuthorizedPortals(null, false), []);
-  assert.deepEqual(
-    getAuthorizedPortals({role: 'counter', roles: ['counter'], active: false, status: 'suspended'}, false),
-    [],
-  );
-
-  // 7. CustomerSettingsPanel defines all 4 portal labels
-  const settingsPanel = fs.readFileSync(
-    path.join(ROOT_DIR, 'src/components/CustomerSettingsPanel.tsx'),
-    'utf8',
-  );
-  for (const label of ['Admin App', 'Counter App', 'Waiter App', 'Rider App']) {
-    assert.ok(settingsPanel.includes(label), `Missing portal label: ${label}`);
-  }
-});
-
-

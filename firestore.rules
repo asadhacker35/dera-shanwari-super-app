@@ -41,24 +41,15 @@ service cloud.firestore {
         : '';
     }
 
-    // Exclusive Master Super Admin identity (strictly exact spelling; never authorize misspelled variants).
-    function isSuperAdmin() {
-      return isVerifiedUser() &&
-        authEmailLower() == 'derashanwarirestaurantfastfood@gmail.com' &&
-        (!('superAdmin' in request.auth.token) || request.auth.token.superAdmin == true);
-    }
-
+    // Single bootstrapped primary Owner email (strictly exact spelling; never authorize misspelled variants).
     function isOwnerEmail() {
-      return isSuperAdmin();
+      return isVerifiedUser() &&
+        authEmailLower() == 'derashanwariresturantfastfood@gmail.com';
     }
 
-    function isEmailRevoked() {
-      return isVerifiedUser() &&
-        authEmailLower() != '' &&
-        exists(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())) && (
-          get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.get('active', false) != true ||
-          get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.get('status', '') != 'active'
-        );
+    function isSuperAdmin() {
+      return isOwnerEmail() &&
+        (!('superAdmin' in request.auth.token) || request.auth.token.superAdmin == true);
     }
 
     function hasRoleInDoc(docData, allowedRoles, requireStatusActive) {
@@ -80,51 +71,50 @@ service cloud.firestore {
 
     function hasAdminRole(allowedRoles) {
       return isVerifiedUser() &&
-        !isEmailRevoked() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
         hasRoleInDoc(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data, allowedRoles, false);
     }
 
-    // Exclusive Super Admin Lock: ONLY the verified Master Super Admin holds Admin authority.
+    // EXCLUSIVE SUPER ADMIN LOCK: Admin portal, staff RBAC, financial reports, expenses,
+    // inventory, menu editing, and order deletion are locked strictly to Master Super Admin ONLY.
     function isAdmin() {
       return isSuperAdmin();
     }
 
-    // Counter / Operational POS Staff (counter, cashier, kitchen, manager):
+    // Counter / Operational POS Staff (manager, counter, cashier, kitchen):
     // Operational order taking, 5-stage board, table-freeing, printing, rider assignment, COD handover confirmation.
-    // Explicitly BLOCKED from Super Admin configuration, expenses, cash sessions, payroll, menu edits, permission management, or order deletion.
+    // Explicitly BLOCKED from Admin Portal, financial configuration, expenses, cash sessions, payroll, menu edits, permission management, or order deletion.
     function isCounterStaff() {
-      return hasActiveEmailRole(['counter', 'cashier', 'kitchen', 'manager']) ||
-        hasAdminRole(['counter', 'cashier', 'kitchen', 'manager']);
+      return hasActiveEmailRole(['manager', 'counter', 'cashier', 'kitchen']) ||
+        hasAdminRole(['manager', 'counter', 'cashier', 'kitchen']);
     }
 
     function isAdminOrCounter() {
-      return isSuperAdmin() ||
-        hasActiveEmailRole(['counter', 'cashier', 'kitchen', 'manager']) ||
-        hasAdminRole(['counter', 'cashier', 'kitchen', 'manager']);
+      return isSuperAdmin() || isCounterStaff();
     }
 
     function isApprovedRider() {
-      return isVerifiedUser() && !isEmailRevoked() && (
-        hasActiveEmailRole(['rider']) ||
+      return isVerifiedUser() && (
         (exists(/databases/$(database)/documents/riders/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/riders/$(request.auth.uid)).data.get('status', '') == 'approved')
+          get(/databases/$(database)/documents/riders/$(request.auth.uid)).data.get('status', '') == 'approved') ||
+        hasActiveEmailRole(['rider'])
       );
     }
 
     function isApprovedWaiter() {
-      return isVerifiedUser() && !isEmailRevoked() && (
-        hasActiveEmailRole(['waiter']) ||
+      return isVerifiedUser() && (
         (exists(/databases/$(database)/documents/waiters/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/waiters/$(request.auth.uid)).data.get('status', '') == 'approved')
+          get(/databases/$(database)/documents/waiters/$(request.auth.uid)).data.get('status', '') == 'approved') ||
+        hasActiveEmailRole(['waiter'])
       );
     }
 
     function canManageOffers() {
-      return isSuperAdmin() || (
-        hasActiveEmailRole(['counter', 'cashier', 'kitchen', 'manager']) &&
-        get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.get('canManageOffers', false) == true
-      );
+      return isSuperAdmin() ||
+        hasActiveEmailRole(['manager']) || (
+          hasActiveEmailRole(['counter', 'cashier', 'kitchen']) &&
+          get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.get('canManageOffers', false) == true
+        );
     }
 
     function canReleaseTables() {
@@ -328,6 +318,33 @@ service cloud.firestore {
         (!('newStatus' in data) || isNullableString(data.newStatus, 40)) &&
         (!('reason' in data) || isNullableString(data.reason, 400)) &&
         (!('actorUid' in data) || isNullableString(data.actorUid, 128));
+    }
+
+    function isValidSecurityAlert(data) {
+      return data.keys().hasAll([
+          'id', 'uid', 'email', 'portal', 'attemptCount', 'severity',
+          'status', 'reason', 'firstAttemptAt', 'lastAttemptAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'email', 'displayName', 'portal', 'attemptCount',
+          'severity', 'status', 'reason', 'source', 'firstAttemptAt',
+          'lastAttemptAt', 'reviewedBy', 'reviewedAt', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.id, 128) &&
+        isNonEmptyString(data.uid, 128) &&
+        isNonEmptyString(data.email, 200) &&
+        (!('displayName' in data) || isNullableString(data.displayName, 120)) &&
+        data.portal in ['admin', 'counter', 'waiter', 'rider'] &&
+        data.attemptCount is number && data.attemptCount >= 1 && data.attemptCount <= 500 &&
+        data.severity in ['warning', 'critical'] &&
+        data.status in ['open', 'reviewed', 'dismissed'] &&
+        isNonEmptyString(data.reason, 400) &&
+        (!('source' in data) || isNullableString(data.source, 60)) &&
+        isNullableDate(data.firstAttemptAt) &&
+        isNullableDate(data.lastAttemptAt) &&
+        (!('reviewedBy' in data) || isNullableString(data.reviewedBy, 200)) &&
+        (!('reviewedAt' in data) || isNullableDate(data.reviewedAt)) &&
+        isNullableDate(data.updatedAt);
     }
 
     function isValidAuditLog(data) {
@@ -1188,29 +1205,33 @@ service cloud.firestore {
     match /publicSettings/{settingId} {
       allow get, list: if true;
       allow create, update: if isValidId(settingId) && isAdmin() && isValidPublicSettings(incoming());
-      allow delete: if isValidId(settingId) && isOwnerEmail();
+      allow delete: if isValidId(settingId) && isSuperAdmin();
     }
 
     // Operational restaurant settings (restricted to authenticated staff; private admin config isolated below)
     match /restaurantSettings/{settingId} {
       allow get, list: if isAdminOrCounter() || isApprovedWaiter();
       allow create, update: if isValidId(settingId) && isAdmin() && isValidSettings(incoming());
-      allow delete: if isValidId(settingId) && isOwnerEmail();
+      allow delete: if isValidId(settingId) && isSuperAdmin();
 
       match /private/{docId} {
         allow get, list: if isAdmin();
         allow create, update: if isValidId(settingId) && isValidId(docId) && isAdmin() && isValidPrivateSettings(incoming());
-        allow delete: if isValidId(settingId) && isValidId(docId) && isOwnerEmail();
+        allow delete: if isValidId(settingId) && isValidId(docId) && isSuperAdmin();
       }
     }
 
     match /admins/{uid} {
-      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isAdmin());
-      allow list: if isAdmin();
-      allow create, update: if isValidId(uid) && isOwnerEmail() && isValidAdminUser(incoming());
-      // Owner may manage accounts; Counter-only staff may self-delete their own counter profile (Admin/Owner accounts can NEVER be self-deleted)
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create, update: if isValidId(uid) &&
+        isSuperAdmin() &&
+        isValidAdminUser(incoming()) &&
+        (incoming().email.lower() == 'derashanwariresturantfastfood@gmail.com' ||
+          (incoming().role != 'owner' && !('owner' in incoming().get('roles', []))));
+      // Super Admin may manage accounts; Counter-only staff may self-delete their own counter profile (Admin/Owner accounts can NEVER be self-deleted)
       allow delete: if isValidId(uid) && (
-        isOwnerEmail() ||
+        isSuperAdmin() ||
         (isVerifiedUser() &&
           request.auth.uid == uid &&
           existing().get('role', '') == 'counter' &&
@@ -1224,16 +1245,17 @@ service cloud.firestore {
         (isVerifiedUser() && authEmailLower() == emailKey)
       );
       allow list: if isSuperAdmin();
-      // ONLY Master Super Admin may authorize/create staff records (cannot assign owner role to non-owner emails);
+      // ONLY Master Super Admin may create active staff access records;
       // Verified users may also submit a pending access request for their own Gmail.
       allow create: if isValidEmailId(emailKey) &&
         isValidAuthorizedStaffEmail(incoming()) &&
         incoming().email.lower() == emailKey && (
           (isSuperAdmin() &&
-            !(emailKey != 'derashanwarirestaurantfastfood@gmail.com' && (incoming().role == 'owner' || 'owner' in incoming().get('roles', [])))) ||
+            (emailKey == 'derashanwariresturantfastfood@gmail.com' ||
+              (incoming().role != 'owner' && !('owner' in incoming().get('roles', []))))) ||
           (isVerifiedUser() &&
             authEmailLower() == emailKey &&
-            emailKey != 'derashanwarirestaurantfastfood@gmail.com' &&
+            emailKey != 'derashanwariresturantfastfood@gmail.com' &&
             incoming().status == 'pending' &&
             incoming().active == false &&
             incoming().role in ['counter', 'waiter', 'rider'] &&
@@ -1241,14 +1263,15 @@ service cloud.firestore {
             incoming().get('canManageOffers', false) == false &&
             incoming().get('canReleaseTables', false) == false)
         );
-      // ONLY Master Super Admin may update staff permissions/roles/status (primary owner cannot be demoted/suspended/revoked);
-      // Active verified staff may ONLY bind their own UID & update login/activity timestamps without touching role/status.
+      // ONLY Master Super Admin may grant, modify, suspend, or revoke staff roles (cannot demote/suspend/revoke Super Admin,
+      // and cannot assign 'owner' role to any non-owner email);
+      // Active verified staff may ONLY bind their own UID & update login/activity timestamps.
       allow update: if isValidEmailId(emailKey) && (
-        (isValidAuthorizedStaffEmail(incoming()) &&
+        (isSuperAdmin() &&
+          isValidAuthorizedStaffEmail(incoming()) &&
           incoming().email.lower() == emailKey &&
-          isSuperAdmin() &&
-          !(emailKey == 'derashanwarirestaurantfastfood@gmail.com' && (incoming().status != 'active' || incoming().active != true || incoming().role != 'owner')) &&
-          !(emailKey != 'derashanwarirestaurantfastfood@gmail.com' && (incoming().role == 'owner' || 'owner' in incoming().get('roles', [])))) ||
+          !(emailKey == 'derashanwariresturantfastfood@gmail.com' && (incoming().status != 'active' || incoming().active != true || incoming().role != 'owner')) &&
+          !(emailKey != 'derashanwariresturantfastfood@gmail.com' && (incoming().role == 'owner' || 'owner' in incoming().get('roles', [])))) ||
         (isVerifiedUser() &&
           authEmailLower() == emailKey &&
           existing().get('active', false) == true &&
@@ -1267,8 +1290,8 @@ service cloud.firestore {
           (!('updatedAt' in incoming()) || isNullableDate(incoming().updatedAt)) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'photoUrl', 'lastLoginAt', 'lastActivityAt', 'updatedAt']))
       );
-      // Only Master Super Admin may delete staff entries (and cannot delete the primary owner record)
-      allow delete: if isValidEmailId(emailKey) && isSuperAdmin() && emailKey != 'derashanwarirestaurantfastfood@gmail.com';
+      // Only Master Super Admin may delete staff entries (and cannot delete the Super Admin record)
+      allow delete: if isValidEmailId(emailKey) && isSuperAdmin() && emailKey != 'derashanwariresturantfastfood@gmail.com';
     }
 
     match /permissionAuditLogs/{logId} {
@@ -1289,6 +1312,51 @@ service cloud.firestore {
         incoming().actorEmail.lower() == authEmailLower() &&
         (!('actorUid' in incoming()) || incoming().actorUid == null || incoming().actorUid == request.auth.uid);
       allow update, delete: if false;
+    }
+
+    // Security Alerts: unauthorized staff portal login attempts reported straight to Admin App.
+    // Verified users may create/increment ONLY their own deterministic doc (sec_{uid}_{portal}).
+    // Reading, reviewing, dismissing, or deleting alerts is strictly locked to Master Super Admin.
+    match /securityAlerts/{alertId} {
+      allow get: if isAdmin() || (
+        isVerifiedUser() && (
+          alertId == 'sec_' + request.auth.uid + '_admin' ||
+          alertId == 'sec_' + request.auth.uid + '_counter' ||
+          alertId == 'sec_' + request.auth.uid + '_waiter' ||
+          alertId == 'sec_' + request.auth.uid + '_rider'
+        )
+      );
+      allow list: if isAdmin();
+      allow create: if isValidId(alertId) &&
+        isVerifiedUser() &&
+        isValidSecurityAlert(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email.lower() == authEmailLower() &&
+        alertId == 'sec_' + request.auth.uid + '_' + incoming().portal &&
+        incoming().id == alertId &&
+        incoming().attemptCount == 1 &&
+        incoming().severity == 'warning' &&
+        incoming().status == 'open';
+      allow update: if isValidId(alertId) && (
+        (isAdmin() &&
+          isValidSecurityAlert(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewedAt', 'updatedAt'])) ||
+        (isVerifiedUser() &&
+          isValidSecurityAlert(incoming()) &&
+          existing().uid == request.auth.uid &&
+          incoming().uid == existing().uid &&
+          incoming().email.lower() == authEmailLower() &&
+          incoming().portal == existing().portal &&
+          alertId == 'sec_' + request.auth.uid + '_' + existing().portal &&
+          incoming().attemptCount == existing().attemptCount + 1 &&
+          incoming().status == 'open' &&
+          ((incoming().attemptCount >= 3 && incoming().severity == 'critical') ||
+            (incoming().attemptCount < 3 && incoming().severity == 'warning')) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'attemptCount', 'severity', 'status', 'reason', 'lastAttemptAt', 'updatedAt'
+          ]))
+      );
+      allow delete: if isValidId(alertId) && isAdmin();
     }
 
     match /riderDevices/{deviceId} {
@@ -1343,19 +1411,19 @@ service cloud.firestore {
     // Legacy menu collections (scoped cleanup support when owner runs reset)
     match /categories/{docId} {
       allow get, list: if isAdmin();
-      allow delete: if isValidId(docId) && isOwnerEmail();
+      allow delete: if isValidId(docId) && isSuperAdmin();
     }
     match /items/{docId} {
       allow get, list: if isAdmin();
-      allow delete: if isValidId(docId) && isOwnerEmail();
+      allow delete: if isValidId(docId) && isSuperAdmin();
     }
     match /menu/{docId} {
       allow get, list: if isAdmin();
-      allow delete: if isValidId(docId) && isOwnerEmail();
+      allow delete: if isValidId(docId) && isSuperAdmin();
     }
     match /products/{docId} {
       allow get, list: if isAdmin();
-      allow delete: if isValidId(docId) && isOwnerEmail();
+      allow delete: if isValidId(docId) && isSuperAdmin();
     }
 
     match /menuImageReview/{reviewId} {
@@ -1862,7 +1930,7 @@ service cloud.firestore {
           )
         )
       );
-      allow delete: if isValidId(riderId) && (isAdmin() || (isVerifiedUser() && request.auth.uid == riderId) || isOwnerEmail());
+      allow delete: if isValidId(riderId) && (isAdmin() || (isVerifiedUser() && request.auth.uid == riderId) || isSuperAdmin());
     }
 
     match /riderAssignments/{assignmentId} {
@@ -1924,7 +1992,7 @@ service cloud.firestore {
           )
         )
       );
-      allow delete: if isValidId(assignmentId) && isOwnerEmail();
+      allow delete: if isValidId(assignmentId) && isSuperAdmin();
     }
 
     match /riderSOS/{sosId} {
@@ -1952,7 +2020,7 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolvedReason', 'resolvedBy', 'updatedAt'])
         )
       );
-      allow delete: if isValidId(sosId) && isOwnerEmail();
+      allow delete: if isValidId(sosId) && isSuperAdmin();
     }
 
     // Admin-only Accounting, Inventory, Staff & Audit Collections (BLOCKED for Counter, Waiter, Rider)
@@ -1965,7 +2033,7 @@ service cloud.firestore {
     match /stockMovements/{movementId} {
       allow get, list: if isAdmin();
       allow create: if isValidId(movementId) && isAdmin() && isValidStockMovement(incoming());
-      allow delete: if isValidId(movementId) && isOwnerEmail();
+      allow delete: if isValidId(movementId) && isSuperAdmin();
     }
 
     match /suppliers/{supplierId} {
@@ -1983,7 +2051,7 @@ service cloud.firestore {
     match /cashSessions/{sessionId} {
       allow get, list: if isAdmin();
       allow create, update: if isValidId(sessionId) && isAdmin() && isValidCashSession(incoming());
-      allow delete: if isValidId(sessionId) && isOwnerEmail();
+      allow delete: if isValidId(sessionId) && isSuperAdmin();
     }
 
     match /staff/{staffId} {
@@ -2035,13 +2103,13 @@ service cloud.firestore {
     match /backupLogs/{backupId} {
       allow get, list: if isAdmin();
       allow create, update: if isValidId(backupId) && isAdmin() && isValidBackupLog(incoming());
-      allow delete: if isValidId(backupId) && isOwnerEmail();
+      allow delete: if isValidId(backupId) && isSuperAdmin();
     }
 
     match /aiActionLogs/{logId} {
       allow get, list: if isAdmin();
       allow create: if isValidId(logId) && isAdmin() && isValidAiActionLog(incoming());
-      allow delete: if isValidId(logId) && isOwnerEmail();
+      allow delete: if isValidId(logId) && isSuperAdmin();
     }
   }
 }

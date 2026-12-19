@@ -1,11 +1,14 @@
 import React, {useEffect, useState} from 'react';
 import {
+  AlertTriangle,
   Bell,
+  Bike,
   Building2,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ClipboardList,
   Clock,
   Crosshair,
   Edit3,
@@ -13,6 +16,7 @@ import {
   History,
   Info,
   Loader2,
+  Lock,
   LogIn,
   LogOut,
   Mail,
@@ -23,6 +27,7 @@ import {
   RotateCcw,
   Shield,
   ShieldCheck,
+  Store,
   Trash2,
   User,
   Wallet,
@@ -38,6 +43,7 @@ import {
 import {formatKarachiTime, formatPkr, normalizePkPhone, toWhatsAppNumber} from '../lib/format';
 import {requestCurrentLocation} from '../lib/locationSharing';
 import {isValidStaffEmailFormat, normalizeAuthorizedEmailKey} from '../lib/orderStateMachine';
+import {reportUnauthorizedAccessAttempt, type StaffPortalTarget} from '../lib/securityAlerts';
 import {getAuthorizedPortals} from '../lib/staffRoles';
 import type {AuthorizedStaffEmail, PortalKey, RestaurantSettings} from '../types';
 
@@ -262,18 +268,24 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
   const [staffAuthLoading, setStaffAuthLoading] = useState(false);
   const [legacyWaiterStatus, setLegacyWaiterStatus] = useState<string | null>(null);
   const [legacyRiderStatus, setLegacyRiderStatus] = useState<string | null>(null);
-  const [legacyAdminRole, setLegacyAdminRole] = useState<string | null>(null);
+  const [portalAccessError, setPortalAccessError] = useState<{
+    portal: PortalKey;
+    label: string;
+    message: string;
+    attemptCount: number;
+    escalated: boolean;
+  } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       setGoogleUser(user);
+      setPortalAccessError(null);
       if (!user) {
         setStaffAuthRecord(null);
         setLegacyWaiterStatus(null);
         setLegacyRiderStatus(null);
-        setLegacyAdminRole(null);
         return;
       }
       setProfile((prev) => {
@@ -309,47 +321,31 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
     }
     setStaffAuthLoading(true);
     let active = true;
-    const fetchLegacyDocs = () =>
-      Promise.all([
-        getDoc(doc(db, 'waiters', googleUser.uid)).catch(() => null),
-        getDoc(doc(db, 'riders', googleUser.uid)).catch(() => null),
-        getDoc(doc(db, 'admins', googleUser.uid)).catch(() => null),
-      ]).then(([wSnap, rSnap, aSnap]) => {
-        if (!active) return;
-        setLegacyWaiterStatus(wSnap?.exists() ? String(wSnap.data()?.status || '') : null);
-        setLegacyRiderStatus(rSnap?.exists() ? String(rSnap.data()?.status || '') : null);
-        const aData = aSnap?.exists() ? (aSnap.data() as Record<string, unknown>) : null;
-        setLegacyAdminRole(
-          aData && aData.active === true && typeof aData.role === 'string' ? aData.role : null,
-        );
-      });
-
     const unsub = onSnapshot(
       doc(db, 'authorizedEmails', emailLower),
       (snap) => {
         if (!active) return;
         if (snap.exists()) {
-          const authRec = {
+          setStaffAuthRecord({
             id: snap.id,
             ...(snap.data() as Omit<AuthorizedStaffEmail, 'id'>),
-          };
-          setStaffAuthRecord(authRec);
-          if (authRec.active === true && authRec.status === 'active') {
-            void fetchLegacyDocs().finally(() => {
-              if (active) setStaffAuthLoading(false);
-            });
-          } else {
-            setLegacyWaiterStatus(null);
-            setLegacyRiderStatus(null);
-            setLegacyAdminRole(null);
-            setStaffAuthLoading(false);
-          }
+          });
+          setStaffAuthLoading(false);
           return;
         }
         setStaffAuthRecord(null);
-        void fetchLegacyDocs().finally(() => {
-          if (active) setStaffAuthLoading(false);
-        });
+        void Promise.all([
+          getDoc(doc(db, 'waiters', googleUser.uid)).catch(() => null),
+          getDoc(doc(db, 'riders', googleUser.uid)).catch(() => null),
+        ])
+          .then(([wSnap, rSnap]) => {
+            if (!active) return;
+            setLegacyWaiterStatus(wSnap?.exists() ? String(wSnap.data()?.status || '') : null);
+            setLegacyRiderStatus(rSnap?.exists() ? String(rSnap.data()?.status || '') : null);
+          })
+          .finally(() => {
+            if (active) setStaffAuthLoading(false);
+          });
       },
       () => {
         if (!active) return;
@@ -678,9 +674,7 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
       onOpenAdminPortal();
       return;
     }
-    const rawBase = import.meta.env.BASE_URL || '/';
-    const basePrefix = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
-    window.location.assign(`${basePrefix}${portal}`);
+    window.location.assign(`/${portal}`);
   };
 
   const displayName = profile.name || savedAddress?.name || googleUser?.displayName || 'Guest Diner';
@@ -1424,136 +1418,301 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
         </div>
       </div>
 
-      {/* Strict Role-Gated Staff Portal Section (Verified Staff Gmail Only) */}
+      {/* Strict Role-Gated Staff Portals Section (Verified Staff Gmail Only) */}
       {(onOpenPortal || onOpenAdminPortal) && (
         <div className="pt-2">
-          <div className="rounded-2xl bg-stone-100/80 border border-stone-200/70 px-4 py-3">
+          <div className="rounded-2xl bg-stone-100/90 border border-stone-200/80 px-4 py-3">
             <button
               type="button"
               onClick={() => setStaffExpanded((v) => !v)}
-              className="w-full flex items-center justify-between text-[11px] font-semibold text-stone-500 hover:text-stone-700 cursor-pointer"
+              className="w-full flex items-center justify-between text-xs font-bold text-stone-700 hover:text-stone-900 cursor-pointer"
             >
-              <span className="inline-flex items-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5 text-stone-400" />
-                <span>Staff Portal</span>
+              <span className="inline-flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-amber-600" />
+                <span>Staff Portals</span>
               </span>
               {staffExpanded ? (
-                <ChevronDown className="w-3.5 h-3.5 text-stone-400" />
+                <ChevronDown className="w-4 h-4 text-stone-400" />
               ) : (
-                <ChevronRight className="w-3.5 h-3.5 text-stone-400" />
+                <ChevronRight className="w-4 h-4 text-stone-400" />
               )}
             </button>
             {staffExpanded && (
-              <div className="mt-3 pt-3 border-t border-stone-200/70 space-y-2.5">
-                {!googleUser || !googleUser.emailVerified || !googleUser.email ? (
-                  <div className="rounded-xl bg-white border border-stone-200 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                    <div className="text-[11px] text-stone-600">
-                      <span className="font-bold text-stone-900 block">Staff Verification Required</span>
-                      Sign in with your authorized Gmail account to see your assigned portal.
-                    </div>
-                    <button
-                      type="button"
-                      disabled={signingInGoogle || !isOnline}
-                      onClick={() => void handleGoogleSignIn()}
-                      className="min-h-[36px] px-3.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-60"
-                    >
-                      {signingInGoogle ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <LogIn className="w-3.5 h-3.5" />
-                      )}
-                      <span>Sign in with Google</span>
-                    </button>
-                  </div>
-                ) : staffAuthLoading ? (
-                  <div className="rounded-xl bg-white border border-stone-200 p-3 text-[11px] text-stone-600 flex items-center gap-2">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
-                    <span>Verifying staff authorization for {googleUser.email}...</span>
-                  </div>
-                ) : (
-                  (() => {
-                    const emailLower = normalizeAuthorizedEmailKey(googleUser.email);
-                    const isOwnerAccount = isPrimaryOwnerEmail(emailLower);
-                    const isRevokedOrSuspended = Boolean(
-                      staffAuthRecord &&
-                        (staffAuthRecord.active !== true ||
-                          staffAuthRecord.status === 'suspended' ||
-                          staffAuthRecord.status === 'revoked'),
-                    );
-                    const portalKeys = new Set<PortalKey>(
-                      getAuthorizedPortals(staffAuthRecord, isOwnerAccount),
-                    );
-                    if (!isRevokedOrSuspended) {
-                      if (legacyWaiterStatus === 'approved') portalKeys.add('waiter');
-                      if (legacyRiderStatus === 'approved') portalKeys.add('rider');
-                      if (
-                        legacyAdminRole &&
-                        ['counter', 'cashier', 'kitchen', 'manager'].includes(legacyAdminRole)
-                      ) {
-                        portalKeys.add('counter');
-                      }
-                    }
-                    const allowedButtons = (
-                      [
-                        {key: 'admin' as PortalKey, label: 'Admin App'},
-                        {key: 'counter' as PortalKey, label: 'Counter App'},
-                        {key: 'waiter' as PortalKey, label: 'Waiter App'},
-                        {key: 'rider' as PortalKey, label: 'Rider App'},
-                      ] as const
-                    ).filter((p) => portalKeys.has(p.key));
+              <div className="mt-3 pt-3 border-t border-stone-200/80 space-y-3">
+                {(() => {
+                  const allPortals: ReadonlyArray<{
+                    key: PortalKey;
+                    label: string;
+                    description: string;
+                    Icon: React.ComponentType<{className?: string}>;
+                    accentClass: string;
+                  }> = [
+                    {
+                      key: 'admin',
+                      label: 'Admin Portal',
+                      description: 'Owner dashboard, reports, menu & staff access',
+                      Icon: Shield,
+                      accentClass: 'bg-amber-50 text-amber-700 border-amber-200',
+                    },
+                    {
+                      key: 'counter',
+                      label: 'Counter Portal',
+                      description: 'POS billing, order queue, tables & RawBT print',
+                      Icon: Store,
+                      accentClass: 'bg-blue-50 text-blue-700 border-blue-200',
+                    },
+                    {
+                      key: 'waiter',
+                      label: 'Waiter Portal',
+                      description: 'Dine-in table ordering, rounds & KOT printing',
+                      Icon: ClipboardList,
+                      accentClass: 'bg-cyan-50 text-cyan-700 border-cyan-200',
+                    },
+                    {
+                      key: 'rider',
+                      label: 'Rider Portal',
+                      description: 'Delivery dispatch, GPS navigation & COD handover',
+                      Icon: Bike,
+                      accentClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                    },
+                  ];
 
-                    if (allowedButtons.length > 0) {
-                      return (
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                          {allowedButtons.map((p) => (
-                            <button
-                              key={p.key}
-                              type="button"
-                              onClick={() => handleNavigatePortal(p.key)}
-                              className="min-h-[36px] px-3 rounded-xl bg-white border border-stone-200 hover:border-stone-400 text-[11px] font-bold text-stone-700 cursor-pointer transition"
-                            >
-                              {p.label}
-                            </button>
-                          ))}
-                        </div>
-                      );
-                    }
+                  const isSignedInVerified = Boolean(
+                    googleUser && googleUser.emailVerified && googleUser.email,
+                  );
+                  const emailLower = isSignedInVerified
+                    ? normalizeAuthorizedEmailKey(googleUser!.email || '')
+                    : '';
+                  const isOwnerAccount = isSignedInVerified && isPrimaryOwnerEmail(emailLower);
+                  const portalKeys = new Set<PortalKey>(
+                    isSignedInVerified
+                      ? getAuthorizedPortals(staffAuthRecord, isOwnerAccount)
+                      : [],
+                  );
+                  if (isSignedInVerified && !staffAuthRecord) {
+                    if (legacyWaiterStatus === 'approved') portalKeys.add('waiter');
+                    if (legacyRiderStatus === 'approved') portalKeys.add('rider');
+                  }
 
-                    const isPending =
-                      staffAuthRecord?.status === 'pending' ||
+                  const hasAnyAuthorizedPortal = portalKeys.size > 0;
+                  const isPending =
+                    isSignedInVerified &&
+                    (staffAuthRecord?.status === 'pending' ||
                       legacyWaiterStatus === 'pending' ||
-                      legacyRiderStatus === 'pending';
-                    const isSuspendedOrRevoked =
-                      staffAuthRecord?.status === 'suspended' ||
+                      legacyRiderStatus === 'pending');
+                  const isSuspendedOrRevoked =
+                    isSignedInVerified &&
+                    (staffAuthRecord?.status === 'suspended' ||
                       staffAuthRecord?.status === 'revoked' ||
                       staffAuthRecord?.active === false ||
                       legacyWaiterStatus === 'suspended' ||
-                      legacyRiderStatus === 'suspended';
+                      legacyRiderStatus === 'suspended');
 
-                    if (isPending) {
-                      return (
-                        <div className="rounded-xl bg-sky-50 border border-sky-200 p-3 text-[11px] text-sky-900">
-                          <span className="font-bold block">Pending Admin Approval</span>
-                          Your staff request ({emailLower}) is awaiting confirmation from Dera Shanwari Owner/Admin.
-                        </div>
-                      );
-                    }
-                    if (isSuspendedOrRevoked) {
-                      return (
-                        <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-[11px] text-rose-900">
-                          <span className="font-bold block">Staff Access {staffAuthRecord?.status || 'Paused'}</span>
-                          Access for {emailLower} has been suspended or revoked. Contact Dera Shanwari Admin.
-                        </div>
-                      );
-                    }
-                    return (
-                      <div className="rounded-xl bg-white border border-stone-200 p-3 text-[11px] text-stone-600">
-                        <span className="font-bold text-stone-900 block">Not Authorized for Staff Portals</span>
-                        Signed in as <span className="font-mono">{emailLower}</span>. This Gmail account is registered for Customer ordering only.
+                  return (
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {allPortals.map((p) => {
+                          const Icon = p.Icon;
+                          const isAllowed = isSignedInVerified && !staffAuthLoading && portalKeys.has(p.key);
+                          const handleCardClick = async () => {
+                            // Not signed in yet: ALWAYS enter the portal's dedicated Google Sign-In gate
+                            if (!isSignedInVerified) {
+                              setPortalAccessError(null);
+                              handleNavigatePortal(p.key);
+                              return;
+                            }
+                            if (staffAuthLoading) return;
+                            // Signed in AND authorized for this portal: enter immediately
+                            if (isAllowed) {
+                              setPortalAccessError(null);
+                              handleNavigatePortal(p.key);
+                              return;
+                            }
+                            // Signed in BUT unauthorized: block entry, show error & report repeated attempts to Admin
+                            const report = await reportUnauthorizedAccessAttempt({
+                              user: googleUser,
+                              portal: p.key as StaffPortalTarget,
+                              reason: `Unauthorized Gmail (${emailLower}) clicked ${p.label} from Settings → Staff Portals.`,
+                              source: 'settings_staff_portals',
+                            });
+                            setPortalAccessError({
+                              portal: p.key,
+                              label: p.label,
+                              message: `Access Denied for ${p.label}. Signed in as ${emailLower}, which is not authorized for this portal.`,
+                              attemptCount: report.attemptCount,
+                              escalated: report.escalated,
+                            });
+                            onShowToast(
+                              report.escalated
+                                ? `Access denied for ${p.label}. Repeated attempt reported to Admin.`
+                                : `Access denied for ${p.label}. Authorized Gmail required.`,
+                            );
+                          };
+                          return (
+                            <button
+                              key={p.key}
+                              type="button"
+                              onClick={() => void handleCardClick()}
+                              className={`w-full text-left rounded-xl border p-2.5 flex items-center gap-2.5 transition cursor-pointer ${
+                                isAllowed
+                                  ? 'bg-white border-emerald-300 hover:border-emerald-500 hover:shadow-sm'
+                                  : isSignedInVerified
+                                    ? 'bg-white border-stone-200 hover:border-rose-400'
+                                    : 'bg-white border-stone-200 hover:border-amber-500 hover:shadow-sm'
+                              }`}
+                            >
+                              <div
+                                className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${
+                                  isAllowed || !isSignedInVerified
+                                    ? p.accentClass
+                                    : 'bg-stone-100 text-stone-500 border-stone-200'
+                                }`}
+                              >
+                                <Icon className="w-4 h-4" />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="text-[11px] font-bold text-stone-900 truncate">
+                                    {p.label}
+                                  </span>
+                                  {isAllowed ? (
+                                    <ChevronRight className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                  ) : isSignedInVerified ? (
+                                    <Lock className="w-3 h-3 text-rose-400 shrink-0" />
+                                  ) : (
+                                    <LogIn className="w-3 h-3 text-amber-600 shrink-0" />
+                                  )}
+                                </div>
+                                <span className="block text-[10px] text-stone-500 leading-tight mt-0.5">
+                                  {p.description}
+                                </span>
+                              </div>
+                            </button>
+                          );
+                        })}
                       </div>
-                    );
-                  })()
-                )}
+
+                      {portalAccessError && (
+                        <div
+                          role="alert"
+                          className={`rounded-xl border p-3 text-[11px] flex items-start gap-2 ${
+                            portalAccessError.escalated
+                              ? 'bg-rose-50 border-rose-300 text-rose-900'
+                              : 'bg-amber-50 border-amber-300 text-amber-900'
+                          }`}
+                        >
+                          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                          <div className="min-w-0 flex-1">
+                            <span className="font-bold block">
+                              {portalAccessError.escalated
+                                ? 'Repeated Unauthorized Attempts — Reported to Admin'
+                                : `Access Denied · ${portalAccessError.label}`}
+                            </span>
+                            <span>{portalAccessError.message}</span>
+                            {portalAccessError.attemptCount >= 2 && (
+                              <span className="block font-semibold mt-0.5">
+                                Attempt #{portalAccessError.attemptCount} logged for security review.
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {!isSignedInVerified ? (
+                        <div className="rounded-xl bg-white border border-stone-200 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                          <div className="text-[11px] text-stone-600">
+                            <span className="font-bold text-stone-900 block">
+                              Staff Verification Required
+                            </span>
+                            Sign in with your authorized Gmail account to unlock your assigned portal.
+                          </div>
+                          <button
+                            type="button"
+                            disabled={signingInGoogle || !isOnline}
+                            onClick={() => void handleGoogleSignIn()}
+                            className="min-h-[36px] px-3.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-60"
+                          >
+                            {signingInGoogle ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <LogIn className="w-3.5 h-3.5" />
+                            )}
+                            <span>Sign in with Google</span>
+                          </button>
+                        </div>
+                      ) : staffAuthLoading ? (
+                        <div className="rounded-xl bg-white border border-stone-200 p-3 text-[11px] text-stone-600 flex items-center gap-2">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
+                          <span>Verifying staff authorization for {googleUser?.email}...</span>
+                        </div>
+                      ) : hasAnyAuthorizedPortal ? (
+                        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-900">
+                          <span className="truncate">
+                            Verified as <strong className="font-mono">{emailLower}</strong>
+                            {isOwnerAccount ? ' (Super Admin)' : ''}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void signOut(auth).catch(() => {})}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 font-bold hover:bg-emerald-100 cursor-pointer shrink-0"
+                          >
+                            <LogOut className="w-3 h-3" />
+                            <span>Switch Google Account</span>
+                          </button>
+                        </div>
+                      ) : isPending ? (
+                        <div className="rounded-xl bg-sky-50 border border-sky-200 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-sky-900">
+                          <div>
+                            <span className="font-bold block">Pending Admin Approval</span>
+                            Your staff request ({emailLower}) is awaiting confirmation from Dera Shanwari Owner/Admin.
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void signOut(auth).catch(() => {})}
+                            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-sky-300 text-sky-800 font-bold cursor-pointer shrink-0"
+                          >
+                            <LogOut className="w-3 h-3" />
+                            <span>Switch Google Account</span>
+                          </button>
+                        </div>
+                      ) : isSuspendedOrRevoked ? (
+                        <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-rose-900">
+                          <div>
+                            <span className="font-bold block">
+                              Staff Access {staffAuthRecord?.status || 'Paused'}
+                            </span>
+                            Access for {emailLower} has been suspended or revoked. Contact Dera Shanwari Admin.
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void signOut(auth).catch(() => {})}
+                            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-rose-300 text-rose-800 font-bold cursor-pointer shrink-0"
+                          >
+                            <LogOut className="w-3 h-3" />
+                            <span>Switch Google Account</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="rounded-xl bg-white border border-stone-200 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-stone-600">
+                          <div>
+                            <span className="font-bold text-stone-900 block">
+                              Access Denied — Customer Account Only
+                            </span>
+                            Signed in as <span className="font-mono">{emailLower}</span>. Ask Admin to authorize this Gmail for a staff portal.
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void signOut(auth).catch(() => {})}
+                            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-stone-100 border border-stone-300 text-stone-700 font-bold hover:bg-stone-200 cursor-pointer shrink-0"
+                          >
+                            <LogOut className="w-3 h-3" />
+                            <span>Switch Google Account</span>
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             )}
           </div>

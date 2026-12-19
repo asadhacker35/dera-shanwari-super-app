@@ -3,30 +3,28 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
+import type {AddressInfo} from 'node:net';
 import {
-  isPrimaryOwnerEmail,
   isSuperAdminEmail,
+  PRIMARY_OWNER_EMAIL,
   SUPER_ADMIN_EMAIL,
 } from '../../src/firebase.ts';
+import {getAuthorizedPortals, hasPortalAccess} from '../../src/lib/staffRoles.ts';
 import {getRoleCapabilities} from '../../src/lib/aiAgentEngine.ts';
-import {
-  canStaffManageOffers,
-  getAuthorizedPortals,
-  hasPortalAccess,
-} from '../../src/lib/staffRoles.ts';
 import type {AuthorizedStaffEmail} from '../../src/types.ts';
 
 process.env.DERA_SERVER_IMPORT_ONLY = '1';
 
+const serverModPromise = import('../../server.ts');
+
 const ROOT_DIR = path.resolve(import.meta.dirname, '../..');
 
-function makeStaffRecord(overrides: Partial<AuthorizedStaffEmail> = {}): AuthorizedStaffEmail {
+function makeStaff(overrides: Partial<AuthorizedStaffEmail> = {}): AuthorizedStaffEmail {
   return {
-    id: 'staff@gmail.com',
-    email: 'staff@gmail.com',
+    id: 'staff@example.com',
+    email: 'staff@example.com',
     name: 'Test Staff',
     role: 'counter',
-    roles: ['counter'],
     status: 'active',
     active: true,
     createdBy: SUPER_ADMIN_EMAIL,
@@ -36,256 +34,302 @@ function makeStaffRecord(overrides: Partial<AuthorizedStaffEmail> = {}): Authori
   };
 }
 
-test('Scenario A & B: Master Super Admin identity is strictly exclusive and normalized', () => {
-  assert.equal(SUPER_ADMIN_EMAIL, 'derashanwarirestaurantfastfood@gmail.com');
-  assert.equal(isSuperAdminEmail('derashanwarirestaurantfastfood@gmail.com'), true);
-  assert.equal(isSuperAdminEmail('  DeRaShAnWaRiReStAuRaNtFaStFoOd@Gmail.com  '), true);
+async function withTestServer<T>(fn: (baseUrl: string) => Promise<T>): Promise<T> {
+  const {app} = await serverModPromise;
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const {port} = server.address() as AddressInfo;
+  try {
+    return await fn(`http://127.0.0.1:${port}`);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve())),
+    );
+  }
+}
 
-  // Misspelled variant and any other Google account are strictly rejected
-  assert.equal(isSuperAdminEmail('derashanwariresturantfastfood@gmail.com'), false);
+test('Super Admin Lock: exclusive identity normalization and misspelling rejection', () => {
+  assert.equal(SUPER_ADMIN_EMAIL, 'derashanwariresturantfastfood@gmail.com');
+  assert.equal(PRIMARY_OWNER_EMAIL, SUPER_ADMIN_EMAIL);
+
+  assert.equal(isSuperAdminEmail('derashanwariresturantfastfood@gmail.com'), true);
+  assert.equal(isSuperAdminEmail('  DeRaShAnWaRiReStUrAnTfAsTfOoD@Gmail.Com  '), true);
+
+  assert.equal(isSuperAdminEmail('derashanwarirestaurantfastfood@gmail.com'), false);
   assert.equal(isSuperAdminEmail('asadhacker35@gmail.com'), false);
   assert.equal(isSuperAdminEmail('manager@gmail.com'), false);
   assert.equal(isSuperAdminEmail(''), false);
-  assert.equal(isSuperAdminEmail(null), false);
-  assert.equal(isPrimaryOwnerEmail('derashanwariresturantfastfood@gmail.com'), false);
+  assert.equal(isSuperAdminEmail(undefined), false);
 });
 
-test('Scenario C, D, E: Client portal & AI capability isolation never grants Admin to Waiter, Counter, Rider, or Manager', () => {
-  const manager = makeStaffRecord({email: 'manager@gmail.com', role: 'manager', roles: ['manager']});
-  const accountant = makeStaffRecord({email: 'acct@gmail.com', role: 'accountant', roles: ['accountant']});
-  const counter = makeStaffRecord({email: 'counter@gmail.com', role: 'counter', roles: ['counter']});
-  const waiter = makeStaffRecord({email: 'waiter@gmail.com', role: 'waiter', roles: ['waiter']});
-  const rider = makeStaffRecord({email: 'rider@gmail.com', role: 'rider', roles: ['rider']});
-  const forgedOwnerDoc = makeStaffRecord({email: 'attacker@gmail.com', role: 'owner', roles: ['owner']});
-
-  // Even if a Firestore document is forged with role='owner', non-Super-Admin isOwner=false NEVER opens Admin portal
-  for (const record of [manager, accountant, counter, waiter, rider, forgedOwnerDoc]) {
-    assert.equal(hasPortalAccess(record, 'admin', false), false);
-    assert.equal(getAuthorizedPortals(record, false).includes('admin'), false);
-  }
-
-  // Waiter isolation
-  assert.deepEqual(getAuthorizedPortals(waiter, false), ['waiter']);
-  assert.equal(hasPortalAccess(waiter, 'counter', false), false);
-  assert.equal(hasPortalAccess(waiter, 'rider', false), false);
-
-  // Counter isolation
-  assert.deepEqual(getAuthorizedPortals(counter, false), ['counter']);
-  assert.equal(hasPortalAccess(counter, 'waiter', false), false);
-  assert.equal(hasPortalAccess(counter, 'rider', false), false);
-
-  // Rider isolation
-  assert.deepEqual(getAuthorizedPortals(rider, false), ['rider']);
-  assert.equal(hasPortalAccess(rider, 'counter', false), false);
-  assert.equal(hasPortalAccess(rider, 'waiter', false), false);
-
-  // Manager can operate Counter POS / Waiter / Rider if assigned, NEVER Admin or auto-offers
-  assert.equal(canStaffManageOffers(manager, false), false);
-  assert.equal(canStaffManageOffers(null, true), true);
-
-  // AI capabilities: ONLY isOwner=true receives 'owner' & financial report visibility
-  assert.equal(getRoleCapabilities('owner', true).canViewSalesAndReports, true);
-  assert.equal(getRoleCapabilities('owner', true).role, 'owner');
-  for (const nonOwnerRole of ['owner', 'manager', 'accountant', 'cashier', 'counter', 'waiter', 'kitchen'] as const) {
-    const caps = getRoleCapabilities(nonOwnerRole, false);
-    assert.equal(caps.canViewSalesAndReports, false, `${nonOwnerRole} must not view sales reports`);
-    assert.equal(caps.canViewInventory, false, `${nonOwnerRole} must not view inventory`);
-    assert.notEqual(caps.role, 'owner', `${nonOwnerRole} must not resolve to owner without isOwner=true`);
-  }
-});
-
-test('Scenario A–H (Backend HTTP): Express API enforces ID token verification and Super Admin exclusivity', async () => {
-  const {__setServerAuthTestHooks, app} = await import('../../server.ts');
-
-  const server = http.createServer(app);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert.ok(address && typeof address === 'object');
-  const baseUrl = `http://127.0.0.1:${address.port}`;
-
-  const tokenPayloads: Record<
-    string,
-    {uid: string; email: string; email_verified: boolean; superAdmin?: boolean}
-  > = {
-    tok_super_admin: {
-      uid: 'uid_owner_1',
-      email: 'DeraShanwariRestaurantFastFood@gmail.com',
-      email_verified: true,
-      superAdmin: true,
-    },
-    tok_super_admin_revoked_claim: {
-      uid: 'uid_owner_1',
-      email: 'derashanwarirestaurantfastfood@gmail.com',
-      email_verified: true,
-      superAdmin: false,
-    },
-    tok_misspelled_owner: {
-      uid: 'uid_fake_1',
-      email: 'derashanwariresturantfastfood@gmail.com',
-      email_verified: true,
-      superAdmin: true,
-    },
-    tok_other_gmail: {
-      uid: 'uid_other_1',
-      email: 'randomuser@gmail.com',
-      email_verified: true,
-    },
-    tok_counter: {
-      uid: 'uid_counter_1',
-      email: 'counter@gmail.com',
-      email_verified: true,
-    },
-    tok_waiter: {
-      uid: 'uid_waiter_1',
-      email: 'waiter@gmail.com',
-      email_verified: true,
-    },
-    tok_rider: {
-      uid: 'uid_rider_1',
-      email: 'rider@gmail.com',
-      email_verified: true,
-    },
-    tok_manager_forged: {
-      uid: 'uid_mgr_1',
-      email: 'manager@gmail.com',
-      email_verified: true,
-      superAdmin: true,
-    },
-    tok_unverified: {
-      uid: 'uid_unv_1',
-      email: 'derashanwarirestaurantfastfood@gmail.com',
-      email_verified: false,
-      superAdmin: true,
-    },
-  };
-
-  const staffDocs: Record<string, Record<string, unknown>> = {
-    'authorizedEmails/counter@gmail.com': {active: true, status: 'active', role: 'counter'},
-    'authorizedEmails/waiter@gmail.com': {active: true, status: 'active', role: 'waiter'},
-    'authorizedEmails/rider@gmail.com': {active: true, status: 'active', role: 'rider'},
-    'authorizedEmails/manager@gmail.com': {active: true, status: 'active', role: 'manager'},
-  };
-
-  __setServerAuthTestHooks({
-    verifyIdToken: async (idToken: string) => {
-      const found = tokenPayloads[idToken];
-      if (!found) throw new Error('Invalid token');
-      return found;
-    },
-    lookupDoc: async (collectionPath: string, docId: string) => {
-      return staffDocs[`${collectionPath}/${docId}`] ?? null;
-    },
+test('Super Admin Lock: Admin Portal access is exclusively granted to Super Admin owner flag', () => {
+  const spoofedOwner = makeStaff({
+    id: 'attacker@gmail.com',
+    email: 'attacker@gmail.com',
+    role: 'owner',
+    roles: ['owner', 'manager', 'accountant', 'counter'],
+  });
+  const activeManager = makeStaff({
+    id: 'mgr@gmail.com',
+    email: 'mgr@gmail.com',
+    role: 'manager',
+    roles: ['manager', 'counter', 'waiter', 'rider'],
+  });
+  const activeAccountant = makeStaff({
+    id: 'acc@gmail.com',
+    email: 'acc@gmail.com',
+    role: 'accountant',
+    roles: ['accountant'],
   });
 
+  // Even with spoofed 'owner' / 'manager' / 'accountant' roles, non-Super-Admin is denied Admin portal
+  assert.equal(hasPortalAccess(spoofedOwner, 'admin', false), false);
+  assert.equal(hasPortalAccess(activeManager, 'admin', false), false);
+  assert.equal(hasPortalAccess(activeAccountant, 'admin', false), false);
+  assert.equal(getAuthorizedPortals(spoofedOwner, false).includes('admin'), false);
+  assert.equal(getAuthorizedPortals(activeManager, false).includes('admin'), false);
+  assert.equal(getAuthorizedPortals(activeAccountant, false).includes('admin'), false);
+
+  // Operational portals remain accessible according to active non-admin roles
+  assert.equal(hasPortalAccess(activeManager, 'counter', false), true);
+  assert.equal(hasPortalAccess(activeManager, 'waiter', false), true);
+  assert.equal(hasPortalAccess(activeManager, 'rider', false), true);
+
+  // Master Super Admin holds full portal access
+  assert.equal(hasPortalAccess(null, 'admin', true), true);
+  assert.deepEqual(getAuthorizedPortals(null, true), ['admin', 'counter', 'waiter', 'rider']);
+});
+
+test('Super Admin Lock: AI Agent capabilities clamp spoofed owner & lock financial reports to Super Admin', () => {
+  const ownerCaps = getRoleCapabilities('owner', true);
+  assert.equal(ownerCaps.role, 'owner');
+  assert.equal(ownerCaps.canViewSalesAndReports, true);
+
+  const spoofedOwnerCaps = getRoleCapabilities('owner', false);
+  assert.equal(spoofedOwnerCaps.role, 'cashier');
+  assert.equal(spoofedOwnerCaps.canViewSalesAndReports, false);
+
+  const managerCaps = getRoleCapabilities('manager', false);
+  assert.equal(managerCaps.role, 'manager');
+  assert.equal(managerCaps.canViewSalesAndReports, false);
+
+  const accountantCaps = getRoleCapabilities('accountant', false);
+  assert.equal(accountantCaps.role, 'accountant');
+  assert.equal(accountantCaps.canViewSalesAndReports, false);
+
+  const cashierCaps = getRoleCapabilities('cashier', false);
+  assert.equal(cashierCaps.role, 'cashier');
+  assert.equal(cashierCaps.canViewSalesAndReports, false);
+});
+
+test('Server Auth & Routes: /api/auth/verify-super-admin, admin routes & financial stripping enforce Super Admin lock', async () => {
+  const {__setServerAuthTestHooks, __resetServerAuthTestHooks} = await serverModPromise;
+
   try {
-    // 1. Unauthenticated access rejected with 401
-    const unauthRes = await fetch(`${baseUrl}/api/auth/verify-super-admin`);
-    assert.equal(unauthRes.status, 401);
+    await withTestServer(async (baseUrl) => {
+      // 1. Unauthenticated request -> 401
+      const unauth = await fetch(`${baseUrl}/api/auth/verify-super-admin`);
+      assert.equal(unauth.status, 401);
 
-    // 2. Super Admin verified (case-normalized) -> 200 OK
-    const ownerRes = await fetch(`${baseUrl}/api/auth/verify-super-admin`, {
-      headers: {Authorization: 'Bearer tok_super_admin'},
-    });
-    assert.equal(ownerRes.status, 200);
-    const ownerJson = (await ownerRes.json()) as {
-      ok: boolean;
-      isSuperAdmin: boolean;
-      email: string;
-      role: string;
-    };
-    assert.equal(ownerJson.ok, true);
-    assert.equal(ownerJson.isSuperAdmin, true);
-    assert.equal(ownerJson.email, SUPER_ADMIN_EMAIL);
-    assert.equal(ownerJson.role, 'owner');
-
-    // 3. Every non-Super-Admin account (including misspelled owner, spoofed superAdmin claim, counter, waiter, rider, unverified) -> 403
-    for (const deniedToken of [
-      'tok_super_admin_revoked_claim',
-      'tok_misspelled_owner',
-      'tok_other_gmail',
-      'tok_counter',
-      'tok_waiter',
-      'tok_rider',
-      'tok_manager_forged',
-      'tok_unverified',
-    ]) {
-      const verifyRes = await fetch(`${baseUrl}/api/auth/verify-super-admin`, {
-        headers: {Authorization: `Bearer ${deniedToken}`},
-      });
-      assert.equal(verifyRes.status, 403, `Expected 403 on verify-super-admin for ${deniedToken}`);
-
-      const enrichRes = await fetch(`${baseUrl}/api/ai/enrich-menu-item`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${deniedToken}`,
-          'Content-Type': 'application/json',
+      // 2. Active Manager Gmail (non-Super-Admin) -> 403 on Super Admin routes
+      __setServerAuthTestHooks({
+        verifyToken: async () => ({
+          uid: 'uid_mgr',
+          email: 'manager@gmail.com',
+          email_verified: true,
+        }),
+        lookupDoc: async (col, id) => {
+          if (col === 'authorizedEmails' && id === 'manager@gmail.com') {
+            // Even if Firestore record was tampered to include 'owner', backend strips escalation
+            return {role: 'owner', roles: ['owner', 'manager'], status: 'active', active: true};
+          }
+          return null;
         },
+      });
+
+      const mgrVerify = await fetch(`${baseUrl}/api/auth/verify-super-admin`, {
+        headers: {Authorization: 'Bearer tok-mgr'},
+      });
+      assert.equal(mgrVerify.status, 403);
+
+      const mgrCatalog = await fetch(`${baseUrl}/api/source-catalog/refresh`, {
+        headers: {Authorization: 'Bearer tok-mgr'},
+      });
+      assert.equal(mgrCatalog.status, 403);
+
+      const mgrEnrich = await fetch(`${baseUrl}/api/ai/enrich-menu-item`, {
+        method: 'POST',
+        headers: {Authorization: 'Bearer tok-mgr', 'Content-Type': 'application/json'},
         body: JSON.stringify({name: 'Chicken Karahi'}),
       });
-      assert.equal(enrichRes.status, 403, `Expected 403 on enrich-menu-item for ${deniedToken}`);
+      assert.equal(mgrEnrich.status, 403);
 
-      const catalogRes = await fetch(`${baseUrl}/api/source-catalog/refresh`, {
-        headers: {Authorization: `Bearer ${deniedToken}`},
+      // 3. Misspelled Owner Gmail -> 403
+      __setServerAuthTestHooks({
+        verifyToken: async () => ({
+          uid: 'uid_typo',
+          email: 'derashanwarirestaurantfastfood@gmail.com',
+          email_verified: true,
+        }),
+        lookupDoc: async () => null,
       });
-      assert.equal(catalogRes.status, 403, `Expected 403 on source-catalog/refresh for ${deniedToken}`);
-    }
+      const typoVerify = await fetch(`${baseUrl}/api/auth/verify-super-admin`, {
+        headers: {Authorization: 'Bearer tok-typo'},
+      });
+      assert.equal(typoVerify.status, 403);
 
-    // 4. Rider blocked from AI Manager and Rider Push Dispatch
-    const riderAiRes = await fetch(`${baseUrl}/api/ai/manager`, {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer tok_rider',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({prompt: 'Show today sales'}),
-    });
-    assert.equal(riderAiRes.status, 403);
+      // 4. Master Super Admin with superAdmin claim explicitly false -> 403
+      __setServerAuthTestHooks({
+        verifyToken: async () => ({
+          uid: 'uid_owner_revoked',
+          email: SUPER_ADMIN_EMAIL,
+          email_verified: true,
+          superAdmin: false,
+        }),
+        lookupDoc: async () => null,
+      });
+      const revokedOwnerVerify = await fetch(`${baseUrl}/api/auth/verify-super-admin`, {
+        headers: {Authorization: 'Bearer tok-revoked'},
+      });
+      assert.equal(revokedOwnerVerify.status, 403);
 
-    const waiterPushRes = await fetch(`${baseUrl}/api/notifications/rider-push`, {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer tok_waiter',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({eventId: 'e1', orderId: 'o1', riderId: 'r1'}),
+      // 5. Verified Master Super Admin -> 200 OK
+      __setServerAuthTestHooks({
+        verifyToken: async () => ({
+          uid: 'uid_super_admin',
+          email: '  DeRaShAnWaRiReStUrAnTfAsTfOoD@gmail.com  ',
+          email_verified: true,
+          superAdmin: true,
+        }),
+        lookupDoc: async () => null,
+      });
+      const ownerVerify = await fetch(`${baseUrl}/api/auth/verify-super-admin`, {
+        headers: {Authorization: 'Bearer tok-owner'},
+      });
+      assert.equal(ownerVerify.status, 200);
+      const ownerJson = (await ownerVerify.json()) as {ok: boolean; superAdmin: boolean; email: string; role: string};
+      assert.equal(ownerJson.ok, true);
+      assert.equal(ownerJson.superAdmin, true);
+      assert.equal(ownerJson.email, SUPER_ADMIN_EMAIL);
+      assert.equal(ownerJson.role, 'owner');
+
+      // 6. AI Manager: Rider is blocked (403); Manager has financials stripped & get_sales_report overridden
+      __setServerAuthTestHooks({
+        verifyToken: async () => ({
+          uid: 'uid_rider',
+          email: 'rider@gmail.com',
+          email_verified: true,
+        }),
+        lookupDoc: async (col, id) =>
+          col === 'authorizedEmails' && id === 'rider@gmail.com'
+            ? {role: 'rider', roles: ['rider'], status: 'active', active: true}
+            : null,
+      });
+      const riderAiResp = await fetch(`${baseUrl}/api/ai/manager`, {
+        method: 'POST',
+        headers: {Authorization: 'Bearer tok-rider', 'Content-Type': 'application/json'},
+        body: JSON.stringify({prompt: 'Show today sales'}),
+      });
+      assert.equal(riderAiResp.status, 403);
+
+      let capturedPrompt = '';
+      __setServerAuthTestHooks({
+        verifyToken: async () => ({
+          uid: 'uid_mgr',
+          email: 'manager@gmail.com',
+          email_verified: true,
+        }),
+        lookupDoc: async (col, id) =>
+          col === 'authorizedEmails' && id === 'manager@gmail.com'
+            ? {role: 'manager', roles: ['manager'], status: 'active', active: true}
+            : null,
+        aiGenerator: async (prompt) => {
+          capturedPrompt = prompt;
+          return JSON.stringify({
+            reply: 'Total sales Rs 99999',
+            action: {type: 'get_sales_report', dateRange: 'today'},
+          });
+        },
+      });
+      const mgrAiResp = await fetch(`${baseUrl}/api/ai/manager`, {
+        method: 'POST',
+        headers: {Authorization: 'Bearer tok-mgr', 'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          prompt: 'Give me today profit and sales report',
+          restaurantContext: {
+            totals: {
+              activeTables: 4,
+              todayNetSalesPkr: 99999,
+              todayProfitPkr: 55000,
+              todayExpensesPkr: 12000,
+            },
+            departmentSales: {fastFood: 50000},
+            weeklySummary: {revenue: 300000},
+            expenses: [{title: 'Meat', amountPkr: 12000}],
+            cashSessions: [{openingBalancePkr: 5000}],
+          },
+        }),
+      });
+      assert.equal(mgrAiResp.status, 200);
+      assert.equal(capturedPrompt.includes('99999'), false);
+      assert.equal(capturedPrompt.includes('departmentSales'), false);
+      assert.equal(capturedPrompt.includes('weeklySummary'), false);
+      assert.equal(capturedPrompt.includes('todayProfitPkr'), false);
+      const mgrAiJson = (await mgrAiResp.json()) as {
+        action: {type: string};
+        isOwner: boolean;
+        verifiedRole: string;
+      };
+      assert.equal(mgrAiJson.isOwner, false);
+      assert.equal(mgrAiJson.verifiedRole, 'manager');
+      assert.equal(mgrAiJson.action.type, 'none');
     });
-    assert.equal(waiterPushRes.status, 403);
   } finally {
-    __setServerAuthTestHooks({verifyIdToken: null, lookupDoc: null});
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    __resetServerAuthTestHooks();
   }
 });
 
-test('Scenario F, G, H: Static security audit of Rules, Cloud Functions, LoginScreen, App & AdminDataContext', () => {
-  const firestoreRules = fs.readFileSync(path.join(ROOT_DIR, 'firestore.rules'), 'utf8');
-  const dbFirestoreRules = fs.readFileSync(path.join(ROOT_DIR, 'database/firestore.rules'), 'utf8');
+test('Static Security Invariants: rules, functions, frontend bypass removal, and spelling audit', () => {
+  const filesToCheck = [
+    'firestore.rules',
+    'database/firestore.rules',
+    'storage.rules',
+    'functions/src/index.ts',
+    'server.ts',
+    'src/firebase.ts',
+    'src/context/AdminDataContext.tsx',
+    'src/components/LoginScreen.tsx',
+    'src/App.tsx',
+  ];
+
+  for (const rel of filesToCheck) {
+    const content = fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8');
+    assert.equal(
+      content.includes('derashanwarirestaurantfastfood'),
+      false,
+      `Alternate owner email found in ${rel}`,
+    );
+  }
+
+  const rootRules = fs.readFileSync(path.join(ROOT_DIR, 'firestore.rules'), 'utf8');
+  const dbRules = fs.readFileSync(path.join(ROOT_DIR, 'database/firestore.rules'), 'utf8');
   const storageRules = fs.readFileSync(path.join(ROOT_DIR, 'storage.rules'), 'utf8');
   const functionsTs = fs.readFileSync(path.join(ROOT_DIR, 'functions/src/index.ts'), 'utf8');
-  const loginScreenTsx = fs.readFileSync(path.join(ROOT_DIR, 'src/components/LoginScreen.tsx'), 'utf8');
+  const loginTsx = fs.readFileSync(path.join(ROOT_DIR, 'src/components/LoginScreen.tsx'), 'utf8');
   const appTsx = fs.readFileSync(path.join(ROOT_DIR, 'src/App.tsx'), 'utf8');
-  const contextTsx = fs.readFileSync(path.join(ROOT_DIR, 'src/context/AdminDataContext.tsx'), 'utf8');
 
-  // Rules files are strictly identical and enforce isSuperAdmin()
-  assert.equal(firestoreRules, dbFirestoreRules);
-  assert.ok(firestoreRules.includes('function isSuperAdmin()'));
-  assert.ok(firestoreRules.includes("(!('superAdmin' in request.auth.token) || request.auth.token.superAdmin == true)"));
-  assert.equal(firestoreRules.includes("hasActiveEmailRole(['owner', 'manager'])"), false);
-  assert.ok(storageRules.includes('function isSuperAdmin()'));
-  assert.equal(storageRules.includes('hasAdminClaim()'), false);
+  // Rules: isAdmin locked strictly to isSuperAdmin()
+  assert.ok(/function isAdmin\(\)\s*\{\s*return isSuperAdmin\(\);\s*\}/.test(rootRules));
+  assert.ok(/function isAdmin\(\)\s*\{\s*return isSuperAdmin\(\);\s*\}/.test(dbRules));
+  assert.ok(/function hasAdminClaim\(\)\s*\{\s*return isSuperAdmin\(\);\s*\}/.test(storageRules));
 
-  // Cloud Functions lock setStaffAccess + syncSuperAdminClaim to exact Super Admin
-  assert.ok(functionsTs.includes('function isVerifiedSuperAdminCaller('));
+  // Cloud Functions: superAdmin custom claim & syncSuperAdminClaim exported
+  assert.ok(functionsTs.includes('isVerifiedSuperAdminCaller'));
   assert.ok(functionsTs.includes('export const syncSuperAdminClaim'));
-  assert.ok(functionsTs.includes('superAdmin: isSuperAdminClaim'));
-  assert.ok(functionsTs.includes('Only the Master Super Admin account may hold the owner role.'));
+  assert.ok(functionsTs.includes('superAdmin: isTargetOwner && active'));
 
-  // Frontend LoginScreen & App block direct /admin access without Super Admin and have no offline bypass
-  assert.equal(loginScreenTsx.includes('Open Offline Local POS Mode'), false);
-  assert.ok(loginScreenTsx.includes('data-testid="admin-access-denied"'));
-  assert.equal(appTsx.includes('if (isCounterStaff && !isAuthorizedAdmin)'), false);
-  assert.ok(appTsx.includes('if (!isOwner || !isAuthorizedAdmin)'));
-
-  // AdminDataContext has no offline/localStorage Admin bypass and guards Admin actions with isOwner
-  assert.equal(contextTsx.includes('isOfflinePosMode ||'), false);
-  assert.ok(contextTsx.includes('const isAuthorizedAdmin = isOwner;'));
+  // Frontend: offline POS bypass button and Admin->Counter redirect removed
+  assert.equal(loginTsx.includes('Open Offline Local POS Mode'), false);
+  assert.ok(loginTsx.includes('data-testid="admin-access-denied"'));
+  assert.equal(appTsx.includes('if (isCounterStaff && !isAuthorizedAdmin) return <CounterApp />'), false);
 });

@@ -271,15 +271,13 @@ export const OrdersView: React.FC = () => {
       }
       if (!q) return true;
       return (
-        String(o.orderNumber ?? '').toLowerCase().includes(q) ||
-        String(o.customerName ?? '').toLowerCase().includes(q) ||
-        String(o.customerPhone ?? '').toLowerCase().includes(q) ||
-        String(o.tableLabel ?? '').toLowerCase().includes(q) ||
-        String(o.serverName ?? '').toLowerCase().includes(q) ||
-        String(o.riderName ?? '').toLowerCase().includes(q) ||
-        (Array.isArray(o.items) ? o.items : []).some((i) =>
-          String(i?.name ?? '').toLowerCase().includes(q),
-        )
+        o.orderNumber.toLowerCase().includes(q) ||
+        (o.customerName || '').toLowerCase().includes(q) ||
+        (o.customerPhone || '').toLowerCase().includes(q) ||
+        (o.tableLabel || '').toLowerCase().includes(q) ||
+        (o.serverName || '').toLowerCase().includes(q) ||
+        (o.riderName || '').toLowerCase().includes(q) ||
+        o.items.some((i) => i.name.toLowerCase().includes(q))
       );
     });
   }, [orders, channelFilter, stageFilter, typeFilter, onlyBumped, onlyNeedsReview, searchTerm]);

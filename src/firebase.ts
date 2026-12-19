@@ -71,7 +71,7 @@ export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({prompt: 'select_account'});
 export const storage = getStorage(app);
 
-export const PRIMARY_OWNER_EMAIL = 'derashanwarirestaurantfastfood@gmail.com';
+export const PRIMARY_OWNER_EMAIL = 'derashanwariresturantfastfood@gmail.com';
 export const SUPER_ADMIN_EMAIL = PRIMARY_OWNER_EMAIL;
 
 export const OWNER_EMAILS = new Set([PRIMARY_OWNER_EMAIL]);

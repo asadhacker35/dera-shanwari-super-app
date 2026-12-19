@@ -88,7 +88,7 @@ const INLINE_SVG_FAVICON =
 
 export default defineConfig(() => {
   return {
-    base: process.env.VITE_BASE_PATH || '/',
+    base: process.env.VITE_BASE_PATH || './',
     publicDir: IS_SINGLE_FILE ? false : 'public',
     plugins: [
       react(),
@@ -96,7 +96,9 @@ export default defineConfig(() => {
       ...(!IS_SINGLE_FILE
         ? [
             VitePWA({
-              registerType: 'prompt',
+              registerType: 'autoUpdate',
+              injectRegister: false,
+              selfDestroying: true,
               includeAssets: [
                 'pwa-192x192.png',
                 'pwa-512x512.png',
@@ -112,7 +114,7 @@ export default defineConfig(() => {
               manifest: {
                 id: IS_CUSTOMER_ONLY || IS_COUNTER_ONLY || IS_WAITER_ONLY || IS_RIDER_ONLY
                   ? `./?app=${BRAND_MODE_KEY}`
-                  : '/?app=super',
+                  : './?app=super',
                 name: IS_CUSTOMER_ONLY
                   ? 'Dera Shanwari — Order Online'
                   : IS_COUNTER_ONLY
@@ -144,14 +146,14 @@ export default defineConfig(() => {
                 background_color: BRAND_CONFIG.backgroundColor,
                 display: 'standalone',
                 orientation: 'any',
-                start_url: IS_CUSTOMER_ONLY || IS_COUNTER_ONLY || IS_WAITER_ONLY || IS_RIDER_ONLY ? './' : '/',
-                scope: IS_CUSTOMER_ONLY || IS_COUNTER_ONLY || IS_WAITER_ONLY || IS_RIDER_ONLY ? './' : '/',
+                start_url: './',
+                scope: './',
                 categories: ['food', 'business', 'productivity'],
                 icons: [
                   {
                     src: IS_CUSTOMER_ONLY || IS_COUNTER_ONLY || IS_WAITER_ONLY || IS_RIDER_ONLY
                       ? BRAND_CONFIG.icon192
-                      : '/pwa-192x192.png',
+                      : './pwa-192x192.png',
                     sizes: '192x192',
                     type: 'image/png',
                     purpose: 'any',
@@ -159,7 +161,7 @@ export default defineConfig(() => {
                   {
                     src: IS_CUSTOMER_ONLY || IS_COUNTER_ONLY || IS_WAITER_ONLY || IS_RIDER_ONLY
                       ? BRAND_CONFIG.icon512
-                      : '/pwa-512x512.png',
+                      : './pwa-512x512.png',
                     sizes: '512x512',
                     type: 'image/png',
                     purpose: 'any',
@@ -167,7 +169,7 @@ export default defineConfig(() => {
                   {
                     src: IS_CUSTOMER_ONLY || IS_COUNTER_ONLY || IS_WAITER_ONLY || IS_RIDER_ONLY
                       ? BRAND_CONFIG.maskable512
-                      : '/pwa-maskable-512x512.png',
+                      : './pwa-maskable-512x512.png',
                     sizes: '512x512',
                     type: 'image/png',
                     purpose: 'maskable',
