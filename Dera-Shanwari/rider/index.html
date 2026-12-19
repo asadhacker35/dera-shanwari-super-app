@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Dera Shanwari — Rider App</title>
+    <meta name="description" content="Independent Delivery Rider dispatch, navigation, and COD handover app for Dera Shanwari." />
+    <meta name="theme-color" content="#0b1120" />
+    <link rel="icon" type="image/png" href="./assets/favicon.png" />
+    <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png" />
+    <link rel="stylesheet" href="./css/style.css" />
+    <link rel="stylesheet" href="./css/components.css" />
+    <link rel="stylesheet" href="./css/responsive.css" />
+  </head>
+  <body>
+    <section id="login-screen" class="auth-gate">
+      <div class="card auth-card">
+        <img src="./assets/rider-icon-192.png" alt="Dera Shanwari Rider" class="auth-logo" />
+        <h1>Dera Shanwari Rider</h1>
+        <p class="muted small">Sign in with an approved Rider Google account or the Master Super Admin account.</p>
+        <div id="login-error" class="alert alert-danger hidden" role="alert"></div>
+        <button type="button" id="google-login-btn" class="btn btn-primary btn-block">Sign In with Google</button>
+      </div>
+    </section>
+
+    <div id="rider-shell" class="app-shell hidden">
+      <header class="topbar">
+        <div class="brand-group">
+          <img src="./assets/rider-icon-192.png" alt="Rider" class="brand-logo" />
+          <div>
+            <strong>Dera Rider</strong>
+            <div id="rider-user-meta" class="small muted">Delivery Portal</div>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" id="online-toggle-btn" class="btn btn-outline btn-sm">Go Online</button>
+          <button type="button" id="gps-share-btn" class="btn btn-info btn-sm">Share GPS</button>
+          <button type="button" id="signout-btn" class="btn btn-outline btn-sm">Sign Out</button>
+        </div>
+      </header>
+
+      <nav class="sub-nav" aria-label="Rider navigation">
+        <button type="button" class="nav-btn active" data-tab="active">Active Deliveries</button>
+        <button type="button" class="nav-btn" data-tab="reports">COD &amp; History</button>
+      </nav>
+
+      <main class="content">
+        <section id="tab-active" class="tab-view active" data-view="active">
+          <div class="section-head">
+            <h2>My Deliveries</h2>
+            <p class="small muted">Customer phone, address, and map pin unlock automatically after you accept an assignment.</p>
+          </div>
+          <div id="deliveries-list" class="deliveries-grid"></div>
+        </section>
+
+        <section id="tab-reports" class="tab-view" data-view="reports">
+          <div id="rider-kpi-grid" class="kpi-grid"></div>
+          <div class="card table-wrap">
+            <h3>Delivered &amp; COD Handover Log</h3>
+            <div id="rider-history-list"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status"></div>
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>

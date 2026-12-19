@@ -1763,12 +1763,12 @@ service cloud.firestore {
           isValidId(eventId) &&
           isSignedIn() &&
           isValidOrderEvent(incoming()) &&
-          exists(/databases/$(database)/documents/orders/$(orderId)) && (
+          existsAfter(/databases/$(database)/documents/orders/$(orderId)) && (
             (isOperationalStaff() && incoming().actorEmail.lower() == authEmailLower()) ||
             (isAssignedRiderForOrder(orderId) &&
               incoming().get('riderId', '') == request.auth.uid &&
               incoming().actorEmail.lower() == authEmailLower()) ||
-            (get(/databases/$(database)/documents/orders/$(orderId)).data.get('customerUid', '') == request.auth.uid &&
+            (getAfter(/databases/$(database)/documents/orders/$(orderId)).data.get('customerUid', '') == request.auth.uid &&
               ((request.auth.token.email_verified == true && incoming().actorEmail.lower() == authEmailLower()) ||
                 incoming().actorEmail == ('customer:' + request.auth.uid)) &&
               incoming().action in ['customer_qr_order_created', 'customer_qr_addon_added', 'customer_payment_proof_resubmitted'])

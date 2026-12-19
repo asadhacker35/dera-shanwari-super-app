@@ -1,0 +1,30 @@
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
+.kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+.kpi-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
+.kpi-label { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; }
+.kpi-value { font-size: 24px; font-weight: 800; margin-top: 6px; }
+.btn { border: 1px solid transparent; border-radius: 9px; padding: 9px 14px; font-weight: 700; font-size: 13px; cursor: pointer; }
+.btn-sm { padding: 6px 10px; font-size: 12px; }
+.btn-block { width: 100%; }
+.btn-primary { background: var(--primary); color: #fff; }
+.btn-primary:hover { background: var(--primary-hover); }
+.btn-outline { background: transparent; border-color: var(--border); color: var(--text); }
+.btn-danger { background: var(--danger); color: #fff; }
+.input { width: 100%; padding: 9px 12px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); font-size: 13px; }
+.input.narrow { max-width: 190px; }
+.form-stack { display: flex; flex-direction: column; gap: 12px; }
+.form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.form-group { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; }
+.checkbox-row { display: flex; flex-wrap: wrap; gap: 12px; font-size: 13px; }
+.toolbar-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.inline-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+th { color: var(--muted); font-size: 12px; text-transform: uppercase; }
+.badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; background: var(--surface-alt); border: 1px solid var(--border); }
+.badge-ok { background: rgba(5, 150, 105, 0.15); color: #10b981; border-color: rgba(16, 185, 129, 0.3); }
+.badge-danger { background: rgba(220, 38, 38, 0.15); color: #f87171; border-color: rgba(248, 113, 113, 0.3); }
+.alert { padding: 10px 12px; border-radius: 9px; font-size: 13px; }
+.alert-danger { background: rgba(220, 38, 38, 0.14); color: #fca5a5; border: 1px solid rgba(220, 38, 38, 0.4); }
+.toast { position: fixed; bottom: 20px; right: 20px; z-index: 60; background: #1e293b; color: #f8fafc; padding: 10px 16px; border-radius: 10px; font-size: 13px; font-weight: 600; border: 1px solid #334155; }

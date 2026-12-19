@@ -1,0 +1,32 @@
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+*service*account*.json
+*adminsdk*.json
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+
+# Tooling & Local State
+node_modules/
+dist/
+build/
+.firebase/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+
+# Backups & Packaging
+backups/
+release/
+*.zip
+*.tar.gz
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

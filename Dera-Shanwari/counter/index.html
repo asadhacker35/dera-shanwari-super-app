@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Dera Shanwari — Counter POS</title>
+    <meta name="description" content="Independent Counter POS, Tables, Kitchen KOT, and Dispatch portal for Dera Shanwari." />
+    <meta name="theme-color" content="#0b0f17" />
+    <link rel="icon" type="image/png" href="./assets/favicon.png" />
+    <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png" />
+    <link rel="stylesheet" href="./css/style.css" />
+    <link rel="stylesheet" href="./css/components.css" />
+    <link rel="stylesheet" href="./css/responsive.css" />
+  </head>
+  <body>
+    <section id="login-screen" class="auth-gate">
+      <div class="card auth-card">
+        <img src="./assets/counter-icon-192.png" alt="Dera Shanwari Counter" class="auth-logo" />
+        <h1>Dera Shanwari Counter</h1>
+        <p class="muted small">Sign in with an authorized Counter, Cashier, Manager, Kitchen, or Master Super Admin Google account.</p>
+        <div id="login-error" class="alert alert-danger hidden" role="alert"></div>
+        <button type="button" id="google-login-btn" class="btn btn-primary btn-block">Sign In with Google</button>
+      </div>
+    </section>
+
+    <div id="counter-shell" class="app-shell hidden">
+      <header class="topbar">
+        <div class="brand-group">
+          <img src="./assets/counter-icon-192.png" alt="Counter" class="brand-logo" />
+          <div>
+            <strong>Dera Counter</strong>
+            <div id="counter-user-meta" class="small muted">POS &amp; Dispatch</div>
+          </div>
+        </div>
+        <nav class="top-nav" aria-label="Counter navigation">
+          <button type="button" class="nav-btn active" data-tab="tables">Tables <span id="badge-tables" class="badge-count hidden">0</span></button>
+          <button type="button" class="nav-btn" data-tab="orders">Orders <span id="badge-orders" class="badge-count hidden">0</span></button>
+          <button type="button" class="nav-btn" data-tab="pos">New Order</button>
+          <button type="button" class="nav-btn" data-tab="riders">Riders &amp; COD</button>
+          <button type="button" class="nav-btn" data-tab="history">History</button>
+        </nav>
+        <div class="topbar-actions">
+          <button type="button" id="theme-toggle" class="btn btn-outline btn-sm">Theme</button>
+          <button type="button" id="signout-btn" class="btn btn-outline btn-sm">Sign Out</button>
+        </div>
+      </header>
+
+      <main class="content">
+        <section id="tab-tables" class="tab-view active" data-view="tables">
+          <div class="section-head">
+            <div>
+              <h2>Dine-In Tables</h2>
+              <p class="small muted">All table orders stay strictly inside this view. Click any occupied table to add items, print bill, bump, or collect cash.</p>
+            </div>
+            <div id="tables-summary" class="summary-stats"></div>
+          </div>
+          <div id="occupied-strip" class="occupied-strip hidden"></div>
+          <div id="tables-grid" class="tables-grid"></div>
+        </section>
+
+        <section id="tab-orders" class="tab-view" data-view="orders">
+          <div class="section-head">
+            <div>
+              <h2>Online &amp; Counter Queue</h2>
+              <p class="small muted">Delivery and takeaway orders only. Dine-in table bills are managed in Tables.</p>
+            </div>
+            <select id="orders-status-filter" class="input narrow">
+              <option value="active">Active Queue</option>
+              <option value="pending">Pending</option>
+              <option value="accepted">Accepted</option>
+              <option value="preparing">Preparing</option>
+              <option value="ready">Ready</option>
+              <option value="dispatched">Dispatched</option>
+              <option value="delivered">Delivered</option>
+            </select>
+          </div>
+          <div id="orders-list" class="orders-grid"></div>
+        </section>
+
+        <section id="tab-pos" class="tab-view" data-view="pos">
+          <div class="pos-layout">
+            <div class="pos-menu">
+              <div class="toolbar-row">
+                <input id="pos-search" type="search" class="input" placeholder="Search menu items..." />
+                <div id="pos-categories" class="cat-row"></div>
+              </div>
+              <div id="pos-menu-grid" class="menu-grid"></div>
+            </div>
+            <aside class="card pos-cart">
+              <h3>Current Ticket</h3>
+              <div class="seg-row" role="group" aria-label="Order type">
+                <button type="button" class="seg-btn active" data-pos-type="takeaway">Takeaway</button>
+                <button type="button" class="seg-btn" data-pos-type="dine_in">Dine-In</button>
+                <button type="button" class="seg-btn" data-pos-type="delivery">Delivery</button>
+              </div>
+              <div id="pos-table-wrap" class="form-group hidden">
+                <label for="pos-table-select">Select Table</label>
+                <select id="pos-table-select" class="input"></select>
+              </div>
+              <div id="pos-customer-fields" class="form-stack hidden">
+                <input id="pos-cust-name" type="text" class="input" placeholder="Customer name" />
+                <input id="pos-cust-phone" type="tel" class="input" placeholder="Phone (03xx...)" />
+                <input id="pos-cust-address" type="text" class="input" placeholder="Delivery address" />
+              </div>
+              <div id="pos-cart-items" class="cart-list"></div>
+              <div class="cart-totals">
+                <div class="total-line"><span>Subtotal</span><strong id="pos-subtotal">Rs 0</strong></div>
+                <label class="total-line"><span>Discount (Rs)</span><input id="pos-discount" type="number" min="0" value="0" class="input tiny" /></label>
+                <div class="total-line grand"><span>Total</span><strong id="pos-total">Rs 0</strong></div>
+              </div>
+              <select id="pos-payment" class="input">
+                <option value="cash">Cash</option>
+                <option value="easypaisa">EasyPaisa</option>
+                <option value="jazzcash">JazzCash</option>
+                <option value="bank_transfer">Bank Transfer</option>
+                <option value="cod">Cash on Delivery</option>
+              </select>
+              <button type="button" id="pos-submit-btn" class="btn btn-primary btn-block">Place Order &amp; Print KOT</button>
+            </aside>
+          </div>
+        </section>
+
+        <section id="tab-riders" class="tab-view" data-view="riders">
+          <div class="section-head">
+            <div>
+              <h2>Approved Riders &amp; COD Handover</h2>
+              <p class="small muted">Assign approved riders to delivery orders and confirm cash received at counter.</p>
+            </div>
+          </div>
+          <div class="card">
+            <h3>Approved Riders</h3>
+            <div id="riders-list" class="riders-grid"></div>
+          </div>
+          <div class="card">
+            <h3>Pending COD Handovers</h3>
+            <div id="cod-handovers-list" class="table-wrap"></div>
+          </div>
+        </section>
+
+        <section id="tab-history" class="tab-view" data-view="history">
+          <div class="toolbar-row">
+            <h2>Completed &amp; Cancelled History</h2>
+            <input id="history-search" type="search" class="input narrow" placeholder="Search order # or table..." />
+          </div>
+          <div class="card table-wrap" id="history-list"></div>
+        </section>
+      </main>
+    </div>
+
+    <div id="table-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="table-modal-title">
+      <div class="modal-backdrop" data-close-modal="table-modal"></div>
+      <div class="modal-card">
+        <div class="modal-head">
+          <div>
+            <h3 id="table-modal-title">Table</h3>
+            <p id="table-modal-sub" class="small muted"></p>
+          </div>
+          <button type="button" class="btn btn-outline btn-sm" data-close-modal="table-modal">Close</button>
+        </div>
+        <div id="table-modal-body" class="modal-body"></div>
+        <div id="table-modal-actions" class="modal-actions"></div>
+      </div>
+    </div>
+
+    <div id="addon-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="addon-modal-title">
+      <div class="modal-backdrop" data-close-modal="addon-modal"></div>
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3 id="addon-modal-title">Add Items to Table</h3>
+          <button type="button" class="btn btn-outline btn-sm" data-close-modal="addon-modal">Close</button>
+        </div>
+        <div class="modal-body">
+          <input id="addon-search" type="search" class="input" placeholder="Search menu..." />
+          <div id="addon-menu-list" class="addon-grid"></div>
+        </div>
+        <div class="modal-actions">
+          <strong id="addon-total-label">Add-on: Rs 0</strong>
+          <button type="button" id="addon-save-btn" class="btn btn-primary">Append Items &amp; KOT</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="print-area" class="print-area"></div>
+    <div id="toast" class="toast hidden" role="status"></div>
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>

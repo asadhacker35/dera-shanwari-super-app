@@ -1,0 +1,14 @@
+@media (max-width: 980px) {
+  .pos-layout { grid-template-columns: 1fr; }
+  .pos-cart { position: static; }
+  .topbar { flex-wrap: wrap; }
+  .top-nav { order: 3; width: 100%; }
+}
+
+@media (max-width: 600px) {
+  .content { padding: 12px; }
+  .tables-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .orders-grid { grid-template-columns: 1fr; }
+  .menu-grid { grid-template-columns: repeat(2, 1fr); }
+  .input.narrow { max-width: 100%; }
+}

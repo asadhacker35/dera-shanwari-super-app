@@ -1652,11 +1652,19 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
 
             if (tableData && tableData.status === 'occupied' && tableData.activeOrderId) {
               const existingOrderRef = doc(db, 'orders', tableData.activeOrderId);
-              const existingOrderSnap = await tx.get(existingOrderRef);
-              if (existingOrderSnap.exists()) {
+              let existingOrderSnap: Awaited<ReturnType<typeof tx.get>> | null = null;
+              try {
+                existingOrderSnap = await tx.get(existingOrderRef);
+              } catch {
+                // Existing table order belongs to a waiter or another guest session;
+                // never weaken rules to read it — fall through and create a fresh order for this table.
+                existingOrderSnap = null;
+              }
+              if (existingOrderSnap && existingOrderSnap.exists()) {
                 const existingOrd = existingOrderSnap.data() as OrderRecord;
                 const isActiveBill =
                   existingOrd.orderType === 'dine_in' &&
+                  existingOrd.customerUid === authSession.uid &&
                   !['completed', 'cancelled'].includes(existingOrd.status) &&
                   existingOrd.paymentStatus !== 'paid';
 
@@ -1701,13 +1709,6 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                     updatedAt: nowIso,
                   });
 
-                  tx.update(tableRef, {
-                    status: 'occupied',
-                    activeOrderId: existingOrd.id,
-                    guestCount: nextGuests,
-                    updatedAt: nowIso,
-                  });
-
                   const trackRef = doc(db, 'publicOrderTracking', existingOrd.id);
                   const trackSnap = await tx.get(trackRef);
                   if (trackSnap.exists()) {
@@ -1736,10 +1737,10 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
               }
             }
 
-            // Table is free (or no active bill) -> create new order AND occupy table atomically.
-            // publicOrderTracking is written separately right after so a tracking failure never fails checkout.
+            // Table is free (or occupied by another session) -> create new order;
+            // only mark the table occupied if it is currently free (matching Firestore rules).
             tx.set(doc(db, 'orders', orderId), cleanOrderDoc);
-            if (tableSnap.exists()) {
+            if (tableSnap.exists() && tableData?.status === 'free') {
               tx.update(tableRef, {
                 status: 'occupied',
                 activeOrderId: orderId,

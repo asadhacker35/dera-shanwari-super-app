@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Dera Shanwari — Order Online</title>
+    <meta name="description" content="Order authentic Shanwari Karahi, BBQ, Tandoor, and Fast Food online with GPS delivery, EasyPaisa, JazzCash, Bank Transfer & Cash on Delivery." />
+    <meta name="theme-color" content="#DC2626" />
+    <link rel="icon" type="image/png" href="./assets/favicon.png" />
+    <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png" />
+    <link rel="stylesheet" href="./css/style.css" />
+    <link rel="stylesheet" href="./css/components.css" />
+    <link rel="stylesheet" href="./css/responsive.css" />
+  </head>
+  <body>
+    <header class="app-header">
+      <div class="header-inner">
+        <a href="#home" class="brand" data-nav="home">
+          <img src="./assets/customer-icon-192.png" alt="Dera Shanwari" class="brand-logo" />
+          <div class="brand-text">
+            <strong>Dera Shanwari</strong>
+            <span id="store-status-label">Restaurant &amp; Fast Food</span>
+          </div>
+        </a>
+        <div class="header-actions">
+          <span id="net-badge" class="status-dot status-online" title="Connection status">Online</span>
+          <button type="button" id="theme-toggle" class="btn btn-icon" aria-label="Toggle theme">◐</button>
+          <button type="button" id="auth-btn" class="btn btn-outline btn-sm">Sign In</button>
+          <button type="button" id="cart-open-btn" class="btn btn-primary btn-sm" data-nav="cart">
+            Cart (<span id="header-cart-count">0</span>)
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main id="app-main" class="app-main">
+      <!-- HOME / MENU VIEW -->
+      <section id="view-home" class="view active" data-view="home">
+        <div class="hero-card">
+          <div>
+            <p class="eyebrow">Authentic Peshawari Taste</p>
+            <h1 id="hero-title">Fresh Karahi, BBQ &amp; Fast Food</h1>
+            <p id="hero-subtitle" class="muted">Order Dine-In QR, Takeaway, or fast GPS Delivery.</p>
+          </div>
+          <div class="order-type-switch" role="group" aria-label="Order type">
+            <button type="button" class="type-pill active" data-order-type="delivery">Delivery</button>
+            <button type="button" class="type-pill" data-order-type="takeaway">Takeaway</button>
+            <button type="button" class="type-pill" data-order-type="dine_in">Dine-In</button>
+          </div>
+        </div>
+
+        <div id="offers-section" class="section hidden">
+          <div class="section-head">
+            <h2>Daily Offers</h2>
+            <span class="badge badge-accent">Live Deals</span>
+          </div>
+          <div id="offers-grid" class="card-grid"></div>
+        </div>
+
+        <div class="toolbar">
+          <input type="search" id="menu-search" class="input" placeholder="Search Karahi, Tikka, Burger, Chai..." />
+          <div id="category-tabs" class="chip-row"></div>
+        </div>
+
+        <div id="menu-grid" class="card-grid">
+          <div class="empty-state">Loading live menu from Firebase...</div>
+        </div>
+      </section>
+
+      <!-- CART & CHECKOUT VIEW -->
+      <section id="view-cart" class="view" data-view="cart">
+        <div class="section-head">
+          <h2>Your Cart &amp; Checkout</h2>
+          <button type="button" class="btn btn-outline btn-sm" data-nav="home">Continue Ordering</button>
+        </div>
+        <div class="checkout-layout">
+          <div class="card">
+            <h3>Selected Items</h3>
+            <div id="cart-items" class="list-stack"></div>
+            <div id="cart-totals" class="totals-box"></div>
+          </div>
+
+          <form id="checkout-form" class="card form-stack" novalidate>
+            <h3>Order Details</h3>
+            <div class="order-type-switch" role="group" aria-label="Checkout order type">
+              <button type="button" class="type-pill active" data-order-type="delivery">Delivery</button>
+              <button type="button" class="type-pill" data-order-type="takeaway">Takeaway</button>
+              <button type="button" class="type-pill" data-order-type="dine_in">Dine-In</button>
+            </div>
+
+            <div class="form-group">
+              <label for="cust-name">Full Name</label>
+              <input id="cust-name" type="text" class="input" maxlength="120" placeholder="Your name" required />
+            </div>
+            <div class="form-group">
+              <label for="cust-phone">Mobile Number</label>
+              <input id="cust-phone" type="tel" class="input" maxlength="32" placeholder="03XX-XXXXXXX" required />
+            </div>
+
+            <div id="dinein-fields" class="form-row hidden">
+              <div class="form-group">
+                <label for="dinein-table">Table Number</label>
+                <input id="dinein-table" type="text" class="input" maxlength="20" placeholder="1" value="1" />
+              </div>
+              <div class="form-group">
+                <label for="dinein-guests">Guests</label>
+                <input id="dinein-guests" type="number" class="input" min="1" max="40" value="2" />
+              </div>
+            </div>
+
+            <div id="delivery-fields" class="form-stack">
+              <div class="form-group">
+                <label for="cust-address">Delivery Address</label>
+                <textarea id="cust-address" class="input" rows="2" maxlength="400" placeholder="Street, house/flat, landmark..."></textarea>
+              </div>
+              <div class="inline-actions">
+                <button type="button" id="share-gps-btn" class="btn btn-outline btn-sm">Share Location</button>
+                <button type="button" id="clear-gps-btn" class="btn btn-ghost btn-sm hidden">Clear GPS</button>
+                <span id="gps-status" class="muted small"></span>
+              </div>
+              <a id="gps-map-link" href="#" target="_blank" rel="noopener noreferrer" class="small link hidden">Open pinned location in Google Maps</a>
+            </div>
+
+            <div class="form-group">
+              <label for="payment-method">Payment Method</label>
+              <select id="payment-method" class="input">
+                <option value="Cash on Delivery">Cash on Delivery</option>
+                <option value="Cash">Cash (Dine-In / Takeaway)</option>
+                <option value="EasyPaisa">EasyPaisa</option>
+                <option value="JazzCash">JazzCash</option>
+                <option value="Bank Transfer">Bank Transfer</option>
+              </select>
+            </div>
+
+            <div id="digital-payment-fields" class="form-group hidden">
+              <label for="payment-tid">Transaction ID (TID)</label>
+              <input id="payment-tid" type="text" class="input" maxlength="80" placeholder="Paste EasyPaisa / JazzCash / Bank TID" />
+            </div>
+
+            <div class="form-group">
+              <label for="order-note">Order Instructions (optional)</label>
+              <input id="order-note" type="text" class="input" maxlength="200" placeholder="Spice level, no onions, doorbell..." />
+            </div>
+
+            <div id="checkout-error" class="alert alert-danger hidden" role="alert"></div>
+            <button type="submit" id="place-order-btn" class="btn btn-primary btn-block">Place Order</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- ORDERS & LIVE TRACKING VIEW -->
+      <section id="view-orders" class="view" data-view="orders">
+        <div class="section-head">
+          <h2>My Orders &amp; Tracking</h2>
+          <span id="queued-count-badge" class="badge badge-warn hidden"></span>
+        </div>
+        <div id="tracking-panel" class="card hidden"></div>
+        <div id="orders-history-list" class="list-stack">
+          <div class="empty-state">No orders placed on this device yet.</div>
+        </div>
+      </section>
+
+      <!-- ACCOUNT / INFO VIEW -->
+      <section id="view-account" class="view" data-view="account">
+        <div class="card form-stack">
+          <h2>Account &amp; Restaurant Info</h2>
+          <div id="account-summary" class="muted">Ordering as guest. Sign in with Google to sync your verified identity.</div>
+          <div class="inline-actions">
+            <button type="button" id="account-signin-btn" class="btn btn-primary">Sign In with Google</button>
+            <button type="button" id="account-signout-btn" class="btn btn-outline hidden">Sign Out</button>
+          </div>
+          <hr class="divider" />
+          <div id="restaurant-info" class="small muted">Loading restaurant details...</div>
+        </div>
+      </section>
+    </main>
+
+    <nav class="bottom-nav" aria-label="Primary navigation">
+      <button type="button" class="nav-tab active" data-nav="home">Menu</button>
+      <button type="button" class="nav-tab" data-nav="cart">Cart (<span id="nav-cart-count">0</span>)</button>
+      <button type="button" class="nav-tab" data-nav="orders">Orders</button>
+      <button type="button" class="nav-tab" data-nav="account">Account</button>
+    </nav>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <script type="module" src="./js/app.js"></script>
+  </body>
+</html>
