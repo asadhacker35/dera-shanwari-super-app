@@ -69,8 +69,17 @@ service cloud.firestore {
         hasRoleInDoc(get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data, allowedRoles, true);
     }
 
+    function isEmailRevoked() {
+      return authEmailLower() != '' &&
+        exists(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())) && (
+          get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.get('active', false) != true ||
+          get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.get('status', '') != 'active'
+        );
+    }
+
     function hasAdminRole(allowedRoles) {
       return isVerifiedUser() &&
+        !isEmailRevoked() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
         hasRoleInDoc(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data, allowedRoles, false);
     }
@@ -565,11 +574,13 @@ service cloud.firestore {
         isNonEmptyString(data.customerPhone, 32) &&
         data.items is list && data.items.size() >= 1 && data.items.size() <= 60 &&
         data.subtotalPkr is number && data.subtotalPkr >= 0 && data.subtotalPkr <= 500000 &&
-        data.discountPkr == 0 &&
+        data.discountPkr is number && data.discountPkr >= 0 && data.discountPkr <= data.subtotalPkr &&
+        data.discountPkr <= 500000 &&
         data.taxPkr is number && data.taxPkr >= 0 && data.taxPkr <= 100000 &&
         data.deliveryFeePkr is number && data.deliveryFeePkr >= 0 && data.deliveryFeePkr <= 10000 &&
         data.extraChargesPkr == 0 &&
         data.totalPkr is number && data.totalPkr >= 0 && data.totalPkr <= 600000 &&
+        data.totalPkr == data.subtotalPkr - data.discountPkr + data.taxPkr + data.deliveryFeePkr &&
         data.paidPkr == 0 &&
         data.paymentMethod in ['Cash on Delivery', 'EasyPaisa', 'JazzCash', 'Cash'] &&
         data.paymentStatus in ['unpaid', 'partial'] &&

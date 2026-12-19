@@ -1,5 +1,6 @@
 {
   "hosting": {
+    "site": "gen-lang-client-0720723059-d0609",
     "public": "dist",
     "ignore": [
       "firebase.json",
@@ -78,6 +79,7 @@
     ]
   },
   "firestore": {
+    "database": "ai-studio-android-derashan-98dceec4-93fc-4e01-84ca-3f9b56493693",
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json"
   },

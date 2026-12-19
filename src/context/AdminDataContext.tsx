@@ -3696,6 +3696,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       rider: RiderRecord,
       options?: {allowReassign?: boolean},
     ) => {
+      if (!isCounterAuthorized && !isAuthorizedAdmin) {
+        pushToast('error', 'Only authorized Counter or Super Admin accounts can assign riders.');
+        return;
+      }
       if (order.orderType !== 'delivery') {
         pushToast('warning', 'Only delivery orders can be assigned to a rider.');
         return;
@@ -3763,11 +3767,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               prevRiderRef ? tx.get(prevRiderRef) : Promise.resolve(null),
             ]);
 
-            if (riderSnap.exists()) {
-              const liveRider = riderSnap.data() as RiderRecord;
-              if (liveRider.status !== 'approved') {
-                throw new Error(`Rider ${liveRider.name || rider.name} is not approved.`);
-              }
+            if (!riderSnap.exists()) {
+              throw new Error(`Rider ${rider.name} does not exist in Firestore and cannot be assigned.`);
+            }
+            const liveRider = riderSnap.data() as RiderRecord;
+            if (liveRider.status !== 'approved') {
+              throw new Error(`Rider ${liveRider.name || rider.name} is not approved.`);
             }
 
             const computedRevision = (liveOrder.orderRevision || 1) + 1;
@@ -3856,11 +3861,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               }),
               {merge: true},
             );
-            if (riderSnap.exists()) {
-              tx.update(riderRef, {activeOrderId: orderDocId, updatedAt: nowIso});
-            } else {
-              tx.set(riderRef, {activeOrderId: orderDocId, updatedAt: nowIso}, {merge: true});
-            }
+            tx.update(riderRef, {activeOrderId: orderDocId, updatedAt: nowIso});
 
             return {
               computedRevision,
@@ -4018,7 +4019,17 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       });
       pushToast('success', `Rider ${rider.name} assigned to ${liveOrderForPush.orderNumber} (awaiting rider acceptance).`);
     },
-    [safeSetDoc, safeUpdateDoc, isOnline, canSyncCloud, user, adminProfile, pushToast],
+    [
+      safeSetDoc,
+      safeUpdateDoc,
+      isOnline,
+      canSyncCloud,
+      isCounterAuthorized,
+      isAuthorizedAdmin,
+      user,
+      adminProfile,
+      pushToast,
+    ],
   );
 
   const confirmRiderCashAtCounter = useCallback(

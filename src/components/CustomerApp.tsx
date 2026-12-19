@@ -53,8 +53,10 @@ import {
   runTransaction,
   setDoc,
   updateDoc,
+  writeBatch,
 } from 'firebase/firestore';
-import {db} from '../firebase';
+import {onAuthStateChanged, signInAnonymously} from 'firebase/auth';
+import {auth, authPersistenceReady, db} from '../firebase';
 import {useOnlineStatus} from '../hooks/usePWA';
 import {ThemeToggleButton} from '../lib/theme';
 import {LiveDeliveryMap} from './LiveDeliveryMap';
@@ -291,7 +293,82 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
   const [resubmitTid, setResubmitTid] = useState('');
   const [resubmitProofUrl, setResubmitProofUrl] = useState('');
   const [resubmittingProof, setResubmittingProof] = useState(false);
+  const [customerUid, setCustomerUid] = useState<string>(() => auth.currentUser?.uid || '');
   const submitLockRef = useRef(false);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      setCustomerUid(fbUser?.uid || '');
+    });
+    return unsub;
+  }, []);
+
+  const ensureCustomerAuthUid = useCallback(async (): Promise<{uid: string; actorEmail: string}> => {
+    await authPersistenceReady;
+    if (typeof auth.authStateReady === 'function') {
+      await auth.authStateReady();
+    }
+    let currentUser = auth.currentUser;
+    if (!currentUser) {
+      try {
+        const cred = await signInAnonymously(auth);
+        currentUser = cred.user;
+      } catch (authErr: unknown) {
+        const code =
+          typeof authErr === 'object' && authErr !== null && 'code' in authErr
+            ? String((authErr as {code?: unknown}).code || '')
+            : '';
+        if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+          throw new Error(
+            'Guest checkout sign-in is disabled in Firebase Authentication. Enable Anonymous sign-in in Firebase Console (Authentication → Sign-in method → Anonymous) or sign in with Google.',
+          );
+        }
+        throw authErr;
+      }
+    }
+    const uid = currentUser.uid;
+    setCustomerUid(uid);
+    const actorEmail =
+      currentUser.emailVerified && currentUser.email
+        ? currentUser.email.toLowerCase()
+        : `customer:${uid}`;
+    return {uid, actorEmail};
+  }, []);
+
+  const isOfflineLikeCheckoutError = useCallback((err: unknown): boolean => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as {code?: unknown}).code || '').toLowerCase()
+        : '';
+    if (
+      code.includes('permission-denied') ||
+      code.includes('unauthenticated') ||
+      code.includes('operation-not-allowed') ||
+      code.includes('admin-restricted-operation') ||
+      code.includes('invalid-argument') ||
+      code.includes('failed-precondition')
+    ) {
+      return false;
+    }
+    const msg = err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
+    if (
+      msg.includes('permission') ||
+      msg.includes('guest checkout sign-in is disabled') ||
+      msg.includes('anonymous sign-in') ||
+      msg.includes('unauthenticated')
+    ) {
+      return false;
+    }
+    return (
+      code.includes('unavailable') ||
+      code.includes('network-request-failed') ||
+      msg.includes('offline') ||
+      msg.includes('failed to fetch') ||
+      msg.includes('network') ||
+      msg.includes('unavailable')
+    );
+  }, []);
 
   // Dish Details & Variant / Size / Extras Selector Modal State
   const [selectedDishModal, setSelectedDishModal] = useState<MenuItem | null>(null);
@@ -656,7 +733,20 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
 
     let cancelled = false;
     const flush = async () => {
+      let authSession: {uid: string; actorEmail: string};
+      try {
+        authSession = await ensureCustomerAuthUid();
+      } catch (err) {
+        if (!cancelled && err instanceof Error) {
+          showToast(err.message);
+        }
+        return;
+      }
+
       const remaining = [...queued];
+      const mismatched: typeof queued = [];
+      let syncedCount = 0;
+
       while (remaining.length > 0 && !cancelled) {
         const next = remaining[0];
         const orderId = String(next.orderDoc.id || '');
@@ -664,30 +754,49 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
           remaining.shift();
           continue;
         }
+        const existingUid = String(next.orderDoc.customerUid || '');
+        if (existingUid && existingUid !== authSession.uid) {
+          // Never silently reassign a queued order belonging to a different Firebase UID
+          mismatched.push(remaining.shift()!);
+          continue;
+        }
+        const orderPayload: Record<string, unknown> = {
+          ...next.orderDoc,
+          customerUid: authSession.uid,
+        };
         try {
-          await setDoc(doc(db, 'orders', orderId), next.orderDoc);
-          await setDoc(doc(db, 'publicOrderTracking', orderId), next.trackingDoc);
+          const batch = writeBatch(db);
+          batch.set(doc(db, 'orders', orderId), orderPayload);
+          batch.set(doc(db, 'publicOrderTracking', orderId), next.trackingDoc);
+          await batch.commit();
           setOrderHistory(updateLocalOrderStatus(orderId, 'pending'));
           remaining.shift();
-        } catch {
+          syncedCount += 1;
+        } catch (err) {
+          if (!isOfflineLikeCheckoutError(err) && err instanceof Error) {
+            showToast(`Could not sync queued order: ${err.message}`);
+          }
           break;
         }
       }
-      clearQueuedCustomerOrders(remaining);
-      setQueuedCount(remaining.length);
-      if (remaining.length === 0 && queued.length > 0) {
+      const persisted = [...mismatched, ...remaining];
+      clearQueuedCustomerOrders(persisted);
+      setQueuedCount(persisted.length);
+      if (syncedCount > 0) {
         showToast('Offline order synced to Dera Shanwari kitchen!');
+      } else if (mismatched.length > 0 && remaining.length === 0) {
+        showToast('A queued order belongs to a different account session and was not reassigned.');
       }
     };
     void flush();
     return () => {
       cancelled = true;
     };
-  }, [isOnline, showToast]);
+  }, [isOnline, showToast, ensureCustomerAuthUid, isOfflineLikeCheckoutError]);
 
-  // Subscribe to active tracked order non-PII status updates
+  // Subscribe to active tracked order non-PII status updates (requires authenticated UID per Firestore rules)
   useEffect(() => {
-    if (!activeTrackOrderId || !isOnline) {
+    if (!activeTrackOrderId || !isOnline || !customerUid) {
       setLiveTracking(null);
       return;
     }
@@ -708,7 +817,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       () => {},
     );
     return unsub;
-  }, [activeTrackOrderId, isOnline]);
+  }, [activeTrackOrderId, isOnline, customerUid]);
 
   const toggleFavorite = (itemId: string) => {
     setFavorites((prev) => {
@@ -1408,132 +1517,130 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
 
     if (isOnline) {
       try {
+        const authSession = await ensureCustomerAuthUid();
+        cleanOrderDoc.customerUid = authSession.uid;
+
         if (orderType === 'dine_in' && resolvedTableId) {
           // Concurrency-safe Firestore transaction:
           // - If table already has an active unsettled order, APPEND new items to the SAME table bill.
           // - Otherwise create new order AND mark table Occupied with guestCount atomically!
-          const txResult = await Promise.race([
-            runTransaction(db, async (tx) => {
-              const tableRef = doc(db, 'tables', resolvedTableId);
-              const tableSnap = await tx.get(tableRef);
-              const tableData = tableSnap.exists() ? (tableSnap.data() as DiningTable) : null;
+          const txResult = await runTransaction(db, async (tx) => {
+            const tableRef = doc(db, 'tables', resolvedTableId);
+            const tableSnap = await tx.get(tableRef);
+            const tableData = tableSnap.exists() ? (tableSnap.data() as DiningTable) : null;
 
-              if (tableData && tableData.status === 'occupied' && tableData.activeOrderId) {
-                const existingOrderRef = doc(db, 'orders', tableData.activeOrderId);
-                const existingOrderSnap = await tx.get(existingOrderRef);
-                if (existingOrderSnap.exists()) {
-                  const existingOrd = existingOrderSnap.data() as OrderRecord;
-                  const isActiveBill =
-                    existingOrd.orderType === 'dine_in' &&
-                    !['completed', 'cancelled'].includes(existingOrd.status) &&
-                    existingOrd.paymentStatus !== 'paid';
+            if (tableData && tableData.status === 'occupied' && tableData.activeOrderId) {
+              const existingOrderRef = doc(db, 'orders', tableData.activeOrderId);
+              const existingOrderSnap = await tx.get(existingOrderRef);
+              if (existingOrderSnap.exists()) {
+                const existingOrd = existingOrderSnap.data() as OrderRecord;
+                const isActiveBill =
+                  existingOrd.orderType === 'dine_in' &&
+                  !['completed', 'cancelled'].includes(existingOrd.status) &&
+                  existingOrd.paymentStatus !== 'paid';
 
-                  if (isActiveBill) {
-                    const addOnBatchId = `addon_${Date.now()}_${randSuffix}`;
-                    const addOnItems: OrderLineItem[] = taggedItems.map((li, idx) => ({
-                      ...li,
-                      lineId: `${li.lineId}_${addOnBatchId}_${idx}`,
-                      isAddOn: true,
-                      batchId: addOnBatchId,
-                      source: 'customer_qr',
-                      addedAt: nowIso,
-                    }));
-                    const mergedItems = [...(existingOrd.items || []), ...addOnItems];
-                    const nextSubtotal = mergedItems.reduce((s, li) => s + Math.round(li.lineTotalPkr || 0), 0);
-                    const taxPct = Number(settings.taxPercent || 0);
-                    const nextTax = taxPct > 0 ? Math.round(nextSubtotal * (taxPct / 100)) : Math.round(existingOrd.taxPkr || 0);
-                    const nextTotal = Math.max(
-                      0,
-                      nextSubtotal -
-                        Math.round(existingOrd.discountPkr || 0) +
-                        nextTax +
-                        Math.round(existingOrd.deliveryFeePkr || 0) +
-                        Math.round(existingOrd.extraChargesPkr || 0),
-                    );
-                    const nextGuests = Math.max(1, Math.min(40, safeGuests || existingOrd.guestCount || tableData.guestCount || 2));
+                if (isActiveBill) {
+                  const addOnBatchId = `addon_${Date.now()}_${randSuffix}`;
+                  const addOnItems: OrderLineItem[] = taggedItems.map((li, idx) => ({
+                    ...li,
+                    lineId: `${li.lineId}_${addOnBatchId}_${idx}`,
+                    isAddOn: true,
+                    batchId: addOnBatchId,
+                    source: 'customer_qr',
+                    addedAt: nowIso,
+                  }));
+                  const mergedItems = [...(existingOrd.items || []), ...addOnItems];
+                  const nextSubtotal = mergedItems.reduce((s, li) => s + Math.round(li.lineTotalPkr || 0), 0);
+                  const taxPct = Number(settings.taxPercent || 0);
+                  const nextTax = taxPct > 0 ? Math.round(nextSubtotal * (taxPct / 100)) : Math.round(existingOrd.taxPkr || 0);
+                  const nextTotal = Math.max(
+                    0,
+                    nextSubtotal -
+                      Math.round(existingOrd.discountPkr || 0) +
+                      nextTax +
+                      Math.round(existingOrd.deliveryFeePkr || 0) +
+                      Math.round(existingOrd.extraChargesPkr || 0),
+                  );
+                  const nextGuests = Math.max(1, Math.min(40, safeGuests || existingOrd.guestCount || tableData.guestCount || 2));
 
-                    tx.update(existingOrderRef, {
-                      items: mergedItems,
-                      subtotalPkr: nextSubtotal,
-                      taxPkr: nextTax,
+                  tx.update(existingOrderRef, {
+                    items: mergedItems,
+                    subtotalPkr: nextSubtotal,
+                    taxPkr: nextTax,
+                    totalPkr: nextTotal,
+                    guestCount: nextGuests,
+                    lastAddOnId: addOnBatchId,
+                    lastAddOnAt: nowIso,
+                    lastAddOnItems: addOnItems,
+                    notes: (
+                      existingOrd.notes
+                        ? `${existingOrd.notes} | Add-on: ${addOnItems.map((i) => `${i.quantity}x ${i.name}`).join(', ')}`
+                        : combinedNote
+                    ).slice(0, 300),
+                    updatedAt: nowIso,
+                  });
+
+                  tx.update(tableRef, {
+                    status: 'occupied',
+                    activeOrderId: existingOrd.id,
+                    guestCount: nextGuests,
+                    updatedAt: nowIso,
+                  });
+
+                  const trackRef = doc(db, 'publicOrderTracking', existingOrd.id);
+                  const trackSnap = await tx.get(trackRef);
+                  if (trackSnap.exists()) {
+                    tx.update(trackRef, {
                       totalPkr: nextTotal,
                       guestCount: nextGuests,
-                      lastAddOnId: addOnBatchId,
-                      lastAddOnAt: nowIso,
-                      lastAddOnItems: addOnItems,
-                      notes: (
-                        existingOrd.notes
-                          ? `${existingOrd.notes} | Add-on: ${addOnItems.map((i) => `${i.quantity}x ${i.name}`).join(', ')}`
-                          : combinedNote
-                      ).slice(0, 300),
                       updatedAt: nowIso,
                     });
-
-                    tx.update(tableRef, {
-                      status: 'occupied',
-                      activeOrderId: existingOrd.id,
-                      guestCount: nextGuests,
-                      updatedAt: nowIso,
-                    });
-
-                    const trackRef = doc(db, 'publicOrderTracking', existingOrd.id);
-                    const trackSnap = await tx.get(trackRef);
-                    if (trackSnap.exists()) {
-                      tx.update(trackRef, {
-                        totalPkr: nextTotal,
-                        guestCount: nextGuests,
-                        updatedAt: nowIso,
-                      });
-                    }
-
-                    tx.set(doc(db, `orders/${existingOrd.id}/events`, `evt_${addOnBatchId}`), {
-                      action: 'customer_qr_addon_added',
-                      note: `Customer QR added ${addOnItems.map((i) => `${i.quantity}x ${i.name}`).join(', ')} (${nextGuests} guests)`,
-                      actorEmail: effectiveName || 'customer_qr',
-                      createdAt: nowIso,
-                    });
-
-                    return {
-                      merged: true,
-                      orderId: existingOrd.id,
-                      orderNumber: existingOrd.orderNumber,
-                      totalPkr: nextTotal,
-                      items: mergedItems,
-                    };
                   }
+
+                  tx.set(doc(db, `orders/${existingOrd.id}/events`, `evt_${addOnBatchId}`), {
+                    action: 'customer_qr_addon_added',
+                    note: `Customer QR added ${addOnItems.map((i) => `${i.quantity}x ${i.name}`).join(', ')} (${nextGuests} guests)`,
+                    actorEmail: authSession.actorEmail,
+                    createdAt: nowIso,
+                  });
+
+                  return {
+                    merged: true,
+                    orderId: existingOrd.id,
+                    orderNumber: existingOrd.orderNumber,
+                    totalPkr: nextTotal,
+                    items: mergedItems,
+                  };
                 }
               }
+            }
 
-              // Table is free (or no active bill) -> create new order AND occupy table atomically
-              tx.set(doc(db, 'orders', orderId), cleanOrderDoc);
-              tx.set(doc(db, 'publicOrderTracking', orderId), trackingDoc);
-              if (tableSnap.exists()) {
-                tx.update(tableRef, {
-                  status: 'occupied',
-                  activeOrderId: orderId,
-                  guestCount: safeGuests,
-                  updatedAt: nowIso,
-                });
-              }
-              tx.set(doc(db, `orders/${orderId}/events`, `evt_qr_${Date.now()}`), {
-                action: 'customer_qr_order_created',
-                note: `Dine-in order placed for ${tableBadge} (${safeGuests} guests)`,
-                actorEmail: effectiveName || 'customer_qr',
-                createdAt: nowIso,
+            // Table is free (or no active bill) -> create new order AND occupy table atomically
+            tx.set(doc(db, 'orders', orderId), cleanOrderDoc);
+            tx.set(doc(db, 'publicOrderTracking', orderId), trackingDoc);
+            if (tableSnap.exists()) {
+              tx.update(tableRef, {
+                status: 'occupied',
+                activeOrderId: orderId,
+                guestCount: safeGuests,
+                updatedAt: nowIso,
               });
+            }
+            tx.set(doc(db, `orders/${orderId}/events`, `evt_qr_${Date.now()}`), {
+              action: 'customer_qr_order_created',
+              note: `Dine-in order placed for ${tableBadge} (${safeGuests} guests)`,
+              actorEmail: authSession.actorEmail,
+              createdAt: nowIso,
+            });
 
-              return {
-                merged: false,
-                orderId,
-                orderNumber,
-                totalPkr: grandTotalPkr,
-                items: taggedItems,
-              };
-            }),
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error('network_timeout_offline_fallback')), 9000),
-            ),
-          ]);
+            return {
+              merged: false,
+              orderId,
+              orderNumber,
+              totalPkr: grandTotalPkr,
+              items: taggedItems,
+            };
+          });
 
           mergedIntoExistingBill = txResult.merged;
           finalOrderId = txResult.orderId;
@@ -1541,25 +1648,14 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
           finalTotalPkr = txResult.totalPkr;
           finalItems = txResult.items;
         } else {
-          await Promise.race([
-            Promise.all([
-              setDoc(doc(db, 'orders', orderId), cleanOrderDoc),
-              setDoc(doc(db, 'publicOrderTracking', orderId), trackingDoc),
-            ]),
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error('network_timeout_offline_fallback')), 8000),
-            ),
-          ]);
+          // Atomic batch write ensures order and tracking doc either both commit or both fail
+          const batch = writeBatch(db);
+          batch.set(doc(db, 'orders', orderId), cleanOrderDoc);
+          batch.set(doc(db, 'publicOrderTracking', orderId), trackingDoc);
+          await batch.commit();
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message.toLowerCase() : '';
-        if (
-          !navigator.onLine ||
-          msg.includes('offline') ||
-          msg.includes('network') ||
-          msg.includes('unavailable') ||
-          msg.includes('timeout')
-        ) {
+        if (isOfflineLikeCheckoutError(err)) {
           savedOffline = true;
         } else {
           submitLockRef.current = false;
@@ -1626,6 +1722,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     setResubmittingProof(true);
     const nowIso = new Date().toISOString();
     try {
+      const authSession = await ensureCustomerAuthUid();
       const orderPatch: Record<string, unknown> = {
         paymentVerificationStatus: 'pending_verification',
         paymentRejectedReason: '',
@@ -1645,7 +1742,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       await setDoc(doc(db, `orders/${orderId}/events`, `evt_resubmit_${Date.now()}`), {
         action: 'customer_payment_proof_resubmitted',
         note: `Customer resubmitted payment proof${resubmitTid.trim() ? ` (TID: ${resubmitTid.trim()})` : ''}`,
-        actorEmail: savedAddress?.name || 'customer',
+        actorEmail: authSession.actorEmail,
         createdAt: nowIso,
       });
       setResubmitTid('');
