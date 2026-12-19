@@ -489,6 +489,7 @@ service cloud.firestore {
           'rejectedAt', 'rejectedReason',
           'printCount', 'kitchenPrintCount', 'customerPrintCount', 'lastPrintJobId', 'lastPrintStatus', 'lastPrintedAt',
           'isServed', 'servedAt', 'servedBy', 'lastEditedAt', 'lastEditedBy', 'lastEditReason',
+          'lastTableTransferFrom', 'lastTableTransferTo', 'lastTableTransferAt', 'lastTableTransferBy',
           'needsAdminReview', 'legacyMigratedAt', 'createdBy', 'createdAt', 'updatedAt'
         ]) &&
         isNonEmptyString(data.orderNumber, 40) &&
@@ -542,6 +543,10 @@ service cloud.firestore {
         (data.get('paymentStateNormalized', null) == null || data.paymentStateNormalized in [
           'UNPAID', 'PARTIALLY_PAID', 'PAID', 'REFUNDED', 'PARTIALLY_REFUNDED'
         ]) &&
+        isNullableString(data.get('lastTableTransferFrom', null), 40) &&
+        isNullableString(data.get('lastTableTransferTo', null), 40) &&
+        isNullableDate(data.get('lastTableTransferAt', null)) &&
+        isNullableString(data.get('lastTableTransferBy', null), 120) &&
         isNullableDate(data.get('kitchenSentAt', null)) &&
         isNullableDate(data.get('createdAt', null)) &&
         isNullableDate(data.get('updatedAt', null));
@@ -582,7 +587,7 @@ service cloud.firestore {
         data.totalPkr is number && data.totalPkr >= 0 && data.totalPkr <= 600000 &&
         data.totalPkr == data.subtotalPkr - data.discountPkr + data.taxPkr + data.deliveryFeePkr &&
         data.paidPkr == 0 &&
-        data.paymentMethod in ['Cash on Delivery', 'EasyPaisa', 'JazzCash', 'Cash'] &&
+        data.paymentMethod in ['Cash on Delivery', 'EasyPaisa', 'JazzCash', 'Bank Transfer', 'Cash'] &&
         data.paymentStatus in ['unpaid', 'partial'] &&
         (data.get('paymentVerificationStatus', null) == null || data.paymentVerificationStatus in ['not_required', 'pending_verification']) &&
         (data.get('codCollectionStatus', null) == null || data.codCollectionStatus in ['not_applicable', 'pending']) &&
@@ -1465,11 +1470,25 @@ service cloud.firestore {
           incoming().number == existing().number &&
           incoming().seats == existing().seats &&
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'activeOrderId', 'guestCount', 'serverName', 'updatedAt']) && (
-            // Standard Waiter can ONLY occupy a table (NEVER free a table!)
+            // Standard Waiter can ONLY occupy a table (NEVER free a table arbitrarily!)
             incoming().status == 'occupied' ||
             // Waiter with explicit canReleaseTables == true may release an occupied table
             (canReleaseTables() &&
-              incoming().status == 'free')
+              incoming().status == 'free') ||
+            // Atomic table transfer: Waiter may free source table ONLY when moving its active dine-in order
+            // to a different occupied destination table in the same Firestore transaction.
+            (incoming().status == 'free' &&
+              existing().status == 'occupied' &&
+              isNonEmptyString(existing().activeOrderId, 128) &&
+              incoming().get('activeOrderId', '') == '' &&
+              existsAfter(/databases/$(database)/documents/orders/$(existing().activeOrderId)) &&
+              getAfter(/databases/$(database)/documents/orders/$(existing().activeOrderId)).data.get('orderType', '') == 'dine_in' &&
+              isNonEmptyString(getAfter(/databases/$(database)/documents/orders/$(existing().activeOrderId)).data.get('tableId', ''), 128) &&
+              getAfter(/databases/$(database)/documents/orders/$(existing().activeOrderId)).data.get('tableId', '') != tableId &&
+              !(getAfter(/databases/$(database)/documents/orders/$(existing().activeOrderId)).data.get('status', '') in ['completed', 'cancelled']) &&
+              existsAfter(/databases/$(database)/documents/tables/$(getAfter(/databases/$(database)/documents/orders/$(existing().activeOrderId)).data.tableId)) &&
+              getAfter(/databases/$(database)/documents/tables/$(getAfter(/databases/$(database)/documents/orders/$(existing().activeOrderId)).data.tableId)).data.get('status', '') == 'occupied' &&
+              getAfter(/databases/$(database)/documents/tables/$(getAfter(/databases/$(database)/documents/orders/$(existing().activeOrderId)).data.tableId)).data.get('activeOrderId', '') == existing().activeOrderId)
           )) ||
         // Authenticated Customer QR dine-in order atomic table occupancy (must be free and linked to customer's own dine-in order)
         (isSignedIn() &&
@@ -1531,10 +1550,96 @@ service cloud.firestore {
         (isValidOrder(incoming()) && (
           // Full Admin may update any order (including audited post-completion overrides & legacy backfill)
           isAdmin() ||
-          // Counter staff may update active orders only; completed & cancelled orders are read-only for Counter
+          // Counter staff permission boundaries (explicit affectedKeys().hasOnly() allow-lists).
+          // Completed & cancelled orders are strictly read-only for Counter.
+          // Ownership, audit, refund, discount, credit reversal, and payment verification fields are protected.
           (isCounterStaff() &&
-            !(existing().status in ['completed', 'cancelled'])) ||
-          // STRICT ENFORCEMENT: Waiter can ONLY append items/notes or mark served on active dine_in orders;
+            !(existing().status in ['completed', 'cancelled']) &&
+            incoming().get('customerUid', '') == existing().get('customerUid', '') &&
+            incoming().get('createdByUid', '') == existing().get('createdByUid', '') &&
+            incoming().get('createdByRole', '') == existing().get('createdByRole', '') &&
+            incoming().get('createdDeviceId', '') == existing().get('createdDeviceId', '') &&
+            incoming().get('createdBy', '') == existing().get('createdBy', '') &&
+            incoming().get('createdAt', '') == existing().get('createdAt', '') &&
+            incoming().get('refundedPkr', 0) == existing().get('refundedPkr', 0) &&
+            incoming().get('paymentVerificationStatus', '') == existing().get('paymentVerificationStatus', '') &&
+            incoming().get('paymentVerifiedBy', '') == existing().get('paymentVerifiedBy', '') &&
+            incoming().get('paymentVerifiedAt', '') == existing().get('paymentVerifiedAt', '') &&
+            incoming().get('paymentStatus', 'unpaid') != 'refunded' &&
+            incoming().get('paymentState', '') != 'REFUNDED' &&
+            (
+              // 1) Normal Counter order operations (pipeline stage transitions, add-ons, table move, notes, bump, print counters)
+              (incoming().get('discountPkr', 0) == existing().get('discountPkr', 0) &&
+                incoming().get('creditTransferredPkr', 0) == existing().get('creditTransferredPkr', 0) &&
+                (!(existing().status in ['preparing', 'ready', 'dispatched', 'delivered']) || !(incoming().status in ['pending', 'accepted'])) &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'items', 'subtotalPkr', 'taxPkr', 'deliveryFeePkr', 'extraChargesPkr', 'totalPkr',
+                  'paidPkr', 'remainingBalancePkr', 'paymentStatus', 'paymentStateNormalized', 'paymentState',
+                  'guestCount', 'serverName', 'tableId', 'tableLabel', 'notes', 'channel',
+                  'status', 'operationalState', 'orderRevision',
+                  'lastAddOnId', 'lastAddOnAt', 'lastAddOnItems',
+                  'lastTableTransferFrom', 'lastTableTransferTo', 'lastTableTransferAt', 'lastTableTransferBy',
+                  'acceptedAt', 'acceptedBy', 'kitchenSentAt', 'preparationStartedAt', 'preparationTargetMinutes',
+                  'readyAt', 'readyBy', 'dispatchedAt', 'deliveredAt', 'completedAt', 'completedBy',
+                  'rejectedAt', 'rejectedReason', 'cancelReason', 'codCollectionStatus',
+                  'bumpedIncomplete', 'incompleteReason', 'incompleteNote', 'incompleteNotes',
+                  'bumpedAt', 'bumpedBy', 'bumpedRole', 'bumpReason', 'bumpNotes',
+                  'bumpedResolvedAt', 'bumpedResolvedBy', 'bumpedResolutionNote',
+                  'isServed', 'servedAt', 'servedBy',
+                  'lastEditedAt', 'lastEditedBy', 'lastEditReason',
+                  'printCount', 'kitchenPrintCount', 'customerPrintCount', 'lastPrintJobId', 'lastPrintStatus', 'lastPrintedAt',
+                  'whatsappNotifiedAt', 'updatedBy', 'updatedAt'
+                ])) ||
+              // 2) Counter payment collection (non-decreasing paidPkr & creditTransferredPkr; immutable items/total/discount)
+              (incoming().get('items', []) == existing().get('items', []) &&
+                incoming().totalPkr == existing().totalPkr &&
+                incoming().get('discountPkr', 0) == existing().get('discountPkr', 0) &&
+                incoming().get('paidPkr', 0) >= existing().get('paidPkr', 0) &&
+                incoming().get('creditTransferredPkr', 0) >= existing().get('creditTransferredPkr', 0) &&
+                (incoming().status == existing().status || incoming().status == 'completed') &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'paidPkr', 'remainingBalancePkr', 'creditTransferredPkr',
+                  'paymentMethod', 'paymentStatus', 'paymentStateNormalized', 'paymentState',
+                  'paymentLedger', 'khataTransactionIds',
+                  'status', 'operationalState', 'completedAt', 'completedBy',
+                  'updatedBy', 'updatedAt'
+                ])) ||
+              // 3) Counter rider assignment (delivery orders only; immutable financials & items)
+              (existing().orderType == 'delivery' &&
+                incoming().get('items', []) == existing().get('items', []) &&
+                incoming().totalPkr == existing().totalPkr &&
+                incoming().get('paidPkr', 0) == existing().get('paidPkr', 0) &&
+                incoming().get('paymentStatus', 'unpaid') == existing().get('paymentStatus', 'unpaid') &&
+                incoming().get('creditTransferredPkr', 0) == existing().get('creditTransferredPkr', 0) &&
+                (incoming().status == existing().status || incoming().status in ['accepted', 'preparing', 'ready', 'dispatched']) &&
+                (incoming().get('paymentState', '') == existing().get('paymentState', '') ||
+                  incoming().get('paymentState', '') in ['UNPAID', 'COD_PENDING_COLLECTION'] ||
+                  (incoming().get('paymentState', '') == 'ONLINE_PAID_VERIFIED' && existing().get('paymentStatus', '') == 'paid')) &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'riderId', 'riderName', 'riderPhone', 'status', 'operationalState',
+                  'paymentState', 'incompleteReason', 'dispatchedAt', 'whatsappNotifiedAt',
+                  'orderRevision', 'updatedBy', 'updatedAt'
+                ])) ||
+              // 4) Counter COD handover confirmation (delivery orders only; immutable financials & items)
+              (existing().orderType == 'delivery' &&
+                incoming().get('items', []) == existing().get('items', []) &&
+                incoming().totalPkr == existing().totalPkr &&
+                incoming().get('discountPkr', 0) == existing().get('discountPkr', 0) &&
+                incoming().get('creditTransferredPkr', 0) == existing().get('creditTransferredPkr', 0) &&
+                incoming().get('paidPkr', 0) >= existing().get('paidPkr', 0) &&
+                incoming().get('codCollectionStatus', '') in ['received_at_counter', 'disputed'] &&
+                (incoming().get('needsAdminReview', false) == existing().get('needsAdminReview', false) ||
+                  incoming().get('codCollectionStatus', '') == 'disputed') &&
+                incoming().status in ['delivered', 'completed'] &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'operationalState', 'paymentState', 'paymentStatus', 'paymentStateNormalized',
+                  'paidPkr', 'remainingBalancePkr', 'completedAt', 'completedBy', 'needsAdminReview',
+                  'codCollectionStatus', 'codExpectedPkr', 'codConfirmedAmountPkr', 'codHandedOverPkr',
+                  'codShortagePkr', 'codDiscrepancyPkr', 'codReconciliationNote',
+                  'paymentLedger', 'updatedBy', 'updatedAt'
+                ]))
+            )) ||
+          // STRICT ENFORCEMENT: Waiter can ONLY append items/notes, transfer active table, or mark served on active dine_in orders;
           // CANNOT remove/shrink items, reduce totals, apply discounts, alter credit/payment, revert kitchen progress, complete, or cancel.
           (isApprovedWaiter() &&
             existing().orderType == 'dine_in' &&
@@ -1555,7 +1660,9 @@ service cloud.firestore {
               'items', 'subtotalPkr', 'taxPkr', 'totalPkr', 'guestCount', 'serverName',
               'tableId', 'tableLabel', 'notes', 'channel', 'status', 'operationalState',
               'orderRevision', 'offlinePriceSnapshot', 'lastAddOnId', 'lastAddOnAt',
-              'lastAddOnItems', 'isServed', 'servedAt', 'servedBy', 'updatedBy', 'updatedAt'
+              'lastAddOnItems', 'isServed', 'servedAt', 'servedBy',
+              'lastTableTransferFrom', 'lastTableTransferTo', 'lastTableTransferAt', 'lastTableTransferBy',
+              'updatedBy', 'updatedAt'
             ]))
         )) ||
         // STRICT ENFORCEMENT: Rider can ONLY update delivery progress, collected cash, or delivery_failed escalation;

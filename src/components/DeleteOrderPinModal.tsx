@@ -33,12 +33,13 @@ export const DeleteOrderPinModal: React.FC<DeleteOrderPinModalProps> = ({
 
   if (!order) return null;
 
-  const targetPin = (expectedPin || '1755').trim() || '1755';
+  const targetPin = (expectedPin || '').trim();
+  const pinRequired = targetPin.length > 0;
 
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (deleting) return;
-    if (pin.trim() !== targetPin) {
+    if (pinRequired && pin.trim() !== targetPin) {
       setError('Invalid confirmation PIN. Please enter the correct security PIN.');
       setPin('');
       inputRef.current?.focus();
@@ -191,7 +192,7 @@ export const DeleteOrderPinModal: React.FC<DeleteOrderPinModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={deleting || pin.length === 0}
+              disabled={deleting || (pinRequired && pin.length === 0)}
               className="flex-1 h-9 rounded-lg bg-[#DC2626] hover:bg-red-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
             >
               <Trash2 className="w-3.5 h-3.5" />

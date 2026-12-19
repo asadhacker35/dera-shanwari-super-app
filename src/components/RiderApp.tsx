@@ -64,6 +64,7 @@ import {
   toWhatsAppNumber,
 } from '../lib/format';
 import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
+import {resolveEffectiveRoles} from '../lib/staffRoles';
 import {
   getNotificationPermissionState,
   registerNotificationServiceWorker,
@@ -911,10 +912,11 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
     try {
       const nowIso = new Date().toISOString();
       const isOwner = isPrimaryOwnerEmail(user.email);
+      const riderEffectiveRoles = gmailAuthEntry ? resolveEffectiveRoles(gmailAuthEntry) : [];
       const isGmailPreAuthorizedRider =
         gmailAuthEntry?.active === true &&
         gmailAuthEntry.status === 'active' &&
-        (gmailAuthEntry.role === 'rider' || gmailAuthEntry.role === 'owner');
+        (riderEffectiveRoles.includes('rider') || riderEffectiveRoles.includes('owner'));
       const initialStatus = (autoApproveForOwner && isOwner) || isGmailPreAuthorizedRider ? 'approved' : 'pending';
       await setDoc(doc(db, 'riders', user.uid), {
         id: user.uid,

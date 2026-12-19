@@ -1261,36 +1261,15 @@ export async function dispatchRawBtTextPrint(params: {
     const capPlugin = getCapacitorRawBtPlugin();
     let lastError: string | undefined;
 
-    // 1. RawBT Wi-Fi Local WebSocket (ws://localhost:40213/) when mode is 'wifi' or 'auto'
-    if (rawbtTransport === 'wifi' || rawbtTransport === 'auto') {
-      const wsRes = await sendToRawBtWifiWebSocket(escPosBytes);
-      if (wsRes.ok) {
-        return {
-          ok: true,
-          honestStatus: 'sent_to_rawbt',
-          message: 'Sent via RawBT Wi-Fi Local (ws://localhost:40213/) — confirm paper output.',
-        };
-      }
-      lastError = wsRes.error;
-      if (rawbtTransport === 'wifi') {
-        return {
-          ok: false,
-          honestStatus: 'failed',
-          message: wsRes.error || 'RawBT Wi-Fi Local server (40213) unreachable.',
-          lastError: wsRes.error,
-        };
-      }
-    }
-
-    // 2. Capacitor Native RawBT Plugin (Bluetooth / Intent)
-    if (capPlugin) {
+    const tryCapacitorPlugin = async () => {
+      if (!capPlugin) return null;
       try {
         if (capPlugin.printBase64) {
           const res = await capPlugin.printBase64({base64: base64Payload, printJobId: jobId});
           if (res.status === 'sent_to_rawbt') {
             return {
-              ok: true,
-              honestStatus: 'sent_to_rawbt',
+              ok: true as const,
+              honestStatus: 'sent_to_rawbt' as const,
               message: 'Sent to RawBT — confirm paper output on thermal printer.',
             };
           }
@@ -1299,8 +1278,8 @@ export async function dispatchRawBtTextPrint(params: {
           const res = await capPlugin.printEscPos({base64Payload, plainText: params.plainText, printJobId: jobId});
           if (res.sent) {
             return {
-              ok: true,
-              honestStatus: 'sent_to_rawbt',
+              ok: true as const,
+              honestStatus: 'sent_to_rawbt' as const,
               message: 'Sent to RawBT — confirm paper output on thermal printer.',
             };
           }
@@ -1310,9 +1289,57 @@ export async function dispatchRawBtTextPrint(params: {
         lastError = err instanceof Error ? err.message : 'RawBT native plugin dispatch failed.';
       }
       return {
+        ok: false as const,
+        honestStatus: 'failed' as const,
+        message: lastError || 'RawBT native dispatch failed.',
+        lastError,
+      };
+    };
+
+    // Explicit Wi-Fi mode goes straight to ws://localhost:40213/ with full timeout
+    if (rawbtTransport === 'wifi') {
+      const wsRes = await sendToRawBtWifiWebSocket(escPosBytes);
+      if (wsRes.ok) {
+        return {
+          ok: true,
+          honestStatus: 'sent_to_rawbt',
+          message: 'Sent via RawBT Wi-Fi Local (ws://localhost:40213/) — confirm paper output.',
+        };
+      }
+      return {
         ok: false,
         honestStatus: 'failed',
-        message: lastError || 'RawBT native dispatch failed.',
+        message: wsRes.error || 'RawBT Wi-Fi Local server (40213) unreachable.',
+        lastError: wsRes.error,
+      };
+    }
+
+    // 1. In 'auto' or 'bluetooth' mode, prefer Capacitor Native RawBT Plugin first (instant, no 2.2s WS stall)
+    if (capPlugin) {
+      const nativeRes = await tryCapacitorPlugin();
+      if (nativeRes?.ok) return nativeRes;
+      if (rawbtTransport === 'bluetooth' && nativeRes) return nativeRes;
+    }
+
+    // 2. Fallback: RawBT Wi-Fi Local WebSocket probe in 'auto' mode (fast 600ms timeout)
+    if (rawbtTransport === 'auto') {
+      const wsRes = await sendToRawBtWifiWebSocket(escPosBytes, 'ws://localhost:40213/', 600);
+      if (wsRes.ok) {
+        return {
+          ok: true,
+          honestStatus: 'sent_to_rawbt',
+          message: 'Sent via RawBT Wi-Fi Local (ws://localhost:40213/) — confirm paper output.',
+        };
+      }
+      lastError = lastError || wsRes.error;
+    }
+
+    // If native plugin was attempted in 'auto' mode and WS probe also failed, return the native failure honestly
+    if (capPlugin && lastError) {
+      return {
+        ok: false,
+        honestStatus: 'failed',
+        message: lastError,
         lastError,
       };
     }
@@ -1551,9 +1578,12 @@ export async function dispatchRawBtTestPrint(params: {
   });
 }
 
+const inFlightPrintSignatures = new Set<string>();
+
 /**
  * Triggers thermal printing with strict role gating, duplicate-print guard,
- * controlled reprint support, honest status reporting, and IndexedDB print history.
+ * in-flight race mutex, controlled reprint support, honest status reporting,
+ * and IndexedDB print history.
  */
 export async function dispatchRawBtPrint(params: {
   order: OrderRecord;
@@ -1581,6 +1611,7 @@ export async function dispatchRawBtPrint(params: {
   const orderRevision = params.order.orderRevision || 1;
   const signature = getPrintSignature(params.order.id, orderRevision, params.jobType);
   const alreadyPrinted = hasAlreadyPrintedRevision(params.order.id, orderRevision, params.jobType);
+  const inFlight = inFlightPrintSignatures.has(signature);
   const effectivePaperWidth: PaperWidthOption =
     params.paperWidth || (params.settings.printerPaperWidth as PaperWidthOption) || '80mm';
   const effectiveCustomCols =
@@ -1588,7 +1619,7 @@ export async function dispatchRawBtPrint(params: {
   const effectiveDeviceId = params.deviceId || 'unknown_device';
   const safeRole = params.requestedByRole as AdminRole;
 
-  if (alreadyPrinted && !params.explicitReprint) {
+  if ((alreadyPrinted && !params.explicitReprint) || inFlight) {
     const nowIso = new Date().toISOString();
     const blockedJob: PrintJob = {
       id: `pj_blocked_${Date.now()}`,
@@ -1620,7 +1651,9 @@ export async function dispatchRawBtPrint(params: {
       duplicateBlocked: true,
       honestStatus: 'sent_to_rawbt',
       channel: params.connectionMode || 'rawbt',
-      message: `Already printed revision ${orderRevision} for #${params.order.orderNumber}. Tap "Reprint" explicitly to print another copy.`,
+      message: inFlight
+        ? `Print job already sending for #${params.order.orderNumber}. Please wait a moment.`
+        : `Already printed revision ${orderRevision} for #${params.order.orderNumber}. Tap "Reprint" explicitly to print another copy.`,
     };
   }
 
@@ -1644,23 +1677,29 @@ export async function dispatchRawBtPrint(params: {
   const jobId = `pj_${safeRole}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const idempotencyKey = isReprint ? `${signature}:reprint:${Date.now()}` : signature;
 
-  const dispatchRes = await dispatchRawBtTextPrint({
-    plainText: payloadText,
-    paperWidth: effectivePaperWidth,
-    customCols: effectiveCustomCols,
-    title: `${params.order.orderNumber}-${params.jobType}`,
-    jobId,
-    qrOrderId:
-      params.jobType === 'customer_receipt' ||
-      params.jobType === 'duplicate_receipt' ||
-      params.jobType === 'counter_pos_receipt'
-        ? params.order.id
-        : undefined,
-    settings: params.settings,
-    connectionMode: params.connectionMode,
-    wifiConfig: params.wifiConfig,
-    idToken: params.idToken,
-  });
+  inFlightPrintSignatures.add(signature);
+  let dispatchRes: Awaited<ReturnType<typeof dispatchRawBtTextPrint>>;
+  try {
+    dispatchRes = await dispatchRawBtTextPrint({
+      plainText: payloadText,
+      paperWidth: effectivePaperWidth,
+      customCols: effectiveCustomCols,
+      title: `${params.order.orderNumber}-${params.jobType}`,
+      jobId,
+      qrOrderId:
+        params.jobType === 'customer_receipt' ||
+        params.jobType === 'duplicate_receipt' ||
+        params.jobType === 'counter_pos_receipt'
+          ? params.order.id
+          : undefined,
+      settings: params.settings,
+      connectionMode: params.connectionMode,
+      wifiConfig: params.wifiConfig,
+      idToken: params.idToken,
+    });
+  } finally {
+    inFlightPrintSignatures.delete(signature);
+  }
 
   if (dispatchRes.ok) {
     recordPrintedSignature(signature, jobId);

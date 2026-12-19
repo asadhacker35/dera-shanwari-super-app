@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import {deleteUser} from 'firebase/auth';
-import {deleteDoc, doc} from 'firebase/firestore';
+import {deleteDoc, doc, runTransaction} from 'firebase/firestore';
 import {useAdminData} from '../context/AdminDataContext';
 import {auth, db} from '../firebase';
 import {
@@ -50,7 +50,8 @@ import {
   getOrCreateDeviceId,
 } from '../lib/orderStateMachine';
 import {resolveDishDisplayImage, resolveDishFallbackImage} from '../lib/dishAssets';
-import {createOutboxRecord, generateIdempotentOrderId, putOutboxItem} from '../lib/offlineOutbox';
+import {generateIdempotentOrderId} from '../lib/offlineOutbox';
+import {normalizeOrderDoc} from '../lib/orderNormalizer';
 import {
   checkRawBtAvailability,
   dispatchRawBtPrint,
@@ -644,9 +645,9 @@ export const CounterApp: React.FC<{
           isAddOn: true,
           addedAt: nowIso,
         }));
-        const updatedItems = [...(existingTableOrder.items || []), ...addOnLines];
-        const nextSubtotal = updatedItems.reduce((s, x) => s + Number(x.lineTotalPkr || 0), 0);
-        const nextTotal = Math.max(
+        let finalUpdatedItems = [...(existingTableOrder.items || []), ...addOnLines];
+        let nextSubtotal = finalUpdatedItems.reduce((s, x) => s + Number(x.lineTotalPkr || 0), 0);
+        let nextTotal = Math.max(
           0,
           nextSubtotal -
             (existingTableOrder.discountPkr || 0) +
@@ -654,31 +655,105 @@ export const CounterApp: React.FC<{
             (existingTableOrder.deliveryFeePkr || 0) +
             (existingTableOrder.extraChargesPkr || 0),
         );
-        const nextSummary = computeOrderPaymentSummary({
+        let nextSummary = computeOrderPaymentSummary({
           ...existingTableOrder,
           totalPkr: nextTotal,
         });
-        const nextRevision = (existingTableOrder.orderRevision || 1) + 1;
-        const combinedNote = orderNote.trim()
-          ? [existingTableOrder.notes, orderNote.trim()].filter(Boolean).join(' | ')
-          : existingTableOrder.notes;
+        let nextRevision = (existingTableOrder.orderRevision || 1) + 1;
+        const addOnId = `addon_${Date.now()}`;
+        const buildAddOnPatch = (base: OrderRecord) => {
+          const mergedItems = [...(base.items || []), ...addOnLines];
+          const sub = mergedItems.reduce((s, x) => s + Number(x.lineTotalPkr || 0), 0);
+          const tot = Math.max(
+            0,
+            sub -
+              (base.discountPkr || 0) +
+              (base.taxPkr || 0) +
+              (base.deliveryFeePkr || 0) +
+              (base.extraChargesPkr || 0),
+          );
+          const pay = computeOrderPaymentSummary({...base, totalPkr: tot});
+          const rev = (base.orderRevision || 1) + 1;
+          const note = orderNote.trim()
+            ? [base.notes, orderNote.trim()].filter(Boolean).join(' | ')
+            : base.notes;
+          return {mergedItems, sub, tot, pay, rev, note};
+        };
 
-        await safeUpdateDoc('orders', orderDocId, {
-          items: updatedItems,
-          lastAddOnId: `addon_${Date.now()}`,
-          lastAddOnItems: addOnLines,
-          lastAddOnAt: nowIso,
-          subtotalPkr: nextSubtotal,
-          totalPkr: nextTotal,
-          paidPkr: nextSummary.totalValidPaidPkr,
-          remainingBalancePkr: nextSummary.remainingBalancePkr,
-          paymentStatus: nextSummary.legacyPaymentStatus,
-          paymentStateNormalized: nextSummary.paymentStatusNormalized,
-          orderRevision: nextRevision,
-          ...(combinedNote ? {notes: combinedNote} : {}),
-          updatedBy: actor,
-          updatedAt: nowIso,
-        });
+        let txSucceeded = false;
+        if (isOnline && user?.emailVerified) {
+          try {
+            const txResult = await runTransaction(db, async (tx) => {
+              const orderRef = doc(db, 'orders', orderDocId);
+              const snap = await tx.get(orderRef);
+              if (!snap.exists()) return null;
+              const liveBase = normalizeOrderDoc(snap.id, snap.data() as Record<string, unknown>);
+              if (liveBase.status === 'completed' || liveBase.status === 'cancelled') {
+                throw new Error(
+                  `Order #${liveBase.orderNumber} is already ${liveBase.status} and cannot receive add-ons.`,
+                );
+              }
+              const calc = buildAddOnPatch(liveBase);
+              tx.update(orderRef, {
+                items: calc.mergedItems,
+                lastAddOnId: addOnId,
+                lastAddOnItems: addOnLines,
+                lastAddOnAt: nowIso,
+                subtotalPkr: calc.sub,
+                totalPkr: calc.tot,
+                paidPkr: calc.pay.totalValidPaidPkr,
+                remainingBalancePkr: calc.pay.remainingBalancePkr,
+                paymentStatus: calc.pay.legacyPaymentStatus,
+                paymentStateNormalized: calc.pay.paymentStatusNormalized,
+                orderRevision: calc.rev,
+                ...(calc.note ? {notes: calc.note} : {}),
+                updatedBy: actor,
+                updatedAt: nowIso,
+              });
+              return calc;
+            });
+            if (txResult) {
+              finalUpdatedItems = txResult.mergedItems;
+              nextSubtotal = txResult.sub;
+              nextTotal = txResult.tot;
+              nextSummary = txResult.pay;
+              nextRevision = txResult.rev;
+              txSucceeded = true;
+            }
+          } catch (txErr) {
+            const msg = txErr instanceof Error ? txErr.message.toLowerCase() : '';
+            if (msg.includes('already completed') || msg.includes('already cancelled')) {
+              throw txErr;
+            }
+          }
+        }
+
+        if (!txSucceeded) {
+          const calc = buildAddOnPatch(existingTableOrder);
+          finalUpdatedItems = calc.mergedItems;
+          nextSubtotal = calc.sub;
+          nextTotal = calc.tot;
+          nextSummary = calc.pay;
+          nextRevision = calc.rev;
+          await safeUpdateDoc('orders', orderDocId, {
+            items: calc.mergedItems,
+            lastAddOnId: addOnId,
+            lastAddOnItems: addOnLines,
+            lastAddOnAt: nowIso,
+            subtotalPkr: calc.sub,
+            totalPkr: calc.tot,
+            paidPkr: calc.pay.totalValidPaidPkr,
+            remainingBalancePkr: calc.pay.remainingBalancePkr,
+            paymentStatus: calc.pay.legacyPaymentStatus,
+            paymentStateNormalized: calc.pay.paymentStatusNormalized,
+            orderRevision: calc.rev,
+            ...(calc.note ? {notes: calc.note} : {}),
+            updatedBy: actor,
+            updatedAt: nowIso,
+          });
+        }
+
+        const updatedItems = finalUpdatedItems;
 
         await safeUpdateDoc('tables', targetTable.id, {
           status: 'occupied',
@@ -759,16 +834,6 @@ export const CounterApp: React.FC<{
         paymentLedger: initialLedger,
       });
 
-      if (targetTable) {
-        void safeUpdateDoc('tables', targetTable.id, {
-          status: 'occupied',
-          guestCount: effectiveGuests,
-          activeOrderId: orderId,
-          serverName: operatorName,
-          updatedAt: nowIso,
-        });
-      }
-
       const newOrder: OrderRecord = {
         id: orderId,
         firestoreDocId: orderId,
@@ -811,6 +876,7 @@ export const CounterApp: React.FC<{
         paymentVerificationStatus: isPaidNow ? 'verified' : 'not_required',
         codExpectedPkr: orderType === 'delivery' && !isPaidNow ? paySummary.remainingBalancePkr : 0,
         offlinePriceSnapshot: !isOnline,
+        createdByUid: user?.uid,
         createdByRole: 'counter',
         createdDeviceId: getOrCreateDeviceId(),
         acceptedAt: nowIso,
@@ -823,25 +889,22 @@ export const CounterApp: React.FC<{
       };
 
       if (!isOnline) {
-        void putOutboxItem(
-          createOutboxRecord({
-            operationId: `ctr_ord_${orderId}`,
-            entityId: orderId,
-            collectionName: 'orders',
-            type: 'set',
-            payload: newOrder as unknown as Record<string, unknown>,
-            sourcePortal: 'counter',
-            userId: user?.uid,
-            idempotencyKey: orderId,
-            offlinePriceSnapshot: true,
-          }),
-        );
         void safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
           awaitCloud: false,
         });
       } else {
         await safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
           awaitCloud: true,
+        });
+      }
+
+      if (targetTable) {
+        void safeUpdateDoc('tables', targetTable.id, {
+          status: 'occupied',
+          guestCount: effectiveGuests,
+          activeOrderId: orderId,
+          serverName: operatorName,
+          updatedAt: nowIso,
         });
       }
 

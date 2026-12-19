@@ -1334,7 +1334,7 @@ export const OrdersView: React.FC = () => {
 
       <DeleteOrderPinModal
         order={orderToDelete}
-        expectedPin={settings.deletePinCode || '1755'}
+        expectedPin={settings.deletePinCode || ''}
         onClose={() => setOrderToDelete(null)}
         onConfirmDelete={async (ord) => {
           await deleteOrderWithCleanup(ord);

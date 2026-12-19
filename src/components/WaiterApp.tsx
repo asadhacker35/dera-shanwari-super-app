@@ -6,6 +6,7 @@ import React, {useEffect, useMemo, useState} from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRightLeft,
   CheckCircle2,
   ChefHat,
   ChevronDown,
@@ -47,14 +48,17 @@ import {auth, db, firebaseConfig} from '../firebase';
 import {usePWAInstall} from '../hooks/usePWA';
 import {resolveDishDisplayImage, resolveDishFallbackImage} from '../lib/dishAssets';
 import {formatKarachiTime, formatPkr} from '../lib/format';
-import {
-  createOutboxRecord,
-  generateIdempotentOrderId,
-  putOutboxItem,
-} from '../lib/offlineOutbox';
+import {generateIdempotentOrderId} from '../lib/offlineOutbox';
+import {resolveOrderDocId} from '../lib/orderDocumentRef';
+import {normalizeOrderDoc} from '../lib/orderNormalizer';
 import {getOrCreateDeviceId} from '../lib/orderStateMachine';
 import {computeOrderPaymentSummary} from '../lib/paymentLedger';
 import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
+import {
+  buildTableTransferPayloads,
+  getAvailableTransferTargets,
+  validateTableTransfer,
+} from '../lib/tableTransfer';
 import {
   checkRawBtAvailability,
   dispatchRawBtPrint,
@@ -240,6 +244,10 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     tab: 'kot' | 'bill';
   } | null>(null);
   const [printerModalOpen, setPrinterModalOpen] = useState(false);
+  const [transferModalOpen, setTransferModalOpen] = useState(false);
+  const [transferTargetId, setTransferTargetId] = useState('');
+  const [transferNote, setTransferNote] = useState('');
+  const [transferringTable, setTransferringTable] = useState(false);
   const [rawbtStatus, setRawbtStatus] = useState<RawBtAvailabilityStatus | null>(null);
   const [rawbtTransport, setRawbtTransport] = useState<RawBtTransportMode>(() =>
     getRawBtTransportSetting(),
@@ -408,6 +416,150 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     );
   }, [orders, activeTable]);
 
+  const availableTransferTargets = useMemo(
+    () => getAvailableTransferTargets(selectableTables, orders, activeTable),
+    [selectableTables, orders, activeTable],
+  );
+
+  const openTransferModal = () => {
+    if (!activeRunningOrder || !activeTable) {
+      pushToast('warning', 'Select an occupied table with an active order to transfer.');
+      return;
+    }
+    setTransferTargetId(availableTransferTargets[0]?.id || '');
+    setTransferNote('');
+    setTransferModalOpen(true);
+  };
+
+  const handleConfirmTransferTable = async () => {
+    if (transferringTable) return;
+    const targetTable = selectableTables.find((t) => t.id === transferTargetId) || null;
+    const check = validateTableTransfer({
+      order: activeRunningOrder,
+      sourceTable: activeTable,
+      targetTable,
+      orders,
+    });
+    if (!check.allowed || !activeRunningOrder || !activeTable || !targetTable) {
+      pushToast('warning', check.reason || 'Choose a valid destination table.');
+      return;
+    }
+    if (!isOnline || !user?.emailVerified) {
+      pushToast(
+        'warning',
+        'Table transfer requires an active internet connection so both tables stay synchronized.',
+      );
+      return;
+    }
+
+    setTransferringTable(true);
+    try {
+      const orderDocId = resolveOrderDocId(activeRunningOrder);
+      const nowIso = new Date().toISOString();
+      const verifiedActorEmail = (user?.email || '').trim().toLowerCase();
+      const cleanWaiter = waiterName.trim() || 'Waiter';
+
+      await runTransaction(db, async (tx) => {
+        const orderRef = doc(db, 'orders', orderDocId);
+        const sourceTableRef = doc(db, 'tables', activeTable.id);
+        const targetTableRef = doc(db, 'tables', targetTable.id);
+        const trackingRef = doc(db, 'publicOrderTracking', orderDocId);
+
+        const [orderSnap, sourceSnap, targetSnap, trackingSnap] = await Promise.all([
+          tx.get(orderRef),
+          tx.get(sourceTableRef),
+          tx.get(targetTableRef),
+          tx.get(trackingRef),
+        ]);
+
+        if (!orderSnap.exists()) {
+          throw new Error(`Order #${activeRunningOrder.orderNumber} was not found.`);
+        }
+        const liveOrder = normalizeOrderDoc(orderSnap.id, orderSnap.data() as Record<string, unknown>);
+        if (liveOrder.orderType !== 'dine_in') {
+          throw new Error('Only dine-in table orders can be transferred.');
+        }
+        if (liveOrder.status === 'completed' || liveOrder.status === 'cancelled') {
+          throw new Error(`Order #${liveOrder.orderNumber} is already ${liveOrder.status}.`);
+        }
+        if (liveOrder.paymentStatus === 'paid') {
+          throw new Error(`Order #${liveOrder.orderNumber} is already paid.`);
+        }
+        if (
+          liveOrder.tableId &&
+          liveOrder.tableId !== activeTable.id &&
+          liveOrder.tableLabel !== `Table ${activeTable.number}`
+        ) {
+          throw new Error(
+            `Order #${liveOrder.orderNumber} was already moved to ${liveOrder.tableLabel || liveOrder.tableId}.`,
+          );
+        }
+
+        const liveTarget = targetSnap.exists() ? (targetSnap.data() as DiningTable) : targetTable;
+        if (
+          targetSnap.exists() &&
+          liveTarget.status === 'occupied' &&
+          liveTarget.activeOrderId &&
+          liveTarget.activeOrderId !== orderDocId
+        ) {
+          throw new Error(`Table ${targetTable.number} was just occupied by another order.`);
+        }
+
+        const payloads = buildTableTransferPayloads({
+          order: liveOrder,
+          orderDocId,
+          sourceTable: activeTable,
+          targetTable: {
+            ...targetTable,
+            ...(targetSnap.exists()
+              ? {
+                  floorId: liveTarget.floorId || targetTable.floorId,
+                  floorName: liveTarget.floorName || targetTable.floorName,
+                  seats: liveTarget.seats || targetTable.seats,
+                  shape: liveTarget.shape || targetTable.shape,
+                }
+              : {}),
+          },
+          actorEmail: verifiedActorEmail,
+          actorName: cleanWaiter,
+          note: transferNote,
+          nowIso,
+          guestCount: liveOrder.guestCount || activeTable.guestCount || guestCount,
+        });
+
+        tx.update(orderRef, payloads.orderPatch);
+        tx.set(targetTableRef, payloads.targetTableDoc, {merge: true});
+        if (sourceSnap.exists()) {
+          tx.update(sourceTableRef, payloads.sourceTablePatch);
+        }
+        if (trackingSnap.exists()) {
+          tx.update(trackingRef, payloads.trackingPatch);
+        }
+        if (verifiedActorEmail) {
+          tx.set(doc(db, `orders/${orderDocId}/events`, payloads.eventId), payloads.eventDoc);
+        }
+      });
+
+      const fromLabel = `Table ${activeTable.number}`;
+      const toLabel = `Table ${targetTable.number}`;
+      setSelectedTableNumber(String(targetTable.number));
+      setTransferModalOpen(false);
+      setTransferTargetId('');
+      setTransferNote('');
+      pushToast(
+        'success',
+        `Order #${activeRunningOrder.orderNumber} transferred from ${fromLabel} to ${toLabel}.`,
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        err instanceof Error ? err.message : 'Unable to transfer table right now.',
+      );
+    } finally {
+      setTransferringTable(false);
+    }
+  };
+
   // Active dine-in table orders ONLY (Waiter app has zero completed history or accounting)
   const activeDineInOrders = useMemo(
     () =>
@@ -530,17 +682,21 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
   const handleDirectPrintOrder = async (
     order: OrderRecord,
     explicitReprint = false,
+    jobType: 'kitchen_ticket' | 'customer_receipt' = 'kitchen_ticket',
   ) => {
     setBusyOrderId(order.id);
     try {
-      const actor = user?.email || waiterName || 'waiter';
+      const actor = (user?.email || '').trim().toLowerCase() || waiterName || 'waiter';
+      const isBill = jobType === 'customer_receipt';
       const res = await dispatchRawBtPrint({
         order,
         settings,
-        jobType: 'kitchen_ticket',
+        jobType,
         paperWidth,
         requestedByRole: 'waiter',
+        requestedByUserId: user?.uid,
         requestedByEmail: actor,
+        requestedByName: waiterName.trim() || 'Waiter',
         deviceId: getOrCreateDeviceId(),
         explicitReprint,
       });
@@ -548,7 +704,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       if (res.duplicateBlocked) {
         pushToast(
           'info',
-          `Kitchen ticket already printed for #${order.orderNumber} (rev ${res.job.orderRevision || 1}). Tap Reprint KOT to print again.`,
+          `${isBill ? 'Table bill' : 'Kitchen ticket'} already printed for #${order.orderNumber} (rev ${res.job.orderRevision || 1}). Tap Reprint to print again.`,
         );
         return;
       }
@@ -559,11 +715,11 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         pushToast(
           'success',
           isLocalOfflineMode
-            ? `Kitchen Ticket ${res.honestStatus === 'sent_to_rawbt' ? 'sent to RawBT' : 'printed'} offline (#${order.orderNumber}) — queued for sync.`
-            : `Kitchen Ticket ${res.honestStatus === 'sent_to_rawbt' ? 'sent to RawBT' : 'printed'} (#${order.orderNumber}).`,
+            ? `${isBill ? 'Table Bill' : 'Kitchen Ticket'} ${res.honestStatus === 'sent_to_rawbt' ? 'sent to RawBT' : 'printed'} offline (#${order.orderNumber}) — queued for sync.`
+            : `${isBill ? 'Table Bill' : 'Kitchen Ticket'} ${res.honestStatus === 'sent_to_rawbt' ? 'sent to RawBT' : 'printed'} (#${order.orderNumber}).`,
         );
       } else {
-        pushToast('error', res.message || 'Kitchen print failed.');
+        pushToast('error', res.message || `${isBill ? 'Bill' : 'Kitchen'} print failed.`);
       }
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : 'Print failed.');
@@ -638,56 +794,70 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         return true;
       };
 
+      const verifiedActorEmail = (user?.email || '').trim().toLowerCase();
+
       if (activeRunningOrder) {
-        const nextRevision = (activeRunningOrder.orderRevision || 1) + 1;
-        const roundItems: OrderLineItem[] = cart.map((c) => ({
+        const roundItems: OrderLineItem[] = cart.map((c, idx) => ({
           ...c,
+          lineId: `${c.lineId}_r${Date.now()}_${idx}`,
           isAddOn: true,
           addedAt: nowIso,
           source: 'waiter',
         }));
-        const updatedItems = [...activeRunningOrder.items, ...roundItems];
-        const newSubtotal = updatedItems.reduce((s, i) => s + i.lineTotalPkr, 0);
-        const newTotal = Math.max(
-          0,
-          newSubtotal -
-            (activeRunningOrder.discountPkr || 0) +
-            (activeRunningOrder.taxPkr || 0) +
-            (activeRunningOrder.extraChargesPkr || 0),
-        );
-        const paySummary = computeOrderPaymentSummary({
-          ...activeRunningOrder,
-          totalPkr: newTotal,
-        });
-        const roundNote = tableNote.trim()
-          ? `${activeRunningOrder.notes ? `${activeRunningOrder.notes} | ` : ''}[Round · Spice: ${spiceLevel}] ${tableNote.trim()}`
-          : activeRunningOrder.notes || `[Spice: ${spiceLevel}]`;
-        // Append-only round add-on MUST NEVER revert kitchen preparing/ready back to pending
-        const preservedStatus = activeRunningOrder.status;
         const addOnId = `addon_${Date.now()}`;
+        const buildRoundPatch = (base: OrderRecord) => {
+          const nextRevision = (base.orderRevision || 1) + 1;
+          const updatedItems = [...(base.items || []), ...roundItems];
+          const newSubtotal = updatedItems.reduce((s, i) => s + i.lineTotalPkr, 0);
+          const newTotal = Math.max(
+            0,
+            newSubtotal -
+              (base.discountPkr || 0) +
+              (base.taxPkr || 0) +
+              (base.extraChargesPkr || 0),
+          );
+          const paySummary = computeOrderPaymentSummary({
+            ...base,
+            totalPkr: newTotal,
+          });
+          const roundNote = tableNote.trim()
+            ? `${base.notes ? `${base.notes} | ` : ''}[Round · Spice: ${spiceLevel}] ${tableNote.trim()}`
+            : base.notes || `[Spice: ${spiceLevel}]`;
+          return {
+            nextRevision,
+            updatedItems,
+            newSubtotal,
+            newTotal,
+            paySummary,
+            roundNote,
+            preservedStatus: base.status,
+          };
+        };
 
-        const updatedOrderDoc: OrderRecord = {
+        let finalOrderDoc: OrderRecord;
+        const localCalc = buildRoundPatch(activeRunningOrder);
+        finalOrderDoc = {
           ...activeRunningOrder,
-          items: updatedItems,
+          items: localCalc.updatedItems,
           lastAddOnId: addOnId,
           lastAddOnItems: roundItems,
           lastAddOnAt: nowIso,
-          subtotalPkr: newSubtotal,
-          totalPkr: newTotal,
-          paidPkr: paySummary.totalValidPaidPkr,
-          remainingBalancePkr: paySummary.remainingBalancePkr,
-          paymentStatus: paySummary.legacyPaymentStatus,
-          paymentStateNormalized: paySummary.paymentStatusNormalized,
+          subtotalPkr: localCalc.newSubtotal,
+          totalPkr: localCalc.newTotal,
+          paidPkr: localCalc.paySummary.totalValidPaidPkr,
+          remainingBalancePkr: localCalc.paySummary.remainingBalancePkr,
+          paymentStatus: localCalc.paySummary.legacyPaymentStatus,
+          paymentStateNormalized: localCalc.paySummary.paymentStatusNormalized,
           guestCount,
           serverName: cleanWaiter,
           tableId: targetTable.id,
           tableLabel,
-          notes: roundNote,
+          notes: localCalc.roundNote,
           channel: activeRunningOrder.channel || 'waiter_app',
-          status: preservedStatus,
-          orderRevision: nextRevision,
+          status: localCalc.preservedStatus,
+          orderRevision: localCalc.nextRevision,
           offlinePriceSnapshot: isLocalOfflineMode,
-          updatedBy: cleanWaiter || user?.email || 'waiter',
+          updatedBy: verifiedActorEmail || cleanWaiter,
           updatedAt: nowIso,
         };
 
@@ -697,45 +867,105 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           void safeSetDoc(
             'orders',
             activeRunningOrder.id,
-            updatedOrderDoc as unknown as Record<string, unknown>,
+            finalOrderDoc as unknown as Record<string, unknown>,
           );
         } else {
-          void safeUpdateDoc('orders', activeRunningOrder.id, {
-            items: updatedItems,
-            lastAddOnId: addOnId,
-            lastAddOnItems: roundItems,
-            lastAddOnAt: nowIso,
-            subtotalPkr: newSubtotal,
-            totalPkr: newTotal,
-            paidPkr: paySummary.totalValidPaidPkr,
-            remainingBalancePkr: paySummary.remainingBalancePkr,
-            paymentStatus: paySummary.legacyPaymentStatus,
-            paymentStateNormalized: paySummary.paymentStatusNormalized,
-            guestCount,
-            serverName: cleanWaiter,
-            tableId: targetTable.id,
-            tableLabel,
-            notes: roundNote,
-            orderRevision: nextRevision,
-            updatedBy: cleanWaiter || user?.email || 'waiter',
-            updatedAt: nowIso,
+          let txSucceeded = false;
+          if (user?.emailVerified) {
+            try {
+              const txOrderDoc = await runTransaction(db, async (tx) => {
+                const orderRef = doc(db, 'orders', activeRunningOrder.id);
+                const snap = await tx.get(orderRef);
+                if (!snap.exists()) {
+                  return null;
+                }
+                const liveBase = normalizeOrderDoc(
+                  snap.id,
+                  snap.data() as Record<string, unknown>,
+                );
+                if (liveBase.status === 'completed' || liveBase.status === 'cancelled') {
+                  throw new Error(
+                    `Table order #${liveBase.orderNumber} was already ${liveBase.status} by Counter.`,
+                  );
+                }
+                const calc = buildRoundPatch(liveBase);
+                const patch = {
+                  items: calc.updatedItems,
+                  lastAddOnId: addOnId,
+                  lastAddOnItems: roundItems,
+                  lastAddOnAt: nowIso,
+                  subtotalPkr: calc.newSubtotal,
+                  totalPkr: calc.newTotal,
+                  paidPkr: calc.paySummary.totalValidPaidPkr,
+                  remainingBalancePkr: calc.paySummary.remainingBalancePkr,
+                  paymentStatus: calc.paySummary.legacyPaymentStatus,
+                  paymentStateNormalized: calc.paySummary.paymentStatusNormalized,
+                  guestCount,
+                  serverName: cleanWaiter,
+                  tableId: targetTable.id,
+                  tableLabel,
+                  notes: calc.roundNote,
+                  orderRevision: calc.nextRevision,
+                  updatedBy: verifiedActorEmail || cleanWaiter,
+                  updatedAt: nowIso,
+                };
+                tx.update(orderRef, patch);
+                return {
+                  ...liveBase,
+                  ...patch,
+                } as OrderRecord;
+              });
+              if (txOrderDoc) {
+                finalOrderDoc = txOrderDoc;
+                txSucceeded = true;
+              }
+            } catch (txErr) {
+              const msg = txErr instanceof Error ? txErr.message.toLowerCase() : '';
+              if (msg.includes('already completed') || msg.includes('already cancelled')) {
+                throw txErr;
+              }
+            }
+          }
+          if (!txSucceeded) {
+            void safeUpdateDoc('orders', activeRunningOrder.id, {
+              items: localCalc.updatedItems,
+              lastAddOnId: addOnId,
+              lastAddOnItems: roundItems,
+              lastAddOnAt: nowIso,
+              subtotalPkr: localCalc.newSubtotal,
+              totalPkr: localCalc.newTotal,
+              paidPkr: localCalc.paySummary.totalValidPaidPkr,
+              remainingBalancePkr: localCalc.paySummary.remainingBalancePkr,
+              paymentStatus: localCalc.paySummary.legacyPaymentStatus,
+              paymentStateNormalized: localCalc.paySummary.paymentStatusNormalized,
+              guestCount,
+              serverName: cleanWaiter,
+              tableId: targetTable.id,
+              tableLabel,
+              notes: localCalc.roundNote,
+              orderRevision: localCalc.nextRevision,
+              updatedBy: verifiedActorEmail || cleanWaiter,
+              updatedAt: nowIso,
+            });
+          }
+        }
+
+        if (verifiedActorEmail) {
+          void safeSetDoc(`orders/${activeRunningOrder.id}/events`, `evt_${Date.now()}`, {
+            action: isLocalOfflineMode ? 'waiter_items_added_offline' : 'waiter_items_added',
+            note: `Waiter ${cleanWaiter} added ${cart.length} round item(s) for ${guestCount} guests at ${tableLabel} (kept ${finalOrderDoc.status})`,
+            actorEmail: verifiedActorEmail,
+            createdAt: nowIso,
           });
         }
 
-        void safeSetDoc(`orders/${activeRunningOrder.id}/events`, `evt_${Date.now()}`, {
-          action: isLocalOfflineMode ? 'waiter_items_added_offline' : 'waiter_items_added',
-          note: `Waiter ${cleanWaiter} added ${cart.length} round item(s) for ${guestCount} guests at ${tableLabel} (kept ${preservedStatus})`,
-          actorEmail: cleanWaiter,
-          createdAt: nowIso,
-        });
-
-        void handleDirectPrintOrder(updatedOrderDoc, false);
+        void handleDirectPrintOrder(finalOrderDoc, false, 'kitchen_ticket');
 
         setOrderSentSuccess({
-          orderNumber: activeRunningOrder.orderNumber,
+          orderNumber: finalOrderDoc.orderNumber,
           table: tableLabel,
           guests: guestCount,
-          total: newTotal,
+          total: finalOrderDoc.totalPkr,
           isRound: true,
           printedLocally: isLocalOfflineMode,
         });
@@ -777,42 +1007,49 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           preparationStartedAt: nowIso,
           preparationTargetMinutes: settings.prepTargetMinutes || 20,
           offlinePriceSnapshot: isLocalOfflineMode,
+          createdByUid: user?.uid,
           createdByRole: 'waiter',
           createdDeviceId: getOrCreateDeviceId(),
-          createdBy: cleanWaiter || user?.email || 'waiter',
-          updatedBy: cleanWaiter || user?.email || 'waiter',
+          createdBy: verifiedActorEmail || cleanWaiter,
+          updatedBy: verifiedActorEmail || cleanWaiter,
           createdAt: nowIso,
           updatedAt: nowIso,
         };
 
-        if (isLocalOfflineMode || !isOnline) {
-          void putOutboxItem(
-            createOutboxRecord({
-              operationId: `wtr_ord_${orderId}`,
-              entityId: orderId,
-              collectionName: 'orders',
-              type: 'set',
-              payload: newOrder as unknown as Record<string, unknown>,
-              sourcePortal: 'waiter',
-              userId: user?.uid,
-              idempotencyKey: orderId,
-              offlinePriceSnapshot: true,
-            }),
-          );
+        const shouldAwaitCloud = !isLocalOfflineMode && isOnline;
+        try {
+          await safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
+            awaitCloud: shouldAwaitCloud,
+          });
+        } catch (orderErr) {
+          if (shouldAwaitCloud) {
+            void safeSetDoc('tables', targetTable.id, {
+              id: targetTable.id,
+              floorId: targetTable.floorId || 'hall',
+              floorName: targetTable.floorName || 'Hall',
+              number: String(targetTable.number),
+              shape: targetTable.shape || 'square',
+              seats: safeSeats,
+              status: 'free',
+              guestCount: 0,
+              activeOrderId: '',
+              serverName: '',
+              updatedAt: new Date().toISOString(),
+            });
+          }
+          throw orderErr;
         }
 
-        void safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
-          awaitCloud: false,
-        });
+        if (verifiedActorEmail) {
+          void safeSetDoc(`orders/${orderId}/events`, `evt_${Date.now()}`, {
+            action: isLocalOfflineMode ? 'waiter_order_created_offline' : 'waiter_order_created',
+            note: `Order taken by ${cleanWaiter} for ${guestCount} guests at ${tableLabel}${isLocalOfflineMode ? ' (Offline)' : ''}`,
+            actorEmail: verifiedActorEmail,
+            createdAt: nowIso,
+          });
+        }
 
-        void safeSetDoc(`orders/${orderId}/events`, `evt_${Date.now()}`, {
-          action: isLocalOfflineMode ? 'waiter_order_created_offline' : 'waiter_order_created',
-          note: `Order taken by ${cleanWaiter} for ${guestCount} guests at ${tableLabel}${isLocalOfflineMode ? ' (Offline)' : ''}`,
-          actorEmail: cleanWaiter,
-          createdAt: nowIso,
-        });
-
-        void handleDirectPrintOrder(newOrder, false);
+        void handleDirectPrintOrder(newOrder, false, 'kitchen_ticket');
 
         setOrderSentSuccess({
           orderNumber,
@@ -1728,11 +1965,30 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                     </button>
                     <button
                       type="button"
+                      disabled={busyOrderId === activeRunningOrder.id}
+                      onClick={() => void handleDirectPrintOrder(activeRunningOrder, true, 'customer_receipt')}
+                      className="h-9 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 border border-emerald-500/40 text-emerald-200 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                      <span>Print Bill</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setPreviewModal({order: activeRunningOrder, tab: 'bill'})}
                       className="h-9 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-200 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <Eye className="w-3.5 h-3.5 shrink-0" />
                       <span>View Bill</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={transferringTable || !activeTable}
+                      onClick={openTransferModal}
+                      className="h-9 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 border border-amber-500/45 text-amber-200 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      aria-label={`Transfer order ${activeRunningOrder.orderNumber} to another table`}
+                    >
+                      <ArrowRightLeft className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      <span>Transfer Table</span>
                     </button>
                     {activeRunningOrder.status === 'ready' && !activeRunningOrder.isServed && (
                       <button
@@ -2436,11 +2692,23 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               </pre>
               <button
                 type="button"
-                onClick={() => void handleDirectPrintOrder(ord, (ord.kitchenPrintCount || 0) > 0)}
-                className="w-full h-11 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                disabled={busyOrderId === ord.id}
+                onClick={() => {
+                  const isBillTab = previewModal.tab === 'bill';
+                  void handleDirectPrintOrder(
+                    ord,
+                    isBillTab ? (ord.customerPrintCount || 0) > 0 : (ord.kitchenPrintCount || 0) > 0,
+                    isBillTab ? 'customer_receipt' : 'kitchen_ticket',
+                  );
+                }}
+                className="w-full h-11 rounded-xl bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Printer className="w-4 h-4" />
-                <span>Print Kitchen Ticket via RawBT</span>
+                <span>
+                  {previewModal.tab === 'bill'
+                    ? 'Print Table Bill via RawBT'
+                    : 'Print Kitchen Ticket via RawBT'}
+                </span>
               </button>
             </div>
           </div>
@@ -2513,6 +2781,130 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               <Printer className="w-4 h-4" />
               <span>{testingPrint ? 'Testing...' : `Send ${paperWidth} RawBT Test Print`}</span>
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Transfer Active Order Between Dining Tables Modal */}
+      {transferModalOpen && activeRunningOrder && activeTable && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-3"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="waiter-transfer-modal-title"
+        >
+          <div className="w-full max-w-md bg-[#0c1427] border border-amber-500/40 rounded-2xl p-4 space-y-3.5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/35 flex items-center justify-center text-amber-300 shrink-0">
+                  <ArrowRightLeft className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 id="waiter-transfer-modal-title" className="text-sm font-extrabold text-white">
+                    Transfer Active Order
+                  </h3>
+                  <p className="text-[11px] text-slate-300 truncate">
+                    #{activeRunningOrder.orderNumber} · Table {activeTable.number} ·{' '}
+                    {formatPkr(activeRunningOrder.totalPkr)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTransferModalOpen(false)}
+                className="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
+                aria-label="Close transfer table modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {!isOnline && (
+              <div className="rounded-xl bg-rose-500/15 border border-rose-500/40 px-3 py-2 text-xs text-rose-100 flex items-center gap-2">
+                <WifiOff className="w-4 h-4 text-rose-300 shrink-0" />
+                <span>Internet connection required so both tables update atomically.</span>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-slate-200 block">
+                Select Free Destination Table ({availableTransferTargets.length} available)
+              </label>
+              {availableTransferTargets.length === 0 ? (
+                <div className="rounded-xl bg-slate-950 border border-slate-800 p-4 text-center text-xs text-slate-400">
+                  All other dining tables are currently occupied. Free a table at Counter first.
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-56 overflow-y-auto pr-1">
+                  {availableTransferTargets.map((tbl) => {
+                    const selected = transferTargetId === tbl.id;
+                    return (
+                      <button
+                        key={tbl.id}
+                        type="button"
+                        onClick={() => setTransferTargetId(tbl.id)}
+                        className={`rounded-xl border px-2 py-2.5 text-center transition cursor-pointer ${
+                          selected
+                            ? 'bg-amber-400 border-amber-300 text-slate-950 font-extrabold shadow'
+                            : 'bg-slate-950 border-slate-700 text-slate-100 hover:border-amber-400/60'
+                        }`}
+                      >
+                        <div className="text-xs font-extrabold">T{tbl.number}</div>
+                        <div
+                          className={`text-[10px] truncate ${
+                            selected ? 'text-slate-900' : 'text-slate-400'
+                          }`}
+                        >
+                          {tbl.floorName || 'Hall'}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1">
+              <label
+                htmlFor="waiter-transfer-note"
+                className="text-xs font-bold text-slate-300 block"
+              >
+                Transfer Reason (Optional)
+              </label>
+              <input
+                id="waiter-transfer-note"
+                type="text"
+                maxLength={140}
+                value={transferNote}
+                onChange={(e) => setTransferNote(e.target.value)}
+                placeholder="e.g. Guests moved to family hall / AC table"
+                className="w-full h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-400 text-xs text-white placeholder:text-slate-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setTransferModalOpen(false)}
+                className="flex-1 h-10 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  transferringTable ||
+                  !transferTargetId ||
+                  availableTransferTargets.length === 0 ||
+                  !isOnline
+                }
+                onClick={() => void handleConfirmTransferTable()}
+                className="flex-1 h-10 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-slate-950 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                <span>{transferringTable ? 'Transferring...' : 'Confirm Transfer'}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

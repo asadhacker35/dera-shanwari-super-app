@@ -132,6 +132,39 @@ import {
   type RestaurantSettings,
 } from '../types';
 
+const PENDING_TRACKING_QUEUE_KEY = 'dera_pending_tracking_v1';
+
+function readPendingTrackingDocs(): Record<string, unknown>[] {
+  try {
+    const raw = localStorage.getItem(PENDING_TRACKING_QUEUE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePendingTrackingDocs(docs: Record<string, unknown>[]): void {
+  try {
+    if (docs.length === 0) {
+      localStorage.removeItem(PENDING_TRACKING_QUEUE_KEY);
+    } else {
+      localStorage.setItem(PENDING_TRACKING_QUEUE_KEY, JSON.stringify(docs.slice(-30)));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function enqueuePendingTrackingDoc(trackingDoc: Record<string, unknown>): void {
+  const id = String(trackingDoc.id || '');
+  if (!id) return;
+  const current = readPendingTrackingDocs().filter((d) => String(d.id || '') !== id);
+  current.push(trackingDoc);
+  writePendingTrackingDocs(current);
+}
+
 type CustomerPageView = 'home' | 'cart' | 'offers' | 'settings' | 'favorites' | 'track';
 type PaymentChoice = CustomerPaymentPreference;
 
@@ -765,19 +798,58 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
           customerUid: authSession.uid,
         };
         try {
-          const batch = writeBatch(db);
-          batch.set(doc(db, 'orders', orderId), orderPayload);
-          batch.set(doc(db, 'publicOrderTracking', orderId), next.trackingDoc);
-          await batch.commit();
+          await setDoc(doc(db, 'orders', orderId), orderPayload);
+          try {
+            await setDoc(doc(db, 'publicOrderTracking', orderId), next.trackingDoc, {merge: true});
+          } catch {
+            enqueuePendingTrackingDoc(next.trackingDoc);
+          }
           setOrderHistory(updateLocalOrderStatus(orderId, 'pending'));
           remaining.shift();
           syncedCount += 1;
         } catch (err) {
+          const errCode = (err as {code?: string})?.code;
+          if (errCode === 'permission-denied') {
+            try {
+              const existingSnap = await getDoc(doc(db, 'orders', orderId));
+              if (
+                existingSnap.exists() &&
+                String((existingSnap.data() as Record<string, unknown>).customerUid || '') ===
+                  authSession.uid
+              ) {
+                try {
+                  await setDoc(doc(db, 'publicOrderTracking', orderId), next.trackingDoc, {merge: true});
+                } catch {
+                  enqueuePendingTrackingDoc(next.trackingDoc);
+                }
+                setOrderHistory(updateLocalOrderStatus(orderId, 'pending'));
+                remaining.shift();
+                syncedCount += 1;
+                continue;
+              }
+            } catch {
+              // Fall through to standard error handling if check fails
+            }
+          }
           if (!isOfflineLikeCheckoutError(err) && err instanceof Error) {
             showToast(`Could not sync queued order: ${err.message}`);
           }
           break;
         }
+      }
+      const pendingTrack = readPendingTrackingDocs();
+      if (pendingTrack.length > 0 && !cancelled) {
+        const failedTrack: Record<string, unknown>[] = [];
+        for (const tDoc of pendingTrack) {
+          const tId = String(tDoc.id || '');
+          if (!tId) continue;
+          try {
+            await setDoc(doc(db, 'publicOrderTracking', tId), tDoc, {merge: true});
+          } catch {
+            failedTrack.push(tDoc);
+          }
+        }
+        writePendingTrackingDocs(failedTrack);
       }
       const persisted = [...mismatched, ...remaining];
       clearQueuedCustomerOrders(persisted);
@@ -794,12 +866,54 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     };
   }, [isOnline, showToast, ensureCustomerAuthUid, isOfflineLikeCheckoutError]);
 
-  // Subscribe to active tracked order non-PII status updates (requires authenticated UID per Firestore rules)
+  // Subscribe to active tracked order non-PII status updates (falls back to owner's orders/{id} if tracking doc is missing/unavailable)
   useEffect(() => {
     if (!activeTrackOrderId || !isOnline || !customerUid) {
       setLiveTracking(null);
       return;
     }
+    let fallbackUnsub: (() => void) | null = null;
+    const attachFallbackOrderListener = () => {
+      if (fallbackUnsub) return;
+      fallbackUnsub = onSnapshot(
+        doc(db, 'orders', activeTrackOrderId),
+        (ordSnap) => {
+          if (!ordSnap.exists()) return;
+          const o = ordSnap.data() as OrderRecord;
+          const mapped: PublicOrderTracking = {
+            id: ordSnap.id,
+            orderNumber: o.orderNumber,
+            orderType: o.orderType,
+            status: o.status,
+            paymentMethod: o.paymentMethod,
+            paymentStatus: o.paymentStatus,
+            paymentStateNormalized: o.paymentStateNormalized,
+            paymentVerificationStatus: o.paymentVerificationStatus,
+            paidPkr: o.paidPkr,
+            remainingBalancePkr: o.remainingBalancePkr,
+            totalPkr: o.totalPkr,
+            tableId: o.tableId,
+            tableLabel: o.tableLabel,
+            guestCount: o.guestCount,
+            riderId: o.riderId,
+            riderName: o.riderName,
+            riderPhone: o.riderPhone,
+            deliveryLat: o.deliveryLat,
+            deliveryLng: o.deliveryLng,
+            updatedAt: o.updatedAt,
+          };
+          setLiveTracking(mapped);
+          setOrderHistory(
+            updateLocalOrderStatus(activeTrackOrderId, o.status, {
+              riderId: o.riderId,
+              riderName: o.riderName,
+            }),
+          );
+        },
+        () => {},
+      );
+    };
+
     const unsub = onSnapshot(
       doc(db, 'publicOrderTracking', activeTrackOrderId),
       (snap) => {
@@ -812,11 +926,18 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
               riderName: data.riderName,
             }),
           );
+        } else {
+          attachFallbackOrderListener();
         }
       },
-      () => {},
+      () => {
+        attachFallbackOrderListener();
+      },
     );
-    return unsub;
+    return () => {
+      unsub();
+      if (fallbackUnsub) fallbackUnsub();
+    };
   }, [activeTrackOrderId, isOnline, customerUid]);
 
   const toggleFavorite = (itemId: string) => {
@@ -1615,9 +1736,9 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
               }
             }
 
-            // Table is free (or no active bill) -> create new order AND occupy table atomically
+            // Table is free (or no active bill) -> create new order AND occupy table atomically.
+            // publicOrderTracking is written separately right after so a tracking failure never fails checkout.
             tx.set(doc(db, 'orders', orderId), cleanOrderDoc);
-            tx.set(doc(db, 'publicOrderTracking', orderId), trackingDoc);
             if (tableSnap.exists()) {
               tx.update(tableRef, {
                 status: 'occupied',
@@ -1642,17 +1763,28 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
             };
           });
 
+          if (!txResult.merged) {
+            try {
+              await setDoc(doc(db, 'publicOrderTracking', orderId), trackingDoc, {merge: true});
+            } catch {
+              enqueuePendingTrackingDoc(trackingDoc);
+            }
+          }
+
           mergedIntoExistingBill = txResult.merged;
           finalOrderId = txResult.orderId;
           finalOrderNumber = txResult.orderNumber;
           finalTotalPkr = txResult.totalPkr;
           finalItems = txResult.items;
         } else {
-          // Atomic batch write ensures order and tracking doc either both commit or both fail
-          const batch = writeBatch(db);
-          batch.set(doc(db, 'orders', orderId), cleanOrderDoc);
-          batch.set(doc(db, 'publicOrderTracking', orderId), trackingDoc);
-          await batch.commit();
+          // Commit the primary order first; publicOrderTracking writes separately with retry fallback
+          // so a transient tracking failure never fails a legitimate customer checkout.
+          await setDoc(doc(db, 'orders', orderId), cleanOrderDoc);
+          try {
+            await setDoc(doc(db, 'publicOrderTracking', orderId), trackingDoc, {merge: true});
+          } catch {
+            enqueuePendingTrackingDoc(trackingDoc);
+          }
         }
       } catch (err) {
         if (isOfflineLikeCheckoutError(err)) {

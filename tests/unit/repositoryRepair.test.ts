@@ -18,11 +18,12 @@ describe('Repository Repair Verification (Findings A–H)', () => {
     assert.match(src, /auth\/operation-not-allowed/);
     assert.match(src, /Authentication → Sign-in method → Anonymous/);
 
-    // Atomic batch write for delivery/takeaway checkout & offline queue flush
-    assert.match(src, /const batch = writeBatch\(db\);/);
-    assert.match(src, /batch\.set\(doc\(db, 'orders', orderId\),/);
-    assert.match(src, /batch\.set\(doc\(db, 'publicOrderTracking', orderId\),/);
-    assert.match(src, /await batch\.commit\(\)/);
+    // Decoupled order creation so publicOrderTracking failure cannot fail checkout, with retry queue & fallback listener
+    assert.match(src, /await setDoc\(doc\(db, 'orders', orderId\), cleanOrderDoc\);/);
+    assert.match(src, /await setDoc\(doc\(db, 'publicOrderTracking', orderId\), trackingDoc, \{merge: true\}\);/);
+    assert.match(src, /enqueuePendingTrackingDoc\(trackingDoc\);/);
+    assert.match(src, /PENDING_TRACKING_QUEUE_KEY/);
+    assert.match(src, /doc\(db, 'orders', activeTrackOrderId\)/);
 
     // No arbitrary 8s / 9s Promise.race checkout timeouts
     assert.doesNotMatch(src, /network_timeout_offline_fallback/);

@@ -37,11 +37,19 @@ public class RawBtPrintPlugin extends Plugin {
         }
 
         try {
+            boolean installed = isPackageInstalled(RAWBT_PACKAGE);
             Uri rawbtUri = Uri.parse("rawbt:base64," + base64);
             Intent intent = new Intent(Intent.ACTION_VIEW, rawbtUri);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            if (isPackageInstalled(RAWBT_PACKAGE)) {
+            if (installed) {
                 intent.setPackage(RAWBT_PACKAGE);
+            }
+            if (!installed && intent.resolveActivity(getContext().getPackageManager()) == null) {
+                JSObject ret = new JSObject();
+                ret.put("status", "failed");
+                ret.put("error", "RawBT Android app (ru.a402d.rawbtprinter) is not installed on this device.");
+                call.resolve(ret);
+                return;
             }
             getContext().startActivity(intent);
 

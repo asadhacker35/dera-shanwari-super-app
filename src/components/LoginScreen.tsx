@@ -17,7 +17,7 @@ import {firebaseConfig, SUPER_ADMIN_EMAIL} from '../firebase';
 import {safeExternalUrl} from '../lib/format';
 import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
 
-const LIVE_ADMIN_URL = 'https://ais-pre-inwdwjhhit7sx3rsiuijum-932750413110.asia-northeast1.run.app/?mode=admin';
+const LIVE_ADMIN_URL = 'https://gen-lang-client-0720723059-d0609.web.app/?mode=admin';
 const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
 
 export const LoginScreen: React.FC<{onBackToCustomer?: () => void}> = ({onBackToCustomer}) => {
