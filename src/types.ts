@@ -255,6 +255,23 @@ export type StaffRoleOption = AdminRole | 'rider';
 
 export type PortalKey = 'customer' | 'admin' | 'counter' | 'waiter' | 'rider';
 
+export type StaffPermissionKey =
+  | 'readOrders'
+  | 'acceptOrders'
+  | 'updateOrderStatus'
+  | 'updateOrderInfo'
+  | 'kitchenAccess'
+  | 'printReceipts'
+  | 'managePos'
+  | 'manageTables'
+  | 'releaseTables'
+  | 'manageOffers'
+  | 'assignRiders'
+  | 'confirmCod'
+  | 'viewReports';
+
+export type StaffPermissions = Partial<Record<StaffPermissionKey, boolean>>;
+
 export interface AuthorizedStaffEmail {
   id: string; // normalized lowercase email
   email: string;
@@ -263,6 +280,7 @@ export interface AuthorizedStaffEmail {
   roles?: StaffRoleOption[]; // multi-role array e.g. ['counter', 'waiter']
   canManageOffers?: boolean; // explicit offer management permission for Counter staff
   canReleaseTables?: boolean; // explicit table release permission (default false for Waiter)
+  permissions?: StaffPermissions; // granular RBAC permission flags enforced dynamically in Firestore rules
   status: StaffAccessStatus;
   active: boolean;
   uid?: string;

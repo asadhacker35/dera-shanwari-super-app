@@ -9,6 +9,16 @@ import {fileURLToPath} from 'url';
 import {getApp, getApps, initializeApp} from 'firebase-admin/app';
 import {getAuth} from 'firebase-admin/auth';
 import {GoogleGenAI, Type} from '@google/genai';
+import {
+  getSupabaseServerAdminClient,
+  getSupabaseServerEnvReport,
+  probeSupabaseHealth,
+  verifySupabaseBearerToken,
+} from './server/supabaseAdmin';
+import {
+  runFirebaseToSupabaseMigration,
+  type FirebaseExportBundle,
+} from './scripts/migrate-firebase-to-supabase';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -147,6 +157,7 @@ export interface ServerAuthTestHooks {
   } | null>;
   lookupDoc?: (collectionPath: string, docId: string, idToken: string) => Promise<Record<string, unknown> | null>;
   aiGenerator?: (prompt: string, systemInstruction: string) => Promise<string>;
+  resolveUserByEmail?: (email: string) => Promise<{uid: string; email?: string; displayName?: string; photoURL?: string; emailVerified?: boolean} | null>;
 }
 
 let serverAuthTestHooks: ServerAuthTestHooks | null = null;
@@ -654,6 +665,63 @@ app.get('/api/auth/verify-super-admin', verifyFirebaseIdToken, requireSuperAdmin
     role: 'owner',
     verifiedAt: new Date().toISOString(),
   });
+});
+
+// Super Admin: Resolve Firebase Authentication UID for a staff Gmail (graceful if user hasn't signed in yet or IAM is restricted)
+app.post('/api/admin/staff/resolve-uid', verifyFirebaseIdToken, requireSuperAdmin, async (req: Request, res: Response) => {
+  const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  if (!/^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/.test(rawEmail) || rawEmail.length > 200) {
+    res.status(400).json({ok: false, error: 'A valid normalized email address is required.'});
+    return;
+  }
+
+  try {
+    if (serverAuthTestHooks?.resolveUserByEmail) {
+      const found = await serverAuthTestHooks.resolveUserByEmail(rawEmail);
+      if (!found) {
+        res.json({ok: true, found: false, email: rawEmail, reason: 'auth/user-not-found'});
+        return;
+      }
+      res.json({
+        ok: true,
+        found: true,
+        email: rawEmail,
+        uid: found.uid,
+        displayName: found.displayName || null,
+        photoUrl: found.photoURL || null,
+        emailVerified: Boolean(found.emailVerified),
+      });
+      return;
+    }
+
+    const adminAuth = getAdminAuthInstance();
+    if (!adminAuth) {
+      res.json({ok: true, found: false, email: rawEmail, reason: 'admin-auth-unavailable'});
+      return;
+    }
+    const userRecord = await adminAuth.getUserByEmail(rawEmail);
+    res.json({
+      ok: true,
+      found: true,
+      email: rawEmail,
+      uid: userRecord.uid,
+      displayName: userRecord.displayName || null,
+      photoUrl: userRecord.photoURL || null,
+      emailVerified: Boolean(userRecord.emailVerified),
+    });
+  } catch (err: unknown) {
+    const code = (err as {code?: string})?.code || 'lookup-unavailable';
+    if (code === 'auth/user-not-found') {
+      res.json({ok: true, found: false, email: rawEmail, reason: 'auth/user-not-found'});
+      return;
+    }
+    res.json({
+      ok: true,
+      found: false,
+      email: rawEmail,
+      reason: 'uid-will-bind-on-first-login',
+    });
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -1357,6 +1425,224 @@ server.listen(PORT, '127.0.0.1', () => {
   res.setHeader('Content-Disposition', 'attachment; filename="dera-print-bridge.mjs"');
   res.send(script);
 });
+
+// ---------------------------------------------------------------------------
+// Supabase Production Migration & Server-Side Secret-Key Endpoints
+// ---------------------------------------------------------------------------
+async function verifyAnyStaffOrOwnerToken(req: Request, res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    const supaCaller = await verifySupabaseBearerToken(token);
+    if (supaCaller) {
+      if (!supaCaller.isOwner && supaCaller.role === 'customer') {
+        res.status(403).json({error: 'Active staff or owner role required.'});
+        return;
+      }
+      (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser = {
+        localId: supaCaller.uid,
+        email: supaCaller.email,
+        emailVerified: true,
+        isOwner: supaCaller.isOwner,
+        role: supaCaller.role as VerifiedUser['role'],
+        superAdminClaim: supaCaller.isOwner ? true : null,
+        idToken: token,
+      };
+      next();
+      return;
+    }
+  }
+  await verifyFirebaseIdToken(req, res, next);
+}
+
+app.get('/api/supabase/health', async (_req: Request, res: Response) => {
+  const env = getSupabaseServerEnvReport();
+  const probe = await probeSupabaseHealth();
+  res.json({
+    ok: probe.reachable,
+    projectRef: 'ljxazpzltfnowsrhdgwe',
+    projectUrl: env.projectUrl,
+    urlMatchesExpectedProject: env.urlMatchesExpectedProject,
+    configuredVars: env.configuredVars,
+    missingVars: env.missingVars,
+    securityWarnings: env.securityWarnings,
+    readyForFrontend: env.readyForFrontend,
+    readyForServerAdmin: env.readyForServerAdmin,
+    reachable: probe.reachable,
+    httpStatus: probe.httpStatus,
+    schemaReady: probe.schemaReady,
+    checkedTables: probe.checkedTables,
+    note: probe.error,
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.post(
+  '/api/supabase/staff/resolve-user',
+  verifyAnyStaffOrOwnerToken,
+  requireSuperAdmin,
+  async (req: Request, res: Response) => {
+    try {
+      const admin = getSupabaseServerAdminClient();
+      if (!admin) {
+        res.status(503).json({
+          error: 'SUPABASE_SECRET_KEY is not configured in server environment.',
+        });
+        return;
+      }
+      const {email, role, roles, name, active, status, permissions} = (req.body || {}) as {
+        email?: string;
+        role?: string;
+        roles?: string[];
+        name?: string;
+        active?: boolean;
+        status?: string;
+        permissions?: Record<string, boolean>;
+      };
+      const cleanEmail = String(email || '').trim().toLowerCase();
+      if (!cleanEmail || !cleanEmail.includes('@')) {
+        res.status(400).json({error: 'Valid staff email address is required.'});
+        return;
+      }
+
+      // Resolve existing Supabase Auth user by email (read-only lookup)
+      let resolvedUid: string | null = null;
+      const {data: listData} = await admin.auth.admin.listUsers({perPage: 1000});
+      const matched = listData?.users?.find(
+        (u) => (u.email || '').trim().toLowerCase() === cleanEmail,
+      );
+      if (matched) resolvedUid = matched.id;
+
+      const resolvedRole = role || 'counter';
+      const resolvedRoles = Array.isArray(roles) && roles.length > 0 ? roles : [resolvedRole];
+      const isActive = active !== false && (status || 'active') === 'active';
+
+      const {data: saved, error} = await admin
+        .from('staff_access')
+        .upsert(
+          {
+            external_id: cleanEmail,
+            email: cleanEmail,
+            user_id: resolvedUid,
+            name: name || cleanEmail.split('@')[0],
+            role: resolvedRole,
+            roles: resolvedRoles,
+            status: status || (isActive ? 'active' : 'suspended'),
+            active: isActive,
+            permissions: permissions || {},
+            updated_at: new Date().toISOString(),
+          },
+          {onConflict: 'email'},
+        )
+        .select('*')
+        .single();
+
+      if (error) {
+        res.status(500).json({error: error.message});
+        return;
+      }
+
+      if (resolvedUid) {
+        await admin
+          .from('profiles')
+          .update({primary_role: resolvedRole, is_active: isActive, updated_at: new Date().toISOString()})
+          .eq('id', resolvedUid);
+      }
+
+      res.json({
+        ok: true,
+        email: cleanEmail,
+        resolvedUid,
+        staffAccess: saved,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to resolve Supabase staff user.',
+      });
+    }
+  },
+);
+
+app.post(
+  '/api/supabase/storage/signed-url',
+  verifyAnyStaffOrOwnerToken,
+  async (req: Request, res: Response) => {
+    try {
+      const admin = getSupabaseServerAdminClient();
+      if (!admin) {
+        res.status(503).json({error: 'SUPABASE_SECRET_KEY is not configured.'});
+        return;
+      }
+      const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
+      const {bucket, path: objectPath, expiresInSeconds = 3600} = (req.body || {}) as {
+        bucket?: string;
+        path?: string;
+        expiresInSeconds?: number;
+      };
+      const allowedBuckets = new Set(['payment-proofs', 'customer-images', 'reports-documents']);
+      if (!bucket || !allowedBuckets.has(bucket)) {
+        res.status(400).json({error: 'Invalid private storage bucket.'});
+        return;
+      }
+      if (!objectPath || typeof objectPath !== 'string' || objectPath.includes('..')) {
+        res.status(400).json({error: 'Valid object path is required.'});
+        return;
+      }
+      if (bucket === 'reports-documents' && !verifiedUser.isOwner && verifiedUser.role !== 'accountant') {
+        res.status(403).json({error: 'Only Owner or Accountant can access report documents.'});
+        return;
+      }
+
+      const ttl = Math.min(86400, Math.max(60, Number(expiresInSeconds) || 3600));
+      const {data, error} = await admin.storage.from(bucket).createSignedUrl(objectPath, ttl);
+      if (error) {
+        res.status(400).json({error: error.message});
+        return;
+      }
+      res.json({ok: true, signedUrl: data.signedUrl, expiresInSeconds: ttl});
+    } catch (err) {
+      res.status(500).json({error: err instanceof Error ? err.message : 'Failed to sign storage URL.'});
+    }
+  },
+);
+
+app.post(
+  '/api/supabase/migrate/preview',
+  verifyAnyStaffOrOwnerToken,
+  requireSuperAdmin,
+  async (req: Request, res: Response) => {
+    try {
+      const bundle = (req.body || {}) as FirebaseExportBundle;
+      const summary = await runFirebaseToSupabaseMigration(bundle, {apply: false});
+      res.json({ok: true, ...summary});
+    } catch (err) {
+      res.status(500).json({error: err instanceof Error ? err.message : 'Dry-run preview failed.'});
+    }
+  },
+);
+
+app.post(
+  '/api/supabase/migrate/run',
+  verifyAnyStaffOrOwnerToken,
+  requireSuperAdmin,
+  async (req: Request, res: Response) => {
+    try {
+      const env = getSupabaseServerEnvReport();
+      if (!env.readyForServerAdmin) {
+        res.status(503).json({
+          error: `Cannot run migration until missing server env vars are set: ${env.missingVars.join(', ')}`,
+          missingVars: env.missingVars,
+        });
+        return;
+      }
+      const bundle = (req.body || {}) as FirebaseExportBundle;
+      const summary = await runFirebaseToSupabaseMigration(bundle, {apply: true});
+      res.json({ok: summary.errors.length === 0, ...summary});
+    } catch (err) {
+      res.status(500).json({error: err instanceof Error ? err.message : 'Migration run failed.'});
+    }
+  },
+);
 
 export async function startServer() {
   const httpServer = http.createServer(app);

@@ -23,8 +23,21 @@ import {useAdminData} from '../context/AdminDataContext';
 import {isPrimaryOwnerEmail, PRIMARY_OWNER_EMAIL} from '../firebase';
 import {compareDateDesc, formatKarachiTime} from '../lib/format';
 import {isValidStaffEmailFormat, normalizeAuthorizedEmailKey} from '../lib/orderStateMachine';
-import {pickPrimaryRole, resolveEffectiveRoles} from '../lib/staffRoles';
-import type {AuthorizedStaffEmail, PermissionAuditLog, StaffAccessStatus, StaffRoleOption} from '../types';
+import {buildDefaultPermissionsForRoles, pickPrimaryRole, resolveEffectivePermissions, resolveEffectiveRoles} from '../lib/staffRoles';
+import type {AuthorizedStaffEmail, PermissionAuditLog, StaffAccessStatus, StaffPermissionKey, StaffPermissions, StaffRoleOption} from '../types';
+
+const GRANULAR_PERM_OPTIONS: {key: StaffPermissionKey; label: string}[] = [
+  {key: 'readOrders', label: 'Read Orders'},
+  {key: 'acceptOrders', label: 'Accept Orders'},
+  {key: 'updateOrderStatus', label: 'Update Order Status'},
+  {key: 'kitchenAccess', label: 'Kitchen Access'},
+  {key: 'printReceipts', label: 'Print KOT / Bill'},
+  {key: 'updateOrderInfo', label: 'Edit Order Info'},
+  {key: 'managePos', label: 'POS & Billing'},
+  {key: 'manageTables', label: 'Manage Tables'},
+  {key: 'assignRiders', label: 'Assign Riders'},
+  {key: 'confirmCod', label: 'Confirm COD'},
+];
 
 const ROLE_OPTIONS: {value: StaffRoleOption; label: string; shortLabel: string; desc: string}[] = [
   {
@@ -32,6 +45,12 @@ const ROLE_OPTIONS: {value: StaffRoleOption; label: string; shortLabel: string; 
     label: 'Counter / POS',
     shortLabel: 'Counter',
     desc: 'Order Board, local POS, KOT/bill printing, rider dispatch & COD handover',
+  },
+  {
+    value: 'kitchen',
+    label: 'Kitchen / KDS',
+    shortLabel: 'Kitchen',
+    desc: 'Kitchen Display, accept & prepare orders, mark Ready & print KOT slips',
   },
   {
     value: 'waiter',
@@ -73,6 +92,8 @@ function roleBadgeClass(role: string): string {
       return 'bg-purple-50 text-purple-800 border-purple-200 dark:bg-purple-500/15 dark:text-purple-200 dark:border-purple-500/40';
     case 'counter':
       return 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/40';
+    case 'kitchen':
+      return 'bg-orange-50 text-orange-800 border-orange-200 dark:bg-orange-500/15 dark:text-orange-300 dark:border-orange-500/40';
     case 'waiter':
       return 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/40';
     case 'rider':
@@ -140,6 +161,9 @@ export const StaffAccessView: React.FC = () => {
   const [selectedRoles, setSelectedRoles] = useState<StaffRoleOption[]>(['counter']);
   const [canManageOffersInput, setCanManageOffersInput] = useState(false);
   const [canReleaseTablesInput, setCanReleaseTablesInput] = useState(false);
+  const [granularPerms, setGranularPerms] = useState<StaffPermissions>(() =>
+    buildDefaultPermissionsForRoles(['counter']),
+  );
   const [notesInput, setNotesInput] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -295,9 +319,23 @@ export const StaffAccessView: React.FC = () => {
     setSelectedRoles((prev) => {
       if (prev.includes(role)) {
         if (prev.length === 1) return prev; // require at least 1 role
-        return prev.filter((r) => r !== role);
+        const next = prev.filter((r) => r !== role);
+        setGranularPerms(
+          buildDefaultPermissionsForRoles(next, {
+            canManageOffers: canManageOffersInput,
+            canReleaseTables: canReleaseTablesInput,
+          }),
+        );
+        return next;
       }
-      return [...prev, role];
+      const next = [...prev, role];
+      setGranularPerms(
+        buildDefaultPermissionsForRoles(next, {
+          canManageOffers: canManageOffersInput,
+          canReleaseTables: canReleaseTablesInput,
+        }),
+      );
+      return next;
     });
   };
 
@@ -308,17 +346,24 @@ export const StaffAccessView: React.FC = () => {
     setSelectedRoles(['counter']);
     setCanManageOffersInput(false);
     setCanReleaseTablesInput(false);
+    setGranularPerms(buildDefaultPermissionsForRoles(['counter']));
     setNotesInput('');
   };
 
   const startEditStaff = (entry: AuthorizedStaffEmail) => {
     const roles = resolveEffectiveRoles(entry).filter((r) => r !== 'owner');
+    const safeRoles = roles.length > 0 ? roles : (['counter'] as StaffRoleOption[]);
     setEditingEmailId(entry.id);
     setEmailInput(entry.email);
     setNameInput(entry.name);
-    setSelectedRoles(roles.length > 0 ? roles : ['counter']);
+    setSelectedRoles(safeRoles);
     setCanManageOffersInput(Boolean(entry.canManageOffers));
     setCanReleaseTablesInput(Boolean(entry.canReleaseTables));
+    setGranularPerms(
+      entry.permissions
+        ? {...buildDefaultPermissionsForRoles(safeRoles, {canManageOffers: entry.canManageOffers, canReleaseTables: entry.canReleaseTables}), ...entry.permissions}
+        : resolveEffectivePermissions(entry, false),
+    );
     setNotesInput(entry.notes || '');
     formRef.current?.scrollIntoView({behavior: 'smooth', block: 'start'});
   };
@@ -354,6 +399,11 @@ export const StaffAccessView: React.FC = () => {
         roles: selectedRoles,
         canManageOffers: canManageOffersInput,
         canReleaseTables: canReleaseTablesInput,
+        permissions: {
+          ...granularPerms,
+          manageOffers: canManageOffersInput,
+          releaseTables: canReleaseTablesInput,
+        },
         notes: notesInput.trim() || undefined,
       });
       resetForm();
@@ -845,6 +895,31 @@ export const StaffAccessView: React.FC = () => {
               className="w-4 h-4 accent-amber-600 dark:accent-amber-500 shrink-0 cursor-pointer"
             />
           </label>
+        </div>
+
+        {/* Dynamic Granular Permissions (Enforced Server-Side by Firestore Rules) */}
+        <div className="rounded-xl border border-stone-200 dark:border-slate-800 bg-stone-50/70 dark:bg-slate-950/50 p-3 space-y-2">
+          <div className="text-[11px] font-bold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+            Granular Permissions (No Rule Redeploy Required)
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {GRANULAR_PERM_OPTIONS.map((perm) => (
+              <label
+                key={perm.key}
+                className="flex items-center gap-2 text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+              >
+                <input
+                  type="checkbox"
+                  checked={granularPerms[perm.key] === true}
+                  onChange={(e) =>
+                    setGranularPerms((prev) => ({...prev, [perm.key]: e.target.checked}))
+                  }
+                  className="w-3.5 h-3.5 accent-amber-600 dark:accent-amber-500 shrink-0 cursor-pointer"
+                />
+                <span>{perm.label}</span>
+              </label>
+            ))}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

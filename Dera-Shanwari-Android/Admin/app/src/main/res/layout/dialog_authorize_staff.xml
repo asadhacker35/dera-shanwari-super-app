@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="20dp">
+
+    <EditText
+        android:id="@+id/et_staff_gmail"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:background="@drawable/bg_input"
+        android:hint="staff.member@gmail.com"
+        android:inputType="textEmailAddress"
+        android:paddingHorizontal="12dp"
+        android:textColor="@color/admin_text"
+        android:textColorHint="@color/admin_muted"
+        android:textSize="14sp" />
+
+    <EditText
+        android:id="@+id/et_staff_name"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:layout_marginTop="10dp"
+        android:background="@drawable/bg_input"
+        android:hint="Staff Name / Label (optional)"
+        android:inputType="textPersonName"
+        android:paddingHorizontal="12dp"
+        android:textColor="@color/admin_text"
+        android:textColorHint="@color/admin_muted"
+        android:textSize="14sp" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:text="Assign Role"
+        android:textColor="@color/admin_muted"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+    <Spinner
+        android:id="@+id/spinner_staff_role"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:layout_marginTop="4dp" />
+
+    <CheckBox
+        android:id="@+id/cb_release_tables"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Allow table release &amp; settlement (Waiter override)"
+        android:textColor="@color/admin_text"
+        android:textSize="13sp" />
+
+    <CheckBox
+        android:id="@+id/cb_manage_offers"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Allow managing daily offers"
+        android:textColor="@color/admin_text"
+        android:textSize="13sp" />
+</LinearLayout>

@@ -4,7 +4,7 @@ import { renderInventoryTable, subscribeMenuInventory, toggleMenuAvailability } 
 import { deleteOrderByAdmin, renderOrdersTable, subscribeOrders, updateOrderStatus } from './orders.js';
 import { exportOrdersCsv, renderReports } from './reports.js';
 import { loadSettings, saveSettings } from './settings.js';
-import { grantStaffAccess, renderStaffTable, setStaffStatus, subscribeAuthorizedStaff } from './staff.js';
+import { deleteStaffRecord, grantStaffAccess, renderStaffTable, setStaffStatus, subscribeAuthorizedStaff } from './staff.js';
 
 const $ = (id) => document.getElementById(id);
 const state = { user: null, orders: [], staff: [], inventory: [], unsubs: [] };
@@ -49,14 +49,41 @@ function renderAll() {
       },
     },
   );
-  renderStaffTable($('staff-list'), state.staff, async (emailKey, status) => {
-    try {
-      await setStaffStatus(emailKey, status);
-      toast(`Staff ${emailKey} set to ${status}.`);
-    } catch (err) {
-      toast(err.message);
-    }
-  });
+  renderStaffTable(
+    $('staff-list'),
+    state.staff,
+    async (emailKey, status) => {
+      try {
+        await setStaffStatus(emailKey, status);
+        toast(`Staff ${emailKey} set to ${status}.`);
+      } catch (err) {
+        toast(err.message);
+      }
+    },
+    async (emailKey) => {
+      try {
+        await deleteStaffRecord(emailKey);
+        toast(`Staff record ${emailKey} deleted.`);
+      } catch (err) {
+        toast(err.message);
+      }
+    },
+    (entry) => {
+      $('staff-email').value = entry.email || entry.id;
+      $('staff-name').value = entry.name || '';
+      const roles = Array.isArray(entry.roles) && entry.roles.length ? entry.roles : [entry.role || 'counter'];
+      document.querySelectorAll('input[name="staffRole"]').forEach((el) => {
+        el.checked = roles.includes(el.value);
+      });
+      $('staff-manage-offers').checked = Boolean(entry.canManageOffers);
+      $('staff-release-tables').checked = Boolean(entry.canReleaseTables);
+      const perms = entry.permissions || {};
+      document.querySelectorAll('input[name="staffPerm"]').forEach((el) => {
+        el.checked = perms[el.value] !== false;
+      });
+      $('staff-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    },
+  );
   renderInventoryTable($('inventory-list'), state.inventory, async (id, next) => {
     try {
       await toggleMenuAvailability(id, next);
@@ -113,19 +140,29 @@ function bindEvents() {
 
   $('staff-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const email = $('staff-email').value.trim().toLowerCase();
     const roles = Array.from(document.querySelectorAll('input[name="staffRole"]:checked')).map((el) => el.value);
+    const permissions = {};
+    document.querySelectorAll('input[name="staffPerm"]').forEach((el) => {
+      permissions[el.value] = el.checked;
+    });
+    permissions.manageOffers = $('staff-manage-offers').checked;
+    permissions.releaseTables = $('staff-release-tables').checked;
+    const existingRecord = state.staff.find((s) => String(s.email || s.id).toLowerCase() === email);
     try {
       await grantStaffAccess({
-        email: $('staff-email').value,
+        email,
         name: $('staff-name').value,
         roles,
         canManageOffers: $('staff-manage-offers').checked,
         canReleaseTables: $('staff-release-tables').checked,
+        permissions,
         actorEmail: state.user.email,
+        existingRecord,
       });
       $('staff-email').value = '';
       $('staff-name').value = '';
-      toast('Staff access saved.');
+      toast('Staff access saved (effective immediately — no rules redeploy needed).');
     } catch (err) {
       toast(err.message);
     }

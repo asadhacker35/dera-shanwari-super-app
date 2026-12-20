@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dera Shanwari Waiter</string>
+    <string name="tab_menu_order">Menu &amp; Order</string>
+    <string name="tab_active_orders">Orders (0)</string>
+    <string name="search_dishes_hint">Search dish to add to table…</string>
+    <string name="btn_history">History</string>
+    <string name="btn_send_kitchen">Send to Kitchen</string>
+    <string name="btn_kot">KOT</string>
+</resources>

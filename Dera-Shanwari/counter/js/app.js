@@ -1,6 +1,6 @@
 import { collection, onSnapshot } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-firestore.js';
 import { db } from './firebase.js';
-import { loginCounterGoogle, logoutCounter, watchCounterAuth } from './auth.js';
+import { loginCounterGoogle, logoutCounter, subscribeCounterPermission, watchCounterAuth } from './auth.js';
 import { createPosController } from './pos.js';
 import { createTablesController } from './tables.js';
 import { createOrdersController } from './orders.js';
@@ -17,6 +17,7 @@ const state = {
 };
 
 let unsubs = [];
+let permUnsub = null;
 let toastTimer = null;
 
 function showToast(message) {
@@ -51,6 +52,15 @@ function stopListeners() {
     } catch {}
   });
   unsubs = [];
+}
+
+function stopPermWatcher() {
+  if (permUnsub) {
+    try {
+      permUnsub();
+    } catch {}
+    permUnsub = null;
+  }
 }
 
 function startListeners() {
@@ -114,6 +124,7 @@ loginBtn?.addEventListener('click', async () => {
 });
 
 document.getElementById('signout-btn')?.addEventListener('click', async () => {
+  stopPermWatcher();
   stopListeners();
   await logoutCounter();
 });
@@ -121,6 +132,7 @@ document.getElementById('signout-btn')?.addEventListener('click', async () => {
 watchCounterAuth((user, access) => {
   const loginScreen = document.getElementById('login-screen');
   const shell = document.getElementById('counter-shell');
+  stopPermWatcher();
   if (!user || !access.allowed) {
     stopListeners();
     state.user = null;
@@ -139,4 +151,20 @@ watchCounterAuth((user, access) => {
   loginScreen.classList.add('hidden');
   shell.classList.remove('hidden');
   startListeners();
+  permUnsub = subscribeCounterPermission(user, (nextAccess) => {
+    if (!nextAccess.allowed) {
+      stopPermWatcher();
+      stopListeners();
+      state.user = null;
+      state.access = null;
+      shell.classList.add('hidden');
+      loginScreen.classList.remove('hidden');
+      loginError.textContent = nextAccess.reason || 'Access revoked by Admin.';
+      loginError.classList.remove('hidden');
+      logoutCounter().catch(() => {});
+      return;
+    }
+    state.access = nextAccess;
+    document.getElementById('counter-user-meta').textContent = `${nextAccess.name} · ${nextAccess.role.replace('_', ' ')}`;
+  });
 });

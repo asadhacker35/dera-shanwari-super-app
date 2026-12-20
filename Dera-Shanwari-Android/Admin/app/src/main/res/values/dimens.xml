@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="card_radius">12dp</dimen>
+    <dimen name="button_radius">10dp</dimen>
+    <dimen name="input_radius">10dp</dimen>
+    <dimen name="pill_radius">999dp</dimen>
+    <dimen name="page_padding">16dp</dimen>
+    <dimen name="card_padding">16dp</dimen>
+    <dimen name="section_gap">14dp</dimen>
+</resources>

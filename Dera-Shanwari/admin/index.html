@@ -99,6 +99,16 @@
                 <label><input type="checkbox" id="staff-manage-offers" /> Can Manage Offers</label>
                 <label><input type="checkbox" id="staff-release-tables" /> Can Release Tables</label>
               </div>
+              <div class="checkbox-row" aria-label="Granular permissions">
+                <label><input type="checkbox" name="staffPerm" value="readOrders" checked /> Read Orders</label>
+                <label><input type="checkbox" name="staffPerm" value="acceptOrders" checked /> Accept Orders</label>
+                <label><input type="checkbox" name="staffPerm" value="updateOrderStatus" checked /> Update Status</label>
+                <label><input type="checkbox" name="staffPerm" value="updateOrderInfo" checked /> Edit Order Info</label>
+                <label><input type="checkbox" name="staffPerm" value="managePos" checked /> POS &amp; Billing</label>
+                <label><input type="checkbox" name="staffPerm" value="manageTables" checked /> Manage Tables</label>
+                <label><input type="checkbox" name="staffPerm" value="assignRiders" checked /> Assign Riders</label>
+                <label><input type="checkbox" name="staffPerm" value="confirmCod" checked /> Confirm COD</label>
+              </div>
               <button type="submit" class="btn btn-primary">Grant / Update Access</button>
             </form>
             <div class="card table-wrap" id="staff-list"></div>

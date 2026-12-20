@@ -46,10 +46,49 @@
         "email": { "type": "string", "maxLength": 200 },
         "name": { "type": "string", "maxLength": 120 },
         "role": { "type": "string", "enum": ["owner", "manager", "cashier", "counter", "waiter", "kitchen", "accountant"] },
+        "roles": { "type": "array" },
+        "permissions": { "type": "object" },
         "active": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "role", "active"]
+    },
+    "AuthorizedStaffEmail": {
+      "title": "AuthorizedStaffEmail",
+      "description": "Centralized dynamic RBAC permission record keyed by normalized staff Gmail with bound Firebase Auth UID and granular permission flags",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 200 },
+        "email": { "type": "string", "maxLength": 200 },
+        "name": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "manager", "cashier", "counter", "waiter", "kitchen", "accountant", "rider"] },
+        "roles": { "type": "array" },
+        "permissions": {
+          "type": "object",
+          "properties": {
+            "readOrders": { "type": "boolean" },
+            "acceptOrders": { "type": "boolean" },
+            "updateOrderStatus": { "type": "boolean" },
+            "updateOrderInfo": { "type": "boolean" },
+            "kitchenAccess": { "type": "boolean" },
+            "printReceipts": { "type": "boolean" },
+            "managePos": { "type": "boolean" },
+            "manageTables": { "type": "boolean" },
+            "releaseTables": { "type": "boolean" },
+            "manageOffers": { "type": "boolean" },
+            "assignRiders": { "type": "boolean" },
+            "confirmCod": { "type": "boolean" },
+            "viewReports": { "type": "boolean" }
+          }
+        },
+        "status": { "type": "string", "enum": ["pending", "active", "suspended", "revoked"] },
+        "active": { "type": "boolean" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "name", "role", "status", "active", "createdBy", "createdAt", "updatedAt"]
     },
     "SecurityAlert": {
       "title": "SecurityAlert",
@@ -662,6 +701,10 @@
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminUser" },
       "description": "Admin and staff RBAC profiles keyed by Firebase Auth UID"
+    },
+    "/authorizedEmails/{emailKey}": {
+      "schema": { "$ref": "#/entities/AuthorizedStaffEmail" },
+      "description": "Centralized dynamic Gmail + UID-bound staff RBAC records managed exclusively by Super Admin"
     },
     "/menuCategories/{categoryId}": {
       "schema": { "$ref": "#/entities/MenuCategory" },

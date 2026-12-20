@@ -1,0 +1,4 @@
+-keep class com.derashanwari.rider.models.** { *; }
+-keepattributes Signature
+-keepattributes *Annotation*
+-dontwarn com.google.firebase.**

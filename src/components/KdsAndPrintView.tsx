@@ -28,6 +28,7 @@ import {
   setPrinterConnectionMode,
   setWifiPrinterConfig,
 } from '../lib/rawbtPrint';
+import {resolveOrderDocId} from '../lib/orderDocumentRef';
 import type {OrderRecord, PrintJob} from '../types';
 
 export const KdsAndPrintView: React.FC = () => {
@@ -41,6 +42,7 @@ export const KdsAndPrintView: React.FC = () => {
     safeUpdateDoc,
     dismissKitchenAlarm,
     assignRiderToOrder,
+    transitionOrderStage,
     printOrderReceipts,
     enableSystemNotifications,
     pushToast,
@@ -177,46 +179,41 @@ export const KdsAndPrintView: React.FC = () => {
   };
 
   const handleStartPreparing = async (order: OrderRecord) => {
-    const nowIso = new Date().toISOString();
-    await safeUpdateDoc('orders', order.id, {
-      status: 'preparing',
-      preparationStartedAt: order.preparationStartedAt || nowIso,
-      preparationTargetMinutes: settings.prepTargetMinutes || 20,
-      updatedAt: nowIso,
-    });
-    await safeSetDoc(`orders/${order.id}/events`, `evt_${Date.now()}`, {
-      action: 'kds_start_preparing',
-      fromStatus: order.status,
-      toStatus: 'preparing',
-      actorEmail: user?.email || 'kitchen',
-      createdAt: nowIso,
-    });
+    try {
+      const res = await transitionOrderStage(order, 'PREPARING');
+      if (res.ok) {
+        pushToast('success', res.message || `Order #${order.orderNumber} moved to Preparing.`);
+      } else if (res.message) {
+        pushToast(res.message.toLowerCase().includes('permission') ? 'error' : 'info', res.message);
+      }
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Unable to start preparing order.');
+    }
   };
 
   const handleMarkReady = async (order: OrderRecord) => {
-    const nowIso = new Date().toISOString();
-    await safeUpdateDoc('orders', order.id, {
-      status: 'ready',
-      readyAt: nowIso,
-      updatedAt: nowIso,
-    });
-    dismissKitchenAlarm(order.id);
-    await safeSetDoc(`orders/${order.id}/events`, `evt_${Date.now()}`, {
-      action: 'kds_ready',
-      fromStatus: order.status,
-      toStatus: 'ready',
-      actorEmail: user?.email || 'kitchen',
-      createdAt: nowIso,
-    });
-    pushToast('success', `${order.orderNumber} marked Ready!`);
+    try {
+      const docId = resolveOrderDocId(order);
+      const res = await transitionOrderStage(order, 'READY');
+      if (res.ok) {
+        dismissKitchenAlarm(docId);
+        pushToast('success', res.message || `${order.orderNumber} marked Ready!`);
+      } else if (res.message) {
+        pushToast(res.message.toLowerCase().includes('permission') ? 'error' : 'info', res.message);
+      }
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Unable to mark order Ready.');
+    }
   };
 
   const handleReprintKitchenTicket = async (order: OrderRecord) => {
+    const orderDocId = resolveOrderDocId(order);
+    const nowIso = new Date().toISOString();
     const text = formatReceiptText(order, settings, 'kitchen_ticket', true, {
       paperWidth,
       customCols: paperWidth === 'custom' ? customCols : undefined,
     });
-    const jobId = `pj_${order.id}_kot_${Date.now()}`;
+    const jobId = `pj_${orderDocId}_kot_${Date.now()}`;
     const idToken = await auth.currentUser?.getIdToken().catch(() => undefined);
     const dispatchRes = await dispatchRawBtTextPrint({
       plainText: text,
@@ -231,8 +228,8 @@ export const KdsAndPrintView: React.FC = () => {
     });
     const job: PrintJob = {
       id: jobId,
-      idempotencyKey: `${order.id}:kot:${Date.now()}`,
-      orderId: order.id,
+      idempotencyKey: `${orderDocId}:kot:${Date.now()}`,
+      orderId: orderDocId,
       orderNumber: order.orderNumber,
       jobType: 'kitchen_ticket',
       paperWidth,
@@ -245,9 +242,17 @@ export const KdsAndPrintView: React.FC = () => {
       payloadText: text,
       attempts: 1,
       ...(dispatchRes.lastError ? {lastError: dispatchRes.lastError} : {}),
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
     };
-    await safeSetDoc('printJobs', jobId, job as unknown as Record<string, unknown>);
+    await safeSetDoc('printJobs', jobId, job as unknown as Record<string, unknown>).catch(() => {});
+    void safeUpdateDoc('orders', orderDocId, {
+      kitchenPrintCount: (order.kitchenPrintCount || 0) + 1,
+      kitchenPrintedAt: nowIso,
+      lastPrintJobId: jobId,
+      lastPrintStatus: dispatchRes.honestStatus,
+      lastPrintedAt: nowIso,
+      updatedAt: nowIso,
+    }).catch(() => {});
     if (dispatchRes.ok) {
       pushToast('success', dispatchRes.message);
     } else {

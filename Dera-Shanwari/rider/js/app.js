@@ -1,6 +1,6 @@
 import { collection, onSnapshot, query, where } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-firestore.js';
 import { db } from './firebase.js';
-import { loginRiderGoogle, logoutRider, watchRiderAuth } from './auth.js';
+import { loginRiderGoogle, logoutRider, subscribeRiderPermission, watchRiderAuth } from './auth.js';
 import {
   advanceAssignment,
   markCashCollected,
@@ -19,6 +19,7 @@ const state = {
 };
 
 let unsub = null;
+let permUnsub = null;
 let toastTimer = null;
 
 function showToast(msg) {
@@ -47,6 +48,15 @@ function stopListener() {
       unsub();
     } catch {}
     unsub = null;
+  }
+}
+
+function stopPermWatcher() {
+  if (permUnsub) {
+    try {
+      permUnsub();
+    } catch {}
+    permUnsub = null;
   }
 }
 
@@ -144,6 +154,7 @@ loginBtn.addEventListener('click', async () => {
   }
 });
 document.getElementById('signout-btn').addEventListener('click', async () => {
+  stopPermWatcher();
   stopListener();
   await logoutRider();
 });
@@ -151,6 +162,7 @@ document.getElementById('signout-btn').addEventListener('click', async () => {
 watchRiderAuth((user, access) => {
   const loginScreen = document.getElementById('login-screen');
   const shell = document.getElementById('rider-shell');
+  stopPermWatcher();
   if (!user || !access.allowed) {
     stopListener();
     state.user = null;
@@ -171,4 +183,20 @@ watchRiderAuth((user, access) => {
   shell.classList.remove('hidden');
   renderAll();
   startListener(user.uid);
+  permUnsub = subscribeRiderPermission(user, access.riderProfile, (nextAccess) => {
+    if (!nextAccess.allowed) {
+      stopPermWatcher();
+      stopListener();
+      state.user = null;
+      state.access = null;
+      shell.classList.add('hidden');
+      loginScreen.classList.remove('hidden');
+      loginError.textContent = nextAccess.reason || 'Access revoked by Admin.';
+      loginError.classList.remove('hidden');
+      logoutRider().catch(() => {});
+      return;
+    }
+    state.access = nextAccess;
+    document.getElementById('rider-user-meta').textContent = `${nextAccess.name} · ${nextAccess.role}`;
+  });
 });

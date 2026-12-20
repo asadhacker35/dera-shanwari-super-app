@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Exact Rider Dark Theme matching RiderApp.tsx -->
+    <color name="rider_bg">#0B1120</color>
+    <color name="rider_surface">#0B1222</color>
+    <color name="rider_surface_alt">#111B2E</color>
+    <color name="rider_border">#1E293B</color>
+    <color name="rider_text">#F8FAFC</color>
+    <color name="rider_muted">#94A3B8</color>
+
+    <color name="rider_blue">#3B82F6</color>
+    <color name="rider_blue_dark">#2563EB</color>
+    <color name="rider_blue_soft">#263B82F6</color>
+
+    <color name="rider_emerald">#10B981</color>
+    <color name="rider_emerald_soft">#2610B981</color>
+
+    <color name="rider_amber">#F59E0B</color>
+    <color name="rider_amber_soft">#26F59E0B</color>
+
+    <color name="rider_red">#EF4444</color>
+    <color name="rider_red_soft">#26EF4444</color>
+
+    <color name="rider_cyan">#22D3EE</color>
+
+    <color name="white">#FFFFFF</color>
+</resources>

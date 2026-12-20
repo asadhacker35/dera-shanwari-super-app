@@ -4,7 +4,7 @@ import {
   signInWithPopup,
   signOut,
 } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-auth.js';
-import { doc, getDoc } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-firestore.js';
+import { doc, getDoc, onSnapshot, updateDoc } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-firestore.js';
 import { auth, db, authPersistenceReady, SUPER_ADMIN_EMAIL, COUNTER_ROLES } from './firebase.js';
 
 const provider = new GoogleAuthProvider();
@@ -14,21 +14,12 @@ export function normalizeEmail(email) {
   return String(email || '').trim().toLowerCase();
 }
 
-export async function verifyCounterAccess(user) {
-  if (!user || !user.emailVerified) {
-    return { allowed: false, role: null, reason: 'Verified Google account required.' };
+function evaluateCounterDoc(data, email, user) {
+  if (!data || data.active !== true || data.status !== 'active') {
+    return { allowed: false, role: null, reason: `${email} access is ${data?.status || 'inactive'}.` };
   }
-  const email = normalizeEmail(user.email);
-  if (email === SUPER_ADMIN_EMAIL) {
-    return { allowed: true, role: 'super_admin', email, name: user.displayName || 'Super Admin' };
-  }
-  const snap = await getDoc(doc(db, 'authorizedEmails', email));
-  if (!snap.exists()) {
-    return { allowed: false, role: null, reason: `${email} is not authorized for the Counter Portal.` };
-  }
-  const data = snap.data() || {};
-  if (data.active !== true || data.revokedAt) {
-    return { allowed: false, role: null, reason: `${email} access is inactive or revoked.` };
+  if (data.uid && String(data.uid).trim() !== '' && data.uid !== user.uid) {
+    return { allowed: false, role: null, reason: `${email} is bound to a different Firebase Auth UID.` };
   }
   const roles = Array.isArray(data.roles)
     ? data.roles.map((r) => String(r).toLowerCase())
@@ -39,7 +30,60 @@ export async function verifyCounterAccess(user) {
   if (!matched) {
     return { allowed: false, role: null, reason: `${email} does not have Counter/Cashier/Manager/Kitchen role.` };
   }
-  return { allowed: true, role: matched, email, name: data.name || user.displayName || email };
+  return {
+    allowed: true,
+    role: matched,
+    roles,
+    permissions: data.permissions && typeof data.permissions === 'object' ? data.permissions : {},
+    email,
+    name: data.name || user.displayName || email,
+  };
+}
+
+export async function verifyCounterAccess(user) {
+  if (!user || !user.emailVerified) {
+    return { allowed: false, role: null, reason: 'Verified Google account required.' };
+  }
+  const email = normalizeEmail(user.email);
+  if (email === SUPER_ADMIN_EMAIL) {
+    return { allowed: true, role: 'super_admin', roles: ['owner'], permissions: {}, email, name: user.displayName || 'Super Admin' };
+  }
+  const ref = doc(db, 'authorizedEmails', email);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) {
+    return { allowed: false, role: null, reason: `${email} is not authorized for the Counter Portal.` };
+  }
+  const data = snap.data() || {};
+  const result = evaluateCounterDoc(data, email, user);
+  if (result.allowed) {
+    const nowIso = new Date().toISOString();
+    updateDoc(ref, {
+      uid: user.uid,
+      photoUrl: user.photoURL || data.photoUrl || '',
+      lastLoginAt: nowIso,
+      lastActivityAt: nowIso,
+      updatedAt: nowIso,
+    }).catch(() => {});
+  }
+  return result;
+}
+
+export function subscribeCounterPermission(user, onUpdate) {
+  const email = normalizeEmail(user?.email);
+  if (!user || !email || email === SUPER_ADMIN_EMAIL) return () => {};
+  return onSnapshot(
+    doc(db, 'authorizedEmails', email),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate({ allowed: false, reason: `${email} authorization was removed by Admin.` });
+        return;
+      }
+      onUpdate(evaluateCounterDoc(snap.data() || {}, email, user));
+    },
+    () => {
+      onUpdate({ allowed: false, reason: 'Permission verification denied. Access revoked.' });
+    },
+  );
 }
 
 export function watchCounterAuth(onChange) {

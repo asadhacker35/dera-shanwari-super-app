@@ -71,11 +71,16 @@ export function createRidersController({ getState, showToast }) {
         tx.set(
           doc(db, 'publicOrderTracking', orderId),
           {
-            orderId,
+            id: orderId,
             orderNumber: order.orderNumber || orderId,
             orderType: 'delivery',
             status: order.status === 'pending' || order.status === 'accepted' ? 'ready' : order.status,
+            paymentMethod: order.paymentMethod || 'Cash on Delivery',
+            paymentStatus: order.paymentStatus || 'unpaid',
+            totalPkr: Number(order.totalPkr) || 0,
+            riderId,
             riderName: rider.name || 'Rider',
+            riderPhone: rider.phone || null,
             updatedAt: serverTimestamp(),
           },
           { merge: true },

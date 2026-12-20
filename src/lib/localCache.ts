@@ -256,6 +256,14 @@ export function readWorkspaceSnapshot(): CachedWorkspaceSnapshot | null {
   }
 }
 
+export function clearWorkspaceSnapshot(): void {
+  try {
+    localStorage.removeItem(SNAPSHOT_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function writeWorkspaceSnapshot(snapshot: CachedWorkspaceSnapshot): void {
   try {
     const compact: CachedWorkspaceSnapshot = {

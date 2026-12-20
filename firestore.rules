@@ -48,8 +48,7 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return isOwnerEmail() &&
-        (!('superAdmin' in request.auth.token) || request.auth.token.superAdmin == true);
+      return isOwnerEmail();
     }
 
     function hasRoleInDoc(docData, allowedRoles, requireStatusActive) {
@@ -62,11 +61,43 @@ service cloud.firestore {
         );
     }
 
+    function hasBoundUidMatch(docData) {
+      return !('uid' in docData) ||
+        docData.uid == null ||
+        docData.uid == '' ||
+        docData.uid == request.auth.uid;
+    }
+
+    function hasGranularPermission(docData, permKey) {
+      return !('permissions' in docData) ||
+        !(docData.permissions is map) ||
+        !(permKey in docData.permissions) ||
+        docData.permissions[permKey] == true;
+    }
+
+    function hasActiveStaffDoc(docData, allowedRoles, requireStatusActive) {
+      return hasRoleInDoc(docData, allowedRoles, requireStatusActive) &&
+        hasBoundUidMatch(docData);
+    }
+
+    function hasActiveStaffAction(docData, allowedRoles, requireStatusActive, permKey) {
+      return hasRoleInDoc(docData, allowedRoles, requireStatusActive) &&
+        hasBoundUidMatch(docData) &&
+        hasGranularPermission(docData, permKey);
+    }
+
+    function isDocRevoked(docData) {
+      return docData.get('active', false) != true ||
+        docData.get('status', '') != 'active';
+    }
+
     function hasActiveEmailRole(allowedRoles) {
+      let email = authEmailLower();
+      let path = /databases/$(database)/documents/authorizedEmails/$(email);
       return isVerifiedUser() &&
-        authEmailLower() != '' &&
-        exists(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())) &&
-        hasRoleInDoc(get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data, allowedRoles, true);
+        email != '' &&
+        exists(path) &&
+        hasActiveStaffDoc(get(path).data, allowedRoles, true);
     }
 
     function isEmailRevoked() {
@@ -90,12 +121,30 @@ service cloud.firestore {
       return isSuperAdmin();
     }
 
-    // Counter / Operational POS Staff (manager, counter, cashier, kitchen):
-    // Operational order taking, 5-stage board, table-freeing, printing, rider assignment, COD handover confirmation.
+    function hasEmailAuthDoc() {
+      let email = authEmailLower();
+      return email != '' &&
+        exists(/databases/$(database)/documents/authorizedEmails/$(email));
+    }
+
+    // Counter / Operational POS & Kitchen Staff (manager, counter, cashier, kitchen):
+    // Operational order taking, 5-stage board, kitchen KDS, table-freeing, printing, rider assignment, COD handover confirmation.
     // Explicitly BLOCKED from Admin Portal, financial configuration, expenses, cash sessions, payroll, menu edits, permission management, or order deletion.
     function isCounterStaff() {
       return hasActiveEmailRole(['manager', 'counter', 'cashier', 'kitchen']) ||
-        hasAdminRole(['manager', 'counter', 'cashier', 'kitchen']);
+        (!hasEmailAuthDoc() && hasAdminRole(['manager', 'counter', 'cashier', 'kitchen']));
+    }
+
+    function isCounterActionAllowed(permKey) {
+      let email = authEmailLower();
+      let emailPath = /databases/$(database)/documents/authorizedEmails/$(email);
+      let adminPath = /databases/$(database)/documents/admins/$(request.auth.uid);
+      return isVerifiedUser() && (
+        (email != '' && exists(emailPath) &&
+          hasActiveStaffAction(get(emailPath).data, ['manager', 'counter', 'cashier', 'kitchen'], true, permKey)) ||
+        (!hasEmailAuthDoc() && hasAdminRole(['manager', 'counter', 'cashier', 'kitchen']) &&
+          hasGranularPermission(get(adminPath).data, permKey))
+      );
     }
 
     function isAdminOrCounter() {
@@ -103,7 +152,7 @@ service cloud.firestore {
     }
 
     function isApprovedRider() {
-      return isVerifiedUser() && (
+      return isVerifiedUser() && !isEmailRevoked() && (
         (exists(/databases/$(database)/documents/riders/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/riders/$(request.auth.uid)).data.get('status', '') == 'approved') ||
         hasActiveEmailRole(['rider'])
@@ -111,28 +160,44 @@ service cloud.firestore {
     }
 
     function isApprovedWaiter() {
-      return isVerifiedUser() && (
+      return isVerifiedUser() && !isEmailRevoked() && (
         (exists(/databases/$(database)/documents/waiters/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/waiters/$(request.auth.uid)).data.get('status', '') == 'approved') ||
         hasActiveEmailRole(['waiter'])
       );
     }
 
+    function canDocManageOffers(docData) {
+      return hasBoundUidMatch(docData) && (
+        (hasRoleInDoc(docData, ['manager'], true) && hasGranularPermission(docData, 'manageOffers')) ||
+        (hasRoleInDoc(docData, ['counter', 'cashier', 'kitchen'], true) && (
+          docData.get('canManageOffers', false) == true ||
+          ('permissions' in docData && docData.permissions is map && docData.permissions.get('manageOffers', false) == true)
+        ))
+      );
+    }
+
     function canManageOffers() {
-      return isSuperAdmin() ||
-        hasActiveEmailRole(['manager']) || (
-          hasActiveEmailRole(['counter', 'cashier', 'kitchen']) &&
-          get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.get('canManageOffers', false) == true
+      let email = authEmailLower();
+      let path = /databases/$(database)/documents/authorizedEmails/$(email);
+      return isSuperAdmin() || (
+        isVerifiedUser() && email != '' && exists(path) && canDocManageOffers(get(path).data)
+      );
+    }
+
+    function canDocReleaseTables(docData) {
+      return docData.get('active', false) == true &&
+        docData.get('status', '') == 'active' &&
+        hasBoundUidMatch(docData) && (
+          docData.get('canReleaseTables', false) == true ||
+          ('permissions' in docData && docData.permissions is map && docData.permissions.get('releaseTables', false) == true)
         );
     }
 
     function canReleaseTables() {
-      return isVerifiedUser() &&
-        authEmailLower() != '' &&
-        exists(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())) &&
-        get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.get('active', false) == true &&
-        get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.get('status', '') == 'active' &&
-        get(/databases/$(database)/documents/authorizedEmails/$(authEmailLower())).data.get('canReleaseTables', false) == true;
+      let email = authEmailLower();
+      let path = /databases/$(database)/documents/authorizedEmails/$(email);
+      return isVerifiedUser() && email != '' && exists(path) && canDocReleaseTables(get(path).data);
     }
 
     function isOperationalStaff() {
@@ -264,6 +329,19 @@ service cloud.firestore {
         (!('updatedAt' in data) || isNullableDate(data.updatedAt));
     }
 
+    function isValidStaffPermissionsMap(perms) {
+      return perms == null || (
+        perms is map &&
+        perms.keys().size() <= 20 &&
+        perms.keys().hasOnly([
+          'readOrders', 'acceptOrders', 'updateOrderStatus', 'updateOrderInfo',
+          'kitchenAccess', 'printReceipts',
+          'managePos', 'manageTables', 'releaseTables', 'manageOffers',
+          'assignRiders', 'confirmCod', 'viewReports'
+        ])
+      );
+    }
+
     function isValidAdminUser(data) {
       return data.keys().hasAll(['email', 'role', 'active']) &&
         data.keys().hasOnly([
@@ -278,7 +356,7 @@ service cloud.firestore {
         data.active is bool &&
         (!('uid' in data) || isNullableString(data.uid, 128)) &&
         (!('name' in data) || isNullableString(data.name, 120)) &&
-        (!('permissions' in data) || (data.permissions is list && data.permissions.size() <= 30)) &&
+        (!('permissions' in data) || (data.permissions is list && data.permissions.size() <= 30) || isValidStaffPermissionsMap(data.permissions)) &&
         (!('createdAt' in data) || isNullableDate(data.createdAt)) &&
         (!('updatedAt' in data) || isNullableDate(data.updatedAt));
     }
@@ -287,7 +365,7 @@ service cloud.firestore {
       return data.keys().hasAll(['email', 'name', 'role', 'status', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
           'id', 'email', 'name', 'role', 'roles', 'canManageOffers', 'canReleaseTables',
-          'status', 'active', 'uid', 'photoUrl', 'notes',
+          'permissions', 'status', 'active', 'uid', 'photoUrl', 'notes',
           'createdBy', 'createdAt', 'updatedAt', 'lastLoginAt', 'lastActivityAt'
         ]) &&
         isNonEmptyString(data.email, 200) &&
@@ -296,6 +374,7 @@ service cloud.firestore {
         (!('roles' in data) || (data.roles is list && data.roles.size() <= 8)) &&
         (!('canManageOffers' in data) || data.canManageOffers is bool) &&
         (!('canReleaseTables' in data) || data.canReleaseTables is bool) &&
+        (!('permissions' in data) || isValidStaffPermissionsMap(data.permissions)) &&
         data.status in ['pending', 'active', 'suspended', 'revoked'] &&
         data.active is bool &&
         isNonEmptyString(data.createdBy, 200) &&
@@ -303,7 +382,7 @@ service cloud.firestore {
         isNullableDate(data.updatedAt) &&
         (!('id' in data) || isNullableString(data.id, 200)) &&
         (!('uid' in data) || isNullableString(data.uid, 128)) &&
-        (!('photoUrl' in data) || isNullableString(data.photoUrl, 500)) &&
+        (!('photoUrl' in data) || isNullableString(data.photoUrl, 1000)) &&
         (!('notes' in data) || isNullableString(data.notes, 300)) &&
         (!('lastLoginAt' in data) || isNullableDate(data.lastLoginAt)) &&
         (!('lastActivityAt' in data) || isNullableDate(data.lastActivityAt));
@@ -487,7 +566,7 @@ service cloud.firestore {
           'bumpedResolvedAt', 'bumpedResolvedBy', 'bumpedResolutionNote',
           'acceptedAt', 'acceptedBy', 'kitchenSentAt', 'readyBy', 'dispatchedAt', 'deliveredAt', 'completedBy', 'updatedBy',
           'rejectedAt', 'rejectedReason',
-          'printCount', 'kitchenPrintCount', 'customerPrintCount', 'lastPrintJobId', 'lastPrintStatus', 'lastPrintedAt',
+          'printCount', 'kitchenPrintCount', 'customerPrintCount', 'kitchenPrintedAt', 'lastPrintJobId', 'lastPrintStatus', 'lastPrintedAt',
           'isServed', 'servedAt', 'servedBy', 'lastEditedAt', 'lastEditedBy', 'lastEditReason',
           'lastTableTransferFrom', 'lastTableTransferTo', 'lastTableTransferAt', 'lastTableTransferBy',
           'needsAdminReview', 'legacyMigratedAt', 'createdBy', 'createdAt', 'updatedAt'
@@ -529,7 +608,7 @@ service cloud.firestore {
         isNullableNumber(data.get('codDiscrepancyPkr', null), -1000000, 1000000) &&
         isNullableString(data.get('transactionId', null), 80) &&
         isNullableString(data.get('paymentProofDataUrl', null), 450000) &&
-        isNullableNumber(data.get('orderRevision', null), 1, 1000) &&
+        isNullableNumber(data.get('orderRevision', null), 0, 1000) &&
         (data.get('operationalState', null) == null || data.operationalState in [
           'NEW', 'CONFIRMED', 'PREPARING', 'READY', 'ASSIGNED_TO_RIDER',
           'PICKED_UP', 'OUT_FOR_DELIVERY', 'DELIVERED_PENDING_HANDOVER',
@@ -550,6 +629,43 @@ service cloud.firestore {
         isNullableDate(data.get('kitchenSentAt', null)) &&
         isNullableDate(data.get('createdAt', null)) &&
         isNullableDate(data.get('updatedAt', null));
+    }
+
+    // Hardened update-time order validator: enforces core structural/numeric/enum invariants
+    // without rejecting untouched pre-existing legacy fields on existing documents.
+    // Strict key allow-listing on update is enforced via incoming().diff(existing()).affectedKeys().hasOnly(...) per role.
+    function isValidOrderUpdate(data) {
+      return data.status in ['pending', 'accepted', 'preparing', 'ready', 'dispatched', 'delivered', 'completed', 'cancelled'] &&
+        (!('orderType' in data) || data.orderType in ['dine_in', 'takeaway', 'delivery']) &&
+        (!('items' in data) || (data.items is list && data.items.size() <= 100)) &&
+        (!('totalPkr' in data) || (data.totalPkr is number && data.totalPkr >= 0 && data.totalPkr <= 1000000)) &&
+        (!('subtotalPkr' in data) || isNullableNumber(data.subtotalPkr, 0, 1000000)) &&
+        (!('discountPkr' in data) || isNullableNumber(data.discountPkr, 0, 1000000)) &&
+        (!('taxPkr' in data) || isNullableNumber(data.taxPkr, 0, 500000)) &&
+        (!('deliveryFeePkr' in data) || isNullableNumber(data.deliveryFeePkr, 0, 50000)) &&
+        (!('extraChargesPkr' in data) || isNullableNumber(data.extraChargesPkr, 0, 500000)) &&
+        (!('paidPkr' in data) || isNullableNumber(data.paidPkr, 0, 1000000)) &&
+        (!('remainingBalancePkr' in data) || isNullableNumber(data.remainingBalancePkr, 0, 1000000)) &&
+        (!('refundedPkr' in data) || isNullableNumber(data.refundedPkr, 0, 1000000)) &&
+        (!('creditTransferredPkr' in data) || isNullableNumber(data.creditTransferredPkr, 0, 1000000)) &&
+        (!('orderRevision' in data) || isNullableNumber(data.orderRevision, 0, 1000)) &&
+        (!('paymentStatus' in data) || data.paymentStatus == null || data.paymentStatus == '' || data.paymentStatus in ['unpaid', 'partial', 'paid', 'refunded']) &&
+        (!('paymentVerificationStatus' in data) || data.paymentVerificationStatus == null || data.paymentVerificationStatus == '' || data.paymentVerificationStatus in ['not_required', 'pending_verification', 'verified', 'rejected']) &&
+        (!('codCollectionStatus' in data) || data.codCollectionStatus == null || data.codCollectionStatus == '' || data.codCollectionStatus in ['not_applicable', 'pending', 'collected_by_rider', 'submitted_to_counter', 'received_at_counter', 'disputed']) &&
+        (!('operationalState' in data) || data.operationalState == null || data.operationalState == '' || data.operationalState in [
+          'NEW', 'CONFIRMED', 'PREPARING', 'READY', 'ASSIGNED_TO_RIDER',
+          'PICKED_UP', 'OUT_FOR_DELIVERY', 'DELIVERED_PENDING_HANDOVER',
+          'COMPLETED', 'BUMPED_INCOMPLETE', 'CANCELLED', 'ABANDONED'
+        ]) &&
+        (!('paymentState' in data) || data.paymentState == null || data.paymentState == '' || data.paymentState in [
+          'UNPAID', 'ONLINE_PAID_PENDING_VERIFY', 'ONLINE_PAID_VERIFIED',
+          'COD_PENDING_COLLECTION', 'COD_COLLECTED_BY_RIDER', 'COD_HANDED_TO_COUNTER',
+          'PAID_COMPLETE', 'PAYMENT_ISSUE', 'REFUNDED'
+        ]) &&
+        (!('paymentStateNormalized' in data) || data.paymentStateNormalized == null || data.paymentStateNormalized == '' || data.paymentStateNormalized in [
+          'UNPAID', 'PARTIALLY_PAID', 'PAID', 'REFUNDED', 'PARTIALLY_REFUNDED'
+        ]) &&
+        (!('updatedAt' in data) || isNullableDate(data.updatedAt));
     }
 
     function isValidCustomerWebOrder(data) {
@@ -1188,7 +1304,8 @@ service cloud.firestore {
           'attempts', 'status', 'read', 'createdAt', 'updatedAt'
         ]) &&
         data.type in [
-          'system', 'order_assigned', 'rider_accepted', 'rider_declined', 'rider_arrived_restaurant',
+          'system', 'order_ready', 'order_accepted', 'order_cancelled',
+          'order_assigned', 'rider_accepted', 'rider_declined', 'rider_arrived_restaurant',
           'rider_picked_up', 'rider_arrived_customer', 'rider_delivered',
           'rider_delivery_issue', 'rider_sos', 'rider_cash_submitted'
         ] &&
@@ -1299,8 +1416,10 @@ service cloud.firestore {
           incoming().get('roles', []) == existing().get('roles', []) &&
           incoming().get('canManageOffers', false) == existing().get('canManageOffers', false) &&
           incoming().get('canReleaseTables', false) == existing().get('canReleaseTables', false) &&
+          incoming().get('permissions', {}) == existing().get('permissions', {}) &&
+          hasBoundUidMatch(existing()) &&
           incoming().get('uid', '') == request.auth.uid &&
-          (!('photoUrl' in incoming()) || isNullableString(incoming().photoUrl, 500)) &&
+          (!('photoUrl' in incoming()) || isNullableString(incoming().photoUrl, 1000)) &&
           (!('lastLoginAt' in incoming()) || isNullableDate(incoming().lastLoginAt)) &&
           (!('lastActivityAt' in incoming()) || isNullableDate(incoming().lastActivityAt)) &&
           (!('updatedAt' in incoming()) || isNullableDate(incoming().updatedAt)) &&
@@ -1462,10 +1581,19 @@ service cloud.firestore {
       allow create: if isValidId(tableId) && isValidTable(incoming()) && (
         isAdminOrCounter() || (isApprovedWaiter() && incoming().status == 'occupied')
       );
-      allow update: if isValidId(tableId) && isValidTable(incoming()) && (
+      allow update: if isValidId(tableId) && (
         // ONLY Counter or Full Admin can free tables (status == 'free') or change table layout
-        isAdminOrCounter() ||
-        (isApprovedWaiter() &&
+        (isAdminOrCounter() && (
+          isValidTable(incoming()) || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'activeOrderId', 'guestCount', 'serverName', 'updatedAt']) &&
+            incoming().status in ['free', 'occupied', 'reserved'] &&
+            (!('activeOrderId' in incoming()) || isNullableString(incoming().activeOrderId, 128)) &&
+            (!('guestCount' in incoming()) || isNullableNumber(incoming().guestCount, 0, 40)) &&
+            (!('serverName' in incoming()) || isNullableString(incoming().serverName, 120)) &&
+            (!('updatedAt' in incoming()) || isNullableDate(incoming().updatedAt))
+          )
+        )) ||
+        (isValidTable(incoming()) && isApprovedWaiter() &&
           incoming().floorId == existing().floorId &&
           incoming().number == existing().number &&
           incoming().seats == existing().seats &&
@@ -1491,7 +1619,7 @@ service cloud.firestore {
               getAfter(/databases/$(database)/documents/tables/$(getAfter(/databases/$(database)/documents/orders/$(existing().activeOrderId)).data.tableId)).data.get('activeOrderId', '') == existing().activeOrderId)
           )) ||
         // Authenticated Customer QR dine-in order atomic table occupancy (must be free and linked to customer's own dine-in order)
-        (isSignedIn() &&
+        (isValidTable(incoming()) && isSignedIn() &&
           existing().status == 'free' &&
           incoming().floorId == existing().floorId &&
           incoming().number == existing().number &&
@@ -1518,7 +1646,8 @@ service cloud.firestore {
 
     match /orders/{orderId} {
       allow get: if isValidId(orderId) && (
-        isAdminOrCounter() ||
+        isSuperAdmin() ||
+        isCounterActionAllowed('readOrders') ||
         (isApprovedWaiter() && existing().get('orderType', '') == 'dine_in') ||
         (isApprovedRider() && (
           existing().get('riderId', '') == request.auth.uid ||
@@ -1527,13 +1656,15 @@ service cloud.firestore {
         )) ||
         (isSignedIn() && existing().get('customerUid', '') == request.auth.uid)
       );
-      allow list: if isAdminOrCounter() ||
+      allow list: if isSuperAdmin() ||
+        isCounterActionAllowed('readOrders') ||
         (isApprovedWaiter() && resource.data.orderType == 'dine_in') ||
         (isApprovedRider() && resource.data.riderId == request.auth.uid) ||
         (isSignedIn() && resource.data.customerUid == request.auth.uid);
       allow create: if isValidId(orderId) && (
         (isValidOrder(incoming()) && (
-          isAdminOrCounter() ||
+          isSuperAdmin() ||
+          isCounterActionAllowed('managePos') ||
           // STRICT ENFORCEMENT: Waiter can ONLY create dine_in orders (never takeaway/delivery, never pre-completed)
           (isApprovedWaiter() &&
             incoming().orderType == 'dine_in' &&
@@ -1547,98 +1678,122 @@ service cloud.firestore {
           incoming().customerUid == request.auth.uid)
       );
       allow update: if isValidId(orderId) && (
-        (isValidOrder(incoming()) && (
+        (isValidOrderUpdate(incoming()) && (
           // Full Admin may update any order (including audited post-completion overrides & legacy backfill)
-          isAdmin() ||
-          // Counter staff permission boundaries (explicit affectedKeys().hasOnly() allow-lists).
-          // Completed & cancelled orders are strictly read-only for Counter.
-          // Ownership, audit, refund, discount, credit reversal, and payment verification fields are protected.
-          (isCounterStaff() &&
-            !(existing().status in ['completed', 'cancelled']) &&
-            incoming().get('customerUid', '') == existing().get('customerUid', '') &&
-            incoming().get('createdByUid', '') == existing().get('createdByUid', '') &&
-            incoming().get('createdByRole', '') == existing().get('createdByRole', '') &&
-            incoming().get('createdDeviceId', '') == existing().get('createdDeviceId', '') &&
-            incoming().get('createdBy', '') == existing().get('createdBy', '') &&
-            incoming().get('createdAt', '') == existing().get('createdAt', '') &&
-            incoming().get('refundedPkr', 0) == existing().get('refundedPkr', 0) &&
-            incoming().get('paymentVerificationStatus', '') == existing().get('paymentVerificationStatus', '') &&
-            incoming().get('paymentVerifiedBy', '') == existing().get('paymentVerifiedBy', '') &&
-            incoming().get('paymentVerifiedAt', '') == existing().get('paymentVerifiedAt', '') &&
-            incoming().get('paymentStatus', 'unpaid') != 'refunded' &&
-            incoming().get('paymentState', '') != 'REFUNDED' &&
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'id', 'firestoreDocId', 'orderNumber', 'idempotencyKey', 'channel', 'orderType', 'status',
+              'tableId', 'tableLabel', 'guestCount', 'serverName',
+              'customerId', 'customerUid', 'customerName', 'customerPhone',
+              'deliveryAddress', 'deliveryLat', 'deliveryLng', 'deliveryAddressLabel', 'locationMapUrl', 'deliveryInstructions',
+              'items', 'subtotalPkr', 'discountPkr', 'taxPkr', 'deliveryFeePkr', 'extraChargesPkr', 'totalPkr', 'paidPkr',
+              'remainingBalancePkr', 'refundedPkr', 'creditTransferredPkr',
+              'paymentMethod', 'paymentStatus', 'paymentStateNormalized', 'paymentVerificationStatus',
+              'paymentVerifiedBy', 'paymentVerifiedAt', 'paymentRejectedReason', 'paymentLedger', 'khataTransactionIds',
+              'codCollectionStatus', 'codConfirmedAmountPkr', 'codShortagePkr', 'transactionId', 'paymentProofDataUrl',
+              'lastAddOnId', 'lastAddOnAt', 'lastAddOnItems', 'qrVerifiedTable', 'notes',
+              'preparationStartedAt', 'preparationTargetMinutes', 'readyAt', 'completedAt', 'cancelReason',
+              'riderId', 'riderName', 'riderPhone', 'whatsappNotifiedAt', 'pendingSync',
+              'operationalState', 'paymentState', 'orderRevision', 'offlinePriceSnapshot',
+              'createdByUid', 'createdByRole', 'createdDeviceId', 'deviceId',
+              'codExpectedPkr', 'codCollectedByRiderPkr', 'codHandedOverPkr', 'codDiscrepancyPkr', 'codReconciliationNote',
+              'bumpedIncomplete', 'incompleteReason', 'incompleteNote', 'incompleteNotes', 'bumpedAt', 'bumpedBy', 'bumpedRole',
+              'bumpReason', 'bumpNotes', 'bumpResolvedAt', 'bumpResolvedBy', 'bumpResolutionAction', 'bumpResolutionNote',
+              'bumpedResolvedAt', 'bumpedResolvedBy', 'bumpedResolutionNote',
+              'acceptedAt', 'acceptedBy', 'kitchenSentAt', 'readyBy', 'dispatchedAt', 'deliveredAt', 'completedBy', 'updatedBy',
+              'rejectedAt', 'rejectedReason',
+              'printCount', 'kitchenPrintCount', 'customerPrintCount', 'kitchenPrintedAt', 'lastPrintJobId', 'lastPrintStatus', 'lastPrintedAt',
+              'isServed', 'servedAt', 'servedBy', 'lastEditedAt', 'lastEditedBy', 'lastEditReason',
+              'lastTableTransferFrom', 'lastTableTransferTo', 'lastTableTransferAt', 'lastTableTransferBy',
+              'needsAdminReview', 'legacyMigratedAt', 'createdBy', 'createdAt', 'updatedAt'
+            ])) ||
+          // Counter / Kitchen / Manager / Cashier staff permission boundaries (single evaluation + strict affectedKeys().hasOnly()).
+          // Completed & cancelled orders are strictly read-only except print-metadata reprints.
+          // Ownership, audit, refund, discount, credit reversal, and payment verification fields are immutable (excluded from allow-lists).
+          (isCounterStaff() && (
+            // 0) Print-metadata-only updates (permitted for active Counter/Kitchen staff, including post-completion KOT/Bill reprints)
+            (incoming().diff(existing()).affectedKeys().hasOnly([
+                'printCount', 'kitchenPrintCount', 'customerPrintCount', 'kitchenPrintedAt',
+                'lastPrintJobId', 'lastPrintStatus', 'lastPrintedAt', 'updatedAt'
+              ]) &&
+              (isCounterActionAllowed('printReceipts') || isCounterActionAllowed('kitchenAccess') || isCounterActionAllowed('acceptOrders') || isCounterActionAllowed('updateOrderStatus'))) ||
             (
-              // 1) Normal Counter order operations (pipeline stage transitions, add-ons, table move, notes, bump, print counters)
-              (incoming().get('discountPkr', 0) == existing().get('discountPkr', 0) &&
-                incoming().get('creditTransferredPkr', 0) == existing().get('creditTransferredPkr', 0) &&
-                (!(existing().status in ['preparing', 'ready', 'dispatched', 'delivered']) || !(incoming().status in ['pending', 'accepted'])) &&
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'items', 'subtotalPkr', 'taxPkr', 'deliveryFeePkr', 'extraChargesPkr', 'totalPkr',
-                  'paidPkr', 'remainingBalancePkr', 'paymentStatus', 'paymentStateNormalized', 'paymentState',
-                  'guestCount', 'serverName', 'tableId', 'tableLabel', 'notes', 'channel',
-                  'status', 'operationalState', 'orderRevision',
-                  'lastAddOnId', 'lastAddOnAt', 'lastAddOnItems',
-                  'lastTableTransferFrom', 'lastTableTransferTo', 'lastTableTransferAt', 'lastTableTransferBy',
-                  'acceptedAt', 'acceptedBy', 'kitchenSentAt', 'preparationStartedAt', 'preparationTargetMinutes',
-                  'readyAt', 'readyBy', 'dispatchedAt', 'deliveredAt', 'completedAt', 'completedBy',
-                  'rejectedAt', 'rejectedReason', 'cancelReason', 'codCollectionStatus',
-                  'bumpedIncomplete', 'incompleteReason', 'incompleteNote', 'incompleteNotes',
-                  'bumpedAt', 'bumpedBy', 'bumpedRole', 'bumpReason', 'bumpNotes',
-                  'bumpedResolvedAt', 'bumpedResolvedBy', 'bumpedResolutionNote',
-                  'isServed', 'servedAt', 'servedBy',
-                  'lastEditedAt', 'lastEditedBy', 'lastEditReason',
-                  'printCount', 'kitchenPrintCount', 'customerPrintCount', 'lastPrintJobId', 'lastPrintStatus', 'lastPrintedAt',
-                  'whatsappNotifiedAt', 'updatedBy', 'updatedAt'
-                ])) ||
-              // 2) Counter payment collection (non-decreasing paidPkr & creditTransferredPkr; immutable items/total/discount)
-              (incoming().get('items', []) == existing().get('items', []) &&
-                incoming().totalPkr == existing().totalPkr &&
-                incoming().get('discountPkr', 0) == existing().get('discountPkr', 0) &&
-                incoming().get('paidPkr', 0) >= existing().get('paidPkr', 0) &&
-                incoming().get('creditTransferredPkr', 0) >= existing().get('creditTransferredPkr', 0) &&
-                (incoming().status == existing().status || incoming().status == 'completed') &&
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'paidPkr', 'remainingBalancePkr', 'creditTransferredPkr',
-                  'paymentMethod', 'paymentStatus', 'paymentStateNormalized', 'paymentState',
-                  'paymentLedger', 'khataTransactionIds',
-                  'status', 'operationalState', 'completedAt', 'completedBy',
-                  'updatedBy', 'updatedAt'
-                ])) ||
-              // 3) Counter rider assignment (delivery orders only; immutable financials & items)
-              (existing().orderType == 'delivery' &&
-                incoming().get('items', []) == existing().get('items', []) &&
-                incoming().totalPkr == existing().totalPkr &&
-                incoming().get('paidPkr', 0) == existing().get('paidPkr', 0) &&
-                incoming().get('paymentStatus', 'unpaid') == existing().get('paymentStatus', 'unpaid') &&
-                incoming().get('creditTransferredPkr', 0) == existing().get('creditTransferredPkr', 0) &&
-                (incoming().status == existing().status || incoming().status in ['accepted', 'preparing', 'ready', 'dispatched']) &&
-                (incoming().get('paymentState', '') == existing().get('paymentState', '') ||
-                  incoming().get('paymentState', '') in ['UNPAID', 'COD_PENDING_COLLECTION'] ||
-                  (incoming().get('paymentState', '') == 'ONLINE_PAID_VERIFIED' && existing().get('paymentStatus', '') == 'paid')) &&
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'riderId', 'riderName', 'riderPhone', 'status', 'operationalState',
-                  'paymentState', 'incompleteReason', 'dispatchedAt', 'whatsappNotifiedAt',
-                  'orderRevision', 'updatedBy', 'updatedAt'
-                ])) ||
-              // 4) Counter COD handover confirmation (delivery orders only; immutable financials & items)
-              (existing().orderType == 'delivery' &&
-                incoming().get('items', []) == existing().get('items', []) &&
-                incoming().totalPkr == existing().totalPkr &&
-                incoming().get('discountPkr', 0) == existing().get('discountPkr', 0) &&
-                incoming().get('creditTransferredPkr', 0) == existing().get('creditTransferredPkr', 0) &&
-                incoming().get('paidPkr', 0) >= existing().get('paidPkr', 0) &&
-                incoming().get('codCollectionStatus', '') in ['received_at_counter', 'disputed'] &&
-                (incoming().get('needsAdminReview', false) == existing().get('needsAdminReview', false) ||
-                  incoming().get('codCollectionStatus', '') == 'disputed') &&
-                incoming().status in ['delivered', 'completed'] &&
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'status', 'operationalState', 'paymentState', 'paymentStatus', 'paymentStateNormalized',
-                  'paidPkr', 'remainingBalancePkr', 'completedAt', 'completedBy', 'needsAdminReview',
-                  'codCollectionStatus', 'codExpectedPkr', 'codConfirmedAmountPkr', 'codHandedOverPkr',
-                  'codShortagePkr', 'codDiscrepancyPkr', 'codReconciliationNote',
-                  'paymentLedger', 'updatedBy', 'updatedAt'
-                ]))
-            )) ||
+              !(existing().status in ['completed', 'cancelled']) &&
+              incoming().get('refundedPkr', 0) == existing().get('refundedPkr', 0) &&
+              incoming().get('paymentVerifiedBy', '') == existing().get('paymentVerifiedBy', '') &&
+              incoming().get('paymentStatus', 'unpaid') != 'refunded' &&
+              incoming().get('paymentState', '') != 'REFUNDED' &&
+              (
+                // 1) Normal Counter order operations (accept/reject online orders, pipeline stage transitions, KDS, add-ons, table move, notes, bump, print counters)
+                (incoming().diff(existing()).affectedKeys().hasOnly([
+                    'items', 'subtotalPkr', 'taxPkr', 'deliveryFeePkr', 'extraChargesPkr', 'totalPkr',
+                    'paidPkr', 'remainingBalancePkr', 'paymentStatus', 'paymentStateNormalized', 'paymentState',
+                    'guestCount', 'serverName', 'tableId', 'tableLabel', 'notes', 'channel',
+                    'status', 'operationalState', 'orderRevision',
+                    'lastAddOnId', 'lastAddOnAt', 'lastAddOnItems',
+                    'lastTableTransferFrom', 'lastTableTransferTo', 'lastTableTransferAt', 'lastTableTransferBy',
+                    'acceptedAt', 'acceptedBy', 'kitchenSentAt', 'preparationStartedAt', 'preparationTargetMinutes',
+                    'readyAt', 'readyBy', 'dispatchedAt', 'deliveredAt', 'completedAt', 'completedBy',
+                    'rejectedAt', 'rejectedReason', 'cancelReason', 'codCollectionStatus',
+                    'bumpedIncomplete', 'incompleteReason', 'incompleteNote', 'incompleteNotes',
+                    'bumpedAt', 'bumpedBy', 'bumpedRole', 'bumpReason', 'bumpNotes',
+                    'bumpedResolvedAt', 'bumpedResolvedBy', 'bumpedResolutionNote',
+                    'isServed', 'servedAt', 'servedBy',
+                    'lastEditedAt', 'lastEditedBy', 'lastEditReason',
+                    'printCount', 'kitchenPrintCount', 'customerPrintCount', 'kitchenPrintedAt', 'lastPrintJobId', 'lastPrintStatus', 'lastPrintedAt',
+                    'whatsappNotifiedAt', 'updatedBy', 'updatedAt'
+                  ]) &&
+                  incoming().get('discountPkr', 0) == existing().get('discountPkr', 0) &&
+                  incoming().get('creditTransferredPkr', 0) == existing().get('creditTransferredPkr', 0) &&
+                  (!(existing().status in ['preparing', 'ready', 'dispatched', 'delivered']) || !(incoming().status in ['pending', 'accepted'])) &&
+                  ((existing().status == 'pending' && incoming().status in ['accepted', 'preparing'])
+                    ? isCounterActionAllowed('acceptOrders')
+                    : (existing().status == 'pending' && incoming().status == 'cancelled')
+                      ? (isCounterActionAllowed('acceptOrders') || isCounterActionAllowed('updateOrderStatus'))
+                      : (isCounterActionAllowed('updateOrderStatus') || isCounterActionAllowed('kitchenAccess') || isCounterActionAllowed('updateOrderInfo')))) ||
+                // 2) Counter payment collection (non-decreasing paidPkr & creditTransferredPkr; immutable items/total/discount)
+                (incoming().diff(existing()).affectedKeys().hasOnly([
+                    'paidPkr', 'remainingBalancePkr', 'creditTransferredPkr',
+                    'paymentMethod', 'paymentStatus', 'paymentStateNormalized', 'paymentState',
+                    'paymentLedger', 'khataTransactionIds',
+                    'status', 'operationalState', 'completedAt', 'completedBy',
+                    'updatedBy', 'updatedAt'
+                  ]) &&
+                  incoming().get('paidPkr', 0) >= existing().get('paidPkr', 0) &&
+                  incoming().get('creditTransferredPkr', 0) >= existing().get('creditTransferredPkr', 0) &&
+                  (incoming().status == existing().status || incoming().status == 'completed') &&
+                  (isCounterActionAllowed('managePos') || isCounterActionAllowed('updateOrderStatus'))) ||
+                // 3) Counter rider assignment (delivery orders only; immutable financials & items)
+                (existing().orderType == 'delivery' &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'riderId', 'riderName', 'riderPhone', 'status', 'operationalState',
+                    'paymentState', 'incompleteReason', 'acceptedAt', 'acceptedBy',
+                    'preparationStartedAt', 'readyAt', 'dispatchedAt', 'whatsappNotifiedAt',
+                    'orderRevision', 'updatedBy', 'updatedAt'
+                  ]) &&
+                  (incoming().status == existing().status || incoming().status in ['accepted', 'preparing', 'ready', 'dispatched']) &&
+                  (incoming().get('paymentState', '') == existing().get('paymentState', '') ||
+                    incoming().get('paymentState', '') in ['UNPAID', 'COD_PENDING_COLLECTION'] ||
+                    (incoming().get('paymentState', '') in ['ONLINE_PAID_VERIFIED', 'PAID_COMPLETE'] && existing().get('paymentStatus', '') == 'paid')) &&
+                  isCounterActionAllowed('assignRiders')) ||
+                // 4) Counter COD handover confirmation (delivery orders only; immutable financials & items)
+                (existing().orderType == 'delivery' &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'operationalState', 'paymentState', 'paymentStatus', 'paymentStateNormalized',
+                    'paidPkr', 'remainingBalancePkr', 'completedAt', 'completedBy', 'needsAdminReview',
+                    'codCollectionStatus', 'codExpectedPkr', 'codConfirmedAmountPkr', 'codHandedOverPkr',
+                    'codShortagePkr', 'codDiscrepancyPkr', 'codReconciliationNote',
+                    'paymentLedger', 'updatedBy', 'updatedAt'
+                  ]) &&
+                  incoming().get('paidPkr', 0) >= existing().get('paidPkr', 0) &&
+                  incoming().get('codCollectionStatus', '') in ['received_at_counter', 'disputed'] &&
+                  (incoming().get('needsAdminReview', false) == existing().get('needsAdminReview', false) ||
+                    incoming().get('codCollectionStatus', '') == 'disputed') &&
+                  incoming().status in ['delivered', 'completed'] &&
+                  isCounterActionAllowed('confirmCod'))
+              )
+            )
+          )) ||
           // STRICT ENFORCEMENT: Waiter can ONLY append items/notes, transfer active table, or mark served on active dine_in orders;
           // CANNOT remove/shrink items, reduce totals, apply discounts, alter credit/payment, revert kitchen progress, complete, or cancel.
           (isApprovedWaiter() &&
@@ -1797,7 +1952,20 @@ service cloud.firestore {
         )
       );
       allow update: if isValidId(orderId) && (
-        (isAdminOrCounter() && isValidPublicTracking(incoming())) || (
+        (isAdminOrCounter() && (
+          isValidPublicTracking(incoming()) || (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'id', 'orderNumber', 'orderType', 'status', 'paymentMethod', 'paymentStatus', 'paymentStateNormalized',
+              'paymentVerificationStatus', 'paymentRejectedReason', 'paidPkr', 'remainingBalancePkr',
+              'tableId', 'tableLabel', 'guestCount', 'totalPkr',
+              'preparationStartedAt', 'preparationTargetMinutes', 'readyAt', 'completedAt',
+              'riderId', 'riderName', 'riderPhone', 'riderLat', 'riderLng', 'riderLocationUpdatedAt',
+              'deliveryLat', 'deliveryLng', 'updatedAt'
+            ]) &&
+            incoming().status in ['pending', 'accepted', 'preparing', 'ready', 'dispatched', 'delivered', 'completed', 'cancelled'] &&
+            (!('updatedAt' in incoming()) || isNullableDate(incoming().updatedAt))
+          )
+        )) || (
           isApprovedWaiter() &&
           isValidPublicTracking(incoming()) &&
           existing().orderType == 'dine_in' &&
@@ -2012,11 +2180,12 @@ service cloud.firestore {
       );
       allow update: if isValidId(riderId) && (
         (isAdmin() && isValidRider(incoming())) ||
-        // Counter can update rider activeOrderId when assigning a rider
-        (isCounterStaff() &&
-          isValidRider(incoming()) &&
+        // Counter with assignRiders permission can update ONLY activeOrderId & updatedAt when assigning a rider
+        ((isCounterActionAllowed('assignRiders') || isCounterActionAllowed('confirmCod')) &&
           incoming().status == existing().status &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['activeOrderId', 'updatedAt'])) || (
+          incoming().diff(existing()).affectedKeys().hasOnly(['activeOrderId', 'updatedAt']) &&
+          (!('activeOrderId' in incoming()) || isNullableString(incoming().activeOrderId, 128)) &&
+          (!('updatedAt' in incoming()) || isNullableDate(incoming().updatedAt))) || (
           isVerifiedUser() &&
           request.auth.uid == riderId &&
           incoming().status == existing().status &&
@@ -2057,9 +2226,9 @@ service cloud.firestore {
         (isApprovedRider() && existing().get('riderId', '') == request.auth.uid)
       );
       allow list: if isAdminOrCounter() || (isApprovedRider() && resource.data.riderId == request.auth.uid);
-      allow create: if isValidId(assignmentId) && isAdminOrCounter() && isValidRiderAssignment(incoming());
+      allow create: if isValidId(assignmentId) && (isSuperAdmin() || isCounterActionAllowed('assignRiders')) && isValidRiderAssignment(incoming());
       allow update: if isValidId(assignmentId) && (
-        (isAdminOrCounter() && isValidRiderAssignment(incoming())) || (
+        ((isSuperAdmin() || isCounterActionAllowed('assignRiders') || isCounterActionAllowed('confirmCod')) && isValidRiderAssignment(incoming())) || (
           isApprovedRider() &&
           existing().get('riderId', '') == request.auth.uid &&
           incoming().riderId == existing().riderId &&

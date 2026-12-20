@@ -70,9 +70,24 @@ interface SetStaffAccessInput {
   status?: unknown;
   canManageOffers?: unknown;
   canReleaseTables?: unknown;
+  permissions?: unknown;
   notes?: unknown;
   reason?: unknown;
 }
+
+const ALLOWED_PERMISSION_KEYS = [
+  'readOrders',
+  'acceptOrders',
+  'updateOrderStatus',
+  'updateOrderInfo',
+  'managePos',
+  'manageTables',
+  'releaseTables',
+  'manageOffers',
+  'assignRiders',
+  'confirmCod',
+  'viewReports',
+] as const;
 
 /**
  * Callable Cloud Function: `setStaffAccess`
@@ -211,6 +226,19 @@ export const setStaffAccess = onCall({region: 'us-east1'}, async (request) => {
     }
   }
 
+  const rawPermissions =
+    payload.permissions && typeof payload.permissions === 'object' && !Array.isArray(payload.permissions)
+      ? (payload.permissions as Record<string, unknown>)
+      : null;
+  const sanitizedPermissions: Record<string, boolean> = {};
+  if (rawPermissions) {
+    for (const key of ALLOWED_PERMISSION_KEYS) {
+      if (typeof rawPermissions[key] === 'boolean') {
+        sanitizedPermissions[key] = rawPermissions[key] as boolean;
+      }
+    }
+  }
+
   const nextRecord: Record<string, unknown> = {
     id: targetEmail,
     email: targetEmail,
@@ -225,6 +253,9 @@ export const setStaffAccess = onCall({region: 'us-east1'}, async (request) => {
     createdAt: typeof prevData?.createdAt === 'string' ? prevData.createdAt : nowIso,
     updatedAt: nowIso,
   };
+  if (Object.keys(sanitizedPermissions).length > 0) {
+    nextRecord.permissions = sanitizedPermissions;
+  }
   if (targetUid) nextRecord.uid = targetUid;
   if (notes !== undefined) nextRecord.notes = notes;
   if (typeof prevData?.photoUrl === 'string') nextRecord.photoUrl = prevData.photoUrl;
@@ -234,6 +265,55 @@ export const setStaffAccess = onCall({region: 'us-east1'}, async (request) => {
   }
 
   await docRef.set(nextRecord, {merge: true});
+
+  if (targetUid && !isTargetOwner) {
+    const adminRef = db.collection('admins').doc(targetUid);
+    const adminRole = roles.find((r) => r !== 'rider');
+    if (adminRole) {
+      await adminRef.set(
+        {
+          uid: targetUid,
+          email: targetEmail,
+          name: targetName,
+          role: adminRole,
+          roles,
+          canManageOffers: Boolean(payload.canManageOffers),
+          canReleaseTables: Boolean(payload.canReleaseTables),
+          active,
+          ...(Object.keys(sanitizedPermissions).length > 0 ? {permissions: sanitizedPermissions} : {}),
+          updatedAt: nowIso,
+        },
+        {merge: true},
+      );
+    }
+    if (roles.includes('waiter')) {
+      await db.collection('waiters').doc(targetUid).set(
+        {
+          id: targetUid,
+          uid: targetUid,
+          email: targetEmail,
+          name: targetName,
+          status: active ? 'approved' : 'suspended',
+          updatedAt: nowIso,
+        },
+        {merge: true},
+      );
+    }
+    if (roles.includes('rider')) {
+      await db.collection('riders').doc(targetUid).set(
+        {
+          id: targetUid,
+          uid: targetUid,
+          email: targetEmail,
+          name: targetName,
+          status: active ? 'approved' : 'suspended',
+          ...(active ? {} : {isOnline: false}),
+          updatedAt: nowIso,
+        },
+        {merge: true},
+      );
+    }
+  }
 
   const action = !prevData
     ? 'grant'

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.DeraShanwariAdmin" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/admin_primary</item>
+        <item name="colorPrimaryVariant">@color/admin_primary_dark</item>
+        <item name="colorOnPrimary">@color/white</item>
+        <item name="colorSecondary">@color/admin_success</item>
+        <item name="colorOnSecondary">@color/white</item>
+        <item name="android:windowBackground">@color/admin_bg</item>
+        <item name="android:statusBarColor">@color/admin_surface</item>
+        <item name="android:navigationBarColor">@color/admin_surface</item>
+    </style>
+</resources>

@@ -1,0 +1,4 @@
+-keep class com.derashanwari.counter.models.** { *; }
+-keepattributes Signature
+-keepattributes *Annotation*
+-dontwarn com.google.firebase.**

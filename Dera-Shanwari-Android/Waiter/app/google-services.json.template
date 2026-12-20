@@ -1,0 +1,24 @@
+{
+  "project_info": {
+    "project_number": "1062585678016",
+    "project_id": "gen-lang-client-0720723059",
+    "storage_bucket": "gen-lang-client-0720723059.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1062585678016:android:REPLACE_WITH_WAITER_APP_ID",
+        "android_client_info": {
+          "package_name": "com.derashanwari.waiter"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "REPLACE_WITH_FIREBASE_ANDROID_API_KEY"
+        }
+      ]
+    }
+  ],
+  "configuration_version": "1"
+}

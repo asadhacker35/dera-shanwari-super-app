@@ -576,10 +576,13 @@ export const CounterApp: React.FC<{
       lastPrintStatus: result.honestStatus,
       lastPrintedAt: nowIso,
       ...(jobType === 'kitchen_ticket'
-        ? {kitchenPrintCount: (order.kitchenPrintCount || 0) + 1}
+        ? {
+            kitchenPrintCount: (order.kitchenPrintCount || 0) + 1,
+            kitchenPrintedAt: nowIso,
+          }
         : {customerPrintCount: (order.customerPrintCount || 0) + 1}),
       updatedAt: nowIso,
-    });
+    }).catch(() => {});
 
     if (result.ok) {
       pushToast(
@@ -1033,7 +1036,8 @@ export const CounterApp: React.FC<{
         }
         pushToast('success', res.message || `Order #${order.orderNumber} updated.`);
       } else if (res.message) {
-        pushToast(res.notFound ? 'warning' : 'info', res.message);
+        const isPermDenied = res.message.toLowerCase().includes('permission denied');
+        pushToast(isPermDenied ? 'error' : res.notFound ? 'warning' : 'info', res.message);
       }
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : 'Order update failed.');
@@ -1054,10 +1058,21 @@ export const CounterApp: React.FC<{
         status: isPaid ? 'completed' : 'delivered',
         operationalState: isPaid ? 'COMPLETED' : 'DELIVERED_PENDING_HANDOVER',
         deliveredAt: order.deliveredAt || nowIso,
-        ...(isPaid ? {completedAt: order.completedAt || nowIso} : {codCollectionStatus: 'collected_by_rider'}),
+        ...(isPaid ? {completedAt: order.completedAt || nowIso, completedBy: actor} : {codCollectionStatus: 'collected_by_rider'}),
         updatedBy: actor,
         updatedAt: nowIso,
       });
+      void safeSetDoc('publicOrderTracking', docId, {
+        id: docId,
+        orderNumber: order.orderNumber,
+        orderType: order.orderType,
+        status: isPaid ? 'completed' : 'delivered',
+        paymentMethod: order.paymentMethod || 'Cash on Delivery',
+        paymentStatus: order.paymentStatus || 'unpaid',
+        totalPkr: order.totalPkr,
+        ...(isPaid ? {completedAt: order.completedAt || nowIso} : {}),
+        updatedAt: nowIso,
+      }).catch(() => {});
       pushToast(
         'success',
         isPaid
@@ -1091,24 +1106,24 @@ export const CounterApp: React.FC<{
         updatedBy: actor,
         updatedAt: nowIso,
       });
-      await safeSetDoc('publicOrderTracking', rejectDocId, {
+      void safeSetDoc('publicOrderTracking', rejectDocId, {
         id: rejectDocId,
         orderNumber: rejectingOrder.orderNumber,
         orderType: rejectingOrder.orderType,
         status: 'cancelled',
-        paymentMethod: rejectingOrder.paymentMethod,
-        paymentStatus: rejectingOrder.paymentStatus,
+        paymentMethod: rejectingOrder.paymentMethod || 'Cash',
+        paymentStatus: rejectingOrder.paymentStatus || 'unpaid',
         totalPkr: rejectingOrder.totalPkr,
         updatedAt: nowIso,
-      });
-      await safeSetDoc(`orders/${rejectDocId}/events`, `evt_rej_${Date.now()}`, {
+      }).catch(() => {});
+      void safeSetDoc(`orders/${rejectDocId}/events`, `evt_rej_${Date.now()}`, {
         action: 'counter_order_rejected',
         fromStatus: rejectingOrder.status,
         toStatus: 'cancelled',
-        note: `Rejected at Counter: ${reason}`,
+        note: `Rejected at Counter: ${reason}`.slice(0, 400),
         actorEmail: actor,
         createdAt: nowIso,
-      });
+      }).catch(() => {});
       pushToast('warning', `Order #${rejectingOrder.orderNumber} rejected.`);
       setRejectingOrder(null);
       setRejectReason('Item out of stock');

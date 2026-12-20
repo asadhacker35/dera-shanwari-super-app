@@ -179,6 +179,7 @@ export function logFirestoreDiagnostic(
   operationType: OperationType,
   path: string | null,
   error: unknown,
+  details?: Record<string, unknown>,
 ): string {
   const traceId = `ds_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const code =
@@ -198,6 +199,7 @@ export function logFirestoreDiagnostic(
       emailRedacted: redactEmail(auth.currentUser?.email),
       emailVerified: Boolean(auth.currentUser?.emailVerified),
     },
+    ...(details ? {details} : {}),
   };
   console.error('[DeraAdmin:FirestoreDiagnostic]', JSON.stringify(diagnostic));
   return traceId;

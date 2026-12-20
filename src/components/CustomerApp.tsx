@@ -131,6 +131,13 @@ import {
   type PublicOrderTracking,
   type RestaurantSettings,
 } from '../types';
+import {isSupabaseActive} from '../lib/backendMode';
+import {
+  createOrderAtomicSupabase,
+  fetchSupabasePublicCatalog,
+} from '../lib/supabaseDb';
+import {subscribePortalRealtime} from '../lib/supabaseRealtime';
+import {formatSupabaseFriendlyError} from '../lib/supabaseAuth';
 
 const PENDING_TRACKING_QUEUE_KEY = 'dera_pending_tracking_v1';
 
@@ -485,8 +492,43 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     }, 3500);
   }, []);
 
-  // Subscribe to real-time published Daily Offers (automatically seeded from IndexedDB when offline)
+  // Subscribe to real-time published Daily Offers & Supabase Public Catalog when Supabase is active
   useEffect(() => {
+    if (isSupabaseActive()) {
+      let cancelled = false;
+      const loadSupaCatalog = async () => {
+        try {
+          const catalog = await fetchSupabasePublicCatalog();
+          if (cancelled) return;
+          if (catalog.settings) {
+            setSettings((prev) => ({...prev, ...catalog.settings}));
+          }
+          if (catalog.categories.length > 0) setCategories(catalog.categories);
+          if (catalog.menuItems.length > 0) setMenuItems(catalog.menuItems);
+          setLiveOffers(catalog.dailyOffers);
+          setOfferSnapshots((prev) => {
+            const next = {...prev};
+            for (const o of catalog.dailyOffers) next[o.id] = o;
+            return next;
+          });
+        } catch {
+          // Keep local offline cache visible if network fails
+        }
+      };
+      void loadSupaCatalog();
+      const unsubRt = subscribePortalRealtime({
+        channelName: 'dera_customer_public',
+        tables: ['menu_items', 'menu_categories', 'daily_offers', 'restaurant_settings', 'public_order_tracking'],
+        onTableChange: () => {
+          void loadSupaCatalog();
+        },
+      });
+      return () => {
+        cancelled = true;
+        unsubRt();
+      };
+    }
+
     const unsub = subscribePublicDailyOffers((offers, meta) => {
       setLiveOffers(offers);
       setOffersMeta(meta);
@@ -1637,6 +1679,23 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     let savedOffline = !isOnline;
 
     if (isOnline) {
+      if (isSupabaseActive()) {
+        try {
+          const res = await createOrderAtomicSupabase({
+            ...(cleanOrderDoc as unknown as Partial<OrderRecord>),
+            items: taggedItems,
+          });
+          finalOrderId = res.orderId || orderId;
+          finalOrderNumber = res.orderNumber || orderNumber;
+          finalTotalPkr = res.totalPkr || grandTotalPkr;
+          savedOffline = false;
+        } catch (supaErr) {
+          submitLockRef.current = false;
+          setSubmitting(false);
+          setCheckoutError(formatSupabaseFriendlyError(supaErr));
+          return;
+        }
+      } else {
       try {
         const authSession = await ensureCustomerAuthUid();
         cleanOrderDoc.customerUid = authSession.uid;
@@ -1800,6 +1859,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
           );
           return;
         }
+      }
       }
     }
 

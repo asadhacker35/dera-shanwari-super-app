@@ -151,3 +151,107 @@ export function toAdminRoleOrNull(roles: StaffRoleOption[]): AdminRole | null {
   if (nonRider.length === 0) return null;
   return pickPrimaryRole(nonRider, 'counter') as AdminRole;
 }
+
+export const ALL_STAFF_PERMISSION_KEYS = [
+  'readOrders',
+  'acceptOrders',
+  'updateOrderStatus',
+  'updateOrderInfo',
+  'kitchenAccess',
+  'printReceipts',
+  'managePos',
+  'manageTables',
+  'releaseTables',
+  'manageOffers',
+  'assignRiders',
+  'confirmCod',
+  'viewReports',
+] as const;
+
+export type GranularPermissionKey = (typeof ALL_STAFF_PERMISSION_KEYS)[number];
+
+export function buildDefaultPermissionsForRoles(
+  roles: StaffRoleOption[],
+  flags?: {canManageOffers?: boolean; canReleaseTables?: boolean},
+): Record<GranularPermissionKey, boolean> {
+  const set = new Set(roles);
+  const isOwner = set.has('owner');
+  const isManager = isOwner || set.has('manager');
+  const isCounterLike = isManager || set.has('counter') || set.has('cashier') || set.has('kitchen');
+  const isWaiter = set.has('waiter');
+  const isAccountant = set.has('accountant');
+
+  return {
+    readOrders: isCounterLike || isWaiter || set.has('rider'),
+    acceptOrders: isCounterLike,
+    updateOrderStatus: isCounterLike || set.has('rider'),
+    updateOrderInfo: isCounterLike || isWaiter,
+    kitchenAccess: isCounterLike,
+    printReceipts: isCounterLike || isWaiter,
+    managePos: isManager || set.has('counter') || set.has('cashier'),
+    manageTables: isManager || set.has('counter') || set.has('cashier') || isWaiter,
+    releaseTables: Boolean(flags?.canReleaseTables) || isManager || set.has('counter') || set.has('cashier'),
+    manageOffers: Boolean(flags?.canManageOffers) || isManager,
+    assignRiders: isManager || set.has('counter') || set.has('cashier'),
+    confirmCod: isManager || set.has('counter') || set.has('cashier'),
+    viewReports: isOwner || isAccountant,
+  };
+}
+
+export function resolveEffectivePermissions(
+  record?: Pick<
+    AuthorizedStaffEmail,
+    'role' | 'roles' | 'active' | 'status' | 'canManageOffers' | 'canReleaseTables' | 'permissions'
+  > | null,
+  isOwner = false,
+): Record<GranularPermissionKey, boolean> {
+  if (isOwner) {
+    return buildDefaultPermissionsForRoles(['owner'], {
+      canManageOffers: true,
+      canReleaseTables: true,
+    });
+  }
+  const empty = ALL_STAFF_PERMISSION_KEYS.reduce(
+    (acc, key) => ({...acc, [key]: false}),
+    {} as Record<GranularPermissionKey, boolean>,
+  );
+  if (!isRecordActive(record)) return empty;
+  const roles = resolveEffectiveRoles(record);
+  const defaults = buildDefaultPermissionsForRoles(roles, {
+    canManageOffers: record?.canManageOffers,
+    canReleaseTables: record?.canReleaseTables,
+  });
+  const overrides = record?.permissions || {};
+  for (const key of ALL_STAFF_PERMISSION_KEYS) {
+    if (typeof overrides[key] === 'boolean') {
+      defaults[key] = overrides[key];
+    }
+  }
+  if (record?.canManageOffers === true && roles.some((r) => COUNTER_PORTAL_ROLES.has(r))) {
+    defaults.manageOffers = true;
+  }
+  if (record?.canReleaseTables === true) {
+    defaults.releaseTables = true;
+  }
+  return defaults;
+}
+
+export function hasStaffPermission(
+  record:
+    | (Pick<
+        AuthorizedStaffEmail,
+        'role' | 'roles' | 'active' | 'status' | 'canManageOffers' | 'canReleaseTables' | 'permissions' | 'uid'
+      > & {uid?: string})
+    | null
+    | undefined,
+  permission: GranularPermissionKey,
+  isOwner = false,
+  callerUid?: string,
+): boolean {
+  if (isOwner) return true;
+  if (!isRecordActive(record)) return false;
+  if (callerUid && record?.uid && record.uid.trim() !== '' && record.uid !== callerUid) {
+    return false;
+  }
+  return resolveEffectivePermissions(record, false)[permission] === true;
+}

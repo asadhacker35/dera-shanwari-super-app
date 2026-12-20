@@ -201,7 +201,18 @@ export function createTablesController({ getState, showToast }) {
         });
         tx.set(
           doc(db, 'publicOrderTracking', orderId),
-          { orderId, orderNumber: ord.orderNumber || orderId, orderType: 'dine_in', status: 'completed', updatedAt: serverTimestamp() },
+          {
+            id: orderId,
+            orderNumber: ord.orderNumber || orderId,
+            orderType: 'dine_in',
+            status: 'completed',
+            paymentMethod: ord.paymentMethod || 'Cash',
+            paymentStatus: 'paid',
+            paidPkr: total,
+            remainingBalancePkr: 0,
+            totalPkr: total,
+            updatedAt: serverTimestamp(),
+          },
           { merge: true },
         );
       });

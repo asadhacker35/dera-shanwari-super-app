@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dera Shanwari Admin</string>
+    <string name="erp_subtitle">Restaurant Management ERP · دیرہ شنواری</string>
+    <string name="super_admin_lock_title">Master Super Admin Lock Active</string>
+    <string name="super_admin_lock_desc">Dera Shanwari Admin Portal is exclusively locked to the authorized Super Admin account (derashanwariresturantfastfood@gmail.com). Sign in with Google to verify identity and permissions.</string>
+    <string name="access_denied_title">Access Denied — Super Admin Only</string>
+    <string name="sign_in_super_admin">Sign in with Super Admin Google Account</string>
+    <string name="sign_out_switch">Sign Out &amp; Switch Google Account</string>
+    <string name="firebase_project_footer">Firebase Project: gen-lang-client-0720723059</string>
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_orders">Orders</string>
+    <string name="nav_staff">Staff &amp; Devices</string>
+    <string name="nav_operations">Operations</string>
+    <string name="sync_live">Live</string>
+    <string name="sync_connecting">Connecting</string>
+    <string name="sync_offline">Offline</string>
+    <string name="sign_out">Sign Out</string>
+    <string name="authorize_staff">Authorize Staff Gmail</string>
+    <string name="search_orders_hint">Search order #, customer, phone, or table…</string>
+    <string name="no_orders_found">No orders matching this filter.</string>
+    <string name="no_staff_found">No authorized staff emails yet.</string>
+    <string name="no_devices_found">No Android devices awaiting approval.</string>
+</resources>

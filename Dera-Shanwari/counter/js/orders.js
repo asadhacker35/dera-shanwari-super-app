@@ -38,13 +38,17 @@ export function createOrdersController({ getState, showToast, onAssignRider }) {
         patch.remainingBalancePkr = 0;
       }
       batch.update(doc(db, 'orders', order.id), patch);
+      const nextPaymentStatus = nextStatus === 'completed' ? 'paid' : (order.paymentStatus || 'unpaid');
       batch.set(
         doc(db, 'publicOrderTracking', order.id),
         {
-          orderId: order.id,
+          id: order.id,
           orderNumber: order.orderNumber || order.id,
-          orderType: order.orderType,
+          orderType: order.orderType || 'delivery',
           status: nextStatus,
+          paymentMethod: order.paymentMethod || 'Cash on Delivery',
+          paymentStatus: nextPaymentStatus,
+          totalPkr: Number(order.totalPkr) || 0,
           updatedAt: serverTimestamp(),
         },
         { merge: true },

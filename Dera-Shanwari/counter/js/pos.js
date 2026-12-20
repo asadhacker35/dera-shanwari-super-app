@@ -201,10 +201,15 @@ export function createPosController({ getState, showToast }) {
             updatedAt: serverTimestamp(),
           });
           tx.set(doc(db, 'publicOrderTracking', orderId), {
-            orderId,
+            id: orderId,
             orderNumber,
             orderType,
             status: 'accepted',
+            paymentMethod,
+            paymentStatus: 'unpaid',
+            totalPkr: total,
+            tableId: tableDoc.id,
+            tableLabel: `Table ${tableDoc.number}`,
             updatedAt: serverTimestamp(),
           });
         });
@@ -212,10 +217,13 @@ export function createPosController({ getState, showToast }) {
         const batch = writeBatch(db);
         batch.set(doc(db, 'orders', orderId), payload);
         batch.set(doc(db, 'publicOrderTracking', orderId), {
-          orderId,
+          id: orderId,
           orderNumber,
           orderType,
           status: 'accepted',
+          paymentMethod,
+          paymentStatus: 'unpaid',
+          totalPkr: total,
           updatedAt: serverTimestamp(),
         });
         await batch.commit();
