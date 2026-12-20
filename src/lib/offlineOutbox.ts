@@ -337,7 +337,7 @@ export async function loadLocalCacheKv<T>(key: string): Promise<{value: T; saved
  * Generates a deterministic, idempotent Firestore order ID using timestamp + random entropy.
  * Retrying a write with the same orderId uses setDoc() and never creates duplicates.
  */
-export function generateIdempotentOrderId(prefix: 'ctr' | 'wtr' | 'pos' | 'rdr' | 'wa' = 'ctr'): string {
+export function generateIdempotentOrderId(prefix: 'ctr' | 'wtr' | 'pos' | 'rdr' = 'ctr'): string {
   const rand =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)

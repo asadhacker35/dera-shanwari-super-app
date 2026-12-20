@@ -5,7 +5,6 @@ import {
   FileText,
   LogOut,
   MapPin,
-  MessageSquare,
   Minus,
   Plus,
   Printer,
@@ -82,12 +81,6 @@ import {
 } from '../types';
 import {LocationShareControls} from './LocationShareControls';
 import {OffersManagerView} from './OffersManagerView';
-import {PortalSyncStatusBadge} from './PortalSyncStatusBadge';
-import {
-  WhatsAppOrderImportModal,
-  type ConfirmedWhatsAppImportPayload,
-} from './WhatsAppOrderImportModal';
-import {recordImportedWhatsAppFingerprint} from '../lib/whatsappOrderParser';
 
 type ThemeMode = 'dark' | 'light';
 type PrintMode = 'rawbt' | 'browser';
@@ -184,9 +177,7 @@ export const CounterApp: React.FC<{
     isOnline,
     isSyncing,
     pendingSyncCount,
-    lastSyncError,
-    syncConflicts,
-    dismissSyncConflict,
+    flushSyncQueue,
     settings,
     menuItems,
     floors,
@@ -258,7 +249,6 @@ export const CounterApp: React.FC<{
   const [riderGpsOrder, setRiderGpsOrder] = useState<OrderRecord | null>(null);
   const [profileModalOpen, setProfileModalOpen] = useState<boolean>(false);
   const [offersModalOpen, setOffersModalOpen] = useState<boolean>(false);
-  const [whatsappImportOpen, setWhatsappImportOpen] = useState<boolean>(false);
 
   const [rejectingOrder, setRejectingOrder] = useState<OrderRecord | null>(null);
   const [rejectReason, setRejectReason] = useState<string>('Item out of stock');
@@ -952,124 +942,6 @@ export const CounterApp: React.FC<{
     } finally {
       setSubmittingOrder(false);
     }
-  };
-
-  // Confirm & Create structured Order from pasted WhatsApp Order message
-  const handleConfirmWhatsAppImport = async (payload: ConfirmedWhatsAppImportPayload) => {
-    const nowIso = new Date().toISOString();
-    const actor = user?.email || adminProfile?.email || 'counter';
-    const orderId = generateIdempotentOrderId('wa');
-    const uniqueSuffix = orderId.slice(-4).toUpperCase();
-    const orderNumber = `DS-WA-${Date.now().toString().slice(-4)}-${uniqueSuffix}`;
-
-    const isPrepaid =
-      payload.paymentMethod === 'EasyPaisa' ||
-      payload.paymentMethod === 'JazzCash' ||
-      payload.paymentMethod === 'Bank Transfer';
-    const paySummary = computeOrderPaymentSummary({
-      totalPkr: payload.totalPkr,
-      paidPkr: 0,
-      paymentMethod: payload.paymentMethod,
-      paymentStatus: 'unpaid',
-      paymentLedger: [],
-    });
-
-    const targetTable =
-      payload.orderType === 'dine_in' && payload.tableId
-        ? sortedTables.find((t) => t.id === payload.tableId) || null
-        : null;
-
-    const newOrder: OrderRecord & {whatsappImportFingerprint?: string} = {
-      id: orderId,
-      firestoreDocId: orderId,
-      idempotencyKey: payload.idempotencyKey,
-      whatsappImportFingerprint: payload.fingerprint,
-      orderNumber,
-      channel: 'whatsapp',
-      orderType: payload.orderType,
-      status: 'pending',
-      operationalState: 'NEW',
-      paymentState:
-        payload.orderType === 'delivery' && !isPrepaid ? 'COD_PENDING_COLLECTION' : 'UNPAID',
-      orderRevision: 1,
-      tableId: targetTable?.id,
-      tableLabel: targetTable ? `Table ${targetTable.number}` : payload.tableLabel,
-      serverName: operatorName,
-      customerName: payload.customerName,
-      customerPhone: payload.customerPhone || undefined,
-      deliveryAddress: payload.orderType === 'delivery' ? payload.deliveryAddress : undefined,
-      deliveryInstructions: payload.deliveryInstructions,
-      locationMapUrl: payload.locationMapUrl,
-      deliveryLat: payload.deliveryLat,
-      deliveryLng: payload.deliveryLng,
-      notes: payload.notes,
-      items: payload.items,
-      subtotalPkr: payload.subtotalPkr,
-      discountPkr: payload.discountPkr,
-      taxPkr: payload.taxPkr,
-      deliveryFeePkr: payload.deliveryFeePkr,
-      extraChargesPkr: 0,
-      totalPkr: payload.totalPkr,
-      paidPkr: paySummary.totalValidPaidPkr,
-      remainingBalancePkr: paySummary.remainingBalancePkr,
-      paymentMethod: payload.paymentMethod,
-      transactionId: payload.transactionId,
-      paymentStatus: paySummary.legacyPaymentStatus,
-      paymentStateNormalized: paySummary.paymentStatusNormalized,
-      paymentLedger: [],
-      paymentVerificationStatus: isPrepaid && payload.transactionId ? 'pending_verification' : 'not_required',
-      codExpectedPkr:
-        payload.orderType === 'delivery' ? paySummary.remainingBalancePkr : 0,
-      offlinePriceSnapshot: !isOnline,
-      createdByUid: user?.uid,
-      createdByRole: 'counter',
-      createdDeviceId: getOrCreateDeviceId(),
-      updatedBy: actor,
-      preparationTargetMinutes: settings.prepTargetMinutes || 20,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-
-    await safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
-      awaitCloud: isOnline,
-    });
-
-    if (targetTable) {
-      void safeUpdateDoc('tables', targetTable.id, {
-        status: 'occupied',
-        activeOrderId: orderId,
-        serverName: operatorName,
-        updatedAt: nowIso,
-      });
-    }
-
-    void safeSetDoc(`orders/${orderId}/events`, `evt_wa_imp_${Date.now()}`, {
-      action: 'whatsapp_order_imported',
-      toStatus: 'pending',
-      note: `Imported from WhatsApp at Counter (${payload.orderType}, ${payload.items.length} item(s)${!isOnline ? ', offline queued' : ''})`,
-      actorEmail: actor,
-      createdAt: nowIso,
-    });
-
-    recordImportedWhatsAppFingerprint({
-      fingerprint: payload.fingerprint,
-      idempotencyKey: payload.idempotencyKey,
-      orderId,
-      orderNumber,
-      importedAt: nowIso,
-    });
-
-    if (payload.orderType !== 'dine_in') {
-      setOrdersStageTab('new');
-      setOrdersModalOpen(true);
-    }
-
-    pushToast(
-      'success',
-      !isOnline
-        ? `WhatsApp Order #${orderNumber} saved offline & queued for automatic sync!`
-        : `WhatsApp Order #${orderNumber} created and synced to Admin & Counter NEW queue!`,
-    );
   };
 
   // Busy Table Cash Collect ("Paid & Clear")
@@ -1788,71 +1660,59 @@ export const CounterApp: React.FC<{
     >
       {/* STICKY TOP HEADER */}
       <header
-        className={`sticky top-0 z-40 h-16 px-2.5 sm:px-3.5 border-b flex items-center justify-between gap-1.5 sm:gap-2 ${ui.glass}`}
+        className={`sticky top-0 z-40 h-16 px-3.5 border-b flex items-center justify-between gap-2 ${ui.glass}`}
       >
-        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden">
-          <div className="w-[34px] h-[34px] sm:w-[38px] sm:h-[38px] rounded-xl bg-gradient-to-br from-[#f97316] to-[#c2410c] text-white flex items-center justify-center shrink-0 shadow-md shadow-orange-950/30">
-            <UtensilsCrossed className="w-[18px] h-[18px] sm:w-[20px] sm:h-[20px]" />
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-[38px] h-[38px] rounded-xl bg-gradient-to-br from-[#f97316] to-[#c2410c] text-white flex items-center justify-center shrink-0 shadow-md shadow-orange-950/30">
+            <UtensilsCrossed className="w-[20px] h-[20px]" />
           </div>
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <h1 className="hidden min-[460px]:block text-[14px] sm:text-[15px] font-extrabold whitespace-nowrap truncate">
+              <h1 className="text-[15px] font-extrabold whitespace-nowrap truncate">
                 Dera Shanwari
               </h1>
-              <PortalSyncStatusBadge
-                isOnline={isOnline}
-                isSyncing={isSyncing}
-                pendingCount={pendingSyncCount}
-                lastSyncError={lastSyncError}
-                syncConflicts={syncConflicts}
-                onDismissConflict={(id) => void dismissSyncConflict(id)}
-                isDark={isDark}
-                compact
-                testId="counter-sync-status-badge"
+              <span
+                title={isOnline ? (isSyncing ? 'Syncing' : 'Online') : 'Offline'}
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  isOnline
+                    ? 'bg-[#22c55e] shadow-[0_0_8px_#22c55e]'
+                    : 'bg-[#eab308]'
+                }`}
               />
             </div>
-            <div className="flex items-center gap-1 mt-0.5 flex-wrap">
-              <span className="px-1.5 py-[1px] rounded-full bg-[#22c55e]/15 text-[#4ade80] text-[9px] sm:text-[10px] font-extrabold">
+            <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+              <span className="px-1.5 py-[1px] rounded-full bg-[#22c55e]/15 text-[#4ade80] text-[10px] font-extrabold">
                 {orderTypeToLabel(orderType)}
               </span>
               {orderType === 'dine_in' && selectedTableObj && (
-                <span className="px-1.5 py-[1px] rounded-full bg-[#f97316]/20 text-[#f97316] text-[9px] sm:text-[10px] font-extrabold">
+                <span className="px-1.5 py-[1px] rounded-full bg-[#f97316]/20 text-[#f97316] text-[10px] font-extrabold">
                   T{selectedTableObj.number} · {activeGuestsValue}G
+                </span>
+              )}
+              {pendingSyncCount > 0 && (
+                <span className="px-1.5 py-[1px] rounded-full bg-[#eab308]/20 text-[#facc15] text-[10px] font-extrabold">
+                  {pendingSyncCount} Queued
                 </span>
               )}
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          {/* Import WhatsApp Order Button inside Counter Header */}
-          <button
-            type="button"
-            data-testid="counter-import-whatsapp-btn"
-            aria-label="Import WhatsApp Order"
-            onClick={() => setWhatsappImportOpen(true)}
-            title="Import WhatsApp Order"
-            className="relative flex flex-col items-center justify-center min-w-[50px] sm:min-w-[82px] h-[42px] sm:h-[44px] px-1.5 sm:px-2 rounded-[12px] sm:rounded-[13px] border border-[#25D366]/60 bg-[#25D366]/15 hover:bg-[#25D366]/25 text-[#25D366] text-[9px] sm:text-[10px] font-extrabold gap-0.5 cursor-pointer transition"
-          >
-            <MessageSquare className="w-[15px] h-[15px] sm:w-[17px] sm:h-[17px]" />
-            <span className="sm:hidden">WhatsApp</span>
-            <span className="hidden sm:inline whitespace-nowrap">Import WhatsApp</span>
-          </button>
-
+        <div className="flex items-center gap-1.5 shrink-0">
           {/* T Tables Button */}
           <button
             type="button"
             onClick={() => setTablesModalOpen(true)}
             title="Tables Grid & Kitchen Print"
-            className={`relative flex flex-col items-center justify-center min-w-[44px] sm:min-w-[54px] h-[42px] sm:h-[44px] px-1 sm:px-1.5 rounded-[12px] sm:rounded-[13px] border text-[9px] sm:text-[10px] font-extrabold gap-0.5 cursor-pointer transition ${
+            className={`relative flex flex-col items-center justify-center min-w-[54px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer transition ${
               activeTablesCount > 0
                 ? 'bg-[#f97316] border-[#f97316] text-white'
                 : 'border-[#f97316] bg-[#f97316]/15 text-[#fb923c]'
             }`}
           >
-            <span className="text-[14px] sm:text-[15px] font-black leading-none">T</span>
+            <span className="text-[15px] font-black leading-none">T</span>
             <span
-              className={`absolute -top-1.5 -right-1 min-w-[16px] sm:min-w-[18px] h-[16px] sm:h-[18px] px-1 rounded-full text-[9px] sm:text-[10px] font-extrabold flex items-center justify-center border ${
+              className={`absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-extrabold flex items-center justify-center border ${
                 activeTablesCount > 0
                   ? 'bg-[#f97316] border-white/30 text-white'
                   : `${ui.elevated} ${ui.border}`
@@ -1868,10 +1728,10 @@ export const CounterApp: React.FC<{
             type="button"
             onClick={() => setOrdersModalOpen(true)}
             title="Orders Pipeline (Takeaway & Delivery)"
-            className={`relative flex flex-col items-center justify-center min-w-[44px] sm:min-w-[52px] h-[42px] sm:h-[44px] px-1 sm:px-1.5 rounded-[12px] sm:rounded-[13px] border text-[9px] sm:text-[10px] font-extrabold gap-0.5 cursor-pointer ${ui.surface} ${ui.border}`}
+            className={`relative flex flex-col items-center justify-center min-w-[52px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer ${ui.surface} ${ui.border}`}
           >
-            <FileText className="w-[15px] h-[15px] sm:w-[17px] sm:h-[17px]" />
-            <span className="absolute -top-1.5 -right-1 min-w-[16px] sm:min-w-[18px] h-[16px] sm:h-[18px] px-1 rounded-full bg-[#f97316] text-white text-[9px] sm:text-[10px] font-extrabold flex items-center justify-center">
+            <FileText className="w-[17px] h-[17px]" />
+            <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#f97316] text-white text-[10px] font-extrabold flex items-center justify-center">
               {nonTableActiveCount}
             </span>
             <span>Orders</span>
@@ -1882,9 +1742,9 @@ export const CounterApp: React.FC<{
             type="button"
             onClick={() => void openProfileModal()}
             title="Profile & Printer"
-            className={`relative flex flex-col items-center justify-center min-w-[44px] sm:min-w-[52px] h-[42px] sm:h-[44px] px-1 sm:px-1.5 rounded-[12px] sm:rounded-[13px] border text-[9px] sm:text-[10px] font-extrabold gap-0.5 cursor-pointer ${ui.surface} ${ui.border}`}
+            className={`relative flex flex-col items-center justify-center min-w-[52px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer ${ui.surface} ${ui.border}`}
           >
-            <User className="w-[15px] h-[15px] sm:w-[17px] sm:h-[17px]" />
+            <User className="w-[17px] h-[17px]" />
             <span>Profile</span>
           </button>
         </div>
@@ -3210,21 +3070,14 @@ export const CounterApp: React.FC<{
                 </div>
               </div>
 
-              <div className={`w-full px-3 py-2.5 rounded-[13px] border text-xs font-bold flex items-center justify-between gap-2 ${ui.surface} ${ui.border}`}>
-                <span className="flex items-center gap-1.5">
-                  <RefreshCw className={`w-3.5 h-3.5 text-[#22c55e] ${isSyncing ? 'animate-spin' : ''}`} />
-                  <span>
-                    {!isOnline
-                      ? 'Offline Mode — Changes auto-sync on reconnect'
-                      : isSyncing
-                        ? 'Auto-syncing pending records...'
-                        : 'Automatic background sync active'}
-                  </span>
-                </span>
-                <span className="text-[11px] font-extrabold text-[#f97316]">
-                  {pendingSyncCount} pending
-                </span>
-              </div>
+              <button
+                type="button"
+                onClick={() => void flushSyncQueue(true).then(() => refreshOrdersNow())}
+                className="w-full py-2.5 rounded-[13px] bg-[#22c55e] text-white font-extrabold text-xs shadow-[0_3px_0_#15803d] flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Sync Queue to Admin Now</span>
+              </button>
 
               {/* Operator Display Name */}
               <div>
@@ -3593,20 +3446,6 @@ export const CounterApp: React.FC<{
           </div>
         </div>
       )}
-
-      {/* MODAL 11: WHATSAPP ORDER COPY-PASTE IMPORT */}
-      <WhatsAppOrderImportModal
-        open={whatsappImportOpen}
-        onClose={() => setWhatsappImportOpen(false)}
-        menuItems={menuItems}
-        tables={sortedTables}
-        existingOrders={orders}
-        defaultDeliveryFeePkr={settings.defaultDeliveryFeePkr || 150}
-        isDark={isDark}
-        isOnline={isOnline}
-        onNotify={pushToast}
-        onConfirmCreateOrder={handleConfirmWhatsAppImport}
-      />
 
       {/* TOAST BANNER */}
       {toasts.length > 0 && (

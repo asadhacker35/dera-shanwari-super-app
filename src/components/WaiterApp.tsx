@@ -86,7 +86,6 @@ import {
   type OrderLineItem,
   type OrderRecord,
 } from '../types';
-import {PortalSyncStatusBadge} from './PortalSyncStatusBadge';
 
 interface WaiterAppProps {
   onBackToAdmin?: () => void;
@@ -114,8 +113,8 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     isSyncing,
     pendingSyncCount,
     lastSyncError,
-    syncConflicts,
-    dismissSyncConflict,
+    syncHealthState,
+    flushSyncQueue,
     reportDeviceSyncHeartbeat,
     authError,
     signInWithGoogle,
@@ -133,6 +132,43 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
   const canReleaseOccupiedTables = Boolean(
     adminProfile?.canReleaseTables === true || isAuthorizedAdmin,
   );
+
+  const waiterSyncBadge = useMemo(() => {
+    if (!isOnline || syncHealthState.state === 'offline') {
+      return {
+        label: pendingSyncCount > 0 ? `Offline (${pendingSyncCount})` : 'Offline',
+        cls: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
+      };
+    }
+    if (isSyncing || syncHealthState.state === 'syncing') {
+      return {
+        label: pendingSyncCount > 0 ? `Syncing (${pendingSyncCount})...` : 'Syncing...',
+        cls: 'bg-amber-500/15 text-amber-300 border-amber-400/40',
+      };
+    }
+    if (lastSyncError || syncHealthState.state === 'sync_failed') {
+      return {
+        label: pendingSyncCount > 0 ? `Sync Failed (${pendingSyncCount})` : 'Sync Failed',
+        cls: 'bg-rose-500/20 text-rose-200 border-rose-500/50',
+      };
+    }
+    if (pendingSyncCount > 0 || syncHealthState.state === 'pending_sync') {
+      return {
+        label: `Sync Pending (${pendingSyncCount})`,
+        cls: 'bg-amber-500/15 text-amber-300 border-amber-400/40',
+      };
+    }
+    if (syncHealthState.state === 'synced') {
+      return {
+        label: 'Synced',
+        cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40',
+      };
+    }
+    return {
+      label: 'Online',
+      cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40',
+    };
+  }, [isOnline, isSyncing, lastSyncError, pendingSyncCount, syncHealthState.state]);
 
   const handleReleaseOccupiedTable = async (table: DiningTable) => {
     if (!canReleaseOccupiedTables) {
@@ -1395,16 +1431,21 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               <Settings2 className="w-3.5 h-3.5 text-cyan-300" />
               <span>{paperWidth}</span>
             </button>
-            <PortalSyncStatusBadge
-              isOnline={isOnline}
-              isSyncing={isSyncing}
-              pendingCount={pendingSyncCount}
-              lastSyncError={lastSyncError}
-              syncConflicts={syncConflicts}
-              onDismissConflict={(id) => void dismissSyncConflict(id)}
-              isDark
-              testId="waiter-sync-status-badge"
-            />
+            <button
+              type="button"
+              onClick={() => void flushSyncQueue(true)}
+              className={`h-9 px-2.5 rounded-xl border flex items-center justify-center gap-1 shrink-0 text-[11px] font-bold cursor-pointer ${waiterSyncBadge.cls}`}
+              title={lastSyncError || `${waiterSyncBadge.label} — Tap to sync`}
+            >
+              {isSyncing ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : isOnline ? (
+                <Wifi className="w-3.5 h-3.5" />
+              ) : (
+                <WifiOff className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden min-[400px]:inline">{waiterSyncBadge.label}</span>
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -1474,20 +1515,61 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           </button>
         </div>
 
-        {/* Compact auth-only prompt when back online with pending offline records and signed out */}
-        {isOnline && pendingSyncCount > 0 && (!user || !user.emailVerified) && (
-          <div className="w-full min-w-0 px-3 py-2 rounded-xl border bg-cyan-500/10 border-cyan-400/35 text-cyan-100 flex items-center justify-between gap-2 text-xs">
-            <span className="truncate">
-              <strong>{pendingSyncCount}</strong> offline record(s) ready — sign in to auto-sync.
-            </span>
-            <button
-              type="button"
-              disabled={isSigningIn}
-              onClick={() => void handleWaiterSignIn()}
-              className="h-7 px-2.5 rounded-lg bg-cyan-400 text-slate-950 text-[11px] font-extrabold shrink-0 cursor-pointer disabled:opacity-60"
-            >
-              {isSigningIn ? 'Signing...' : 'Sign In'}
-            </button>
+        {/* Offline / Auto-Sync Status Strip (Shown when offline, syncing, or records queued) */}
+        {(!isOnline || pendingSyncCount > 0 || isSyncing) && (
+          <div
+            className={`w-full min-w-0 px-3 py-2.5 rounded-2xl border flex items-center justify-between gap-2 text-xs ${
+              !isOnline
+                ? 'bg-amber-500/12 border-amber-400/40 text-amber-100'
+                : 'bg-cyan-500/12 border-cyan-400/40 text-cyan-100'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {!isOnline ? (
+                <CloudOff className="w-4 h-4 text-amber-300 shrink-0" />
+              ) : isSyncing ? (
+                <RefreshCw className="w-4 h-4 text-cyan-300 animate-spin shrink-0" />
+              ) : (
+                <Cloud className="w-4 h-4 text-cyan-300 shrink-0" />
+              )}
+              <div className="min-w-0 leading-snug">
+                {!isOnline ? (
+                  <span>
+                    <strong className="text-amber-200">Offline Mode:</strong> Print kitchen tickets locally.{' '}
+                    {pendingSyncCount > 0
+                      ? `${pendingSyncCount} table order(s) pending sync to Counter.`
+                      : 'All orders auto-sync to Counter when network returns.'}
+                  </span>
+                ) : !user || !user.emailVerified ? (
+                  <span>
+                    <strong className="text-cyan-200">{pendingSyncCount} offline record(s) ready</strong> — Sign in once to auto-upload to Counter.
+                  </span>
+                ) : (
+                  <span>
+                    <strong className="text-cyan-200">Syncing to Counter:</strong> {pendingSyncCount} queued record(s)...
+                  </span>
+                )}
+              </div>
+            </div>
+            {isOnline && user && user.emailVerified && pendingSyncCount > 0 && (
+              <button
+                type="button"
+                onClick={() => void flushSyncQueue()}
+                className="h-8 px-3 rounded-xl bg-cyan-400 text-slate-950 text-[11px] font-extrabold shrink-0 cursor-pointer"
+              >
+                Retry Sync
+              </button>
+            )}
+            {isOnline && (!user || !user.emailVerified) && (
+              <button
+                type="button"
+                disabled={isSigningIn}
+                onClick={() => void handleWaiterSignIn()}
+                className="h-8 px-3 rounded-xl bg-cyan-400 text-slate-950 text-[11px] font-extrabold shrink-0 cursor-pointer disabled:opacity-60"
+              >
+                {isSigningIn ? 'Signing...' : 'Sign In'}
+              </button>
+            )}
           </div>
         )}
 

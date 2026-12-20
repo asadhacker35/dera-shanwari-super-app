@@ -151,18 +151,8 @@ import {
 import {subscribePortalRealtime} from '../lib/supabaseRealtime';
 import {
   enqueueSupabaseOfflineOperation,
-  listSupabaseOfflineQueue,
   startAutomaticOfflineSync,
 } from '../lib/supabaseOfflineSync';
-import {
-  detectOfflineFinancialConflict,
-  dismissSyncConflictIdb,
-  listSyncConflictsIdb,
-  listSyncConflictsSync,
-  loadWorkspaceSnapshotIdb,
-  recordSyncConflict,
-  type SyncConflictRecord,
-} from '../lib/offlineWorkspaceIdb';
 import type {
   AdminUser,
   AiActionLog,
@@ -288,8 +278,6 @@ interface AdminDataContextValue {
   pendingSyncCount: number;
   lastSyncedAt: string | null;
   lastSyncError: string | null;
-  syncConflicts: SyncConflictRecord[];
-  dismissSyncConflict: (conflictId: string) => Promise<void>;
   syncHealthState: {state: SyncHealthState; label: string};
   shiftStartedAt: string;
   flushSyncQueue: (forceRetry?: boolean) => Promise<void>;
@@ -684,17 +672,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const initialSnapshot = useMemo(() => readWorkspaceSnapshot(), []);
   const fallbackCatalog = useMemo(() => getDefaultOfflineCatalog(), []);
   const fallbackLayout = useMemo(() => getDefaultOfflineTablesAndFloors(), []);
-  // Instant zero-loading launch when offline for approved Waiter or Counter sessions; online always verifies live auth
+  // Instant zero-loading launch ONLY for standalone Waiter App when offline; Admin portal always requires live Firebase verification
   const hasCachedSession = Boolean(initialCachedSession && initialCachedSession.active);
-  const hasCachedCounterSession = Boolean(
-    initialCachedSession &&
-      initialCachedSession.active &&
-      (initialCachedSession.role === 'owner' ||
-        initialCachedSession.role === 'manager' ||
-        initialCachedSession.role === 'counter' ||
-        initialCachedSession.role === 'cashier' ||
-        initialCachedSession.role === 'kitchen'),
-  );
   const hasCachedWaiterSession = Boolean(
     initialCachedWaiterSession && initialCachedWaiterSession.status === 'approved',
   );
@@ -714,9 +693,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const queuedDocKeysRef = useRef<Set<string>>(new Set());
 
   const [authReady, setAuthReady] = useState<boolean>(
-    () =>
-      disableAutoPrint &&
-      (hasCachedWaiterSession || (hasCachedCounterSession && typeof navigator !== 'undefined' && !navigator.onLine)),
+    () => disableAutoPrint && hasCachedWaiterSession,
   );
   const [superAdminClaim, setSuperAdminClaim] = useState<boolean | null>(null);
   const [user, setUser] = useState<User | null>(null);
@@ -768,7 +745,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(() => initialSnapshot?.lastSyncedAt ?? null);
   const [lastSyncError, setLastSyncError] = useState<string | null>(null);
-  const [syncConflicts, setSyncConflicts] = useState<SyncConflictRecord[]>(() => listSyncConflictsSync());
   const [shiftFallbackStart] = useState<string>(() => readShiftStartedAt());
   const [serialPrinterConnected, setSerialPrinterConnected] = useState(false);
   const [serialPrinterName, setSerialPrinterName] = useState<string | null>(null);
@@ -1017,10 +993,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     isAuthorizedAdmin ||
       isCounterStaff ||
       (!loggedOutExplicitly &&
-        !isOnline &&
-        hasCachedCounterSession &&
-        adminProfile?.active) ||
-      (!loggedOutExplicitly &&
         user &&
         user.emailVerified &&
         (hasPortalAccess(currentAuthRecord, 'counter', isOwner) ||
@@ -1064,65 +1036,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     document.documentElement.dir = language === 'ur' ? 'rtl' : 'ltr';
     document.documentElement.lang = language;
   }, [language]);
-
-  // Hydrate full persistent IndexedDB workspace snapshot on cold start / offline restart
-  useEffect(() => {
-    let cancelled = false;
-    void loadWorkspaceSnapshotIdb().then((snap) => {
-      if (cancelled || !snap) return;
-      // Only hydrate from IDB if we are offline or before cloud listeners have populated newer data
-      if (snap.settings && !initialSnapshot?.settings) {
-        setSettings(snap.settings);
-      }
-      if (snap.categories?.length && (!initialSnapshot?.categories?.length || !navigator.onLine)) {
-        setCategories(snap.categories);
-      }
-      if (snap.menuItems?.length && (!initialSnapshot?.menuItems?.length || !navigator.onLine)) {
-        setMenuItems(snap.menuItems);
-      }
-      if (snap.floors?.length && (!initialSnapshot?.floors?.length || !navigator.onLine)) {
-        setFloors(snap.floors);
-      }
-      if (snap.tables?.length && (!initialSnapshot?.tables?.length || !navigator.onLine)) {
-        setTables(snap.tables);
-      }
-      if (snap.orders?.length && (!initialSnapshot?.orders?.length || !navigator.onLine)) {
-        setOrders(
-          snap.orders.map((o, idx) =>
-            normalizeOrderDoc(
-              String(o?.id || o?.firestoreDocId || `idb_ord_${idx}`),
-              (o && typeof o === 'object' ? o : {}) as unknown as Record<string, unknown>,
-            ),
-          ),
-        );
-      }
-      if (snap.customers?.length && (!initialSnapshot?.customers?.length || !navigator.onLine)) {
-        setCustomers(snap.customers.map((c) => ({...c, creditStatus: c?.creditStatus || 'good'})));
-      }
-      if (snap.printJobs?.length && (!initialSnapshot?.printJobs?.length || !navigator.onLine)) {
-        setPrintJobs(snap.printJobs);
-      }
-      if (snap.lastSyncedAt && !initialSnapshot?.lastSyncedAt) {
-        setLastSyncedAt(snap.lastSyncedAt);
-      }
-    });
-    void listSyncConflictsIdb().then((items) => {
-      if (!cancelled) setSyncConflicts(items);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [initialSnapshot]);
-
-  const dismissSyncConflict = useCallback(async (conflictId: string) => {
-    const remaining = await dismissSyncConflictIdb(conflictId);
-    setSyncConflicts(remaining);
-    if (remaining.length === 0) {
-      setLastSyncError((prev) =>
-        prev && prev.toLowerCase().includes('conflict') ? null : prev,
-      );
-    }
-  }, []);
 
   const setLanguage = useCallback((lang: LanguageMode) => {
     setLanguageState(lang);
@@ -1183,21 +1096,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
         if (!session?.user) {
           setUser(null);
-          const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-          const preserveOfflineSession =
-            !loggedOutExplicitlyRef.current &&
-            isCurrentlyOffline &&
-            (hasCachedWaiterSessionRef.current || (hasCachedCounterSession && disableAutoPrintRef.current));
-          if (!preserveOfflineSession) {
-            setCurrentAuthRecord(null);
-            setAdminProfile(null);
-            setWaiterProfile(null);
-            setWaiterProfileLoaded(true);
-          }
+          setCurrentAuthRecord(null);
+          setAdminProfile(null);
+          setWaiterProfile(null);
+          setWaiterProfileLoaded(true);
           setAuthReady(true);
-          if (!isCurrentlyOffline) {
-            void refreshSupabasePortalData(false);
-          }
+          void refreshSupabasePortalData(false);
           return;
         }
 
@@ -1323,10 +1227,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             setWaiterProfileLoaded(false);
             writeCachedAdminSession(null);
             writeCachedWaiterSession(null);
-          } else if (
-            !hadCachedWaiter &&
-            !(typeof navigator !== 'undefined' && !navigator.onLine && hasCachedCounterSession && isDisableAutoPrint)
-          ) {
+          } else if (!hadCachedWaiter) {
             setCurrentAuthRecord(null);
             setAdminProfile(null);
             writeCachedAdminSession(null);
@@ -1997,10 +1898,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const refreshPendingCount = useCallback(async () => {
     try {
       const ops = await getOfflineOps();
-      const supaOps = isSupabaseActive() ? await listSupabaseOfflineQueue() : [];
-      const activeSupaCount = supaOps.filter((o) => o.status === 'pending' || o.status === 'failed').length;
       queuedDocKeysRef.current = new Set(ops.map((op) => `${op.collectionName}:${op.docId}`));
-      setPendingSyncCount(ops.length + activeSupaCount);
+      setPendingSyncCount(ops.length);
     } catch {
       // ignore idb errors in private mode
     }
@@ -2259,20 +2158,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                   return cleanPayload;
                 }
                 const live = normalizeOrderDoc(snap.id, snap.data() as Record<string, unknown>);
-                const finConflict = detectOfflineFinancialConflict(live, cleanPayload);
-                if (finConflict.hasConflict) {
-                  throw Object.assign(
-                    new Error(finConflict.reason || `Sync conflict on order #${live.orderNumber}`),
-                    {
-                      code: 'sync-conflict',
-                      conflictOrderNumber: live.orderNumber,
-                      serverRevision: finConflict.serverRevision,
-                      queuedRevision: finConflict.queuedRevision,
-                      serverPaidPkr: live.paidPkr,
-                      queuedPaidPkr: typeof cleanPayload.paidPkr === 'number' ? cleanPayload.paidPkr : undefined,
-                    },
-                  );
-                }
                 const guarded = guardAgainstStaleOrderSyncPatch(live, cleanPayload);
                 if (!guarded) return null;
                 tx.update(ref, guarded);
@@ -2319,20 +2204,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                   return cleanPayload;
                 }
                 const live = normalizeOrderDoc(snap.id, snap.data() as Record<string, unknown>);
-                const finConflict = detectOfflineFinancialConflict(live, cleanPayload);
-                if (finConflict.hasConflict) {
-                  throw Object.assign(
-                    new Error(finConflict.reason || `Sync conflict on order #${live.orderNumber}`),
-                    {
-                      code: 'sync-conflict',
-                      conflictOrderNumber: live.orderNumber,
-                      serverRevision: finConflict.serverRevision,
-                      queuedRevision: finConflict.queuedRevision,
-                      serverPaidPkr: live.paidPkr,
-                      queuedPaidPkr: typeof cleanPayload.paidPkr === 'number' ? cleanPayload.paidPkr : undefined,
-                    },
-                  );
-                }
                 const guarded = guardAgainstStaleOrderSyncPatch(live, cleanPayload);
                 if (!guarded) return null;
                 tx.update(ref, guarded);
@@ -2394,37 +2265,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             );
           }
         } catch (opErr) {
-          const errObj = opErr as {
-            code?: string;
-            conflictOrderNumber?: string;
-            serverRevision?: number;
-            queuedRevision?: number;
-            serverPaidPkr?: number;
-            queuedPaidPkr?: number;
-          };
-          const code = errObj?.code || '';
+          const code = (opErr as {code?: string})?.code || '';
           const msg = opErr instanceof Error ? opErr.message : String(opErr);
           const msgLower = msg.toLowerCase();
-          if (code === 'sync-conflict') {
-            // Preserve newer server financial record — remove stale queued op and log clear conflict for operator review
-            await removeOfflineOp(op.id);
-            queuedDocKeysRef.current.delete(`${op.collectionName}:${op.docId}`);
-            const updatedConflicts = await recordSyncConflict({
-              id: `conflict_${op.docId}_${Date.now()}`,
-              opId: op.id,
-              orderId: op.docId,
-              orderNumber: errObj.conflictOrderNumber || op.docId,
-              reason: msg,
-              serverRevision: errObj.serverRevision || 1,
-              queuedRevision: errObj.queuedRevision,
-              serverPaidPkr: errObj.serverPaidPkr,
-              queuedPaidPkr: errObj.queuedPaidPkr,
-              detectedAt: new Date().toISOString(),
-            });
-            setSyncConflicts(updatedConflicts);
-            if (!firstRetryError) firstRetryError = msg;
-            pushToast('warning', `Sync Conflict: ${msg}`);
-          } else if (
+          if (
             code === 'permission-denied' ||
             code === 'invalid-argument' ||
             code === 'not-found' ||
@@ -2681,75 +2525,41 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         pendingSync: offline,
       });
 
-      if (isSupabaseActive()) {
-        if (offline) {
-          if (collectionName === 'orders') {
-            await enqueueSupabaseOfflineOperation({
-              idempotencyKey: String(clean.idempotencyKey || `${collectionName}:${docId}:${Date.now()}`),
-              deviceId: getOrCreateDeviceId(),
-              appRole: isWaiterStaff && !isCounterStaff ? 'waiter' : 'counter',
-              operationType: 'create_order',
-              entityType: 'orders',
-              entityExternalId: docId,
-              expectedRevision: typeof clean.orderRevision === 'number' ? clean.orderRevision : 1,
-              payload: {order: clean, items: Array.isArray(clean.items) ? clean.items : []},
-            });
-          } else {
-            await enqueueOfflineOp({
-              id: makeQueueOpId(collectionName, docId),
-              idempotencyKey: `${collectionName}:${docId}:${Date.now()}`,
-              collectionName,
-              docId,
-              action: 'set',
-              payload: clean,
-              createdAt: new Date().toISOString(),
-            });
-          }
-          await refreshPendingCount();
-          return;
-        }
-        try {
-          await upsertCollectionDocSupabase(collectionName, docId, clean);
-          if (collectionName === 'orders') {
-            applyOptimisticMutation('orders', docId, 'update', {
-              firestoreDocId: docId,
-              pendingSync: false,
-            });
-          }
-          setLastSyncedAt(new Date().toISOString());
-        } catch (err) {
-          if (isTransientNetworkError(err) && collectionName === 'orders') {
-            await enqueueSupabaseOfflineOperation({
-              idempotencyKey: String(clean.idempotencyKey || `${collectionName}:${docId}:${Date.now()}`),
-              deviceId: getOrCreateDeviceId(),
-              appRole: isWaiterStaff && !isCounterStaff ? 'waiter' : 'counter',
-              operationType: 'create_order',
-              entityType: 'orders',
-              entityExternalId: docId,
-              expectedRevision: typeof clean.orderRevision === 'number' ? clean.orderRevision : 1,
-              payload: {order: clean, items: Array.isArray(clean.items) ? clean.items : []},
-            });
-            applyOptimisticMutation(collectionName, docId, 'update', {pendingSync: true});
-            await refreshPendingCount();
-            return;
-          }
-          pushToast('error', formatSupabaseFriendlyError(err));
-          if (options?.awaitCloud) throw err;
-        }
-        return;
-      }
-
       if (offline) {
         queuedDocKeysRef.current.add(`${collectionName}:${docId}`);
         await enqueueOfflineOp({
           id: makeQueueOpId(collectionName, docId),
-          idempotencyKey: String(clean.idempotencyKey || `${collectionName}:${docId}:${Date.now()}`),
+          idempotencyKey: `${collectionName}:${docId}:${Date.now()}`,
           collectionName,
           docId,
           action: 'set',
           payload: clean,
           createdAt: new Date().toISOString(),
         }).then(() => refreshPendingCount());
+        return;
+      }
+
+      if (isSupabaseActive()) {
+        if (offline && collectionName === 'orders') {
+          await enqueueSupabaseOfflineOperation({
+            idempotencyKey: String(clean.idempotencyKey || `${collectionName}:${docId}:${Date.now()}`),
+            deviceId: getOrCreateDeviceId(),
+            appRole: isWaiterStaff && !isCounterStaff ? 'waiter' : 'counter',
+            operationType: 'create_order',
+            entityType: 'orders',
+            entityExternalId: docId,
+            payload: {order: clean, items: Array.isArray(clean.items) ? clean.items : []},
+          });
+          setPendingSyncCount((c) => c + 1);
+          return;
+        }
+        try {
+          await upsertCollectionDocSupabase(collectionName, docId, clean);
+          setLastSyncedAt(new Date().toISOString());
+        } catch (err) {
+          pushToast('error', formatSupabaseFriendlyError(err));
+          if (options?.awaitCloud) throw err;
+        }
         return;
       }
 
@@ -2862,65 +2672,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         pendingSync: offline,
       });
 
-      const matchedOrder =
-        collectionName === 'orders'
-          ? orders.find((o) => o.id === docId || o.firestoreDocId === docId)
-          : undefined;
-
-      if (isSupabaseActive()) {
-        if (offline) {
-          if (collectionName === 'orders') {
-            await enqueueSupabaseOfflineOperation({
-              idempotencyKey: `${collectionName}:${docId}:upd:${Date.now()}`,
-              deviceId: getOrCreateDeviceId(),
-              appRole: isWaiterStaff && !isCounterStaff ? 'waiter' : 'counter',
-              operationType: 'transition_order',
-              entityType: 'orders',
-              entityExternalId: docId,
-              expectedRevision: matchedOrder?.orderRevision || 1,
-              payload: {...(matchedOrder || {}), ...clean},
-            });
-          } else {
-            await enqueueOfflineOp({
-              id: makeQueueOpId(collectionName, docId),
-              idempotencyKey: `${collectionName}:${docId}:${Date.now()}`,
-              collectionName,
-              docId,
-              action: 'update',
-              payload: clean,
-              createdAt: new Date().toISOString(),
-            });
-          }
-          await refreshPendingCount();
-          return;
-        }
-        try {
-          await upsertCollectionDocSupabase(collectionName, docId, {
-            ...(matchedOrder || {}),
-            ...clean,
-          });
-          setLastSyncedAt(new Date().toISOString());
-        } catch (err) {
-          if (isTransientNetworkError(err) && collectionName === 'orders') {
-            await enqueueSupabaseOfflineOperation({
-              idempotencyKey: `${collectionName}:${docId}:upd:${Date.now()}`,
-              deviceId: getOrCreateDeviceId(),
-              appRole: isWaiterStaff && !isCounterStaff ? 'waiter' : 'counter',
-              operationType: 'transition_order',
-              entityType: 'orders',
-              entityExternalId: docId,
-              expectedRevision: matchedOrder?.orderRevision || 1,
-              payload: {...(matchedOrder || {}), ...clean},
-            });
-            applyOptimisticMutation(collectionName, docId, 'update', {pendingSync: true});
-            await refreshPendingCount();
-            return;
-          }
-          pushToast('error', formatSupabaseFriendlyError(err));
-        }
-        return;
-      }
-
       if (offline) {
         queuedDocKeysRef.current.add(`${collectionName}:${docId}`);
         void enqueueOfflineOp({
@@ -2941,6 +2692,24 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         if (pendingCreate) {
           await pendingCreate.catch(() => {});
         }
+      }
+
+      // Non-blocking background cloud sync
+      const matchedOrder =
+        collectionName === 'orders'
+          ? orders.find((o) => o.id === docId || o.firestoreDocId === docId)
+          : undefined;
+      if (isSupabaseActive()) {
+        try {
+          await upsertCollectionDocSupabase(collectionName, docId, {
+            ...(matchedOrder || {}),
+            ...clean,
+          });
+          setLastSyncedAt(new Date().toISOString());
+        } catch (err) {
+          pushToast('error', formatSupabaseFriendlyError(err));
+        }
+        return;
       }
 
       void withNetworkTimeout(updateDoc(doc(db, collectionName, docId), clean), 12000)
@@ -7515,12 +7284,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         isOnline,
         pendingCount: pendingSyncCount,
         isSyncing,
-        lastSyncError:
-          syncConflicts.length > 0
-            ? `${syncConflicts.length} sync conflict(s) require review.`
-            : lastSyncError,
+        lastSyncError,
       }),
-    [isOnline, pendingSyncCount, isSyncing, lastSyncError, syncConflicts.length],
+    [isOnline, pendingSyncCount, isSyncing, lastSyncError],
   );
 
   const value: AdminDataContextValue = {
@@ -7552,8 +7318,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     pendingSyncCount,
     lastSyncedAt,
     lastSyncError,
-    syncConflicts,
-    dismissSyncConflict,
     syncHealthState,
     shiftStartedAt,
     flushSyncQueue,
