@@ -19,6 +19,7 @@ import {
   type PaperWidthOption,
   type PrinterConnectionMode,
 } from './printer';
+import {savePrinterSettingsIdb} from './offlineWorkspaceIdb';
 
 export type {PaperWidthOption, PrinterConnectionMode};
 
@@ -114,9 +115,34 @@ export function getPaperWidthSetting(): '58mm' | '80mm' {
   }
 }
 
+function syncPrinterBundleToIdb(): void {
+  try {
+    const ext = getExtendedPaperWidthSetting();
+    const rawTransport = (typeof localStorage !== 'undefined'
+      ? localStorage.getItem(RAWBT_TRANSPORT_MODE_KEY)
+      : 'auto') as RawBtTransportMode | null;
+    const rawMode =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem('dera_print_mode_v1')
+        : 'rawbt';
+    void savePrinterSettingsIdb({
+      paperWidth: ext.paperWidth,
+      customCols: ext.customCols,
+      connectionMode: getPrinterConnectionMode(),
+      rawbtTransport:
+        rawTransport === 'wifi' || rawTransport === 'bluetooth' ? rawTransport : 'auto',
+      printMode: rawMode === 'browser' ? 'browser' : 'rawbt',
+      updatedAt: new Date().toISOString(),
+    }).catch(() => {});
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function setPaperWidthSetting(width: PaperWidthOption): void {
   try {
     localStorage.setItem(PAPER_WIDTH_STORE_KEY, width);
+    syncPrinterBundleToIdb();
   } catch {
     // ignore storage errors
   }
@@ -141,6 +167,7 @@ export function setExtendedPaperWidthSetting(paperWidth: PaperWidthOption, custo
     if (typeof customCols === 'number') {
       localStorage.setItem(CUSTOM_COLS_STORE_KEY, String(clampCustomPaperCols(customCols)));
     }
+    syncPrinterBundleToIdb();
   } catch {
     // ignore storage errors
   }
@@ -168,6 +195,7 @@ export function getPrinterConnectionMode(): PrinterConnectionMode {
 export function setPrinterConnectionMode(mode: PrinterConnectionMode): void {
   try {
     localStorage.setItem(CONNECTION_MODE_STORE_KEY, mode);
+    syncPrinterBundleToIdb();
   } catch {
     // ignore storage errors
   }
@@ -534,7 +562,8 @@ export function formatThermalKitchenTicket(
     out.push(`Table:  ${order.tableLabel}${order.guestCount ? ` (${order.guestCount} Guests)` : ''}`);
   }
   if (order.serverName) {
-    out.push(`Staff:  ${order.serverName}`);
+    const staffLabel = order.channel === 'waiter_app' ? 'Waiter' : 'Staff';
+    out.push(`${staffLabel}: ${order.serverName}`);
   }
   out.push(line);
 

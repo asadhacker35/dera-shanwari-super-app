@@ -1,4 +1,5 @@
 import sourceCatalog from '../data/sourceCatalog.json';
+import {saveWorkspaceSnapshotIdb} from './offlineWorkspaceIdb';
 import type {
   AdminUser,
   AttendanceRecord,
@@ -278,6 +279,10 @@ export function writeWorkspaceSnapshot(snapshot: CachedWorkspaceSnapshot): void 
       notifications: snapshot.notifications?.slice(0, 60),
       savedAt: new Date().toISOString(),
     };
+    void saveWorkspaceSnapshotIdb({
+      ...snapshot,
+      savedAt: compact.savedAt,
+    }).catch(() => {});
     localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(compact));
   } catch {
     // If quota is tight, save core POS/dashboard collections only
