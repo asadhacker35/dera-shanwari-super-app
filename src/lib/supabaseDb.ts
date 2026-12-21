@@ -724,25 +724,154 @@ export async function resolveOrderUuidSupabase(orderIdOrExternalId: string): Pro
   return String((data as {id: string}).id);
 }
 
+export interface TransitionOrderStageServerResult {
+  ok: boolean;
+  orderId: string;
+  orderNumber?: string;
+  fromStatus: string;
+  toStatus: OrderStatus;
+  operationalState?: string;
+  acceptedAt?: string;
+  acceptedBy?: string;
+  orderRevision: number;
+  updatedAt?: string;
+  updatedBy?: string;
+  viaRpc?: boolean;
+  alreadyHandled?: boolean;
+  conflict?: boolean;
+  notFound?: boolean;
+  message?: string;
+}
+
+export async function transitionOrderStageViaServerProxy(params: {
+  firebaseIdToken: string;
+  orderId: string;
+  nextStatus: OrderStatus;
+  targetStage?: string;
+  expectedRevision?: number;
+  note?: string;
+}): Promise<TransitionOrderStageServerResult> {
+  const token = String(params.firebaseIdToken || '').trim();
+  if (!token) {
+    return {
+      ok: false,
+      orderId: params.orderId,
+      fromStatus: '',
+      toStatus: params.nextStatus,
+      orderRevision: params.expectedRevision || 1,
+      message: 'Authentication required: please sign in with an authorized staff Google account.',
+    };
+  }
+
+  const resp = await fetch('/api/ops/orders/transition-stage', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      orderId: params.orderId,
+      nextStatus: params.nextStatus,
+      targetStage: params.targetStage,
+      expectedRevision: params.expectedRevision,
+      note: params.note ?? null,
+    }),
+  });
+
+  const body = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    orderId?: string;
+    orderNumber?: string;
+    fromStatus?: string;
+    toStatus?: OrderStatus;
+    operationalState?: string;
+    acceptedAt?: string;
+    acceptedBy?: string;
+    orderRevision?: number;
+    serverRevision?: number;
+    updatedAt?: string;
+    updatedBy?: string;
+    viaRpc?: boolean;
+    alreadyHandled?: boolean;
+    conflict?: boolean;
+    notFound?: boolean;
+    error?: string;
+  };
+
+  if (!resp.ok || !body.ok) {
+    return {
+      ok: false,
+      orderId: String(body.orderId || params.orderId),
+      orderNumber: body.orderNumber ? String(body.orderNumber) : undefined,
+      fromStatus: String(body.fromStatus || ''),
+      toStatus: (body.toStatus as OrderStatus) || params.nextStatus,
+      orderRevision: Number(body.serverRevision || body.orderRevision || params.expectedRevision || 1),
+      alreadyHandled: Boolean(body.alreadyHandled),
+      conflict: Boolean(body.conflict),
+      notFound: Boolean(body.notFound || resp.status === 404),
+      message: body.error || `Order transition failed (${resp.status}).`,
+    };
+  }
+
+  return {
+    ok: true,
+    orderId: String(body.orderId || params.orderId),
+    orderNumber: body.orderNumber ? String(body.orderNumber) : undefined,
+    fromStatus: String(body.fromStatus || ''),
+    toStatus: (body.toStatus as OrderStatus) || params.nextStatus,
+    operationalState: body.operationalState ? String(body.operationalState) : undefined,
+    acceptedAt: body.acceptedAt ? String(body.acceptedAt) : undefined,
+    acceptedBy: body.acceptedBy ? String(body.acceptedBy) : undefined,
+    orderRevision: Number(body.orderRevision || 1),
+    updatedAt: body.updatedAt ? String(body.updatedAt) : undefined,
+    updatedBy: body.updatedBy ? String(body.updatedBy) : undefined,
+    viaRpc: Boolean(body.viaRpc),
+  };
+}
+
 export async function transitionOrderStageSupabase(
   orderIdOrExternalId: string,
   nextStatus: OrderStatus,
   note?: string,
-): Promise<{orderId: string; fromStatus: string; toStatus: string; orderRevision: number}> {
-  const supabase = requireClient();
-  const orderUuid = await resolveOrderUuidSupabase(orderIdOrExternalId);
-  const {data, error} = await supabase.rpc('rpc_transition_order_stage', {
-    p_order_id: orderUuid,
-    p_next_status: nextStatus,
-    p_note: note ?? null,
+  options?: {firebaseIdToken?: string; targetStage?: string; expectedRevision?: number},
+): Promise<{
+  orderId: string;
+  fromStatus: string;
+  toStatus: string;
+  operationalState?: string;
+  acceptedAt?: string;
+  acceptedBy?: string;
+  orderRevision: number;
+  updatedAt?: string;
+  updatedBy?: string;
+}> {
+  const token = String(options?.firebaseIdToken || '').trim();
+  if (!token) {
+    throw new Error(
+      'Permission denied: signed-in Firebase staff session required to transition order stage.',
+    );
+  }
+  const result = await transitionOrderStageViaServerProxy({
+    firebaseIdToken: token,
+    orderId: orderIdOrExternalId,
+    nextStatus,
+    targetStage: options?.targetStage,
+    expectedRevision: options?.expectedRevision,
+    note,
   });
-  if (error) throw new Error(formatSupabaseFriendlyError(error));
-  const res = (data || {}) as Record<string, unknown>;
+  if (!result.ok) {
+    throw new Error(result.message || 'Unauthorized to transition order stage.');
+  }
   return {
-    orderId: String(res.order_id || orderUuid),
-    fromStatus: String(res.from_status || ''),
-    toStatus: String(res.to_status || nextStatus),
-    orderRevision: Number(res.order_revision || 1),
+    orderId: result.orderId,
+    fromStatus: result.fromStatus,
+    toStatus: result.toStatus,
+    operationalState: result.operationalState,
+    acceptedAt: result.acceptedAt,
+    acceptedBy: result.acceptedBy,
+    orderRevision: result.orderRevision,
+    updatedAt: result.updatedAt,
+    updatedBy: result.updatedBy,
   };
 }
 

@@ -172,7 +172,7 @@ import {
   fetchSupabaseTablesDirect,
   fetchSupabaseTablesViaServerProxy,
   softDeleteOrderViaServerProxy,
-  transitionOrderStageSupabase,
+  transitionOrderStageViaServerProxy,
   upsertCollectionDocSupabase,
 } from '../lib/supabaseDb';
 import {subscribePortalRealtime} from '../lib/supabaseRealtime';
@@ -474,6 +474,8 @@ interface AdminDataContextValue {
     notFound?: boolean;
     offlineQueued?: boolean;
     docId?: string;
+    toStatus?: OrderRecord['status'];
+    orderRevision?: number;
     message?: string;
   }>;
 
@@ -6315,11 +6317,13 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       notFound?: boolean;
       offlineQueued?: boolean;
       docId?: string;
+      toStatus?: OrderRecord['status'];
+      orderRevision?: number;
       message?: string;
     }> => {
       const primaryDocId = resolveOrderDocId(order);
       if (!primaryDocId) {
-        return {ok: false, message: 'Cannot update order: missing Firestore document ID.'};
+        return {ok: false, message: 'Cannot update order: missing order document ID.'};
       }
       const nowIso = new Date().toISOString();
       const actor = user?.email || adminProfile?.email || 'counter';
@@ -6353,21 +6357,78 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             updatedAt: nowIso,
           });
           setPendingSyncCount((c) => c + 1);
-          return {ok: true, offlineQueued: true, docId: primaryDocId};
+          return {
+            ok: true,
+            offlineQueued: true,
+            docId: primaryDocId,
+            toStatus: mappedStatus,
+            orderRevision: order.orderRevision || 1,
+          };
         }
 
         try {
-          await transitionOrderStageSupabase(
-            primaryDocId,
-            mappedStatus,
-            `Updated to ${targetStage} by ${actor}`,
-          );
-          applyOptimisticMutation('orders', primaryDocId, 'update', {
-            status: mappedStatus,
-            pendingSync: false,
-            updatedAt: nowIso,
+          const currentFbUser = auth.currentUser;
+          if (!currentFbUser) {
+            return {
+              ok: false,
+              docId: primaryDocId,
+              message: 'Permission denied: please sign in with your authorized Google staff account first.',
+            };
+          }
+          const idToken = await currentFbUser.getIdToken();
+          const res = await transitionOrderStageViaServerProxy({
+            firebaseIdToken: idToken,
+            orderId: primaryDocId,
+            nextStatus: mappedStatus,
+            targetStage,
+            expectedRevision: order.orderRevision || undefined,
+            note: `Updated to ${targetStage} by ${actor}`,
           });
-          return {ok: true, docId: primaryDocId};
+
+          if (!res.ok) {
+            if (res.alreadyHandled || res.conflict || res.notFound) {
+              void refreshOrdersNow();
+            }
+            return {
+              ok: false,
+              alreadyHandled: res.alreadyHandled,
+              notFound: res.notFound,
+              docId: primaryDocId,
+              message: res.message || 'Order update failed.',
+            };
+          }
+
+          const committedStatus = res.toStatus || mappedStatus;
+          const committedUpdatedAt = res.updatedAt || nowIso;
+          applyOptimisticMutation('orders', primaryDocId, 'update', {
+            status: committedStatus,
+            ...(res.operationalState
+              ? {operationalState: res.operationalState as OrderRecord['operationalState']}
+              : {}),
+            ...(res.acceptedAt ? {acceptedAt: res.acceptedAt} : {}),
+            ...(res.acceptedBy ? {acceptedBy: res.acceptedBy} : {}),
+            ...(committedStatus === 'preparing' && !order.preparationStartedAt
+              ? {preparationStartedAt: committedUpdatedAt}
+              : {}),
+            ...(committedStatus === 'ready' && !order.readyAt ? {readyAt: committedUpdatedAt} : {}),
+            ...(committedStatus === 'completed' && !order.completedAt
+              ? {completedAt: committedUpdatedAt, completedBy: res.updatedBy || actor}
+              : {}),
+            orderRevision: res.orderRevision || (order.orderRevision || 1) + 1,
+            updatedBy: res.updatedBy || actor,
+            pendingSync: false,
+            updatedAt: committedUpdatedAt,
+          });
+          return {
+            ok: true,
+            docId: res.orderId || primaryDocId,
+            toStatus: committedStatus,
+            orderRevision: res.orderRevision || (order.orderRevision || 1) + 1,
+            message:
+              committedStatus === 'preparing'
+                ? `Order #${order.orderNumber} accepted & moved to Preparing.`
+                : `Order #${order.orderNumber} updated to ${committedStatus}.`,
+          };
         } catch (err) {
           return {ok: false, docId: primaryDocId, message: formatSupabaseFriendlyError(err)};
         }

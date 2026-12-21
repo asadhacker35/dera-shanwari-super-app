@@ -1115,17 +1115,36 @@ export const CounterApp: React.FC<{
     try {
       const res = await transitionOrderStage(order, targetStage);
       if (res.ok) {
-        if (autoPrintKot) {
-          void triggerSlipPrint(
-            {...order, id: res.docId || docId, firestoreDocId: res.docId || docId},
-            'kitchen',
-            false,
-          );
-        }
+        // Show success ONLY after the database transaction succeeds
         pushToast('success', res.message || `Order #${order.orderNumber} updated.`);
+        if (autoPrintKot) {
+          // Printing runs independently — print failure must NEVER roll back an accepted order
+          const committedOrder: OrderRecord = {
+            ...order,
+            id: res.docId || docId,
+            firestoreDocId: res.docId || docId,
+            status: res.toStatus || order.status,
+            orderRevision: res.orderRevision || order.orderRevision || 1,
+          };
+          void triggerSlipPrint(committedOrder, 'kitchen', false).catch((printErr) => {
+            pushToast(
+              'error',
+              `Order #${order.orderNumber} accepted, but kitchen print failed: ${
+                printErr instanceof Error ? printErr.message : 'check RawBT printer connection.'
+              }`,
+            );
+          });
+        }
       } else if (res.message) {
-        const isPermDenied = res.message.toLowerCase().includes('permission denied');
-        pushToast(isPermDenied ? 'error' : res.notFound ? 'warning' : 'info', res.message);
+        const lowerMsg = res.message.toLowerCase();
+        const isAuthError =
+          lowerMsg.includes('permission denied') ||
+          lowerMsg.includes('forbidden') ||
+          lowerMsg.includes('unauthorized');
+        pushToast(
+          isAuthError ? 'error' : res.notFound || res.alreadyHandled ? 'warning' : 'error',
+          res.message,
+        );
       }
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : 'Order update failed.');

@@ -452,6 +452,8 @@ $$;
 
 -- 6B. RPC FIX 1: ACCEPT ORDER / ATOMIC ORDER STAGE TRANSITION
 --     Preserves exact signature: public.rpc_transition_order_stage(uuid, text, text)
+--     Hardened: service_role ONLY (server verifies Firebase ID token + Counter/Kitchen/Manager/Owner/Rider RBAC)
+--     Enforces FOR UPDATE row locking, duplicate-acceptance rejection, and dual-table release.
 CREATE OR REPLACE FUNCTION public.rpc_transition_order_stage(
   p_order_id uuid,
   p_next_status text,
@@ -463,19 +465,22 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
+  v_role text := COALESCE(current_setting('request.jwt.claim.role', true), current_user);
   v_order public.orders%ROWTYPE;
   v_actor text := COALESCE(NULLIF(auth.jwt() ->> 'email', ''), 'server_ops_proxy');
+  v_from text;
   v_next text := lower(trim(COALESCE(p_next_status, '')));
   v_op_state text;
   v_now timestamptz := now();
   v_next_rev integer;
 BEGIN
-  IF NOT public._dera_is_authorized_rpc_caller(ARRAY['acceptOrders', 'updateOrderStatus'], p_order_id) THEN
-    RAISE EXCEPTION 'Permission denied: you are not authorized to update order status.';
+  IF v_role <> 'service_role'
+     AND NOT public._dera_is_authorized_rpc_caller(ARRAY['acceptOrders', 'updateOrderStatus'], p_order_id) THEN
+    RAISE EXCEPTION 'Unauthorized to transition order stage: verified server/staff authorization required.';
   END IF;
 
-  IF v_next NOT IN ('pending', 'accepted', 'preparing', 'ready', 'dispatched', 'delivered', 'completed', 'cancelled') THEN
-    RAISE EXCEPTION 'Validation failed: unsupported order status "%".', p_next_status;
+  IF v_next NOT IN ('accepted', 'preparing', 'ready', 'dispatched', 'delivered', 'completed', 'cancelled') THEN
+    RAISE EXCEPTION 'Validation failed: unsupported target order status "%".', p_next_status;
   END IF;
 
   SELECT * INTO v_order
@@ -491,8 +496,33 @@ BEGIN
     RAISE EXCEPTION 'Archived order % cannot transition to "%".', p_order_id, v_next;
   END IF;
 
+  v_from := lower(trim(COALESCE(v_order.status, 'pending')));
+  IF v_from = 'new' THEN
+    v_from := 'pending';
+  END IF;
+
+  IF v_from IN ('completed', 'cancelled') THEN
+    RAISE EXCEPTION 'Conflict: Order #% is already % and cannot be updated.', COALESCE(v_order.order_number, p_order_id::text), v_from;
+  END IF;
+
+  -- Prevent duplicate acceptance & concurrent stage regressions
+  IF v_next = 'accepted' AND v_from IN ('accepted', 'preparing', 'ready', 'dispatched', 'delivered', 'completed') THEN
+    RAISE EXCEPTION 'Conflict: Order #% has already been accepted (current status: %).', COALESCE(v_order.order_number, p_order_id::text), v_from;
+  END IF;
+  IF v_next = 'preparing' AND v_from IN ('preparing', 'ready', 'dispatched', 'delivered', 'completed') THEN
+    RAISE EXCEPTION 'Conflict: Order #% has already been accepted (current status: %).', COALESCE(v_order.order_number, p_order_id::text), v_from;
+  END IF;
+  IF v_next = 'ready' AND v_from IN ('ready', 'dispatched', 'delivered', 'completed') THEN
+    RAISE EXCEPTION 'Conflict: Order #% is already %.', COALESCE(v_order.order_number, p_order_id::text), v_from;
+  END IF;
+  IF v_next = 'dispatched' AND v_from IN ('dispatched', 'delivered', 'completed') THEN
+    RAISE EXCEPTION 'Conflict: Order #% is already %.', COALESCE(v_order.order_number, p_order_id::text), v_from;
+  END IF;
+  IF v_next = 'delivered' AND v_from IN ('delivered', 'completed') THEN
+    RAISE EXCEPTION 'Conflict: Order #% is already %.', COALESCE(v_order.order_number, p_order_id::text), v_from;
+  END IF;
+
   v_op_state := CASE v_next
-    WHEN 'pending' THEN 'NEW'
     WHEN 'accepted' THEN 'CONFIRMED'
     WHEN 'preparing' THEN 'PREPARING'
     WHEN 'ready' THEN 'READY'
@@ -583,12 +613,12 @@ BEGIN
   IF to_regclass('public.order_history') IS NOT NULL THEN
     EXECUTE 'INSERT INTO public.order_history (order_id, action, from_status, to_status, note, actor_email, actor_uid)
       VALUES ($1, ''status_transition'', $2, $3, $4, $5, auth.uid())'
-    USING p_order_id, v_order.status, v_next, p_note, v_actor;
+    USING p_order_id, v_from, v_next, p_note, v_actor;
   END IF;
 
   RETURN jsonb_build_object(
     'order_id', p_order_id,
-    'from_status', v_order.status,
+    'from_status', v_from,
     'to_status', v_next,
     'operational_state', v_op_state,
     'order_revision', v_next_rev
@@ -596,8 +626,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.rpc_transition_order_stage(uuid, text, text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.rpc_transition_order_stage(uuid, text, text) TO service_role, authenticated;
+REVOKE ALL ON FUNCTION public.rpc_transition_order_stage(uuid, text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.rpc_transition_order_stage(uuid, text, text) TO service_role;
 
 -- 6C. RPC FIX 2: ADMIN ARCHIVE / SOFT DELETE ORDER
 --     Preserves exact signature: public.rpc_soft_delete_order(text, text)

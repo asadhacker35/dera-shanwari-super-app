@@ -128,8 +128,8 @@ SELECT
     WHEN NOT p.prosecdef THEN 'FAIL_NOT_SECURITY_DEFINER'
     WHEN NOT has_function_privilege('service_role', p.oid, 'EXECUTE') THEN 'FAIL_SERVICE_ROLE_DENIED'
     WHEN has_function_privilege('anon', p.oid, 'EXECUTE') THEN 'FAIL_ANON_SHOULD_NOT_EXECUTE'
-    WHEN req.signature = 'public.rpc_soft_delete_order(text,text)'
-         AND has_function_privilege('authenticated', p.oid, 'EXECUTE') THEN 'FAIL_SOFT_DELETE_EXPOSED_TO_AUTHENTICATED'
+    WHEN req.signature IN ('public.rpc_soft_delete_order(text,text)', 'public.rpc_transition_order_stage(uuid,text,text)')
+         AND has_function_privilege('authenticated', p.oid, 'EXECUTE') THEN 'FAIL_PRIVILEGED_RPC_EXPOSED_TO_AUTHENTICATED'
     ELSE 'PASS'
   END AS check_status
 FROM (

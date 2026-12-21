@@ -79,10 +79,12 @@ test('Final consolidated SQL RPC signatures match actual application code caller
   const serverTs = fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf8');
   const mapperTs = fs.readFileSync(path.join(ROOT, 'src/lib/firebaseToSupabaseMapper.ts'), 'utf8');
 
-  // 1. Accept Order: rpc_transition_order_stage(uuid, text, text)
+  // 1. Accept Order: rpc_transition_order_stage(uuid, text, text) — server proxy service_role ONLY
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.rpc_transition_order_stage\(\s*p_order_id uuid,\s*p_next_status text,\s*p_note text DEFAULT NULL\s*\)/s);
-  assert.match(supabaseDb, /supabase\.rpc\('rpc_transition_order_stage',\s*\{\s*p_order_id:/s);
-  assert.match(sql, /REVOKE ALL ON FUNCTION public\.rpc_transition_order_stage\(uuid, text, text\) FROM PUBLIC, anon;/);
+  assert.match(serverTs, /admin\.rpc\('rpc_transition_order_stage',\s*\{\s*p_order_id:/s);
+  assert.match(supabaseDb, /\/api\/ops\/orders\/transition-stage/);
+  assert.match(sql, /REVOKE ALL ON FUNCTION public\.rpc_transition_order_stage\(uuid, text, text\) FROM PUBLIC, anon, authenticated;/);
+  assert.match(sql, /GRANT EXECUTE ON FUNCTION public\.rpc_transition_order_stage\(uuid, text, text\) TO service_role;/);
 
   // 2. Admin Archive/Delete: rpc_soft_delete_order(text, text) — service_role ONLY
   assert.match(sql, /CREATE OR REPLACE FUNCTION public\.rpc_soft_delete_order\(\s*p_order_id text,\s*p_reason text DEFAULT 'Admin soft delete'\s*\)/s);

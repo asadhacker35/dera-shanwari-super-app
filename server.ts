@@ -39,6 +39,12 @@ import {
   type FcmSendTransport,
   type PushPortal,
 } from './server/pushNotifications.ts';
+import {
+  authorizeOrderStageTransition,
+  normalizeOrderStatus,
+  operationalStateForOrderStatus,
+  type ServerTransitionOrderSnapshot,
+} from './server/orderTransitionAuth.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -148,6 +154,8 @@ export interface VerifiedUser {
   email: string;
   emailVerified: boolean;
   role: 'owner' | 'manager' | 'cashier' | 'counter' | 'waiter' | 'kitchen' | 'accountant' | 'rider';
+  roles?: string[];
+  permissions?: Record<string, boolean>;
   isOwner: boolean;
   superAdminClaim: boolean | null;
   idToken: string;
@@ -181,6 +189,7 @@ export interface ServerAuthTestHooks {
   sendFcmPush?: FcmSendTransport;
   forceFcmConfigured?: boolean;
   verifyPushUserAuthorized?: (email: string, portal: PushPortal) => Promise<boolean>;
+  supabaseAdminClient?: ReturnType<typeof getSupabaseServerAdminClient>;
 }
 
 let serverAuthTestHooks: ServerAuthTestHooks | null = null;
@@ -2160,6 +2169,8 @@ async function verifyStaffForSupabaseOrders(req: Request, res: Response, next: N
     const emailLower = email.trim().toLowerCase();
     const isOwner = Boolean(isSuperAdminEmail(emailLower) && superAdminClaim !== false);
     let resolvedRole: VerifiedUser['role'] | null = isOwner ? 'owner' : null;
+    let resolvedRoles: string[] = isOwner ? ['owner'] : [];
+    let resolvedPermissions: Record<string, boolean> | undefined;
 
     if (!resolvedRole) {
       const nonOwnerAllowedRoles: VerifiedUser['role'][] = [
@@ -2171,30 +2182,45 @@ async function verifyStaffForSupabaseOrders(req: Request, res: Response, next: N
         'accountant',
         'rider',
       ];
-      const pickAllowedRole = (roleVal: unknown, rolesVal: unknown): VerifiedUser['role'] | null => {
-        const candidate = String(roleVal || '').toLowerCase() as VerifiedUser['role'];
-        if (nonOwnerAllowedRoles.includes(candidate)) return candidate;
+      const extractAllowedRoles = (roleVal: unknown, rolesVal: unknown): VerifiedUser['role'][] => {
+        const found: VerifiedUser['role'][] = [];
+        const addIfAllowed = (val: unknown) => {
+          const candidate = String(val || '').trim().toLowerCase() as VerifiedUser['role'];
+          if (nonOwnerAllowedRoles.includes(candidate) && !found.includes(candidate)) {
+            found.push(candidate);
+          }
+        };
+        addIfAllowed(roleVal);
         if (Array.isArray(rolesVal)) {
-          const matched = rolesVal.find(
-            (r): r is VerifiedUser['role'] =>
-              typeof r === 'string' && nonOwnerAllowedRoles.includes(r.toLowerCase() as VerifiedUser['role']),
-          );
-          if (matched) return matched.toLowerCase() as VerifiedUser['role'];
+          for (const r of rolesVal) addIfAllowed(r);
         }
-        return null;
+        return found;
+      };
+      const extractPermissions = (rawPerms: unknown): Record<string, boolean> | undefined => {
+        if (!rawPerms || typeof rawPerms !== 'object' || Array.isArray(rawPerms)) return undefined;
+        const out: Record<string, boolean> = {};
+        for (const [k, v] of Object.entries(rawPerms as Record<string, unknown>)) {
+          if (typeof v === 'boolean') out[k] = v;
+        }
+        return Object.keys(out).length > 0 ? out : undefined;
       };
 
-      const admin = getSupabaseServerAdminClient();
+      const admin = serverAuthTestHooks?.supabaseAdminClient ?? getSupabaseServerAdminClient();
       if (admin) {
         const {data: staffRow} = await admin
           .from('staff_access')
-          .select('role, roles, status, active')
+          .select('role, roles, status, active, permissions')
           .eq('email', emailLower)
           .maybeSingle();
 
         if (staffRow) {
           if (staffRow.active === true && staffRow.status === 'active') {
-            resolvedRole = pickAllowedRole(staffRow.role, staffRow.roles) ?? 'counter';
+            const matchedRoles = extractAllowedRoles(staffRow.role, staffRow.roles);
+            if (matchedRoles.length > 0) {
+              resolvedRole = matchedRoles[0];
+              resolvedRoles = matchedRoles;
+              resolvedPermissions = extractPermissions(staffRow.permissions);
+            }
           }
         } else {
           // Check approved riders table before Firestore fallback
@@ -2205,19 +2231,30 @@ async function verifyStaffForSupabaseOrders(req: Request, res: Response, next: N
             .maybeSingle();
           if (riderRow && String(riderRow.status || '').toLowerCase() === 'approved') {
             resolvedRole = 'rider';
+            resolvedRoles = ['rider'];
           } else {
             // Fallback to Firebase authorizedEmails when staff_access has not yet been synced to Supabase
             const readDoc = serverAuthTestHooks?.lookupDoc ?? lookupFirestoreDocWithToken;
             const emailAuthDoc = await readDoc('authorizedEmails', emailLower, token);
             if (emailAuthDoc && emailAuthDoc.active === true && emailAuthDoc.status === 'active') {
-              resolvedRole = pickAllowedRole(emailAuthDoc.role, emailAuthDoc.roles) ?? 'counter';
+              const matchedRoles = extractAllowedRoles(emailAuthDoc.role, emailAuthDoc.roles);
+              if (matchedRoles.length > 0) {
+                resolvedRole = matchedRoles[0];
+                resolvedRoles = matchedRoles;
+                resolvedPermissions = extractPermissions(emailAuthDoc.permissions);
+              }
             }
           }
         }
       } else if (serverAuthTestHooks?.lookupDoc) {
         const emailAuthDoc = await serverAuthTestHooks.lookupDoc('authorizedEmails', emailLower, token);
         if (emailAuthDoc && emailAuthDoc.active === true && emailAuthDoc.status === 'active') {
-          resolvedRole = pickAllowedRole(emailAuthDoc.role, emailAuthDoc.roles) ?? 'counter';
+          const matchedRoles = extractAllowedRoles(emailAuthDoc.role, emailAuthDoc.roles);
+          if (matchedRoles.length > 0) {
+            resolvedRole = matchedRoles[0];
+            resolvedRoles = matchedRoles;
+            resolvedPermissions = extractPermissions(emailAuthDoc.permissions);
+          }
         }
       } else {
         res.status(503).json({error: 'SUPABASE_SECRET_KEY is not configured on the server.'});
@@ -2235,6 +2272,8 @@ async function verifyStaffForSupabaseOrders(req: Request, res: Response, next: N
       email: emailLower,
       emailVerified,
       role: resolvedRole,
+      roles: resolvedRoles,
+      permissions: resolvedPermissions,
       isOwner,
       superAdminClaim,
       idToken: token,
@@ -2257,7 +2296,7 @@ app.get(
         });
         return;
       }
-      const admin = getSupabaseServerAdminClient();
+      const admin = serverAuthTestHooks?.supabaseAdminClient ?? getSupabaseServerAdminClient();
       if (!admin) {
         const diag = buildServerPermissionDiagnostic(null, 'orders');
         res.status(503).json({
@@ -3238,6 +3277,345 @@ app.post(
       });
     } catch (err) {
       res.status(500).json({error: err instanceof Error ? err.message : 'Failed archiving order.'});
+    }
+  },
+);
+
+// Server-Authorized Order Stage Transition Proxy (Counter, Kitchen, Manager, Owner, Assigned Rider)
+// Verifies Firebase ID token + authoritative DB staff role/permissions server-side before
+// executing public.rpc_transition_order_stage via SUPABASE_SECRET_KEY (service_role).
+app.post(
+  '/api/ops/orders/transition-stage',
+  verifyStaffForSupabaseOrders,
+  async (req: Request, res: Response) => {
+    const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser;
+    if (!verifiedUser) {
+      res.status(401).json({error: 'Authentication required.'});
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      orderId?: string;
+      nextStatus?: string;
+      targetStage?: string;
+      expectedRevision?: number;
+      note?: string;
+    };
+
+    const orderId = String(body.orderId || '').trim();
+    const rawNextStatus = String(body.nextStatus || body.targetStage || '').trim();
+    const note = body.note ? String(body.note).trim().slice(0, 400) : null;
+    const expectedRevision =
+      typeof body.expectedRevision === 'number' && Number.isFinite(body.expectedRevision)
+        ? Math.floor(body.expectedRevision)
+        : null;
+
+    if (!orderId) {
+      res.status(400).json({error: 'orderId is required.'});
+      return;
+    }
+    if (!rawNextStatus || !normalizeOrderStatus(rawNextStatus)) {
+      res.status(400).json({error: `Unsupported target order status "${rawNextStatus}".`});
+      return;
+    }
+
+    try {
+      const admin = serverAuthTestHooks?.supabaseAdminClient ?? getSupabaseServerAdminClient();
+      if (!admin) {
+        const diag = buildServerPermissionDiagnostic(null, 'orders');
+        res.status(503).json({error: diag.hint, secretKeyKind: diag.secretKeyKind});
+        return;
+      }
+
+      // 1. Validate order exists authoritatively in Supabase
+      const lookupCol = isUuidLike(orderId) ? 'id' : 'external_id';
+      let orderRowRes = await admin.from('orders').select('*').eq(lookupCol, orderId).maybeSingle();
+      if (!orderRowRes.data && !isUuidLike(orderId)) {
+        orderRowRes = await admin.from('orders').select('*').eq('order_number', orderId).maybeSingle();
+      }
+      if (orderRowRes.error && !orderRowRes.data) {
+        const diag = buildServerPermissionDiagnostic(orderRowRes.error.code, 'orders');
+        res.status(500).json({
+          error: orderRowRes.error.message,
+          code: orderRowRes.error.code,
+          hint: diag.hint,
+        });
+        return;
+      }
+      const orderRec = orderRowRes.data as Record<string, unknown> | null;
+      if (!orderRec) {
+        res.status(404).json({error: `Order ${orderId} not found.`, notFound: true});
+        return;
+      }
+
+      const targetUuid = String(orderRec.id);
+      const orderNumber = String(orderRec.order_number || orderRec.external_id || targetUuid);
+      const serverRevision = Math.max(1, Number(orderRec.order_revision ?? orderRec.revision ?? 1));
+
+      // 2. If caller is a rider-only account, verify they are actually assigned to this order
+      let isAssignedRider = false;
+      const actorRoles = verifiedUser.roles?.length ? verifiedUser.roles : [verifiedUser.role];
+      const isRiderOnlyCaller =
+        !verifiedUser.isOwner &&
+        actorRoles.includes('rider') &&
+        !actorRoles.some((r) => ['owner', 'manager', 'counter', 'cashier', 'kitchen'].includes(r));
+
+      if (isRiderOnlyCaller) {
+        const orderRiderId = String(orderRec.rider_id || '').trim();
+        const orderRiderExtId = String(orderRec.rider_external_id || '').trim();
+        const {data: riderProfile} = await admin
+          .from('riders')
+          .select('id, external_id, email, status')
+          .ilike('email', verifiedUser.email)
+          .maybeSingle();
+
+        const riderRec = riderProfile as Record<string, unknown> | null;
+        if (riderRec && String(riderRec.status || '').toLowerCase() === 'approved') {
+          const rid = String(riderRec.id || '');
+          const rext = String(riderRec.external_id || '');
+          if (
+            (rid && (orderRiderId === rid || orderRiderExtId === rid)) ||
+            (rext && (orderRiderId === rext || orderRiderExtId === rext))
+          ) {
+            isAssignedRider = true;
+          } else {
+            const {data: assignRow} = await admin
+              .from('rider_assignments')
+              .select('id, status')
+              .eq('order_id', targetUuid)
+              .eq('rider_id', rid)
+              .maybeSingle();
+            if (assignRow && !['declined', 'cancelled'].includes(String((assignRow as Record<string, unknown>).status || '').toLowerCase())) {
+              isAssignedRider = true;
+            }
+          }
+        }
+      }
+
+      // 3. Server-side RBAC + Workflow + Duplicate Acceptance + Revision Authorization
+      const snapshot: ServerTransitionOrderSnapshot = {
+        id: targetUuid,
+        orderNumber,
+        status: String(orderRec.status || 'pending'),
+        orderType: String(orderRec.order_type || 'takeaway'),
+        paymentMethod: (orderRec.payment_method as string | null) ?? null,
+        paymentStatus: (orderRec.payment_status as string | null) ?? null,
+        codCollectionStatus: (orderRec.cod_collection_status as string | null) ?? null,
+        paidPkr: Number(orderRec.paid_pkr || 0),
+        totalPkr: Number(orderRec.total_pkr ?? orderRec.total_amount ?? 0),
+        operationalState: (orderRec.operational_state as string | null) ?? null,
+        deletedAt: (orderRec.deleted_at as string | null) ?? null,
+        bumpedIncomplete: Boolean(orderRec.bumped_incomplete),
+        orderRevision: serverRevision,
+        riderId: (orderRec.rider_id as string | null) ?? null,
+      };
+
+      const decision = authorizeOrderStageTransition({
+        actor: {
+          localId: verifiedUser.localId,
+          email: verifiedUser.email,
+          isOwner: verifiedUser.isOwner,
+          role: verifiedUser.role,
+          roles: verifiedUser.roles,
+          permissions: verifiedUser.permissions,
+        },
+        order: snapshot,
+        nextStatusRaw: rawNextStatus,
+        expectedRevision,
+        isAssignedRider,
+      });
+
+      if (!decision.allowed || !decision.toStatus) {
+        res.status(decision.httpStatus).json({
+          ok: false,
+          error: decision.reason || 'Unauthorized to transition order stage.',
+          alreadyHandled: Boolean(decision.alreadyHandled),
+          conflict: Boolean(decision.conflict),
+          fromStatus: decision.fromStatus,
+          serverRevision,
+        });
+        return;
+      }
+
+      const nextStatus = decision.toStatus;
+      const nextOpState = decision.operationalState || operationalStateForOrderStatus(nextStatus);
+      const nowIso = new Date().toISOString();
+      const nextRevision = serverRevision + 1;
+      const auditNote =
+        note || `Transitioned ${decision.fromStatus} -> ${nextStatus} by ${verifiedUser.email} (${verifiedUser.role})`;
+
+      // 4. Execute privileged Supabase RPC via service_role (SUPABASE_SECRET_KEY)
+      let viaRpc = false;
+      let finalRevision = nextRevision;
+      const rpcRes = await admin.rpc('rpc_transition_order_stage', {
+        p_order_id: targetUuid,
+        p_next_status: nextStatus,
+        p_note: auditNote,
+      });
+
+      if (!rpcRes.error) {
+        viaRpc = true;
+        const rpcData = (rpcRes.data || {}) as Record<string, unknown>;
+        if (typeof rpcData.order_revision === 'number' && Number.isFinite(rpcData.order_revision)) {
+          finalRevision = rpcData.order_revision;
+        }
+        // Stamp authoritative Firebase staff email onto attribution columns (best-effort)
+        const attrPatch: Record<string, unknown> = {};
+        if ('updated_by' in orderRec) attrPatch.updated_by = verifiedUser.email;
+        if ((nextStatus === 'accepted' || nextStatus === 'preparing') && 'accepted_by' in orderRec && !orderRec.accepted_by) {
+          attrPatch.accepted_by = verifiedUser.email;
+        }
+        if (nextStatus === 'ready' && 'ready_by' in orderRec) {
+          attrPatch.ready_by = verifiedUser.email;
+        }
+        if (nextStatus === 'completed' && 'completed_by' in orderRec) {
+          attrPatch.completed_by = verifiedUser.email;
+        }
+        if (Object.keys(attrPatch).length > 0) {
+          await admin.from('orders').update(attrPatch).eq('id', targetUuid);
+        }
+      } else {
+        const rpcErrMsg = String(rpcRes.error.message || '');
+        // Surface real DB conflict/duplicate errors directly instead of masking them
+        if (/conflict|already|archived|cannot transition|not found/i.test(rpcErrMsg)) {
+          res.status(409).json({
+            ok: false,
+            error: rpcErrMsg,
+            alreadyHandled: /already/i.test(rpcErrMsg),
+            conflict: /conflict/i.test(rpcErrMsg),
+          });
+          return;
+        }
+
+        // Optimistically-locked atomic service_role fallback when live DB RPC hasn't yet been upgraded to 011/012
+        const rawCurrentStatus = String(orderRec.status || '');
+        const patch: Record<string, unknown> = {
+          status: nextStatus,
+          updated_at: nowIso,
+        };
+        if ('operational_state' in orderRec) patch.operational_state = nextOpState;
+        if ('updated_by' in orderRec) patch.updated_by = verifiedUser.email;
+        if ('order_revision' in orderRec) patch.order_revision = nextRevision;
+        if (nextStatus === 'accepted' || nextStatus === 'preparing') {
+          if ('accepted_at' in orderRec && !orderRec.accepted_at) patch.accepted_at = nowIso;
+          if ('accepted_by' in orderRec && !orderRec.accepted_by) patch.accepted_by = verifiedUser.email;
+        }
+        if (nextStatus === 'preparing' && 'preparation_started_at' in orderRec && !orderRec.preparation_started_at) {
+          patch.preparation_started_at = nowIso;
+        }
+        if (nextStatus === 'ready') {
+          if ('ready_at' in orderRec && !orderRec.ready_at) patch.ready_at = nowIso;
+          if ('ready_by' in orderRec) patch.ready_by = verifiedUser.email;
+        }
+        if (nextStatus === 'dispatched' && 'dispatched_at' in orderRec && !orderRec.dispatched_at) {
+          patch.dispatched_at = nowIso;
+        }
+        if (nextStatus === 'delivered' && 'delivered_at' in orderRec && !orderRec.delivered_at) {
+          patch.delivered_at = nowIso;
+        }
+        if (nextStatus === 'completed') {
+          if ('completed_at' in orderRec && !orderRec.completed_at) patch.completed_at = nowIso;
+          if ('completed_by' in orderRec) patch.completed_by = verifiedUser.email;
+        }
+        if (nextStatus === 'cancelled' && note && 'cancel_reason' in orderRec) {
+          patch.cancel_reason = note;
+        }
+
+        // Atomic compare-and-swap on status (and order_revision if present) to prevent duplicate concurrent acceptance
+        let updateQuery = admin
+          .from('orders')
+          .update(patch)
+          .eq('id', targetUuid)
+          .eq('status', rawCurrentStatus);
+        if ('order_revision' in orderRec && orderRec.order_revision != null) {
+          updateQuery = updateQuery.eq('order_revision', Number(orderRec.order_revision));
+        }
+
+        const updRes = await updateQuery.select('id, status, order_revision').maybeSingle();
+        if (updRes.error) {
+          res.status(500).json({error: updRes.error.message, code: updRes.error.code});
+          return;
+        }
+        if (!updRes.data) {
+          res.status(409).json({
+            ok: false,
+            conflict: true,
+            alreadyHandled: true,
+            error: `Order #${orderNumber} was already updated concurrently. Refreshing latest status.`,
+          });
+          return;
+        }
+
+        // Sync public_order_tracking (best-effort)
+        const trackPatch: Record<string, unknown> = {status: nextStatus, updated_at: nowIso};
+        if (nextStatus === 'preparing') trackPatch.preparation_started_at = nowIso;
+        if (nextStatus === 'ready') trackPatch.ready_at = nowIso;
+        if (nextStatus === 'completed') trackPatch.completed_at = nowIso;
+        await admin.from('public_order_tracking').update(trackPatch).eq('order_id', targetUuid);
+
+        // Release linked table on completion/cancellation (supports both restaurant_tables and dining_tables)
+        if (nextStatus === 'completed' || nextStatus === 'cancelled') {
+          await admin
+            .from('restaurant_tables')
+            .update({status: 'free', active_order_id: null, guest_count: 0, updated_at: nowIso})
+            .eq('active_order_id', targetUuid);
+          if (orderRec.table_id) {
+            await admin
+              .from('dining_tables')
+              .update({status: 'free', active_order_id: null, active_order_external_id: null, guest_count: 0, updated_at: nowIso})
+              .eq('id', String(orderRec.table_id))
+              .eq('active_order_id', targetUuid);
+          }
+        }
+      }
+
+      // 5. Write authoritative audit_logs event (best-effort; never breaks committed transition)
+      await admin.from('audit_logs').insert({
+        actor_id: verifiedUser.localId,
+        actor_email: verifiedUser.email,
+        action:
+          decision.fromStatus === 'pending' && (nextStatus === 'accepted' || nextStatus === 'preparing')
+            ? 'counter_order_accepted'
+            : 'order_stage_transition',
+        entity_type: 'order',
+        entity_id: targetUuid,
+        details: {
+          order_number: orderNumber,
+          from_status: decision.fromStatus,
+          to_status: nextStatus,
+          operational_state: nextOpState,
+          actor_role: verifiedUser.role,
+          order_revision: finalRevision,
+          via_rpc: viaRpc,
+          note: auditNote,
+        },
+        created_at: nowIso,
+      });
+
+      res.json({
+        ok: true,
+        orderId: targetUuid,
+        orderNumber,
+        fromStatus: decision.fromStatus,
+        toStatus: nextStatus,
+        operationalState: nextOpState,
+        acceptedAt:
+          nextStatus === 'accepted' || nextStatus === 'preparing'
+            ? String(orderRec.accepted_at || nowIso)
+            : (orderRec.accepted_at as string | null) || undefined,
+        acceptedBy:
+          nextStatus === 'accepted' || nextStatus === 'preparing'
+            ? String(orderRec.accepted_by || verifiedUser.email)
+            : (orderRec.accepted_by as string | null) || undefined,
+        orderRevision: finalRevision,
+        updatedAt: nowIso,
+        updatedBy: verifiedUser.email,
+        viaRpc,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed transitioning order stage.',
+      });
     }
   },
 );
