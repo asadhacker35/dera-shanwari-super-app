@@ -100,11 +100,18 @@ import {
 } from '../lib/firebaseToSupabaseMapper';
 import {subscribePortalRealtime} from '../lib/supabaseRealtime';
 import {
+  fetchMyStaffAccessViaServerProxy,
   fetchRiderStateViaServerProxy,
   updateRiderAssignmentStatusSupabase,
   updateRiderLocationSupabase,
   updateRiderStatusViaServerProxy,
 } from '../lib/supabaseDb';
+import {
+  StaffEmptyState,
+  StaffFriendlyErrorBanner,
+  StaffStatusIndicator,
+  mapOrderStatusToTone,
+} from './staff-ui/StaffDesignSystem';
 
 interface RiderAppProps {
   onBackToAdmin?: () => void;
@@ -399,14 +406,23 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
         let needsProxy = false;
         let directErrMsg: string | null = null;
 
+        if (auth.currentUser) {
+          const authToken = await auth.currentUser.getIdToken().catch(() => '');
+          if (authToken) {
+            const selfAuth = await fetchMyStaffAccessViaServerProxy(authToken, 'rider').catch(() => null);
+            if (!cancelled && selfAuth?.record) {
+              setGmailAuthEntry(selfAuth.record);
+            }
+          }
+        }
+
         if (supabase) {
-          const qUid = `"${uid.replace(/"/g, '""')}"`;
+          const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(uid);
           const qEmail = `"${email.replace(/"/g, '""')}"`;
-          const {data: riderRow, error: riderErr} = await supabase
-            .from('riders')
-            .select('*')
-            .or(`user_id.eq.${qUid},email.eq.${qEmail}`)
-            .maybeSingle();
+          const riderQuery = supabase.from('riders').select('*');
+          const {data: riderRow, error: riderErr} = isUuid
+            ? await riderQuery.or(`user_id.eq."${uid}",email.eq.${qEmail}`).maybeSingle()
+            : await riderQuery.eq('email', email).maybeSingle();
 
           if (riderErr) {
             needsProxy = true;
@@ -1700,18 +1716,12 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
         </div>
       ) : riderLastSyncError ? (
         <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3">
-          <div className="rounded-2xl bg-rose-500/20 border border-rose-400/50 px-4 py-2.5 text-xs text-rose-100 flex items-center justify-between gap-2 font-semibold">
-            <span>
-              Sync Failed ({riderPendingSyncCount} pending): {riderLastSyncError}
-            </span>
-            <button
-              type="button"
-              onClick={() => void flushRiderOutbox(true)}
-              className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold shrink-0 cursor-pointer"
-            >
-              Retry Sync
-            </button>
-          </div>
+          <StaffFriendlyErrorBanner
+            title={`Sync paused (${riderPendingSyncCount} pending)`}
+            error={riderLastSyncError}
+            onRetry={() => void flushRiderOutbox(true)}
+            retryLabel="Retry Sync"
+          />
         </div>
       ) : riderPendingSyncCount > 0 ? (
         <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3">
@@ -2156,12 +2166,12 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
           /* ACTIVE DELIVERIES LIST (Delivery Records Only — Zero Financial Data) */
           <div className="space-y-3">
             {activeAssignments.length === 0 ? (
-              <div className="rounded-3xl bg-[#0b1222] border border-slate-800 p-8 text-center space-y-2">
-                <Truck className="w-10 h-10 text-slate-600 mx-auto" />
-                <div className="font-bold text-slate-200">No Active Deliveries Right Now</div>
-                <p className="text-xs text-slate-400">
-                  Keep your status <strong>ONLINE</strong>. As soon as a delivery is assigned, you will receive an alert with pickup and customer drop-off details.
-                </p>
+              <div className="rounded-xl bg-[#111827] border border-slate-800">
+                <StaffEmptyState
+                  icon={<Truck className="w-5 h-5" />}
+                  title="No active deliveries right now"
+                  description="Keep your status ONLINE. As soon as Counter assigns a delivery, you will receive an alert with pickup and customer drop-off details."
+                />
               </div>
             ) : (
               activeAssignments.map((a) => {
@@ -2171,17 +2181,18 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
                     key={a.id}
                     type="button"
                     onClick={() => setSelectedId(a.id)}
-                    className="w-full text-left rounded-3xl bg-[#0b1222] hover:bg-slate-900 border border-slate-800 hover:border-emerald-400/50 p-4 space-y-2.5 transition cursor-pointer"
+                    className="w-full text-left rounded-xl bg-[#111827] hover:bg-slate-900 border border-slate-800 hover:border-emerald-500/50 p-4 space-y-2.5 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 cursor-pointer"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-black text-emerald-400">
+                        <div className="flex items-center gap-2.5 flex-wrap">
+                          <span className="font-mono text-xs font-bold text-emerald-400 tabular-nums">
                             {a.orderNumber || a.orderId}
                           </span>
-                          <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-200 text-[10px] font-bold uppercase">
-                            {String(a.status || 'assigned').replace(/_/g, ' ')}
-                          </span>
+                          <StaffStatusIndicator
+                            label={String(a.status || 'assigned').replace(/_/g, ' ')}
+                            tone={mapOrderStatusToTone(String(a.status || 'assigned'))}
+                          />
                         </div>
                         <div className="text-base font-black text-white mt-0.5">
                           {unlocked ? a.customerName || 'Customer' : 'Pickup · Dera Shanwari Counter'}

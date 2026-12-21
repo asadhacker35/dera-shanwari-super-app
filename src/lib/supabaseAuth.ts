@@ -84,6 +84,7 @@ export async function getCurrentSupabaseSession(): Promise<Session | null> {
 export async function resolveSupabaseStaffAccess(
   user: User | AuthIdentityInput,
   portal: PortalKey,
+  firebaseIdToken?: string,
 ): Promise<SupabaseAuthProfile> {
   const email = String(user.email || '').trim().toLowerCase();
   const owner = isOwnerEmail(email);
@@ -103,6 +104,103 @@ export async function resolveSupabaseStaffAccess(
     ('created_at' in user ? user.created_at : undefined) ||
     ('createdAt' in user ? user.createdAt || undefined : undefined) ||
     new Date().toISOString();
+
+  // Primary path: verify Firebase ID token on the server using Supabase service_role
+  // so browser clients never fail on anon RLS (42501) or non-UUID Firebase UIDs.
+  if (firebaseIdToken) {
+    try {
+      const resp = await fetch(`/api/ops/staff-access/me?portal=${encodeURIComponent(portal)}`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${firebaseIdToken}`,
+        },
+      });
+      const body = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        authorized?: boolean;
+        isOwner?: boolean;
+        email?: string;
+        roles?: StaffRoleOption[];
+        permissions?: Record<string, boolean>;
+        record?: AuthorizedStaffEmail | null;
+        denialReason?: string;
+        error?: string;
+      };
+      if (resp.ok && body.ok) {
+        const resolvedOwner = Boolean(body.isOwner || owner);
+        const staffRecord = body.record || null;
+        const resolvedRoles: StaffRoleOption[] =
+          Array.isArray(body.roles) && body.roles.length > 0
+            ? body.roles
+            : resolvedOwner
+              ? ['owner']
+              : staffRecord
+                ? resolveEffectiveRoles(staffRecord)
+                : [];
+        const resolvedPermissions =
+          body.permissions && Object.keys(body.permissions).length > 0
+            ? body.permissions
+            : (resolveEffectivePermissions(staffRecord, resolvedOwner) as Record<string, boolean>);
+
+        if (body.authorized) {
+          const primaryRole = resolvedOwner ? 'owner' : toAdminRoleOrNull(resolvedRoles) || 'counter';
+          const adminProfile: AdminUser | null =
+            portal === 'customer' && !resolvedOwner
+              ? null
+              : {
+                  uid: user.id,
+                  email: body.email || email,
+                  name: staffRecord?.name || displayName || email.split('@')[0],
+                  role: primaryRole,
+                  roles: resolvedRoles,
+                  canManageOffers: resolvedOwner || Boolean(staffRecord?.canManageOffers),
+                  canReleaseTables: resolvedOwner || Boolean(staffRecord?.canReleaseTables),
+                  active: true,
+                  permissions: resolvedPermissions,
+                };
+          return {
+            user,
+            email: body.email || email,
+            isOwner: resolvedOwner,
+            staffRecord,
+            adminProfile,
+            roles: resolvedRoles,
+            authorized: true,
+          };
+        }
+
+        return {
+          user,
+          email: body.email || email,
+          isOwner: false,
+          staffRecord,
+          adminProfile: null,
+          roles: resolvedRoles,
+          authorized: false,
+          denialReason:
+            body.denialReason ||
+            (portal === 'admin'
+              ? 'Only the authorized restaurant owner account can open the Admin App.'
+              : `Access not authorized for ${email}. Ask the Restaurant Owner to enable your account in Staff Access Control.`),
+        };
+      }
+      // If server returned an explicit auth/403 error and caller is not owner, surface cleanly
+      if (!owner && body.error && resp.status >= 400 && resp.status < 500) {
+        return {
+          user,
+          email,
+          isOwner: false,
+          staffRecord: null,
+          adminProfile: null,
+          roles: [],
+          authorized: false,
+          denialReason: body.error,
+        };
+      }
+    } catch {
+      // Network/offline fallback handled below
+    }
+  }
 
   if (owner) {
     const ownerRecord: AuthorizedStaffEmail = {
@@ -165,18 +263,17 @@ export async function resolveSupabaseStaffAccess(
       adminProfile: null,
       roles: [],
       authorized: false,
-      denialReason: 'Supabase client is not configured.',
+      denialReason: 'Operational service is temporarily unavailable. Please retry in a moment.',
     };
   }
 
-  // Query staff_access by user_id OR normalized email (RLS permits users to read their own row)
-  const quotedUid = `"${String(user.id).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  // Fallback for direct Supabase Auth sessions (never pass non-UUID Firebase UID to uuid user_id filter)
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(user.id || ''));
   const quotedEmail = `"${email.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-  const {data, error} = await supabase
-    .from('staff_access')
-    .select('*')
-    .or(`user_id.eq.${quotedUid},email.eq.${quotedEmail}`)
-    .maybeSingle();
+  const query = supabase.from('staff_access').select('*');
+  const {data, error} = isUuid
+    ? await query.or(`user_id.eq."${user.id}",email.eq.${quotedEmail}`).maybeSingle()
+    : await query.eq('email', email).maybeSingle();
 
   if (error) {
     return {
@@ -187,7 +284,8 @@ export async function resolveSupabaseStaffAccess(
       adminProfile: null,
       roles: [],
       authorized: false,
-      denialReason: formatSupabaseFriendlyError(error),
+      denialReason:
+        'Unable to verify your staff access right now. Please sign in again or contact the Restaurant Owner.',
     };
   }
 

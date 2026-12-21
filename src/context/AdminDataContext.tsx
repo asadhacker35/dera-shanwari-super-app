@@ -164,6 +164,7 @@ import {
   assignRiderAtomicSupabase,
   assignRiderViaServerProxy,
   deleteCollectionDocSupabase,
+  fetchAllStaffAccessViaServerProxy,
   fetchRiderStateViaServerProxy,
   fetchSupabaseOrdersPage,
   fetchSupabaseOrdersViaServerProxy,
@@ -173,7 +174,9 @@ import {
   fetchSupabaseTablesViaServerProxy,
   softDeleteOrderViaServerProxy,
   transitionOrderStageViaServerProxy,
+  updateStaffAccessViaServerProxy,
   upsertCollectionDocSupabase,
+  upsertStaffAccessViaServerProxy,
 } from '../lib/supabaseDb';
 import {subscribePortalRealtime} from '../lib/supabaseRealtime';
 import {
@@ -1204,7 +1207,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             setRiders(data.riders);
             setRiderAssignments(data.riderAssignments);
             setWaiters(data.waiters);
-            setAuthorizedEmails(data.staffAccess);
+            if (!data.failedTables.includes('staff_access') && data.staffAccess.length > 0) {
+              setAuthorizedEmails(data.staffAccess);
+            }
             setStaff(data.staffMembers);
             setAttendance(data.attendance);
             setInventoryItems(data.inventoryItems);
@@ -1219,6 +1224,13 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             if (signedIn && auth.currentUser) {
               const idTokenForFallback = await auth.currentUser.getIdToken().catch(() => '');
               if (idTokenForFallback) {
+                // Authenticated Owner load for Staff Access Control via service_role server proxy
+                if (isSuperAdminEmail(auth.currentUser.email || '')) {
+                  const serverStaff = await fetchAllStaffAccessViaServerProxy(idTokenForFallback).catch(() => null);
+                  if (!cancelled && Array.isArray(serverStaff)) {
+                    setAuthorizedEmails(serverStaff);
+                  }
+                }
                 // Authenticated fallback for tables when anon hit 42501 or returned empty
                 if (fetchedTablesCount === 0) {
                   const proxyTables = await fetchSupabaseTablesViaServerProxy(idTokenForFallback).catch(() => []);
@@ -1366,6 +1378,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           activeAdminCacheUidRef.current = null;
         }
 
+        const firebaseIdToken = await fbUser.getIdToken().catch(() => '');
         const resolved = await resolveSupabaseStaffAccess(
           {
             id: fbUser.uid,
@@ -1375,6 +1388,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             createdAt: fbUser.metadata?.creationTime || null,
           },
           portalHint,
+          firebaseIdToken || undefined,
         );
         if (cancelled) return;
 
@@ -5694,8 +5708,26 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         throw new Error(cfgErr);
       }
 
+      let savedRecord: AuthorizedStaffEmail = record;
       try {
-        await upsertCollectionDocSupabase('authorizedEmails', emailKey, cleanRecord);
+        const idToken = user ? await user.getIdToken() : '';
+        if (!idToken) {
+          throw new Error('Your verified Owner session is required to save staff permissions.');
+        }
+        const saved = await upsertStaffAccessViaServerProxy(idToken, {
+          email: emailKey,
+          name: cleanName,
+          role: primaryRole,
+          roles: effectiveRoles,
+          canManageOffers: Boolean(input.canManageOffers),
+          canReleaseTables: Boolean(input.canReleaseTables),
+          permissions: mergedPermissions,
+          status: 'active',
+          active: true,
+          photoUrl: resolvedPhotoUrl,
+          notes: (input.notes || '').trim().slice(0, 300) || undefined,
+        });
+        savedRecord = saved.record;
       } catch (err) {
         recordOpsError('staff_access_upsert', err);
         const msg = formatSupabaseFriendlyError(err);
@@ -5703,7 +5735,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         throw new Error(msg);
       }
 
-      applyOptimisticMutation('authorizedEmails', emailKey, 'set', record as unknown as Record<string, unknown>);
+      applyOptimisticMutation('authorizedEmails', emailKey, 'set', savedRecord as unknown as Record<string, unknown>);
 
       const auditId = `perm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const prevRolesText = existing ? resolveEffectiveRoles(existing).join('+') : undefined;
@@ -5853,8 +5885,17 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         throw new Error(cfgErr);
       }
 
+      let savedStatusRecord: AuthorizedStaffEmail = updatedRecord;
       try {
-        await upsertCollectionDocSupabase('authorizedEmails', emailKey, cleanRecord);
+        const idToken = user ? await user.getIdToken() : '';
+        if (!idToken) {
+          throw new Error('Your verified Owner session is required to update staff access status.');
+        }
+        savedStatusRecord = await updateStaffAccessViaServerProxy(idToken, emailKey, {
+          status,
+          active: isActive,
+          reason: (reason || '').trim().slice(0, 350) || `Status changed to ${status}`,
+        });
       } catch (err) {
         recordOpsError('staff_access_status', err);
         const msg = formatSupabaseFriendlyError(err);
@@ -5862,7 +5903,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         throw new Error(msg);
       }
 
-      applyOptimisticMutation('authorizedEmails', emailKey, 'set', updatedRecord as unknown as Record<string, unknown>);
+      applyOptimisticMutation(
+        'authorizedEmails',
+        emailKey,
+        'set',
+        savedStatusRecord as unknown as Record<string, unknown>,
+      );
 
       const auditId = `perm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const action: PermissionAuditLog['action'] =
@@ -5975,13 +6021,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         canReleaseTables: input.canReleaseTables,
         notes: input.notes || `Approved ${input.sourceType || 'staff'} request`,
       });
-      if (input.sourceUid && isSupabaseActive()) {
-        await upsertCollectionDocSupabase('authorizedEmails', emailKey, {
-          email: emailKey,
-          uid: input.sourceUid,
-          updatedAt: new Date().toISOString(),
-        }).catch(() => {});
-      }
     },
     [grantOrUpdateStaffEmail],
   );
@@ -6028,12 +6067,27 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           recordOpsError('staff_access_reject', new Error(cfgErr));
           throw new Error(cfgErr);
         }
-        await upsertCollectionDocSupabase(
+        const idToken = user ? await user.getIdToken() : '';
+        if (!idToken) {
+          throw new Error('Your verified Owner session is required to reject staff requests.');
+        }
+        const savedRejected = await upsertStaffAccessViaServerProxy(idToken, {
+          email: emailKey,
+          name: rejectedRecord.name,
+          role: rejectedRecord.role,
+          roles: rejectedRecord.roles,
+          canManageOffers: false,
+          canReleaseTables: false,
+          status: 'revoked',
+          active: false,
+          notes: rejectedRecord.notes,
+        });
+        applyOptimisticMutation(
           'authorizedEmails',
           emailKey,
-          stripUndefined(rejectedRecord as unknown as Record<string, unknown>),
+          'set',
+          savedRejected.record as unknown as Record<string, unknown>,
         );
-        applyOptimisticMutation('authorizedEmails', emailKey, 'set', rejectedRecord as unknown as Record<string, unknown>);
 
         const auditId = `perm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         const auditDoc: PermissionAuditLog = {
@@ -6263,6 +6317,15 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         setLastSyncError(outcome.errorMessage);
         if (freshTables && freshTables.length > 0) {
           setTables(freshTables);
+        }
+        if (auth.currentUser && isSuperAdminEmail(auth.currentUser.email || '')) {
+          const staffToken = await auth.currentUser.getIdToken().catch(() => '');
+          if (staffToken) {
+            const serverStaff = await fetchAllStaffAccessViaServerProxy(staffToken).catch(() => null);
+            if (Array.isArray(serverStaff)) {
+              setAuthorizedEmails(serverStaff);
+            }
+          }
         }
         if (outcome.lastSyncedAt) {
           setLastSyncedAt(outcome.lastSyncedAt);

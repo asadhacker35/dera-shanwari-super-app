@@ -1582,21 +1582,21 @@ export const CounterApp: React.FC<{
           </div>
         )}
 
-        <div className="grid grid-cols-2 gap-1.5">
+        <div className="grid grid-cols-2 gap-2">
           {stage === 'new' && (
             <>
               <button
                 type="button"
                 disabled={isBusy}
                 onClick={() => void handlePipelineTransition(order, 'PREPARING', true)}
-                className="col-span-2 py-2 rounded-[11px] bg-[#22c55e] text-white font-extrabold text-[11px] shadow-[0_3px_0_#15803d] active:scale-[0.97] disabled:opacity-60 cursor-pointer"
+                className="col-span-2 min-h-[44px] sm:min-h-[38px] px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 active:scale-[0.98] disabled:opacity-60 cursor-pointer"
               >
                 {isBusy ? 'Updating...' : 'Accept & Kitchen Print'}
               </button>
               <button
                 type="button"
                 onClick={() => void triggerSlipPrint(order, 'kitchen', true)}
-                className="py-1.5 rounded-[11px] bg-[#eab308] text-slate-950 font-extrabold text-[11px] shadow-[0_2px_0_#a16207] active:scale-[0.97] cursor-pointer"
+                className="min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/50 active:scale-[0.98] cursor-pointer"
               >
                 Kitchen Print
               </button>
@@ -1604,7 +1604,7 @@ export const CounterApp: React.FC<{
                 type="button"
                 disabled={isBusy}
                 onClick={() => void handlePipelineTransition(order, 'READY')}
-                className="py-1.5 rounded-[11px] bg-[#0ea5e9] text-white font-extrabold text-[11px] shadow-[0_2px_0_#0369a1] active:scale-[0.97] disabled:opacity-60 cursor-pointer"
+                className="min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 active:scale-[0.98] disabled:opacity-60 cursor-pointer"
               >
                 Ready
               </button>
@@ -1612,7 +1612,7 @@ export const CounterApp: React.FC<{
                 <button
                   type="button"
                   onClick={() => setAssignRiderOrder(order)}
-                  className="col-span-2 py-1.5 rounded-[11px] bg-[#f97316] text-white font-extrabold text-[11px] shadow-[0_2px_0_#c2410c] active:scale-[0.97] cursor-pointer"
+                  className="col-span-2 min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white font-semibold text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 active:scale-[0.98] cursor-pointer"
                 >
                   Assign Rider
                 </button>
@@ -1620,7 +1620,7 @@ export const CounterApp: React.FC<{
               <button
                 type="button"
                 onClick={() => void triggerSlipPrint(order, 'bill', true)}
-                className={`py-1.5 rounded-[11px] font-extrabold text-[11px] cursor-pointer ${ui.neutralBtn}`}
+                className={`min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 rounded-lg font-semibold text-xs transition-colors duration-150 cursor-pointer ${ui.neutralBtn}`}
               >
                 Print Bill
               </button>
@@ -1630,7 +1630,7 @@ export const CounterApp: React.FC<{
                   setRejectingOrder(order);
                   setRejectReason('Item out of stock');
                 }}
-                className="py-1.5 rounded-[11px] bg-[#ef4444] text-white font-extrabold text-[11px] shadow-[0_2px_0_#b91c1c] active:scale-[0.97] cursor-pointer"
+                className="min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/50 active:scale-[0.98] cursor-pointer"
               >
                 Reject
               </button>
@@ -1643,21 +1643,21 @@ export const CounterApp: React.FC<{
                 type="button"
                 disabled={isBusy}
                 onClick={() => void handlePipelineTransition(order, 'READY')}
-                className="col-span-2 py-2 rounded-[11px] bg-[#22c55e] text-white font-extrabold text-[11px] shadow-[0_3px_0_#15803d] active:scale-[0.97] disabled:opacity-60 cursor-pointer"
+                className="col-span-2 min-h-[44px] sm:min-h-[38px] px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 active:scale-[0.98] disabled:opacity-60 cursor-pointer"
               >
                 {isBusy ? 'Updating...' : 'Mark Ready'}
               </button>
               <button
                 type="button"
                 onClick={() => void triggerSlipPrint(order, 'kitchen', true)}
-                className="py-1.5 rounded-[11px] bg-[#eab308] text-slate-950 font-extrabold text-[11px] shadow-[0_2px_0_#a16207] cursor-pointer"
+                className="min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs transition-colors duration-150 cursor-pointer"
               >
                 Kitchen Print
               </button>
               <button
                 type="button"
                 onClick={() => void triggerSlipPrint(order, 'bill', true)}
-                className={`py-1.5 rounded-[11px] font-extrabold text-[11px] cursor-pointer ${ui.neutralBtn}`}
+                className={`min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 rounded-lg font-semibold text-xs transition-colors duration-150 cursor-pointer ${ui.neutralBtn}`}
               >
                 Print Bill
               </button>
@@ -1670,7 +1670,7 @@ export const CounterApp: React.FC<{
                 <button
                   type="button"
                   onClick={() => setAssignRiderOrder(order)}
-                  className="col-span-2 py-2 rounded-[11px] bg-[#f97316] text-white font-extrabold text-[11px] shadow-[0_3px_0_#c2410c] active:scale-[0.97] cursor-pointer"
+                  className="col-span-2 min-h-[44px] sm:min-h-[38px] px-3 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 text-white font-semibold text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 active:scale-[0.98] cursor-pointer"
                 >
                   Assign Rider
                 </button>

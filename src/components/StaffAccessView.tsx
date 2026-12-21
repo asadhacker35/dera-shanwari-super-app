@@ -10,6 +10,7 @@ import {
   Mail,
   PauseCircle,
   Plus,
+  RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -24,6 +25,14 @@ import {isPrimaryOwnerEmail, PRIMARY_OWNER_EMAIL} from '../firebase';
 import {compareDateDesc, formatKarachiTime} from '../lib/format';
 import {isValidStaffEmailFormat, normalizeAuthorizedEmailKey} from '../lib/orderStateMachine';
 import {buildDefaultPermissionsForRoles, pickPrimaryRole, resolveEffectivePermissions, resolveEffectiveRoles} from '../lib/staffRoles';
+import {
+  StaffActionButton,
+  StaffEmptyState,
+  StaffFriendlyErrorBanner,
+  StaffStatusIndicator,
+  STAFF_UI_TOKENS,
+  mapOrderStatusToTone,
+} from './staff-ui/StaffDesignSystem';
 import type {AuthorizedStaffEmail, PermissionAuditLog, StaffAccessStatus, StaffPermissionKey, StaffPermissions, StaffRoleOption} from '../types';
 
 const GRANULAR_PERM_OPTIONS: {key: StaffPermissionKey; label: string}[] = [
@@ -146,8 +155,11 @@ export const StaffAccessView: React.FC = () => {
     reviewSecurityAlert,
     approveStaffRequest,
     rejectStaffRequest,
+    refreshOrdersNow,
+    lastSyncError,
     pushToast,
   } = useAdminData();
+  const [refreshingStaff, setRefreshingStaff] = useState(false);
   const [busyAlertId, setBusyAlertId] = useState<string | null>(null);
   const openSecurityAlerts = useMemo(
     () => securityAlerts.filter((a) => a.status === 'open'),
@@ -943,23 +955,40 @@ export const StaffAccessView: React.FC = () => {
       </form>
 
       {/* Authorized Accounts Directory */}
-      <div className="bg-white dark:bg-[#0F1623] border border-stone-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
-        <div className="p-3.5 border-b border-stone-200 dark:border-slate-800 flex flex-col sm:flex-row gap-2 justify-between">
+      {lastSyncError && (
+        <StaffFriendlyErrorBanner
+          title="Staff directory sync notice"
+          error={lastSyncError}
+          onRetry={async () => {
+            setRefreshingStaff(true);
+            try {
+              await refreshOrdersNow();
+            } finally {
+              setRefreshingStaff(false);
+            }
+          }}
+          retryLabel={refreshingStaff ? 'Refreshing...' : 'Retry'}
+        />
+      )}
+
+      <div className={`${STAFF_UI_TOKENS.card} overflow-hidden`}>
+        <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row gap-2.5 justify-between sm:items-center">
           <div className="relative flex-1 max-w-md">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search Gmail, staff name, role, or notes..."
-              className="w-full h-8 ps-8 pe-3 rounded-lg bg-white dark:bg-slate-950 border border-stone-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+              className={`${STAFF_UI_TOKENS.input} ps-9`}
             />
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <select
               value={roleFilter}
               onChange={(e) => setRoleFilter(e.target.value as 'all' | StaffRoleOption)}
-              className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-stone-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-200"
+              aria-label="Filter staff by role"
+              className={STAFF_UI_TOKENS.select}
             >
               <option value="all">All Roles</option>
               <option value="owner">Owner</option>
@@ -972,7 +1001,8 @@ export const StaffAccessView: React.FC = () => {
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as 'all' | StaffAccessStatus)}
-              className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-stone-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-200"
+              aria-label="Filter staff by status"
+              className={STAFF_UI_TOKENS.select}
             >
               <option value="all">All Statuses</option>
               <option value="pending">Pending Approval</option>
@@ -980,24 +1010,57 @@ export const StaffAccessView: React.FC = () => {
               <option value="suspended">Suspended</option>
               <option value="revoked">Revoked</option>
             </select>
+            <StaffActionButton
+              variant="secondary"
+              size="sm"
+              disabled={refreshingStaff}
+              onClick={async () => {
+                setRefreshingStaff(true);
+                try {
+                  await refreshOrdersNow();
+                } finally {
+                  setRefreshingStaff(false);
+                }
+              }}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshingStaff ? 'animate-spin' : ''}`} />
+              <span>{refreshingStaff ? 'Syncing...' : 'Refresh'}</span>
+            </StaffActionButton>
           </div>
         </div>
 
         {filteredEmails.length === 0 ? (
-          <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-            No authorized staff emails found matching your filters. Add a Counter, Waiter, Rider, or Manager Gmail address above.
-          </div>
+          <StaffEmptyState
+            icon={<KeyRound className="w-5 h-5" />}
+            title="No authorized staff emails found matching your filters"
+            description="Add a Counter, Waiter, Rider, Kitchen, or Manager Gmail address above, or reset your active search and role filters."
+            action={
+              search || roleFilter !== 'all' || statusFilter !== 'all' ? (
+                <StaffActionButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setSearch('');
+                    setRoleFilter('all');
+                    setStatusFilter('all');
+                  }}
+                >
+                  Clear Filters
+                </StaffActionButton>
+              ) : undefined
+            }
+          />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead>
-                <tr className="text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-stone-200 dark:border-slate-800 bg-stone-50 dark:bg-slate-800/60">
-                  <th className="py-2.5 px-3">Staff &amp; Gmail</th>
-                  <th className="py-2.5 px-3">Assigned Roles &amp; Permissions</th>
-                  <th className="py-2.5 px-3">Status</th>
-                  <th className="py-2.5 px-3">Last Login / Activity</th>
-                  <th className="py-2.5 px-3">Granted By</th>
-                  <th className="py-2.5 px-3 text-right">Quick Actions</th>
+                <tr className="text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70">
+                  <th className="py-3 px-4">Staff &amp; Gmail</th>
+                  <th className="py-3 px-4">Assigned Roles &amp; Permissions</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4">Last Login / Activity</th>
+                  <th className="py-3 px-4">Granted By</th>
+                  <th className="py-3 px-4 text-right">Quick Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-200 dark:divide-slate-800">
@@ -1045,10 +1108,11 @@ export const StaffAccessView: React.FC = () => {
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
-                        <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${statusBadgeClass(entry.status)}`}>
-                          {entry.status}
-                        </span>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <StaffStatusIndicator
+                          label={entry.status}
+                          tone={mapOrderStatusToTone(entry.status)}
+                        />
                       </td>
                       <td className="py-2.5 px-3 text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
                         {entry.lastLoginAt ? (

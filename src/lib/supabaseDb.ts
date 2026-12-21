@@ -575,6 +575,8 @@ export async function fetchSupabaseStaffPortalData(): Promise<{
     }
   };
 
+  const hasSupaSession = Boolean((await supabase.auth.getSession().catch(() => null))?.data?.session);
+
   const [
     ordersMeta,
     customers,
@@ -600,7 +602,9 @@ export async function fetchSupabaseStaffPortalData(): Promise<{
     safeQuery(supabase.from('riders').select('*').order('name', {ascending: true}), mapSupabaseRowToRider, 'riders'),
     safeQuery(supabase.from('rider_assignments').select('*').order('assigned_at', {ascending: false}).limit(250), mapSupabaseRowToRiderAssignment, 'rider_assignments'),
     safeQuery(supabase.from('waiters').select('*').order('name', {ascending: true}), mapSupabaseRowToWaiter, 'waiters'),
-    safeQuery(supabase.from('staff_access').select('*').order('updated_at', {ascending: false}), mapSupabaseRowToStaffAccess, 'staff_access'),
+    hasSupaSession
+      ? safeQuery(supabase.from('staff_access').select('*').order('updated_at', {ascending: false}), mapSupabaseRowToStaffAccess, 'staff_access')
+      : Promise.resolve([] as AuthorizedStaffEmail[]),
     safeQuery(supabase.from('staff_members').select('*').order('name', {ascending: true}), mapSupabaseRowToStaffMember, 'staff_members'),
     safeQuery(supabase.from('staff_attendance').select('*').order('date_key', {ascending: false}).limit(300), mapSupabaseRowToAttendance, 'staff_attendance'),
     safeQuery(supabase.from('inventory_items').select('*').order('name', {ascending: true}), mapSupabaseRowToInventoryItem, 'inventory_items'),
@@ -1933,10 +1937,15 @@ export async function repairTableOrphansSupabase(
 
 export async function fetchStaffAccessByEmailSupabase(
   email: string,
+  firebaseIdToken?: string,
 ): Promise<AuthorizedStaffEmail | null> {
-  const supabase = requireClient();
   const clean = email.trim().toLowerCase();
   if (!clean) return null;
+  if (firebaseIdToken) {
+    const res = await fetchMyStaffAccessViaServerProxy(firebaseIdToken);
+    return res.record;
+  }
+  const supabase = requireClient();
   const {data, error} = await supabase
     .from('staff_access')
     .select('*')
@@ -2008,4 +2017,151 @@ export async function softDeleteOrderViaServerProxy(params: {
     deleteReason: String(body.deleteReason || params.reason),
   };
 }
+
+// ============================================================================
+// 8. SERVER-SIDE STAFF ACCESS CONTROL & SELF-AUTH PROXIES (FIREBASE -> SERVICE_ROLE)
+// ============================================================================
+
+export interface ServerStaffSelfAuthResponse {
+  ok: boolean;
+  authorized: boolean;
+  isOwner: boolean;
+  firebaseUid: string;
+  email: string;
+  roles: AuthorizedStaffEmail['roles'];
+  permissions: NonNullable<AuthorizedStaffEmail['permissions']>;
+  record: AuthorizedStaffEmail | null;
+  denialReason?: string;
+}
+
+export async function fetchMyStaffAccessViaServerProxy(
+  firebaseIdToken: string,
+  portal?: 'customer' | 'admin' | 'counter' | 'waiter' | 'rider',
+): Promise<ServerStaffSelfAuthResponse> {
+  const query = portal ? `?portal=${encodeURIComponent(portal)}` : '';
+  const resp = await fetch(`/api/ops/staff-access/me${query}`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${firebaseIdToken}`,
+    },
+  });
+  const body = (await resp.json().catch(() => ({}))) as Partial<ServerStaffSelfAuthResponse> & {
+    error?: string;
+  };
+  if (!resp.ok || !body.ok) {
+    throw new Error(body.error || `Unable to verify staff authorization (${resp.status}).`);
+  }
+  return {
+    ok: true,
+    authorized: Boolean(body.authorized),
+    isOwner: Boolean(body.isOwner),
+    firebaseUid: String(body.firebaseUid || ''),
+    email: String(body.email || ''),
+    roles: Array.isArray(body.roles) ? body.roles : [],
+    permissions: (body.permissions || {}) as NonNullable<AuthorizedStaffEmail['permissions']>,
+    record: (body.record as AuthorizedStaffEmail | null) || null,
+    denialReason: body.denialReason,
+  };
+}
+
+export async function fetchAllStaffAccessViaServerProxy(
+  firebaseIdToken: string,
+  filters?: {search?: string; role?: string; status?: string},
+): Promise<AuthorizedStaffEmail[]> {
+  const params = new URLSearchParams();
+  if (filters?.search?.trim()) params.set('search', filters.search.trim());
+  if (filters?.role && filters.role !== 'all') params.set('role', filters.role);
+  if (filters?.status && filters.status !== 'all') params.set('status', filters.status);
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  const resp = await fetch(`/api/ops/staff-access${qs}`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${firebaseIdToken}`,
+    },
+  });
+  const body = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    staff?: AuthorizedStaffEmail[];
+    error?: string;
+  };
+  if (!resp.ok || !body.ok) {
+    throw new Error(body.error || `Unable to load staff access records (${resp.status}).`);
+  }
+  return Array.isArray(body.staff) ? body.staff : [];
+}
+
+export async function upsertStaffAccessViaServerProxy(
+  firebaseIdToken: string,
+  payload: Partial<AuthorizedStaffEmail> & {email: string},
+): Promise<{record: AuthorizedStaffEmail; created: boolean}> {
+  const resp = await fetch('/api/ops/staff-access', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${firebaseIdToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const body = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    created?: boolean;
+    record?: AuthorizedStaffEmail;
+    error?: string;
+  };
+  if (!resp.ok || !body.ok || !body.record) {
+    throw new Error(body.error || `Unable to save staff access record (${resp.status}).`);
+  }
+  return {record: body.record, created: Boolean(body.created)};
+}
+
+export async function updateStaffAccessViaServerProxy(
+  firebaseIdToken: string,
+  email: string,
+  patch: Partial<AuthorizedStaffEmail> & {reason?: string},
+): Promise<AuthorizedStaffEmail> {
+  const cleanEmail = email.trim().toLowerCase();
+  const resp = await fetch(`/api/ops/staff-access/${encodeURIComponent(cleanEmail)}`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${firebaseIdToken}`,
+    },
+    body: JSON.stringify(patch),
+  });
+  const body = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    record?: AuthorizedStaffEmail;
+    error?: string;
+  };
+  if (!resp.ok || !body.ok || !body.record) {
+    throw new Error(body.error || `Unable to update staff access record (${resp.status}).`);
+  }
+  return body.record;
+}
+
+export async function deleteStaffAccessViaServerProxy(
+  firebaseIdToken: string,
+  email: string,
+  reason?: string,
+): Promise<{deletedEmail: string}> {
+  const cleanEmail = email.trim().toLowerCase();
+  const resp = await fetch(`/api/ops/staff-access/${encodeURIComponent(cleanEmail)}`, {
+    method: 'DELETE',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${firebaseIdToken}`,
+    },
+    body: JSON.stringify({reason: reason || 'Removed by Owner'}),
+  });
+  const body = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    deletedEmail?: string;
+    error?: string;
+  };
+  if (!resp.ok || !body.ok) {
+    throw new Error(body.error || `Unable to remove staff access record (${resp.status}).`);
+  }
+  return {deletedEmail: String(body.deletedEmail || cleanEmail)};
+}
+
 

@@ -45,6 +45,19 @@ import {
   operationalStateForOrderStatus,
   type ServerTransitionOrderSnapshot,
 } from './server/orderTransitionAuth.ts';
+import {
+  buildOwnerFallbackRecord,
+  buildStaffUpsertDbRow,
+  filterAndDeduplicateStaffRecords,
+  hasServerPortalAccess,
+  isOwnerStaffEmail,
+  isValidStaffEmail,
+  mapDbRowToStaffRecord,
+  normalizeStaffEmail,
+  resolveServerEffectivePermissions,
+  type ServerAuthorizedStaffRecord,
+  type ServerPortalKey,
+} from './server/staffAccessAuth.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2207,11 +2220,23 @@ async function verifyStaffForSupabaseOrders(req: Request, res: Response, next: N
 
       const admin = serverAuthTestHooks?.supabaseAdminClient ?? getSupabaseServerAdminClient();
       if (admin) {
-        const {data: staffRow} = await admin
+        let staffRow: Record<string, unknown> | null = null;
+        const exactRes = await admin
           .from('staff_access')
           .select('role, roles, status, active, permissions')
           .eq('email', emailLower)
           .maybeSingle();
+        staffRow = (exactRes.data as Record<string, unknown> | null) ?? null;
+
+        if (!staffRow) {
+          const ilikeQuery = admin
+            .from('staff_access')
+            .select('role, roles, status, active, permissions');
+          if (typeof (ilikeQuery as {ilike?: unknown}).ilike === 'function') {
+            const ilikeRes = await ilikeQuery.ilike('email', emailLower).maybeSingle();
+            staffRow = (ilikeRes.data as Record<string, unknown> | null) ?? null;
+          }
+        }
 
         if (staffRow) {
           if (staffRow.active === true && staffRow.status === 'active') {
@@ -3615,6 +3640,699 @@ app.post(
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed transitioning order stage.',
+      });
+    }
+  },
+);
+
+// ============================================================================
+// SERVER-SIDE STAFF ACCESS CONTROL & SELF-AUTHORIZATION (FIREBASE -> SUPABASE SERVICE_ROLE)
+// ============================================================================
+// Resolves verified Firebase Auth Google users against public.staff_access via
+// server-side SUPABASE_SECRET_KEY so browser clients never hit anon RLS (42501)
+// and SUPABASE_SECRET_KEY is never exposed to frontend code.
+
+async function verifyBearerGoogleIdentity(req: Request): Promise<
+  | {
+      ok: true;
+      localId: string;
+      email: string;
+      emailVerified: boolean;
+      displayName?: string;
+      photoUrl?: string;
+      superAdminClaim: boolean | null;
+      token: string;
+    }
+  | {ok: false; status: 401 | 403; error: string}
+> {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    return {ok: false, status: 401, error: 'Authorization Bearer token is required.'};
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    return {ok: false, status: 401, error: 'Missing Bearer token.'};
+  }
+
+  const supaCaller = await verifySupabaseBearerToken(token);
+  if (supaCaller) {
+    return {
+      ok: true,
+      localId: supaCaller.uid,
+      email: normalizeStaffEmail(supaCaller.email),
+      emailVerified: true,
+      superAdminClaim: supaCaller.isOwner ? true : null,
+      token,
+    };
+  }
+
+  let localId = '';
+  let email = '';
+  let emailVerified = false;
+  let displayName: string | undefined;
+  let photoUrl: string | undefined;
+  let superAdminClaim: boolean | null = null;
+
+  if (serverAuthTestHooks?.verifyToken) {
+    const mocked = await serverAuthTestHooks.verifyToken(token);
+    if (!mocked) {
+      return {ok: false, status: 401, error: 'Invalid or expired Firebase session.'};
+    }
+    localId = String(mocked.uid || '');
+    email = normalizeStaffEmail(mocked.email);
+    emailVerified = mocked.email_verified === true;
+    superAdminClaim = typeof mocked.superAdmin === 'boolean' ? mocked.superAdmin : null;
+  } else {
+    let decodedFromAdmin = false;
+    const adminAuth = getAdminAuthInstance();
+    if (adminAuth) {
+      try {
+        const decoded = await adminAuth.verifyIdToken(token);
+        localId = decoded.uid;
+        email = normalizeStaffEmail(decoded.email);
+        emailVerified = decoded.email_verified === true;
+        displayName = typeof decoded.name === 'string' ? decoded.name : undefined;
+        photoUrl = typeof decoded.picture === 'string' ? decoded.picture : undefined;
+        superAdminClaim =
+          typeof (decoded as Record<string, unknown>).superAdmin === 'boolean'
+            ? Boolean((decoded as Record<string, unknown>).superAdmin)
+            : null;
+        decodedFromAdmin = true;
+      } catch {
+        decodedFromAdmin = false;
+      }
+    }
+
+    if (!decodedFromAdmin) {
+      if (!firebaseConfig.apiKey) {
+        return {ok: false, status: 401, error: 'Firebase project configuration unavailable.'};
+      }
+      const resp = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+        {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({idToken: token}),
+        },
+      );
+      if (!resp.ok) {
+        return {ok: false, status: 401, error: 'Invalid or expired Firebase session.'};
+      }
+      const data = (await resp.json()) as {
+        users?: {
+          localId: string;
+          email?: string;
+          emailVerified?: boolean;
+          displayName?: string;
+          photoUrl?: string;
+          customAttributes?: string;
+        }[];
+      };
+      const rawUser = data.users?.[0];
+      if (!rawUser) {
+        return {ok: false, status: 401, error: 'Invalid or expired Firebase session.'};
+      }
+      localId = rawUser.localId;
+      email = normalizeStaffEmail(rawUser.email);
+      emailVerified = rawUser.emailVerified === true;
+      displayName = rawUser.displayName || undefined;
+      photoUrl = rawUser.photoUrl || undefined;
+      if (typeof rawUser.customAttributes === 'string' && rawUser.customAttributes.trim()) {
+        try {
+          const claims = JSON.parse(rawUser.customAttributes) as Record<string, unknown>;
+          if (typeof claims.superAdmin === 'boolean') superAdminClaim = claims.superAdmin;
+        } catch {
+          // ignore malformed customAttributes
+        }
+      }
+    }
+  }
+
+  if (!localId || !emailVerified || !email) {
+    return {ok: false, status: 403, error: 'Verified Google account required.'};
+  }
+
+  return {
+    ok: true,
+    localId,
+    email,
+    emailVerified,
+    displayName,
+    photoUrl,
+    superAdminClaim,
+    token,
+  };
+}
+
+async function lookupStaffAccessRowByEmailAdmin(
+  admin: NonNullable<ReturnType<typeof getSupabaseServerAdminClient>>,
+  emailLower: string,
+): Promise<Record<string, unknown> | null> {
+  const exact = await admin.from('staff_access').select('*').eq('email', emailLower).maybeSingle();
+  if (exact.data) return exact.data as Record<string, unknown>;
+  const q = admin.from('staff_access').select('*');
+  if (typeof (q as {ilike?: unknown}).ilike === 'function') {
+    const ci = await q.ilike('email', emailLower).maybeSingle();
+    if (ci.data) return ci.data as Record<string, unknown>;
+  }
+  return null;
+}
+
+// 1. Authenticated user self-authorization check (used by all portals on Firebase login)
+app.get('/api/ops/staff-access/me', async (req: Request, res: Response) => {
+  try {
+    const identity = await verifyBearerGoogleIdentity(req);
+    if (!identity.ok) {
+      res.status(identity.status).json({error: identity.error});
+      return;
+    }
+
+    const portalRaw = String(req.query.portal || '').trim().toLowerCase();
+    const portal: ServerPortalKey =
+      portalRaw === 'admin' ||
+      portalRaw === 'counter' ||
+      portalRaw === 'waiter' ||
+      portalRaw === 'rider' ||
+      portalRaw === 'customer'
+        ? portalRaw
+        : 'counter';
+
+    const admin = serverAuthTestHooks?.supabaseAdminClient ?? getSupabaseServerAdminClient();
+    const isOwner = Boolean(isOwnerStaffEmail(identity.email) && identity.superAdminClaim !== false);
+
+    // Owner always resolves reliably even when user_id is NULL or public.profiles is empty
+    if (isOwner) {
+      let existingRow: Record<string, unknown> | null = null;
+      if (admin) {
+        existingRow = await lookupStaffAccessRowByEmailAdmin(admin, identity.email).catch(() => null);
+        if (existingRow && existingRow.id) {
+          const nowIso = new Date().toISOString();
+          void admin
+            .from('staff_access')
+            .update({last_login_at: nowIso, last_activity_at: nowIso})
+            .eq('id', existingRow.id);
+        }
+      }
+      const ownerRecord = buildOwnerFallbackRecord({
+        email: identity.email,
+        name: identity.displayName,
+        photoUrl: identity.photoUrl,
+        firebaseUid: identity.localId,
+        existingDbRow: existingRow,
+      });
+      res.json({
+        ok: true,
+        authorized: true,
+        isOwner: true,
+        firebaseUid: identity.localId,
+        email: identity.email,
+        roles: ownerRecord.roles,
+        permissions: ownerRecord.permissions,
+        record: ownerRecord,
+      });
+      return;
+    }
+
+    if (portal === 'customer') {
+      res.json({
+        ok: true,
+        authorized: true,
+        isOwner: false,
+        firebaseUid: identity.localId,
+        email: identity.email,
+        roles: [],
+        permissions: resolveServerEffectivePermissions(null, false),
+        record: null,
+      });
+      return;
+    }
+
+    if (!admin) {
+      res.status(503).json({
+        error: 'Server operational database credentials are not configured.',
+      });
+      return;
+    }
+
+    let staffRecord: ServerAuthorizedStaffRecord | null = null;
+    const dbRow = await lookupStaffAccessRowByEmailAdmin(admin, identity.email);
+    if (dbRow) {
+      staffRecord = mapDbRowToStaffRecord(dbRow);
+      if (staffRecord.active && dbRow.id) {
+        const nowIso = new Date().toISOString();
+        void admin
+          .from('staff_access')
+          .update({last_login_at: nowIso, last_activity_at: nowIso})
+          .eq('id', dbRow.id);
+      }
+    } else {
+      // Fallback 1: Approved riders table
+      const riderQuery = admin.from('riders').select('id, name, email, status, updated_at');
+      const riderRes =
+        typeof (riderQuery as {ilike?: unknown}).ilike === 'function'
+          ? await riderQuery.ilike('email', identity.email).maybeSingle()
+          : await riderQuery.eq('email', identity.email).maybeSingle();
+      const riderRow = riderRes.data as Record<string, unknown> | null;
+      if (riderRow && String(riderRow.status || '').toLowerCase() === 'approved') {
+        const nowIso = new Date().toISOString();
+        staffRecord = mapDbRowToStaffRecord({
+          email: identity.email,
+          name: riderRow.name || identity.displayName || identity.email.split('@')[0],
+          role: 'rider',
+          roles: ['rider'],
+          status: 'active',
+          active: true,
+          created_at: nowIso,
+          updated_at: String(riderRow.updated_at || nowIso),
+        });
+      } else {
+        // Fallback 2: Legacy Firestore authorizedEmails when not yet synced
+        const readDoc = serverAuthTestHooks?.lookupDoc ?? lookupFirestoreDocWithToken;
+        const legacyDoc = await readDoc('authorizedEmails', identity.email, identity.token).catch(() => null);
+        if (legacyDoc) {
+          staffRecord = mapDbRowToStaffRecord({
+            email: identity.email,
+            name: legacyDoc.name || identity.displayName,
+            role: legacyDoc.role,
+            roles: legacyDoc.roles,
+            status: legacyDoc.status,
+            active: legacyDoc.active,
+            can_manage_offers: legacyDoc.canManageOffers,
+            can_release_tables: legacyDoc.canReleaseTables,
+            permissions: legacyDoc.permissions,
+            notes: legacyDoc.notes,
+            created_by: legacyDoc.createdBy,
+            created_at: legacyDoc.createdAt,
+            updated_at: legacyDoc.updatedAt,
+          });
+        }
+      }
+    }
+
+    if (!staffRecord) {
+      res.json({
+        ok: true,
+        authorized: false,
+        isOwner: false,
+        firebaseUid: identity.localId,
+        email: identity.email,
+        roles: [],
+        permissions: resolveServerEffectivePermissions(null, false),
+        record: null,
+        denialReason:
+          portal === 'admin'
+            ? 'Only the authorized restaurant owner account can open the Admin App.'
+            : `Access not authorized for ${identity.email}. Ask the Restaurant Owner to enable your account in Staff Access Control.`,
+      });
+      return;
+    }
+
+    if (!staffRecord.active || staffRecord.status !== 'active') {
+      res.json({
+        ok: true,
+        authorized: false,
+        isOwner: false,
+        firebaseUid: identity.localId,
+        email: identity.email,
+        roles: staffRecord.roles,
+        permissions: resolveServerEffectivePermissions(null, false),
+        record: staffRecord,
+        denialReason:
+          staffRecord.status === 'pending'
+            ? 'Your staff access request is pending Owner approval.'
+            : `Your staff access is currently ${staffRecord.status}. Contact the Restaurant Owner.`,
+      });
+      return;
+    }
+
+    const allowedForPortal = hasServerPortalAccess(staffRecord, portal, false);
+    if (!allowedForPortal) {
+      res.json({
+        ok: true,
+        authorized: false,
+        isOwner: false,
+        firebaseUid: identity.localId,
+        email: identity.email,
+        roles: staffRecord.roles,
+        permissions: staffRecord.permissions,
+        record: staffRecord,
+        denialReason:
+          portal === 'admin'
+            ? 'Only the authorized restaurant owner account can open the Admin App.'
+            : `Your assigned role (${staffRecord.roles.join(', ')}) does not include access to the ${portal} portal.`,
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      authorized: true,
+      isOwner: false,
+      firebaseUid: identity.localId,
+      email: identity.email,
+      roles: staffRecord.roles,
+      permissions: staffRecord.permissions,
+      record: staffRecord,
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Unable to verify staff access.',
+    });
+  }
+});
+
+// 2. Owner-only: List & search all staff_access records via service_role
+app.get(
+  '/api/ops/staff-access',
+  verifyStaffForSupabaseOrders,
+  async (req: Request, res: Response) => {
+    try {
+      const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser;
+      if (!verifiedUser?.isOwner) {
+        res.status(403).json({
+          error: 'Only the authorized restaurant owner may view Staff Access Control records.',
+        });
+        return;
+      }
+
+      const admin = serverAuthTestHooks?.supabaseAdminClient ?? getSupabaseServerAdminClient();
+      if (!admin) {
+        res.status(503).json({error: 'SUPABASE_SECRET_KEY is not configured on the server.'});
+        return;
+      }
+
+      const {data, error} = await admin
+        .from('staff_access')
+        .select('*')
+        .order('updated_at', {ascending: false});
+
+      if (error) {
+        res.status(500).json({error: error.message || 'Unable to load staff access records.'});
+        return;
+      }
+
+      const mapped = (data || []).map((row: Record<string, unknown>) => mapDbRowToStaffRecord(row));
+      const hasOwnerInDb = mapped.some((r) => isOwnerStaffEmail(r.email));
+      if (!hasOwnerInDb) {
+        mapped.unshift(buildOwnerFallbackRecord({email: verifiedUser.email}));
+      }
+
+      const filtered = filterAndDeduplicateStaffRecords(mapped, {
+        search: typeof req.query.search === 'string' ? req.query.search : undefined,
+        role: typeof req.query.role === 'string' ? req.query.role : undefined,
+        status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      });
+
+      res.json({
+        ok: true,
+        count: filtered.length,
+        totalCount: filterAndDeduplicateStaffRecords(mapped).length,
+        staff: filtered,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to load staff access records.',
+      });
+    }
+  },
+);
+
+// 3. Owner-only: Create or update staff_access record (duplicate-safe upsert by normalized email)
+app.post(
+  '/api/ops/staff-access',
+  verifyStaffForSupabaseOrders,
+  async (req: Request, res: Response) => {
+    try {
+      const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser;
+      if (!verifiedUser?.isOwner) {
+        res.status(403).json({
+          error: 'Only the authorized restaurant owner may create or modify staff access records.',
+        });
+        return;
+      }
+
+      const admin = serverAuthTestHooks?.supabaseAdminClient ?? getSupabaseServerAdminClient();
+      if (!admin) {
+        res.status(503).json({error: 'SUPABASE_SECRET_KEY is not configured on the server.'});
+        return;
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const normalizedEmail = normalizeStaffEmail(body.email);
+      if (!isValidStaffEmail(normalizedEmail)) {
+        res.status(400).json({error: 'A valid staff email address is required.'});
+        return;
+      }
+
+      const existingRow = await lookupStaffAccessRowByEmailAdmin(admin, normalizedEmail);
+      const validation = buildStaffUpsertDbRow({
+        email: normalizedEmail,
+        name: typeof body.name === 'string' ? body.name : undefined,
+        role: body.role,
+        roles: body.roles,
+        status: body.status,
+        active: body.active,
+        canManageOffers: body.canManageOffers ?? body.can_manage_offers,
+        canReleaseTables: body.canReleaseTables ?? body.can_release_tables,
+        permissions: body.permissions,
+        photoUrl: body.photoUrl ?? body.photo_url,
+        notes: body.notes,
+        actorEmail: verifiedUser.email,
+        existingRow,
+      });
+
+      if (!validation.ok || !validation.dbRow) {
+        res.status(validation.statusCode || 400).json({error: validation.error || 'Invalid staff access payload.'});
+        return;
+      }
+
+      let savedRow: Record<string, unknown> | null = null;
+      const created = !existingRow;
+
+      if (existingRow && existingRow.id) {
+        const {data: updated, error: updateErr} = await admin
+          .from('staff_access')
+          .update(validation.dbRow)
+          .eq('id', existingRow.id)
+          .select('*')
+          .single();
+        if (updateErr) {
+          res.status(500).json({error: updateErr.message || 'Unable to update staff access record.'});
+          return;
+        }
+        savedRow = updated as Record<string, unknown>;
+      } else {
+        const {data: inserted, error: insertErr} = await admin
+          .from('staff_access')
+          .upsert(validation.dbRow, {onConflict: 'email'})
+          .select('*')
+          .single();
+        if (insertErr) {
+          res.status(500).json({error: insertErr.message || 'Unable to save staff access record.'});
+          return;
+        }
+        savedRow = inserted as Record<string, unknown>;
+      }
+
+      const mappedRecord = mapDbRowToStaffRecord(savedRow || validation.dbRow);
+      const auditAction = created
+        ? 'grant'
+        : existingRow?.status === 'pending' && mappedRecord.status === 'active'
+          ? 'approve'
+          : 'role_change';
+
+      void admin.from('permission_audit_logs').insert({
+        external_id: `perm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        action: auditAction,
+        target_email: mappedRecord.email,
+        target_name: mappedRecord.name,
+        previous_role: existingRow ? String(existingRow.role || '') : null,
+        new_role: mappedRecord.roles.join('+'),
+        previous_status: existingRow ? String(existingRow.status || '') : null,
+        new_status: mappedRecord.status,
+        reason: mappedRecord.notes || (created ? 'Granted by Owner' : 'Updated by Owner'),
+        actor_email: verifiedUser.email,
+        created_at: new Date().toISOString(),
+      });
+
+      res.status(created ? 201 : 200).json({
+        ok: true,
+        created,
+        record: mappedRecord,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to save staff access record.',
+      });
+    }
+  },
+);
+
+// 4. Owner-only: Patch status, roles, or granular permissions for an existing staff record
+app.patch(
+  '/api/ops/staff-access/:email',
+  verifyStaffForSupabaseOrders,
+  async (req: Request, res: Response) => {
+    try {
+      const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser;
+      if (!verifiedUser?.isOwner) {
+        res.status(403).json({
+          error: 'Only the authorized restaurant owner may update staff access records.',
+        });
+        return;
+      }
+
+      const admin = serverAuthTestHooks?.supabaseAdminClient ?? getSupabaseServerAdminClient();
+      if (!admin) {
+        res.status(503).json({error: 'SUPABASE_SECRET_KEY is not configured on the server.'});
+        return;
+      }
+
+      const targetEmail = normalizeStaffEmail(decodeURIComponent(String(req.params.email || '')));
+      if (!isValidStaffEmail(targetEmail)) {
+        res.status(400).json({error: 'A valid target staff email is required.'});
+        return;
+      }
+
+      const existingRow = await lookupStaffAccessRowByEmailAdmin(admin, targetEmail);
+      if (!existingRow) {
+        res.status(404).json({error: `Staff record for ${targetEmail} was not found.`});
+        return;
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const validation = buildStaffUpsertDbRow({
+        email: targetEmail,
+        name: typeof body.name === 'string' ? body.name : undefined,
+        role: body.role,
+        roles: body.roles,
+        status: body.status,
+        active: body.active,
+        canManageOffers: body.canManageOffers ?? body.can_manage_offers,
+        canReleaseTables: body.canReleaseTables ?? body.can_release_tables,
+        permissions: body.permissions,
+        photoUrl: body.photoUrl ?? body.photo_url,
+        notes: body.notes ?? body.reason,
+        actorEmail: verifiedUser.email,
+        existingRow,
+      });
+
+      if (!validation.ok || !validation.dbRow) {
+        res.status(validation.statusCode || 400).json({error: validation.error || 'Invalid update payload.'});
+        return;
+      }
+
+      const {data: updated, error: updateErr} = await admin
+        .from('staff_access')
+        .update(validation.dbRow)
+        .eq('id', existingRow.id)
+        .select('*')
+        .single();
+
+      if (updateErr) {
+        res.status(500).json({error: updateErr.message || 'Unable to update staff record.'});
+        return;
+      }
+
+      const mappedRecord = mapDbRowToStaffRecord((updated as Record<string, unknown>) || validation.dbRow);
+      const nextAction =
+        mappedRecord.status === 'active'
+          ? 'activate'
+          : mappedRecord.status === 'suspended'
+            ? 'suspend'
+            : mappedRecord.status === 'revoked'
+              ? 'revoke'
+              : 'role_change';
+
+      void admin.from('permission_audit_logs').insert({
+        external_id: `perm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        action: nextAction,
+        target_email: mappedRecord.email,
+        target_name: mappedRecord.name,
+        previous_role: String(existingRow.role || ''),
+        new_role: mappedRecord.roles.join('+'),
+        previous_status: String(existingRow.status || ''),
+        new_status: mappedRecord.status,
+        reason: String(body.reason || body.notes || `Updated to ${mappedRecord.status}`).slice(0, 350),
+        actor_email: verifiedUser.email,
+        created_at: new Date().toISOString(),
+      });
+
+      res.json({
+        ok: true,
+        record: mappedRecord,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to update staff record.',
+      });
+    }
+  },
+);
+
+// 5. Owner-only: Delete a non-owner staff record
+app.delete(
+  '/api/ops/staff-access/:email',
+  verifyStaffForSupabaseOrders,
+  async (req: Request, res: Response) => {
+    try {
+      const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser;
+      if (!verifiedUser?.isOwner) {
+        res.status(403).json({
+          error: 'Only the authorized restaurant owner may delete staff access records.',
+        });
+        return;
+      }
+
+      const targetEmail = normalizeStaffEmail(decodeURIComponent(String(req.params.email || '')));
+      if (!isValidStaffEmail(targetEmail)) {
+        res.status(400).json({error: 'A valid target staff email is required.'});
+        return;
+      }
+      if (isOwnerStaffEmail(targetEmail)) {
+        res.status(403).json({error: 'The Primary Owner account cannot be deleted.'});
+        return;
+      }
+
+      const admin = serverAuthTestHooks?.supabaseAdminClient ?? getSupabaseServerAdminClient();
+      if (!admin) {
+        res.status(503).json({error: 'SUPABASE_SECRET_KEY is not configured on the server.'});
+        return;
+      }
+
+      const existingRow = await lookupStaffAccessRowByEmailAdmin(admin, targetEmail);
+      if (!existingRow) {
+        res.status(404).json({error: `Staff record for ${targetEmail} was not found.`});
+        return;
+      }
+
+      const {error: delErr} = await admin.from('staff_access').delete().eq('id', existingRow.id);
+      if (delErr) {
+        res.status(500).json({error: delErr.message || 'Unable to delete staff record.'});
+        return;
+      }
+
+      void admin.from('permission_audit_logs').insert({
+        external_id: `perm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        action: 'delete',
+        target_email: targetEmail,
+        target_name: String(existingRow.name || ''),
+        previous_role: String(existingRow.role || ''),
+        new_role: null,
+        previous_status: String(existingRow.status || ''),
+        new_status: 'deleted',
+        reason: String((req.body as {reason?: string} | undefined)?.reason || 'Removed by Owner').slice(0, 350),
+        actor_email: verifiedUser.email,
+        created_at: new Date().toISOString(),
+      });
+
+      res.json({
+        ok: true,
+        deletedEmail: targetEmail,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to delete staff record.',
       });
     }
   },

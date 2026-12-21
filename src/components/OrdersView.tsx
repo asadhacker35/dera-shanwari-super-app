@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardList,
   Clock,
   CloudOff,
   CreditCard,
@@ -34,6 +35,7 @@ import {getOperationalBackendConfigError, isSupabaseActive} from '../lib/backend
 import {recordOpsError} from '../lib/opsErrorLog';
 import {fetchSupabaseOrderHistory} from '../lib/supabaseDb';
 import {formatReceiptText, triggerSystemPrintWindow} from '../lib/printer';
+import {sanitizeStaffErrorMessage} from '../lib/staffErrorMessages';
 import type {
   CounterStageKey,
   OrderChannel,
@@ -46,6 +48,7 @@ import type {
 import {DeleteOrderPinModal} from './DeleteOrderPinModal';
 import {LiveDeliveryMap} from './LiveDeliveryMap';
 import {LocationShareControls} from './LocationShareControls';
+import {StaffEmptyState, StaffSkeletonRows} from './staff-ui/StaffDesignSystem';
 
 type StageFilter = 'all' | CounterStageKey | 'cancelled';
 
@@ -496,9 +499,11 @@ export const OrdersView: React.FC = () => {
               <span>Offline — showing cached orders from this device</span>
             </span>
           ) : ordersCacheStatus === 'sync_failed' ? (
-            <span className="inline-flex items-center gap-1.5 font-bold text-[#DC2626] dark:text-rose-300">
-              <AlertTriangle className="w-3.5 h-3.5" />
-              <span>Sync Failed — preserved cached orders ({lastSyncError || 'check connection'})</span>
+            <span className="inline-flex items-center gap-1.5 font-semibold text-red-700 dark:text-rose-300">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Sync paused — showing saved orders ({sanitizeStaffErrorMessage(lastSyncError, 'check connection')})
+              </span>
             </span>
           ) : ordersCacheStatus === 'loading_initial' ? (
             <span className="inline-flex items-center gap-1.5 font-semibold text-[#2563EB] dark:text-blue-300">
@@ -760,17 +765,23 @@ export const OrdersView: React.FC = () => {
       {/* Orders Table & Mobile List */}
       <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
         {ordersCacheStatus === 'loading_initial' && orders.length === 0 ? (
-          <div className="p-4 space-y-2.5 animate-pulse" data-testid="admin-orders-loading-skeleton">
-            {[1, 2, 3, 4].map((row) => (
-              <div key={row} className="h-12 rounded-lg bg-slate-100 dark:bg-slate-800/80" />
-            ))}
+          <div data-testid="admin-orders-loading-skeleton">
+            <StaffSkeletonRows rows={5} />
           </div>
         ) : filtered.length === 0 ? (
-          <div className="py-10 text-center text-xs text-[#667085]">
-            {archiveScope === 'archived'
-              ? 'No archived/soft-deleted orders found.'
-              : 'No orders match the selected filters.'}
-          </div>
+          <StaffEmptyState
+            icon={<ClipboardList className="w-5 h-5" />}
+            title={
+              archiveScope === 'archived'
+                ? 'No archived orders found'
+                : 'No orders match these filters'
+            }
+            description={
+              archiveScope === 'archived'
+                ? 'Soft-deleted or archived orders will appear here for Owner review.'
+                : 'Try clearing the search query or switching to All Stages to view every order.'
+            }
+          />
         ) : (
           <>
             <div className="md:hidden divide-y divide-[#E5E7EB] dark:divide-slate-800">

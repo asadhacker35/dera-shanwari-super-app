@@ -19,6 +19,11 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import {
+  StaffEmptyState,
+  StaffStatusIndicator,
+  mapOrderStatusToTone,
+} from './staff-ui/StaffDesignSystem';
 import type {
   AuthorizedStaffEmail,
   DiningTable,
@@ -561,60 +566,87 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
         {/* Grid Body */}
         <div className="p-4 overflow-y-auto flex-1">
           {filteredTables.length === 0 ? (
-            <div className={`text-center py-12 text-xs ${mutedCls}`}>No tables match your current filters.</div>
+            <StaffEmptyState
+              icon={<Users className="w-5 h-5" />}
+              title="No tables match your filters"
+              description="Switch the floor or status filter above, or clear your search to see all dining tables."
+            />
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
               {filteredTables.map((state) => {
                 const {table, visualStatus, activeOrder, elapsedMinutes} = state;
                 const badge = statusBadgeMeta(visualStatus);
                 const isSelected = selectedTableId === table.id;
                 const borderTone =
                   visualStatus === 'occupied'
-                    ? 'border-red-500/60 bg-red-500/10'
+                    ? isDark
+                      ? 'border-rose-500/45 bg-rose-950/20 hover:bg-rose-950/30'
+                      : 'border-red-300 bg-red-50/50 hover:bg-red-50'
                     : visualStatus === 'orphan'
-                      ? 'border-orange-500/80 bg-orange-500/15'
+                      ? isDark
+                        ? 'border-orange-500/60 bg-orange-950/25 hover:bg-orange-950/35'
+                        : 'border-orange-300 bg-orange-50/60 hover:bg-orange-50'
                       : visualStatus === 'reserved'
-                        ? 'border-sky-500/50 bg-sky-500/10'
+                        ? isDark
+                          ? 'border-blue-500/45 bg-blue-950/20 hover:bg-blue-950/30'
+                          : 'border-blue-300 bg-blue-50/50 hover:bg-blue-50'
                         : visualStatus === 'cleaning'
-                          ? 'border-amber-500/50 bg-amber-500/10'
+                          ? isDark
+                            ? 'border-amber-500/45 bg-amber-950/20 hover:bg-amber-950/30'
+                            : 'border-amber-300 bg-amber-50/50 hover:bg-amber-50'
                           : isDark
-                            ? 'border-emerald-500/40 bg-[#172033]'
-                            : 'border-emerald-400/60 bg-emerald-50/40';
+                            ? 'border-slate-700/80 bg-[#111827] hover:border-emerald-500/50'
+                            : 'border-slate-200 bg-white hover:border-emerald-400';
                 return (
                   <button
                     key={table.id}
                     type="button"
                     onClick={() => openTableSheet(state)}
-                    className={`text-left flex flex-col gap-1.5 p-3 rounded-2xl border transition cursor-pointer hover:brightness-110 active:scale-[0.98] ${borderTone} ${
+                    className={`min-h-[96px] text-left flex flex-col justify-between gap-2 p-3.5 rounded-xl border transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 ${borderTone} ${
                       isSelected ? 'ring-2 ring-orange-500' : ''
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1 w-full">
-                      <span className="text-sm font-black truncate">{getTableDisplayLabel(table)}</span>
-                      <span className={`px-1.5 py-0.5 rounded-md text-[9px] font-extrabold border shrink-0 ${badge.cls}`}>
-                        {badge.label}
-                      </span>
-                    </div>
-                    <div className={`text-[10px] truncate ${mutedCls}`}>
-                      {floorNameMap.get(table.floorId) || table.floorName || 'Hall'} · {table.seats} seats
-                      {(visualStatus === 'occupied' || visualStatus === 'orphan') && ` · ${formatElapsedCompact(elapsedMinutes)}`}
+                    <div className="space-y-1 w-full">
+                      <div className="flex items-center justify-between gap-2 w-full">
+                        <span className="text-sm font-bold tracking-tight truncate">
+                          {getTableDisplayLabel(table)}
+                        </span>
+                        <StaffStatusIndicator
+                          label={badge.label}
+                          tone={
+                            visualStatus === 'occupied'
+                              ? 'danger'
+                              : visualStatus === 'orphan'
+                                ? 'warning'
+                                : mapOrderStatusToTone(visualStatus)
+                          }
+                        />
+                      </div>
+                      <div className={`text-[11px] truncate tabular-nums ${mutedCls}`}>
+                        {floorNameMap.get(table.floorId) || table.floorName || 'Hall'} · {table.seats} seats
+                        {(visualStatus === 'occupied' || visualStatus === 'orphan') && ` · ${formatElapsedCompact(elapsedMinutes)}`}
+                      </div>
                     </div>
                     {activeOrder ? (
-                      <div className="mt-1 flex items-center justify-between text-xs font-extrabold w-full">
-                        <span className={mutedCls}>#{activeOrder.orderNumber}</span>
-                        <span className="text-orange-400">{formatPkr(activeOrder.totalPkr)}</span>
+                      <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800/80 flex items-center justify-between text-xs font-bold tabular-nums w-full">
+                        <span className={`font-mono ${mutedCls}`}>#{activeOrder.orderNumber}</span>
+                        <span className="text-orange-600 dark:text-orange-400">{formatPkr(activeOrder.totalPkr)}</span>
                       </div>
                     ) : visualStatus === 'reserved' && table.reservedFor ? (
-                      <div className="mt-1 text-[10px] text-sky-300 truncate">
+                      <div className="pt-1 text-[11px] text-blue-600 dark:text-blue-300 truncate">
                         {table.reservedFor.guestName} {table.reservedFor.time ? `· ${table.reservedFor.time}` : ''}
                       </div>
                     ) : visualStatus === 'orphan' ? (
-                      <div className="mt-1 text-[10px] font-bold text-orange-300">No live order — tap to free</div>
+                      <div className="pt-1 text-[11px] font-semibold text-orange-600 dark:text-orange-300">
+                        No live order — tap to free
+                      </div>
                     ) : (
-                      <div className={`mt-1 text-[10px] ${mutedCls}`}>Tap to open / assign</div>
+                      <div className={`pt-1 text-[11px] ${mutedCls}`}>Tap to open or assign</div>
                     )}
                     {cartCount > 0 && visualStatus === 'free' && (
-                      <span className="text-[10px] font-extrabold text-amber-400">Send {cartCount} cart item(s)</span>
+                      <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
+                        Send {cartCount} cart item(s)
+                      </span>
                     )}
                   </button>
                 );

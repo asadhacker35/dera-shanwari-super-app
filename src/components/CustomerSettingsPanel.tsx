@@ -339,7 +339,9 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
       setStaffAuthLoading(false);
       return;
     }
-    void fetchStaffAccessByEmailSupabase(emailLower)
+    void googleUser
+      .getIdToken()
+      .then((idToken) => fetchStaffAccessByEmailSupabase(emailLower, idToken))
       .then((rec) => {
         if (!active) return;
         setStaffAuthRecord(rec);
