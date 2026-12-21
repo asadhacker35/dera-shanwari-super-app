@@ -1665,7 +1665,7 @@ export async function executeAgentPlan(
   }
 
   if (action.type === 'get_kitchen_queue') {
-    const queue = ctx.orders.filter((o) => ['pending', 'accepted', 'preparing', 'ready'].includes(o.status));
+    const queue = ctx.orders.filter((o) => ['new', 'pending', 'accepted', 'preparing', 'ready'].includes(o.status));
     return finishAndRecord({
       badge: `KITCHEN QUEUE (${queue.length})`,
       title: `${queue.length} Active Kitchen Order(s)`,

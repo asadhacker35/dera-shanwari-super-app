@@ -12,8 +12,16 @@ import {mapSupabaseRowToStaffAccess} from './firebaseToSupabaseMapper';
 
 export const AUTHORIZED_OWNER_EMAIL = 'derashanwariresturantfastfood@gmail.com';
 
+export interface AuthIdentityInput {
+  id: string;
+  email?: string | null;
+  displayName?: string | null;
+  photoURL?: string | null;
+  createdAt?: string | null;
+}
+
 export interface SupabaseAuthProfile {
-  user: User;
+  user: User | AuthIdentityInput;
   email: string;
   isOwner: boolean;
   staffRecord: AuthorizedStaffEmail | null;
@@ -28,29 +36,10 @@ export function isOwnerEmail(email?: string | null): boolean {
 }
 
 /**
- * Initiates Google OAuth via Supabase Auth (PKCE redirect flow).
+ * NOTE: Google Sign-In across ALL Dera Shanwari portals uses Firebase Authentication ONLY.
+ * Supabase Google OAuth has been intentionally removed so the app never fails with
+ * "Unsupported provider: provider is not enabled".
  */
-export async function signInWithGoogleSupabase(redirectPath?: string): Promise<void> {
-  const supabase = getSupabaseBrowserClient();
-  if (!supabase) {
-    throw new Error('Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.');
-  }
-  const redirectTo =
-    typeof window !== 'undefined'
-      ? redirectPath || `${window.location.origin}${window.location.pathname}${window.location.search}`
-      : undefined;
-
-  const {error} = await supabase.auth.signInWithOAuth({
-    provider: 'google',
-    options: {
-      redirectTo,
-      queryParams: {
-        prompt: 'select_account',
-      },
-    },
-  });
-  if (error) throw error;
-}
 
 /**
  * Initiates Email + Password sign-in via Supabase Auth.
@@ -93,17 +82,33 @@ export async function getCurrentSupabaseSession(): Promise<Session | null> {
  * Replaces fragile hardcoded checks with live PostgreSQL RLS-governed authorization.
  */
 export async function resolveSupabaseStaffAccess(
-  user: User,
+  user: User | AuthIdentityInput,
   portal: PortalKey,
 ): Promise<SupabaseAuthProfile> {
   const email = String(user.email || '').trim().toLowerCase();
   const owner = isOwnerEmail(email);
+  const metaName =
+    'user_metadata' in user && user.user_metadata
+      ? (user.user_metadata.full_name as string | undefined)
+      : undefined;
+  const metaAvatar =
+    'user_metadata' in user && user.user_metadata
+      ? (user.user_metadata.avatar_url as string | undefined)
+      : undefined;
+  const displayName =
+    metaName || ('displayName' in user ? user.displayName || undefined : undefined) || 'Restaurant Owner';
+  const photoUrl =
+    metaAvatar || ('photoURL' in user ? user.photoURL || undefined : undefined) || undefined;
+  const createdAt =
+    ('created_at' in user ? user.created_at : undefined) ||
+    ('createdAt' in user ? user.createdAt || undefined : undefined) ||
+    new Date().toISOString();
 
   if (owner) {
     const ownerRecord: AuthorizedStaffEmail = {
       id: email,
       email,
-      name: (user.user_metadata?.full_name as string) || 'Restaurant Owner',
+      name: displayName,
       role: 'owner',
       roles: ['owner'],
       canManageOffers: true,
@@ -112,9 +117,9 @@ export async function resolveSupabaseStaffAccess(
       status: 'active',
       active: true,
       uid: user.id,
-      photoUrl: (user.user_metadata?.avatar_url as string) || undefined,
+      photoUrl,
       createdBy: 'system',
-      createdAt: user.created_at || new Date().toISOString(),
+      createdAt,
       updatedAt: new Date().toISOString(),
     };
     return {
@@ -165,10 +170,12 @@ export async function resolveSupabaseStaffAccess(
   }
 
   // Query staff_access by user_id OR normalized email (RLS permits users to read their own row)
+  const quotedUid = `"${String(user.id).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  const quotedEmail = `"${email.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
   const {data, error} = await supabase
     .from('staff_access')
     .select('*')
-    .or(`user_id.eq.${user.id},email.eq.${email}`)
+    .or(`user_id.eq.${quotedUid},email.eq.${quotedEmail}`)
     .maybeSingle();
 
   if (error) {

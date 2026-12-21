@@ -5,6 +5,7 @@ export type RealtimeTableName =
   | 'orders'
   | 'order_items'
   | 'dining_tables'
+  | 'restaurant_tables'
   | 'table_sessions'
   | 'payments'
   | 'rider_assignments'
@@ -29,6 +30,7 @@ export interface PortalRealtimeHandlers {
     record: Record<string, unknown>,
   ) => void;
   onStatusChange?: (status: string) => void;
+  onReconnect?: () => void;
 }
 
 /**
@@ -49,7 +51,7 @@ export class RealtimeEventDeduplicator {
     record: Record<string, unknown>,
     nowMs = Date.now(),
   ): boolean {
-    const id = String(record.id || record.external_id || '');
+    const id = String(record.id || record.table_id || record.external_id || '');
     const rev = String(record.order_revision ?? record.updated_at ?? '');
     const key = `${table}:${eventType}:${id}:${rev}`;
 
@@ -79,6 +81,7 @@ export function subscribePortalRealtime(handlers: PortalRealtimeHandlers): () =>
 
   const deduper = new RealtimeEventDeduplicator(3000);
   let channel: RealtimeChannel = supabase.channel(handlers.channelName);
+  let needsReconnectSync = false;
 
   for (const table of handlers.tables) {
     channel = channel.on(
@@ -93,12 +96,21 @@ export function subscribePortalRealtime(handlers: PortalRealtimeHandlers): () =>
         if (!deduper.shouldProcess(table, payload.eventType, record)) {
           return;
         }
+        console.info(`[RealtimeSync] Event ${payload.eventType} on public.${table}`);
         handlers.onTableChange(table, payload.eventType, record);
       },
     );
   }
 
   channel.subscribe((status) => {
+    console.info(`[RealtimeSync] Channel ${handlers.channelName} status: ${status}`);
+    if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+      needsReconnectSync = true;
+    } else if (status === 'SUBSCRIBED' && needsReconnectSync) {
+      needsReconnectSync = false;
+      console.info(`[RealtimeSync] Reconnected ${handlers.channelName} — requesting fresh DB sync.`);
+      handlers.onReconnect?.();
+    }
     handlers.onStatusChange?.(status);
   });
 

@@ -25,7 +25,10 @@ export function toSafeDate(input: unknown): Date | null {
       const d = new Date(ms);
       return Number.isNaN(d.getTime()) ? null : d;
     }
-    const d = new Date(trimmed);
+    const normalizedNaivePg = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(trimmed)
+      ? `${trimmed.replace(' ', 'T')}Z`
+      : trimmed;
+    const d = new Date(normalizedNaivePg);
     return Number.isNaN(d.getTime()) ? null : d;
   }
   if (typeof input === 'object') {

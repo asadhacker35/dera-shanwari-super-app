@@ -138,34 +138,23 @@ test('buildTableTransferPayloads generates synchronized order, source table, tar
   assert.equal(payloads.eventDoc.actorEmail, 'waiter@example.com');
 });
 
-test('Security & Rules regressions: Bank Transfer, Counter 4-branch affectedKeys().hasOnly(), atomic Waiter table transfer, decoupled tracking, and no hardcoded 1755 PIN', () => {
+test('Security & Rules regressions: hybrid rules parity, atomic Supabase table_transfer RPC, and no hardcoded 1755 PIN', () => {
   const rootRules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
   const dbRules = fs.readFileSync(path.resolve(process.cwd(), 'database/firestore.rules'), 'utf8');
   assert.equal(rootRules, dbRules, 'firestore.rules and database/firestore.rules must stay in sync');
+  assert.equal(rootRules.includes('match /orders/'), false);
+  assert.equal(rootRules.includes('match /tables/'), false);
 
-  // Bank Transfer allowed for customer web orders
-  assert.match(
-    rootRules,
-    /data\.paymentMethod in \['Cash on Delivery', 'EasyPaisa', 'JazzCash', 'Bank Transfer', 'Cash'\]/,
+  const mig006 = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/migrations/006_advanced_tables_and_identity.sql'),
+    'utf8',
   );
+  assert.match(mig006, /CREATE OR REPLACE FUNCTION public\.table_transfer\(/);
 
-  // Explicit Counter staff affectedKeys().hasOnly() boundaries on orders
-  assert.match(rootRules, /1\) Normal Counter order operations/);
-  assert.match(rootRules, /2\) Counter payment collection/);
-  assert.match(rootRules, /3\) Counter rider assignment/);
-  assert.match(rootRules, /4\) Counter COD handover confirmation/);
-  assert.match(rootRules, /incoming\(\)\.get\('refundedPkr', 0\) == existing\(\)\.get\('refundedPkr', 0\)/);
-  assert.match(rootRules, /incoming\(\)\.get\('paymentVerifiedBy', ''\) == existing\(\)\.get\('paymentVerifiedBy', ''\)/);
-
-  // Atomic Waiter table transfer source release requires getAfter validation
-  assert.match(rootRules, /Atomic table transfer: Waiter may free source table ONLY when moving its active dine-in order/);
-  assert.match(rootRules, /getAfter\(\/databases\/\$\(database\)\/documents\/orders\/\$\(existing\(\)\.activeOrderId\)\)\.data\.get\('tableId', ''\) != tableId/);
-
-  // CustomerApp decouples publicOrderTracking writes and supports orders/{id} fallback listener
+  // CustomerApp uses Supabase atomic checkout & tracking with explicit config error handling
   const customerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CustomerApp.tsx'), 'utf8');
-  assert.match(customerSrc, /PENDING_TRACKING_QUEUE_KEY/);
-  assert.match(customerSrc, /attachFallbackOrderListener/);
-  assert.match(customerSrc, /enqueuePendingTrackingDoc\(trackingDoc\)/);
+  assert.match(customerSrc, /createOrderAtomicSupabase/);
+  assert.match(customerSrc, /getOperationalBackendConfigError/);
 
   // No hardcoded 1755 default PIN in active source files
   for (const rel of [

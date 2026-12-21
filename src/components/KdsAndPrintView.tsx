@@ -152,7 +152,7 @@ export const KdsAndPrintView: React.FC = () => {
   const kitchenOrders = useMemo(
     () =>
       orders.filter((o) =>
-        ['pending', 'accepted', 'preparing', 'ready'].includes(o.status),
+        ['new', 'pending', 'accepted', 'preparing', 'ready'].includes(o.status),
       ),
     [orders],
   );
@@ -468,7 +468,7 @@ export const KdsAndPrintView: React.FC = () => {
                 {/* Action Footer */}
                 <div className="space-y-2 pt-2.5 border-t border-[#E5E7EB] dark:border-slate-800">
                   <div className="flex flex-wrap gap-1.5">
-                    {(order.status === 'pending' || order.status === 'accepted') && (
+                    {(order.status === 'new' || order.status === 'pending' || order.status === 'accepted') && (
                       <>
                         <button
                           type="button"

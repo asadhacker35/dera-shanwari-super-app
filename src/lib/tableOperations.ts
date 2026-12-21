@@ -1,0 +1,372 @@
+import type {
+  AuthorizedStaffEmail,
+  DiningTable,
+  OrderLineItem,
+  OrderRecord,
+  StaffRoleOption,
+} from '../types';
+import {isTableOrderForCounter, isTerminalCounterOrder, getTableActiveOrder} from './counterOperations';
+import {hasStaffPermission, resolveEffectiveRoles} from './staffRoles';
+
+export type TableVisualStatus = 'free' | 'occupied' | 'reserved' | 'cleaning' | 'orphan';
+
+export type TableActionName =
+  | 'open_order'
+  | 'add_items'
+  | 'mark_served'
+  | 'edit_guests'
+  | 'transfer'
+  | 'merge'
+  | 'split_bill'
+  | 'move_item'
+  | 'print'
+  | 'settle'
+  | 'discount'
+  | 'reserve'
+  | 'cleaning'
+  | 'free_orphan'
+  | 'force_free'
+  | 'edit_meta'
+  | 'repair_orphans';
+
+export interface ResolvedTableState {
+  table: DiningTable;
+  visualStatus: TableVisualStatus;
+  activeOrder: OrderRecord | null;
+  isOrphan: boolean;
+  elapsedMinutes: number;
+}
+
+export interface TableOrphanIssue {
+  kind:
+    | 'occupied_without_order'
+    | 'order_without_occupied_table'
+    | 'wrong_active_order_id'
+    | 'wrong_guest_count';
+  tableId: string;
+  tableNumber: string;
+  tableLabel: string;
+  orderId?: string;
+  orderNumber?: string;
+  detail: string;
+}
+
+export interface OrphanRepairPlan {
+  issues: TableOrphanIssue[];
+  tablesToFree: DiningTable[];
+  tablesToRelink: {table: DiningTable; order: OrderRecord}[];
+  tablesToSyncGuests: {table: DiningTable; expectedGuests: number}[];
+}
+
+export function getTableDisplayLabel(table: Pick<DiningTable, 'label' | 'number'>): string {
+  const clean = String(table.label || '').trim();
+  return clean || `Table ${table.number}`;
+}
+
+export function computeTableElapsedMinutes(
+  occupiedSince?: string | null,
+  orderCreatedAt?: string | null,
+  nowMs: number = Date.now(),
+): number {
+  const raw = occupiedSince || orderCreatedAt;
+  if (!raw) return 0;
+  const startMs = Date.parse(raw);
+  if (!Number.isFinite(startMs)) return 0;
+  return Math.max(0, Math.floor((nowMs - startMs) / 60_000));
+}
+
+export function formatElapsedCompact(minutes: number): string {
+  const safe = Math.max(0, Math.floor(minutes));
+  if (safe < 60) return `${safe}m`;
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  return m === 0 ? `${h}h` : `${h}h ${m}m`;
+}
+
+/**
+ * Single authoritative resolver for every table's visual status and active order.
+ * Shared across Counter table grid, Counter bump strip, Waiter view, and Admin Health panel.
+ */
+export function resolveTableState(
+  table: DiningTable,
+  orders: readonly OrderRecord[],
+  nowMs: number = Date.now(),
+): ResolvedTableState {
+  const activeOrder = getTableActiveOrder(table, orders);
+  const hasStaleOrderRef = Boolean(table.activeOrderId && String(table.activeOrderId).trim().length > 0);
+  const isOrphan = table.status === 'occupied' && !activeOrder && hasStaleOrderRef;
+  let visualStatus: TableVisualStatus;
+
+  if (isOrphan) {
+    visualStatus = 'orphan';
+  } else if (table.status === 'cleaning') {
+    visualStatus = 'cleaning';
+  } else if (table.status === 'reserved' && !activeOrder) {
+    visualStatus = 'reserved';
+  } else if (activeOrder || (table.status === 'occupied' && hasStaleOrderRef)) {
+    visualStatus = 'occupied';
+  } else {
+    visualStatus = 'free';
+  }
+
+  const elapsedMinutes =
+    visualStatus === 'occupied' || visualStatus === 'orphan'
+      ? computeTableElapsedMinutes(table.occupiedSince, activeOrder?.createdAt, nowMs)
+      : 0;
+
+  return {
+    table,
+    visualStatus,
+    activeOrder,
+    isOrphan,
+    elapsedMinutes,
+  };
+}
+
+/**
+ * Scans all tables and orders for inconsistent/orphaned states.
+ */
+export function detectTableOrphans(
+  tables: readonly DiningTable[],
+  orders: readonly OrderRecord[],
+): TableOrphanIssue[] {
+  return buildOrphanRepairPlan(tables, orders).issues;
+}
+
+export function buildOrphanRepairPlan(
+  tables: readonly DiningTable[],
+  orders: readonly OrderRecord[],
+): OrphanRepairPlan {
+  const issues: TableOrphanIssue[] = [];
+  const tablesToFree: DiningTable[] = [];
+  const tablesToRelink: {table: DiningTable; order: OrderRecord}[] = [];
+  const tablesToSyncGuests: {table: DiningTable; expectedGuests: number}[] = [];
+
+  const activeTableOrders = orders.filter(
+    (o) => isTableOrderForCounter(o) && !isTerminalCounterOrder(o),
+  );
+
+  for (const tbl of tables) {
+    const label = getTableDisplayLabel(tbl);
+    const matched = getTableActiveOrder(tbl, orders);
+
+    if (tbl.status === 'occupied' && !matched) {
+      issues.push({
+        kind: 'occupied_without_order',
+        tableId: tbl.id,
+        tableNumber: String(tbl.number),
+        tableLabel: label,
+        orderId: tbl.activeOrderId || undefined,
+        detail: `${label} is marked occupied but has no live dine-in order.`,
+      });
+      tablesToFree.push(tbl);
+      continue;
+    }
+
+    if (matched) {
+      if (tbl.status !== 'occupied') {
+        issues.push({
+          kind: 'order_without_occupied_table',
+          tableId: tbl.id,
+          tableNumber: String(tbl.number),
+          tableLabel: label,
+          orderId: matched.id,
+          orderNumber: matched.orderNumber,
+          detail: `Live order #${matched.orderNumber} is on ${label}, which is marked ${tbl.status}.`,
+        });
+        tablesToRelink.push({table: tbl, order: matched});
+      } else if (
+        tbl.activeOrderId !== matched.id &&
+        tbl.activeOrderId !== matched.firestoreDocId
+      ) {
+        issues.push({
+          kind: 'wrong_active_order_id',
+          tableId: tbl.id,
+          tableNumber: String(tbl.number),
+          tableLabel: label,
+          orderId: matched.id,
+          orderNumber: matched.orderNumber,
+          detail: `${label} points to stale order ref instead of #${matched.orderNumber}.`,
+        });
+        tablesToRelink.push({table: tbl, order: matched});
+      }
+
+      const ordGuests = Number(matched.guestCount || 0);
+      const tblGuests = Number(tbl.guestCount || 0);
+      if (ordGuests > 0 && tblGuests !== ordGuests) {
+        issues.push({
+          kind: 'wrong_guest_count',
+          tableId: tbl.id,
+          tableNumber: String(tbl.number),
+          tableLabel: label,
+          orderId: matched.id,
+          orderNumber: matched.orderNumber,
+          detail: `${label} shows ${tblGuests} guest(s) while #${matched.orderNumber} has ${ordGuests}.`,
+        });
+        tablesToSyncGuests.push({table: tbl, expectedGuests: ordGuests});
+      }
+    }
+  }
+
+  // Also check active dine-in orders referencing a table that already matched a different order
+  for (const ord of activeTableOrders) {
+    if (!ord.tableId) continue;
+    const tbl = tables.find((t) => t.id === ord.tableId || t.number === String(ord.tableId));
+    if (!tbl) continue;
+    const matched = getTableActiveOrder(tbl, orders);
+    if (matched && matched.id !== ord.id) {
+      issues.push({
+        kind: 'wrong_active_order_id',
+        tableId: tbl.id,
+        tableNumber: String(tbl.number),
+        tableLabel: getTableDisplayLabel(tbl),
+        orderId: ord.id,
+        orderNumber: ord.orderNumber,
+        detail: `Duplicate active order #${ord.orderNumber} also assigned to ${getTableDisplayLabel(tbl)}.`,
+      });
+    }
+  }
+
+  return {
+    issues,
+    tablesToFree,
+    tablesToRelink,
+    tablesToSyncGuests,
+  };
+}
+
+/**
+ * Splits a total PKR bill equally across N ways.
+ * Invariant: sum of returned shares === Math.round(totalPkr).
+ */
+export function computeSplitBillEqual(totalPkr: number, ways: number): number[] {
+  const safeTotal = Math.max(0, Math.round(Number(totalPkr) || 0));
+  const safeWays = Math.max(1, Math.min(20, Math.floor(Number(ways) || 1)));
+  const base = Math.floor(safeTotal / safeWays);
+  const remainder = safeTotal - base * safeWays;
+  return Array.from({length: safeWays}, (_, idx) => (idx < remainder ? base + 1 : base));
+}
+
+/**
+ * Splits an order's line items into remaining vs split bill.
+ * Invariant: remainingTotal + splitTotal === originalSubtotal.
+ */
+export function computeSplitBillByItems(
+  items: readonly OrderLineItem[],
+  selectedLineIds: readonly string[],
+): {
+  remainingItems: OrderLineItem[];
+  splitItems: OrderLineItem[];
+  remainingSubtotalPkr: number;
+  splitSubtotalPkr: number;
+} {
+  const selectedSet = new Set(selectedLineIds);
+  const remainingItems: OrderLineItem[] = [];
+  const splitItems: OrderLineItem[] = [];
+
+  for (const item of items) {
+    if (selectedSet.has(item.lineId)) {
+      splitItems.push(item);
+    } else {
+      remainingItems.push(item);
+    }
+  }
+
+  const sumLines = (list: readonly OrderLineItem[]) =>
+    list.reduce(
+      (sum, it) => sum + Math.max(0, Math.round(Number(it.lineTotalPkr ?? it.unitPricePkr * it.quantity) || 0)),
+      0,
+    );
+
+  return {
+    remainingItems,
+    splitItems,
+    remainingSubtotalPkr: sumLines(remainingItems),
+    splitSubtotalPkr: sumLines(splitItems),
+  };
+}
+
+/**
+ * Computes merged bill totals combining two orders.
+ * Invariant: mergedTotal === totalA + totalB (for pure line/charge sums).
+ */
+export function computeMergedBillTotals(
+  orderA: Pick<OrderRecord, 'subtotalPkr' | 'discountPkr' | 'taxPkr' | 'deliveryFeePkr' | 'extraChargesPkr' | 'paidPkr' | 'guestCount'>,
+  orderB: Pick<OrderRecord, 'subtotalPkr' | 'discountPkr' | 'taxPkr' | 'deliveryFeePkr' | 'extraChargesPkr' | 'paidPkr' | 'guestCount'>,
+): {
+  subtotalPkr: number;
+  discountPkr: number;
+  taxPkr: number;
+  deliveryFeePkr: number;
+  extraChargesPkr: number;
+  totalPkr: number;
+  paidPkr: number;
+  remainingBalancePkr: number;
+  guestCount: number;
+} {
+  const subtotalPkr = Math.max(0, Math.round((orderA.subtotalPkr || 0) + (orderB.subtotalPkr || 0)));
+  const discountPkr = Math.max(0, Math.round((orderA.discountPkr || 0) + (orderB.discountPkr || 0)));
+  const taxPkr = Math.max(0, Math.round((orderA.taxPkr || 0) + (orderB.taxPkr || 0)));
+  const deliveryFeePkr = Math.max(0, Math.round((orderA.deliveryFeePkr || 0) + (orderB.deliveryFeePkr || 0)));
+  const extraChargesPkr = Math.max(0, Math.round((orderA.extraChargesPkr || 0) + (orderB.extraChargesPkr || 0)));
+  const totalPkr = Math.max(0, subtotalPkr - discountPkr + taxPkr + deliveryFeePkr + extraChargesPkr);
+  const paidPkr = Math.max(0, Math.round((orderA.paidPkr || 0) + (orderB.paidPkr || 0)));
+  return {
+    subtotalPkr,
+    discountPkr,
+    taxPkr,
+    deliveryFeePkr,
+    extraChargesPkr,
+    totalPkr,
+    paidPkr,
+    remainingBalancePkr: Math.max(0, totalPkr - paidPkr),
+    guestCount: Math.max(0, Math.round((orderA.guestCount || 0) + (orderB.guestCount || 0))),
+  };
+}
+
+/**
+ * Authoritative permission matrix check for every table action.
+ * Waiter can open, add items, mark served, edit guests, transfer, and print,
+ * but CANNOT force-free, apply discounts, merge/split bills, or edit table meta.
+ */
+export function canPerformTableAction(
+  record: AuthorizedStaffEmail | null | undefined,
+  action: TableActionName,
+  isOwner = false,
+): boolean {
+  if (isOwner) return true;
+  if (!record || !record.active || record.status !== 'active') return false;
+
+  const roles: StaffRoleOption[] = resolveEffectiveRoles(record);
+  const isManager = roles.includes('owner') || roles.includes('manager');
+
+  switch (action) {
+    case 'open_order':
+    case 'add_items':
+    case 'mark_served':
+    case 'edit_guests':
+    case 'transfer':
+    case 'reserve':
+      return hasStaffPermission(record, 'manageTables', isOwner);
+    case 'print':
+      return hasStaffPermission(record, 'printReceipts', isOwner);
+    case 'settle':
+      return hasStaffPermission(record, 'managePos', isOwner);
+    case 'discount':
+      return hasStaffPermission(record, 'applyDiscount', isOwner);
+    case 'merge':
+    case 'split_bill':
+    case 'move_item':
+      return hasStaffPermission(record, 'manageTables', isOwner) && hasStaffPermission(record, 'managePos', isOwner);
+    case 'cleaning':
+    case 'free_orphan':
+    case 'repair_orphans':
+      return hasStaffPermission(record, 'releaseTables', isOwner) || isManager;
+    case 'force_free':
+      return hasStaffPermission(record, 'forceFreeTable', isOwner);
+    case 'edit_meta':
+      return isManager || hasStaffPermission(record, 'managePos', isOwner);
+    default:
+      return false;
+  }
+}

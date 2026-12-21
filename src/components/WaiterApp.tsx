@@ -42,20 +42,25 @@ import {
   X,
 } from 'lucide-react';
 import {deleteUser} from 'firebase/auth';
-import {deleteDoc, doc, runTransaction} from 'firebase/firestore';
 import {useAdminData} from '../context/AdminDataContext';
-import {auth, db, firebaseConfig} from '../firebase';
+import {auth, firebaseConfig} from '../firebase';
 import {usePWAInstall} from '../hooks/usePWA';
+import {getOperationalBackendConfigError, isSupabaseActive} from '../lib/backendMode';
 import {resolveDishDisplayImage, resolveDishFallbackImage} from '../lib/dishAssets';
 import {formatKarachiTime, formatPkr} from '../lib/format';
 import {generateIdempotentOrderId} from '../lib/offlineOutbox';
+import {recordOpsError} from '../lib/opsErrorLog';
 import {resolveOrderDocId} from '../lib/orderDocumentRef';
-import {normalizeOrderDoc} from '../lib/orderNormalizer';
 import {getOrCreateDeviceId} from '../lib/orderStateMachine';
 import {computeOrderPaymentSummary} from '../lib/paymentLedger';
 import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
+import {formatSupabaseFriendlyError} from '../lib/supabaseAuth';
 import {
-  buildTableTransferPayloads,
+  tableAddItemsSupabase,
+  tableOpenOrderSupabase,
+  tableTransferSupabase,
+} from '../lib/supabaseDb';
+import {
   getAvailableTransferTargets,
   validateTableTransfer,
 } from '../lib/tableTransfer';
@@ -123,6 +128,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     logout,
     safeSetDoc,
     safeUpdateDoc,
+    refreshOrdersNow,
     markDineInOrderServed,
     pushToast,
     toasts,
@@ -452,96 +458,26 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       return;
     }
 
+    if (!isSupabaseActive()) {
+      const cfgErr =
+        getOperationalBackendConfigError() ||
+        'Operational backend (Supabase) is not configured for table transfer.';
+      recordOpsError('waiter_table_transfer', new Error(cfgErr));
+      pushToast('error', cfgErr);
+      return;
+    }
+
     setTransferringTable(true);
     try {
       const orderDocId = resolveOrderDocId(activeRunningOrder);
-      const nowIso = new Date().toISOString();
-      const verifiedActorEmail = (user?.email || '').trim().toLowerCase();
-      const cleanWaiter = waiterName.trim() || 'Waiter';
+      await tableTransferSupabase(
+        activeTable.id,
+        targetTable.id,
+        transferNote || undefined,
+      );
 
-      await runTransaction(db, async (tx) => {
-        const orderRef = doc(db, 'orders', orderDocId);
-        const sourceTableRef = doc(db, 'tables', activeTable.id);
-        const targetTableRef = doc(db, 'tables', targetTable.id);
-        const trackingRef = doc(db, 'publicOrderTracking', orderDocId);
-
-        const [orderSnap, sourceSnap, targetSnap, trackingSnap] = await Promise.all([
-          tx.get(orderRef),
-          tx.get(sourceTableRef),
-          tx.get(targetTableRef),
-          tx.get(trackingRef),
-        ]);
-
-        if (!orderSnap.exists()) {
-          throw new Error(`Order #${activeRunningOrder.orderNumber} was not found.`);
-        }
-        const liveOrder = normalizeOrderDoc(orderSnap.id, orderSnap.data() as Record<string, unknown>);
-        if (liveOrder.orderType !== 'dine_in') {
-          throw new Error('Only dine-in table orders can be transferred.');
-        }
-        if (liveOrder.status === 'completed' || liveOrder.status === 'cancelled') {
-          throw new Error(`Order #${liveOrder.orderNumber} is already ${liveOrder.status}.`);
-        }
-        if (liveOrder.paymentStatus === 'paid') {
-          throw new Error(`Order #${liveOrder.orderNumber} is already paid.`);
-        }
-        if (
-          liveOrder.tableId &&
-          liveOrder.tableId !== activeTable.id &&
-          liveOrder.tableLabel !== `Table ${activeTable.number}`
-        ) {
-          throw new Error(
-            `Order #${liveOrder.orderNumber} was already moved to ${liveOrder.tableLabel || liveOrder.tableId}.`,
-          );
-        }
-
-        const liveTarget = targetSnap.exists() ? (targetSnap.data() as DiningTable) : targetTable;
-        if (
-          targetSnap.exists() &&
-          liveTarget.status === 'occupied' &&
-          liveTarget.activeOrderId &&
-          liveTarget.activeOrderId !== orderDocId
-        ) {
-          throw new Error(`Table ${targetTable.number} was just occupied by another order.`);
-        }
-
-        const payloads = buildTableTransferPayloads({
-          order: liveOrder,
-          orderDocId,
-          sourceTable: activeTable,
-          targetTable: {
-            ...targetTable,
-            ...(targetSnap.exists()
-              ? {
-                  floorId: liveTarget.floorId || targetTable.floorId,
-                  floorName: liveTarget.floorName || targetTable.floorName,
-                  seats: liveTarget.seats || targetTable.seats,
-                  shape: liveTarget.shape || targetTable.shape,
-                }
-              : {}),
-          },
-          actorEmail: verifiedActorEmail,
-          actorName: cleanWaiter,
-          note: transferNote,
-          nowIso,
-          guestCount: liveOrder.guestCount || activeTable.guestCount || guestCount,
-        });
-
-        tx.update(orderRef, payloads.orderPatch);
-        tx.set(targetTableRef, payloads.targetTableDoc, {merge: true});
-        if (sourceSnap.exists()) {
-          tx.update(sourceTableRef, payloads.sourceTablePatch);
-        }
-        if (trackingSnap.exists()) {
-          tx.update(trackingRef, payloads.trackingPatch);
-        }
-        if (verifiedActorEmail) {
-          tx.set(doc(db, `orders/${orderDocId}/events`, payloads.eventId), payloads.eventDoc);
-        }
-      });
-
-      const fromLabel = `Table ${activeTable.number}`;
-      const toLabel = `Table ${targetTable.number}`;
+      const fromLabel = activeTable.label || `Table ${activeTable.number}`;
+      const toLabel = targetTable.label || `Table ${targetTable.number}`;
       setSelectedTableNumber(String(targetTable.number));
       setTransferModalOpen(false);
       setTransferTargetId('');
@@ -551,10 +487,8 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         `Order #${activeRunningOrder.orderNumber} transferred from ${fromLabel} to ${toLabel}.`,
       );
     } catch (err) {
-      pushToast(
-        'error',
-        err instanceof Error ? err.message : 'Unable to transfer table right now.',
-      );
+      recordOpsError('waiter_table_transfer', err);
+      pushToast('error', formatSupabaseFriendlyError(err));
     } finally {
       setTransferringTable(false);
     }
@@ -752,7 +686,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       const safeSeats = Math.min(40, Math.max(1, targetTable.seats || guestCount || 4));
       const nextStatus: OrderRecord['status'] = isLocalOfflineMode ? 'preparing' : 'pending';
 
-      const occupyTableImmediately = async (orderId: string, requireFreeAtomic: boolean): Promise<boolean> => {
+      const occupyTableImmediately = async (orderId: string): Promise<boolean> => {
         const occupiedTableDoc: DiningTable = {
           id: targetTable.id,
           floorId: targetTable.floorId || 'hall',
@@ -765,27 +699,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           guestCount,
           serverName: cleanWaiter,
         };
-
-        if (requireFreeAtomic && !isLocalOfflineMode && user?.emailVerified) {
-          const claim = await runTransaction(db, async (tx) => {
-            const ref = doc(db, 'tables', targetTable.id);
-            const snap = await tx.get(ref);
-            const existing = snap.exists() ? (snap.data() as DiningTable) : null;
-            if (existing && existing.status === 'occupied' && existing.activeOrderId && existing.activeOrderId !== orderId) {
-              return {conflict: true as const, existingOrderId: existing.activeOrderId};
-            }
-            tx.set(ref, {...occupiedTableDoc, updatedAt: nowIso}, {merge: true});
-            return {conflict: false as const};
-          });
-          if (claim.conflict) {
-            pushToast(
-              'warning',
-              `${tableLabel} was just taken by another waiter! Refreshing live table order so you can add items instead.`,
-            );
-            return false;
-          }
-          return true;
-        }
 
         await safeSetDoc('tables', targetTable.id, {
           ...(occupiedTableDoc as unknown as Record<string, unknown>),
@@ -861,93 +774,28 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           updatedAt: nowIso,
         };
 
-        void occupyTableImmediately(activeRunningOrder.id, false);
-
         if (isLocalOfflineMode) {
+          void occupyTableImmediately(activeRunningOrder.id);
           void safeSetDoc(
             'orders',
             activeRunningOrder.id,
             finalOrderDoc as unknown as Record<string, unknown>,
           );
         } else {
-          let txSucceeded = false;
-          if (user?.emailVerified) {
-            try {
-              const txOrderDoc = await runTransaction(db, async (tx) => {
-                const orderRef = doc(db, 'orders', activeRunningOrder.id);
-                const snap = await tx.get(orderRef);
-                if (!snap.exists()) {
-                  return null;
-                }
-                const liveBase = normalizeOrderDoc(
-                  snap.id,
-                  snap.data() as Record<string, unknown>,
-                );
-                if (liveBase.status === 'completed' || liveBase.status === 'cancelled') {
-                  throw new Error(
-                    `Table order #${liveBase.orderNumber} was already ${liveBase.status} by Counter.`,
-                  );
-                }
-                const calc = buildRoundPatch(liveBase);
-                const patch = {
-                  items: calc.updatedItems,
-                  lastAddOnId: addOnId,
-                  lastAddOnItems: roundItems,
-                  lastAddOnAt: nowIso,
-                  subtotalPkr: calc.newSubtotal,
-                  totalPkr: calc.newTotal,
-                  paidPkr: calc.paySummary.totalValidPaidPkr,
-                  remainingBalancePkr: calc.paySummary.remainingBalancePkr,
-                  paymentStatus: calc.paySummary.legacyPaymentStatus,
-                  paymentStateNormalized: calc.paySummary.paymentStatusNormalized,
-                  guestCount,
-                  serverName: cleanWaiter,
-                  tableId: targetTable.id,
-                  tableLabel,
-                  notes: calc.roundNote,
-                  orderRevision: calc.nextRevision,
-                  updatedBy: verifiedActorEmail || cleanWaiter,
-                  updatedAt: nowIso,
-                };
-                tx.update(orderRef, patch);
-                return {
-                  ...liveBase,
-                  ...patch,
-                } as OrderRecord;
-              });
-              if (txOrderDoc) {
-                finalOrderDoc = txOrderDoc;
-                txSucceeded = true;
-              }
-            } catch (txErr) {
-              const msg = txErr instanceof Error ? txErr.message.toLowerCase() : '';
-              if (msg.includes('already completed') || msg.includes('already cancelled')) {
-                throw txErr;
-              }
-            }
+          if (!isSupabaseActive()) {
+            const cfgErr =
+              getOperationalBackendConfigError() ||
+              'Operational backend (Supabase) is not configured for adding table items.';
+            recordOpsError('waiter_add_items', new Error(cfgErr));
+            throw new Error(cfgErr);
           }
-          if (!txSucceeded) {
-            void safeUpdateDoc('orders', activeRunningOrder.id, {
-              items: localCalc.updatedItems,
-              lastAddOnId: addOnId,
-              lastAddOnItems: roundItems,
-              lastAddOnAt: nowIso,
-              subtotalPkr: localCalc.newSubtotal,
-              totalPkr: localCalc.newTotal,
-              paidPkr: localCalc.paySummary.totalValidPaidPkr,
-              remainingBalancePkr: localCalc.paySummary.remainingBalancePkr,
-              paymentStatus: localCalc.paySummary.legacyPaymentStatus,
-              paymentStateNormalized: localCalc.paySummary.paymentStatusNormalized,
-              guestCount,
-              serverName: cleanWaiter,
-              tableId: targetTable.id,
-              tableLabel,
-              notes: localCalc.roundNote,
-              orderRevision: localCalc.nextRevision,
-              updatedBy: verifiedActorEmail || cleanWaiter,
-              updatedAt: nowIso,
-            });
-          }
+          await tableAddItemsSupabase({
+            tableRef: targetTable.id,
+            items: roundItems,
+            note: localCalc.roundNote,
+            actorSource: 'waiter',
+          });
+          void refreshOrdersNow();
         }
 
         if (verifiedActorEmail) {
@@ -972,16 +820,36 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       } else {
         const orderId = generateIdempotentOrderId('wtr');
         const orderNumber = `DS-${Date.now().toString().slice(-4)}-${orderId.slice(-3).toUpperCase()}`;
-        const claimed = await occupyTableImmediately(orderId, true);
-        if (!claimed) {
-          setIsSubmitting(false);
-          return;
+        let createdOrderId = orderId;
+        let createdOrderNumber = orderNumber;
+        if (!isLocalOfflineMode && isOnline) {
+          if (!isSupabaseActive()) {
+            const cfgErr =
+              getOperationalBackendConfigError() ||
+              'Operational backend (Supabase) is not configured for opening a table order.';
+            recordOpsError('waiter_open_order', new Error(cfgErr));
+            throw new Error(cfgErr);
+          }
+          const rpcRes = await tableOpenOrderSupabase({
+            tableRef: targetTable.id,
+            guestCount,
+            items: cart,
+            notes: tableNote.trim() ? `[Spice: ${spiceLevel}] ${tableNote.trim()}` : `[Spice: ${spiceLevel}]`,
+            serverName: cleanWaiter,
+            channel: 'waiter_app',
+            idempotencyKey: orderId,
+          });
+          createdOrderId = rpcRes.orderId || orderId;
+          createdOrderNumber = rpcRes.orderNumber || orderNumber;
+          void refreshOrdersNow();
+        } else {
+          await occupyTableImmediately(orderId);
         }
 
         const newOrder: OrderRecord = {
-          id: orderId,
-          firestoreDocId: orderId,
-          orderNumber,
+          id: createdOrderId,
+          firestoreDocId: createdOrderId,
+          orderNumber: createdOrderNumber,
           idempotencyKey: orderId,
           channel: 'waiter_app',
           orderType: 'dine_in',
@@ -1016,28 +884,10 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           updatedAt: nowIso,
         };
 
-        const shouldAwaitCloud = !isLocalOfflineMode && isOnline;
-        try {
+        if (isLocalOfflineMode || !isOnline) {
           await safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
-            awaitCloud: shouldAwaitCloud,
+            awaitCloud: false,
           });
-        } catch (orderErr) {
-          if (shouldAwaitCloud) {
-            void safeSetDoc('tables', targetTable.id, {
-              id: targetTable.id,
-              floorId: targetTable.floorId || 'hall',
-              floorName: targetTable.floorName || 'Hall',
-              number: String(targetTable.number),
-              shape: targetTable.shape || 'square',
-              seats: safeSeats,
-              status: 'free',
-              guestCount: 0,
-              activeOrderId: '',
-              serverName: '',
-              updatedAt: new Date().toISOString(),
-            });
-          }
-          throw orderErr;
         }
 
         if (verifiedActorEmail) {
@@ -1052,7 +902,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         void handleDirectPrintOrder(newOrder, false, 'kitchen_ticket');
 
         setOrderSentSuccess({
-          orderNumber,
+          orderNumber: createdOrderNumber,
           table: tableLabel,
           guests: guestCount,
           total: cartTotalPkr,
@@ -2572,12 +2422,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                       onClick={async () => {
                         setDeletingAccount(true);
                         try {
-                          if (user?.uid) {
-                            await deleteDoc(doc(db, 'waiters', user.uid)).catch(() => {});
-                          }
-                          if (user?.email) {
-                            await deleteDoc(doc(db, 'authorizedEmails', user.email.trim().toLowerCase())).catch(() => {});
-                          }
                           if (auth.currentUser) {
                             await deleteUser(auth.currentUser).catch(() => {});
                           }

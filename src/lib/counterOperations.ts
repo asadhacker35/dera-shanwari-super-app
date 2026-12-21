@@ -57,34 +57,15 @@ export function getOccupiedTablesForBumpStrip(
   tables: readonly DiningTable[],
   orders: readonly OrderRecord[],
 ): BumpStripTableEntry[] {
-  const activeOrders = orders.filter(
-    (o) =>
-      o.orderType === 'dine_in' &&
-      o.status !== 'completed' &&
-      o.status !== 'cancelled' &&
-      o.operationalState !== 'BUMPED_INCOMPLETE' &&
-      o.operationalState !== 'COMPLETED' &&
-      o.operationalState !== 'CANCELLED' &&
-      o.operationalState !== 'ABANDONED',
-  );
-
   const entries: BumpStripTableEntry[] = [];
   for (const tbl of tables) {
     if (tbl.status !== 'occupied') continue;
-    const match =
-      (tbl.activeOrderId
-        ? activeOrders.find(
-            (o) => o.id === tbl.activeOrderId || o.firestoreDocId === tbl.activeOrderId,
-          )
-        : undefined) ||
-      activeOrders.find(
-        (o) => o.tableId === tbl.id || o.tableLabel === `Table ${tbl.number}`,
-      );
+    const match = getTableActiveOrder(tbl, orders);
     if (!match) continue;
     entries.push({
       tableId: tbl.id,
       tableNumber: String(tbl.number),
-      tableLabel: `T${tbl.number}`,
+      tableLabel: tbl.label || `T${tbl.number}`,
       orderId: match.id,
       orderNumber: match.orderNumber,
       totalPkr: Number(match.totalPkr || 0),
@@ -235,8 +216,11 @@ export function classifyCounterPipelineStage(order: OrderRecord): CounterPipelin
   if (st === 'ready' || op === 'READY') {
     return 'ready';
   }
-  if (st === 'preparing' || st === 'accepted' || op === 'PREPARING' || op === 'CONFIRMED') {
+  if (st === 'preparing' || op === 'PREPARING') {
     return 'preparing';
+  }
+  if (st === 'new' || st === 'pending' || st === 'accepted' || op === 'NEW' || op === 'CONFIRMED') {
+    return 'new';
   }
   return 'new';
 }
@@ -277,6 +261,16 @@ export function getCounterNonTableActiveCount(orders: readonly OrderRecord[]): n
   );
 }
 
+function normalizeTableToken(value?: string | null): string {
+  const clean = String(value || '').trim().toLowerCase();
+  if (!clean) return '';
+  return clean
+    .replace(/^table[-_\s]*/i, '')
+    .replace(/^tbl[-_\s]*/i, '')
+    .replace(/^t[-_\s]*/i, '')
+    .trim();
+}
+
 /**
  * Matches a dining table with its currently active non-terminal dine-in order.
  */
@@ -289,14 +283,25 @@ export function getTableActiveOrder(
   );
   if (table.activeOrderId) {
     const byId = activeTableOrders.find(
-      (o) => o.id === table.activeOrderId || o.firestoreDocId === table.activeOrderId,
+      (o) =>
+        o.id === table.activeOrderId ||
+        o.firestoreDocId === table.activeOrderId ||
+        (o.orderNumber && o.orderNumber === table.activeOrderId),
     );
     if (byId) return byId;
   }
+  const tableNumToken = normalizeTableToken(table.number);
+  const tableIdToken = normalizeTableToken(table.id);
   return (
-    activeTableOrders.find(
-      (o) => o.tableId === table.id || o.tableLabel === `Table ${table.number}`,
-    ) || null
+    activeTableOrders.find((o) => {
+      if (o.tableId && (o.tableId === table.id || o.tableId === String(table.number))) return true;
+      if (o.tableLabel && (o.tableLabel === `Table ${table.number}` || o.tableLabel === table.label)) return true;
+      const oIdToken = normalizeTableToken(o.tableId);
+      const oLabelToken = normalizeTableToken(o.tableLabel);
+      if (tableNumToken && (oIdToken === tableNumToken || oLabelToken === tableNumToken)) return true;
+      if (tableIdToken && (oIdToken === tableIdToken || oLabelToken === tableIdToken)) return true;
+      return false;
+    }) || null
   );
 }
 

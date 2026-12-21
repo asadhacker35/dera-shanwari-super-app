@@ -111,6 +111,7 @@ import {
   evaluateCodHandover,
   getOperationalStateRank,
   getOrCreateDeviceId,
+  isIncomingNewOrderStatus,
   isValidStaffEmailFormat,
   isVerifiedOnlinePaid,
   normalizeAuthorizedEmailKey,
@@ -132,25 +133,38 @@ import {
   resolveEffectiveRoles,
   toAdminRoleOrNull,
 } from '../lib/staffRoles';
-import {isSupabaseActive} from '../lib/backendMode';
+import {
+  getActiveBackendProvider,
+  getOperationalBackendConfigError,
+  isSupabaseActive,
+} from '../lib/backendMode';
+import {recordOpsError} from '../lib/opsErrorLog';
 import {
   formatSupabaseFriendlyError,
-  onSupabaseAuthChange,
   resolveSupabaseStaffAccess,
-  signInWithGoogleSupabase,
-  signOutSupabase,
 } from '../lib/supabaseAuth';
 import {
+  mapSupabaseRowToOrder,
+  mapSupabaseRowToTable,
+} from '../lib/firebaseToSupabaseMapper';
+import {
   assignRiderAtomicSupabase,
+  assignRiderViaServerProxy,
   deleteCollectionDocSupabase,
+  fetchRiderStateViaServerProxy,
+  fetchSupabaseOrdersPage,
+  fetchSupabaseOrdersViaServerProxy,
   fetchSupabasePublicCatalog,
   fetchSupabaseStaffPortalData,
+  fetchSupabaseTablesDirect,
+  fetchSupabaseTablesViaServerProxy,
   transitionOrderStageSupabase,
   upsertCollectionDocSupabase,
 } from '../lib/supabaseDb';
 import {subscribePortalRealtime} from '../lib/supabaseRealtime';
 import {
   enqueueSupabaseOfflineOperation,
+  flushSupabaseOfflineQueue,
   startAutomaticOfflineSync,
 } from '../lib/supabaseOfflineSync';
 import type {
@@ -428,7 +442,12 @@ interface AdminDataContextValue {
   deleteCustomerRecord: (customerId: string, reason?: string) => Promise<{ok: boolean; message: string}>;
   closeCurrentBusinessDay: (downloadPdf?: boolean) => Promise<DailyReportRecord>;
 
+  ordersTotalCount: number | null;
+  hasMoreOrders: boolean;
+  isLoadingMoreOrders: boolean;
+  loadMoreOrders: () => Promise<number>;
   refreshOrdersNow: () => Promise<OrderRecord[]>;
+  patchLocalTables: (patches: Array<{tableId: string; patch: Partial<DiningTable>}>) => void;
   transitionOrderStage: (
     order: OrderRecord,
     targetStage: CounterTargetStage,
@@ -788,6 +807,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       ),
     ),
   );
+  const [ordersTotalCount, setOrdersTotalCount] = useState<number | null>(null);
+  const [hasMoreOrders, setHasMoreOrders] = useState<boolean>(false);
+  const [isLoadingMoreOrders, setIsLoadingMoreOrders] = useState<boolean>(false);
   const [printJobs, setPrintJobs] = useState<PrintJob[]>(() =>
     (initialSnapshot?.printJobs || []).map((j) => ({
       ...j,
@@ -1021,7 +1043,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
   // Real-time subscription to centralized Daily Offers (scoped to published-only until Admin/Counter auth resolves)
   useEffect(() => {
-    if (!authReady) return;
+    if (isSupabaseActive() || !authReady) return;
     if (isAuthorizedAdmin || isCounterAuthorized) {
       return subscribeAllDailyOffers((list) => {
         setDailyOffers(list);
@@ -1046,22 +1068,44 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       let cancelled = false;
       let unsubRealtime: (() => void) | null = null;
       let stopOfflineSync: (() => void) | null = null;
+      let realtimeDebounceTimer: number | null = null;
+      let refreshInFlight = false;
+      let pendingStaffRefresh = false;
 
       const refreshSupabasePortalData = async (signedIn: boolean) => {
+        if (cancelled) return;
+        if (refreshInFlight) {
+          pendingStaffRefresh = pendingStaffRefresh || signedIn;
+          return;
+        }
+        refreshInFlight = true;
         try {
-          const catalog = await fetchSupabasePublicCatalog();
-          if (cancelled) return;
-          if (catalog.settings) setSettings((prev) => ({...prev, ...catalog.settings}));
-          if (catalog.categories.length > 0) setCategories(catalog.categories);
-          if (catalog.menuItems.length > 0) setMenuItems(catalog.menuItems);
-          if (catalog.dailyOffers.length > 0) setDailyOffers(catalog.dailyOffers);
-          if (catalog.floors.length > 0) setFloors(catalog.floors);
-          if (catalog.tables.length > 0) setTables(catalog.tables);
+          let fetchedTablesCount = 0;
+          // 1. Load public catalog independently so a catalog table failure never blocks staff orders
+          try {
+            const catalog = await fetchSupabasePublicCatalog();
+            if (cancelled) return;
+            if (catalog.settings) setSettings((prev) => ({...prev, ...catalog.settings}));
+            if (catalog.categories.length > 0) setCategories(catalog.categories);
+            if (catalog.menuItems.length > 0) setMenuItems(catalog.menuItems);
+            if (catalog.dailyOffers.length > 0) setDailyOffers(catalog.dailyOffers);
+            if (catalog.floors.length > 0) setFloors(catalog.floors);
+            if (catalog.tables.length > 0) {
+              fetchedTablesCount = catalog.tables.length;
+              setTables(catalog.tables);
+            }
+          } catch (catErr) {
+            console.warn('[DeraSupabase:Catalog] Failed loading catalog snapshot:', formatSupabaseFriendlyError(catErr));
+          }
 
           if (signedIn) {
             const data = await fetchSupabaseStaffPortalData();
             if (cancelled) return;
+
+            // Set orders immediately from direct Supabase browser client read — NEVER block on /api/ops/orders.
             setOrders(data.orders);
+            setOrdersTotalCount(typeof data.ordersMeta.totalCount === 'number' ? data.ordersMeta.totalCount : null);
+            setHasMoreOrders(Boolean(data.ordersMeta.hasMore));
             setCustomers(data.customers);
             setKhataTransactions(data.khataTransactions);
             setRiders(data.riders);
@@ -1079,23 +1123,95 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             setNotifications(data.notifications);
             setHeldSales(data.heldSales);
             setLastSyncedAt(new Date().toISOString());
+
+            if (signedIn && auth.currentUser) {
+              const idTokenForFallback = await auth.currentUser.getIdToken().catch(() => '');
+              if (idTokenForFallback) {
+                // Authenticated fallback for tables when anon hit 42501 or returned empty
+                if (fetchedTablesCount === 0) {
+                  const proxyTables = await fetchSupabaseTablesViaServerProxy(idTokenForFallback).catch(() => []);
+                  if (!cancelled && proxyTables.length > 0) setTables(proxyTables);
+                }
+                // Authenticated fallback for riders & assignments if direct anon reads failed
+                if (data.failedTables.includes('riders') || data.failedTables.includes('rider_assignments')) {
+                  const riderState = await fetchRiderStateViaServerProxy(idTokenForFallback).catch(() => null);
+                  if (!cancelled && riderState) {
+                    if (Array.isArray(riderState.riders)) setRiders(riderState.riders);
+                    setRiderAssignments(riderState.assignments);
+                  }
+                }
+              }
+            }
+
+            if (data.ordersMeta.error) {
+              if (data.orders.length === 0 && auth.currentUser) {
+                const idToken = await auth.currentUser.getIdToken().catch(() => '');
+                if (idToken) {
+                  const proxyRes = await fetchSupabaseOrdersViaServerProxy(idToken, 350, 0);
+                  if (cancelled) return;
+                  if (!proxyRes.error) {
+                    setOrders(proxyRes.orders);
+                    setOrdersTotalCount(typeof proxyRes.totalCount === 'number' ? proxyRes.totalCount : null);
+                    setHasMoreOrders(Boolean(proxyRes.hasMore));
+                    setLastSyncError(null);
+                  } else {
+                    console.error('[OrdersSync] Both direct anon read and /api/ops/orders failed:', {
+                      direct: data.ordersMeta.errorCode || data.ordersMeta.error,
+                      proxy: proxyRes.error,
+                    });
+                    setLastSyncError(
+                      `Orders sync error: ${data.ordersMeta.error} (proxy fallback: ${proxyRes.error})`,
+                    );
+                  }
+                } else {
+                  setLastSyncError(`Orders sync warning (${data.ordersMeta.source}): ${data.ordersMeta.error}`);
+                }
+              } else {
+                setLastSyncError(`Orders sync warning (${data.ordersMeta.source}): ${data.ordersMeta.error}`);
+              }
+            } else {
+              setLastSyncError(null);
+            }
           }
         } catch (err) {
           if (!cancelled) {
             setLastSyncError(formatSupabaseFriendlyError(err));
           }
+        } finally {
+          refreshInFlight = false;
+          if (!cancelled && pendingStaffRefresh) {
+            const nextSignedIn = pendingStaffRefresh;
+            pendingStaffRefresh = false;
+            void refreshSupabasePortalData(nextSignedIn);
+          }
         }
       };
 
-      const handleSession = async (session: import('@supabase/supabase-js').Session | null) => {
+      const scheduleRealtimeRefresh = () => {
+        if (cancelled || typeof window === 'undefined') return;
+        if (realtimeDebounceTimer !== null) {
+          window.clearTimeout(realtimeDebounceTimer);
+        }
+        realtimeDebounceTimer = window.setTimeout(() => {
+          realtimeDebounceTimer = null;
+          void refreshSupabasePortalData(true);
+        }, 350);
+      };
+
+      const handleFirebaseUser = async (fbUser: User | null) => {
         if (cancelled) return;
         unsubRealtime?.();
         unsubRealtime = null;
         stopOfflineSync?.();
         stopOfflineSync = null;
+        if (realtimeDebounceTimer !== null && typeof window !== 'undefined') {
+          window.clearTimeout(realtimeDebounceTimer);
+          realtimeDebounceTimer = null;
+        }
 
-        if (!session?.user) {
+        if (!fbUser) {
           setUser(null);
+          setSuperAdminClaim(null);
           setCurrentAuthRecord(null);
           setAdminProfile(null);
           setWaiterProfile(null);
@@ -1105,41 +1221,67 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           return;
         }
 
-        const supaUser = session.user;
-        const compatUser = {
-          uid: supaUser.id,
-          email: supaUser.email || null,
-          emailVerified: true,
-          displayName:
-            (supaUser.user_metadata?.full_name as string) ||
-            (supaUser.user_metadata?.name as string) ||
-            supaUser.email?.split('@')[0] ||
-            'Staff',
-          photoURL: (supaUser.user_metadata?.avatar_url as string) || null,
-          getIdToken: async () => session.access_token,
-          getIdTokenResult: async () => ({
-            token: session.access_token,
-            claims: {superAdmin: isSuperAdminEmail(supaUser.email || '')},
-          }),
-        } as unknown as User;
+        setUser(fbUser);
+        setAuthError(null);
+        loggedOutExplicitlyRef.current = false;
+        setLoggedOutExplicitly(false);
 
-        setUser(compatUser);
-        const portalHint: 'admin' | 'counter' | 'waiter' =
-          typeof window !== 'undefined' && window.location.search.includes('mode=waiter')
+        const emailLower = normalizeAuthorizedEmailKey(fbUser.email || '');
+        if (!fbUser.emailVerified) {
+          setSuperAdminClaim(null);
+          setCurrentAuthRecord(null);
+          setAdminProfile(null);
+          setWaiterProfile(null);
+          setWaiterProfileLoaded(true);
+          setAuthError('Please verify your Google email address before accessing staff portals.');
+          setAuthReady(true);
+          void refreshSupabasePortalData(false);
+          return;
+        }
+
+        if (isSuperAdminEmail(emailLower)) {
+          try {
+            const tokenResult = await fbUser.getIdTokenResult();
+            setSuperAdminClaim(
+              typeof tokenResult?.claims?.superAdmin === 'boolean'
+                ? tokenResult.claims.superAdmin
+                : null,
+            );
+          } catch {
+            setSuperAdminClaim(null);
+          }
+        } else {
+          setSuperAdminClaim(null);
+        }
+
+        const searchStr = typeof window !== 'undefined' ? window.location.search : '';
+        const portalHint: 'admin' | 'counter' | 'waiter' | 'rider' =
+          searchStr.includes('mode=waiter')
             ? 'waiter'
-            : typeof window !== 'undefined' && window.location.search.includes('mode=counter')
+            : searchStr.includes('mode=counter')
               ? 'counter'
-              : 'admin';
+              : searchStr.includes('mode=rider')
+                ? 'rider'
+                : 'admin';
 
-        const resolved = await resolveSupabaseStaffAccess(supaUser, portalHint);
+        const resolved = await resolveSupabaseStaffAccess(
+          {
+            id: fbUser.uid,
+            email: fbUser.email,
+            displayName: fbUser.displayName,
+            photoURL: fbUser.photoURL,
+            createdAt: fbUser.metadata?.creationTime || null,
+          },
+          portalHint,
+        );
         if (cancelled) return;
 
         setCurrentAuthRecord(resolved.staffRecord);
         setAdminProfile(resolved.adminProfile);
         if (resolved.roles.includes('waiter') || resolved.isOwner) {
           setWaiterProfile({
-            id: supaUser.id,
-            uid: supaUser.id,
+            id: fbUser.uid,
+            uid: fbUser.uid,
             email: resolved.email,
             name: resolved.adminProfile?.name || resolved.email.split('@')[0],
             status: 'approved',
@@ -1155,11 +1297,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         if (cancelled || !resolved.authorized) return;
 
         unsubRealtime = subscribePortalRealtime({
-          channelName: `dera_${portalHint}_${supaUser.id.slice(0, 8)}`,
+          channelName: `dera_${portalHint}_${fbUser.uid.slice(0, 8)}`,
           tables: [
             'orders',
             'order_items',
             'dining_tables',
+            'restaurant_tables',
             'payments',
             'rider_assignments',
             'riders',
@@ -1173,7 +1316,86 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             'khata_transactions',
             'inventory_items',
           ],
-          onTableChange: () => {
+          onTableChange: (table, eventType, record) => {
+            if (!cancelled && record && typeof record === 'object') {
+              if (table === 'orders') {
+                if (eventType === 'DELETE') {
+                  const delId = String(record.external_id ?? record.id ?? '');
+                  const delDocId = String(record.id ?? '');
+                  const delNum = String(record.order_number ?? '');
+                  if (delId || delDocId || delNum) {
+                    setOrders((prev) =>
+                      prev.filter(
+                        (o) =>
+                          !(
+                            (delId && o.id === delId) ||
+                            (delDocId && (o.firestoreDocId === delDocId || o.id === delDocId)) ||
+                            (delNum && o.orderNumber === delNum)
+                          ),
+                      ),
+                    );
+                  }
+                } else if (eventType === 'INSERT' || eventType === 'UPDATE') {
+                  const mapped = mapSupabaseRowToOrder(record);
+                  if (mapped.id || mapped.orderNumber) {
+                    setOrders((prev) => {
+                      const idx = prev.findIndex(
+                        (o) =>
+                          o.id === mapped.id ||
+                          (mapped.firestoreDocId && o.firestoreDocId === mapped.firestoreDocId) ||
+                          (mapped.orderNumber && o.orderNumber === mapped.orderNumber),
+                      );
+                      if (idx === -1) {
+                        return [mapped, ...prev];
+                      }
+                      const existing = prev[idx];
+                      const merged: OrderRecord = {
+                        ...existing,
+                        ...mapped,
+                        items: mapped.items.length > 0 ? mapped.items : existing.items,
+                      };
+                      const next = [...prev];
+                      next[idx] = merged;
+                      return next;
+                    });
+                  }
+                }
+              } else if (table === 'dining_tables' || table === 'restaurant_tables') {
+                if (eventType === 'DELETE') {
+                  const delTableId = String(record.external_id ?? record.table_id ?? record.id ?? '');
+                  const delTableNum = record.number ?? record.table_no;
+                  if (delTableId || delTableNum != null) {
+                    setTables((prev) =>
+                      prev.filter(
+                        (t) =>
+                          !(
+                            (delTableId && t.id === delTableId) ||
+                            (delTableNum != null && String(t.number) === String(delTableNum))
+                          ),
+                      ),
+                    );
+                  }
+                } else if (eventType === 'INSERT' || eventType === 'UPDATE') {
+                  const mappedTable = mapSupabaseRowToTable(record);
+                  if (mappedTable.id) {
+                    setTables((prev) => {
+                      const idx = prev.findIndex(
+                        (t) =>
+                          t.id === mappedTable.id ||
+                          (mappedTable.number && String(t.number) === String(mappedTable.number)),
+                      );
+                      if (idx === -1) return [...prev, mappedTable];
+                      const next = [...prev];
+                      next[idx] = {...prev[idx], ...mappedTable};
+                      return next;
+                    });
+                  }
+                }
+              }
+            }
+            scheduleRealtimeRefresh();
+          },
+          onReconnect: () => {
             void refreshSupabasePortalData(true);
           },
         });
@@ -1182,7 +1404,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           setPendingSyncCount(summary.remaining);
           if (summary.synced > 0) {
             setLastSyncedAt(new Date().toISOString());
-            void refreshSupabasePortalData(true);
+            scheduleRealtimeRefresh();
           }
           if (summary.conflicts > 0) {
             pushToast(
@@ -1193,13 +1415,34 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         });
       };
 
-      const unsubAuthSupa = onSupabaseAuthChange((session) => {
-        void handleSession(session);
+      const onBrowserOnline = () => {
+        if (!cancelled) void refreshSupabasePortalData(Boolean(auth.currentUser));
+      };
+      const onVisibilityChange = () => {
+        if (!cancelled && typeof document !== 'undefined' && document.visibilityState === 'visible') {
+          void refreshSupabasePortalData(Boolean(auth.currentUser));
+        }
+      };
+      if (typeof window !== 'undefined') {
+        window.addEventListener('online', onBrowserOnline);
+        document.addEventListener('visibilitychange', onVisibilityChange);
+      }
+
+      const unsubAuthFb = onAuthStateChanged(auth, (fbUser) => {
+        void handleFirebaseUser(fbUser);
       });
 
       return () => {
         cancelled = true;
-        unsubAuthSupa();
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('online', onBrowserOnline);
+          document.removeEventListener('visibilitychange', onVisibilityChange);
+        }
+        if (realtimeDebounceTimer !== null && typeof window !== 'undefined') {
+          window.clearTimeout(realtimeDebounceTimer);
+          realtimeDebounceTimer = null;
+        }
+        unsubAuthFb();
         unsubRealtime?.();
         stopOfflineSync?.();
       };
@@ -1503,6 +1746,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
   // Real-time session revalidation watcher: if Admin suspends/revokes a Gmail account, kick out immediately!
   useEffect(() => {
+    if (isSupabaseActive()) return;
     if (!user || !user.emailVerified || !isOnline) return;
     const emailLower = normalizeAuthorizedEmailKey(user.email || '');
     if (!emailLower || isPrimaryOwnerEmail(emailLower) || !isValidStaffEmailFormat(emailLower)) return;
@@ -1607,7 +1851,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
   // Real-time Waiter approval watcher & auto-request creation for standalone Waiter App
   useEffect(() => {
-    if (!disableAutoPrint) return;
+    if (isSupabaseActive() || !disableAutoPrint) return;
     if (!user || !user.emailVerified) {
       if (loggedOutExplicitly) {
         setWaiterProfile(null);
@@ -1724,6 +1968,38 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       if (!cleanName) return;
       const cleanPhone = (phone || '').trim().slice(0, 32);
       const nowIso = new Date().toISOString();
+      if (isSupabaseActive()) {
+        const nextWaiter: WaiterRecord = waiterProfile
+          ? {
+              ...waiterProfile,
+              name: cleanName,
+              phone: cleanPhone,
+              photoUrl: user.photoURL || waiterProfile.photoUrl || '',
+              lastSeenAt: nowIso,
+              updatedAt: nowIso,
+            }
+          : {
+              id: user.uid,
+              uid: user.uid,
+              email: user.email || '',
+              photoUrl: user.photoURL || '',
+              name: cleanName,
+              phone: cleanPhone,
+              status: 'pending',
+              lastSeenAt: nowIso,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            };
+        await upsertCollectionDocSupabase('waiters', user.uid, nextWaiter as unknown as Record<string, unknown>);
+        setWaiterProfile(nextWaiter);
+        try {
+          localStorage.setItem('dera_waiter_name_v1', cleanName);
+        } catch {
+          // ignore
+        }
+        pushToast('success', 'Waiter details saved and sent to Admin.');
+        return;
+      }
       const waiterRef = doc(db, 'waiters', user.uid);
       if (waiterProfile) {
         await updateDoc(waiterRef, {
@@ -1801,15 +2077,11 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       }
     }
     try {
-      if (isSupabaseActive()) {
-        await signInWithGoogleSupabase();
-        return;
-      }
       // Must be invoked synchronously inside the user tap gesture so mobile Chrome does not block the popup
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const code = (err as {code?: string})?.code || '';
-      if (code === 'auth/popup-blocked') {
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
         try {
           await signInWithRedirect(auth, googleProvider);
           return;
@@ -1837,10 +2109,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       return;
     }
     try {
-      if (isSupabaseActive()) {
-        await signInWithGoogleSupabase();
-        return;
-      }
       await signInWithRedirect(auth, googleProvider);
     } catch (err) {
       const msg = formatAuthErrorMessage(err);
@@ -1888,10 +2156,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     writeCachedAdminSession(null);
     writeCachedWaiterSession(null);
     clearWorkspaceSnapshot();
-    if (isSupabaseActive()) {
-      await signOutSupabase();
-      return;
-    }
     await signOut(auth);
   }, []);
 
@@ -1911,6 +2175,45 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     syncingRef.current = true;
     setIsSyncing(true);
     try {
+      if (isSupabaseActive()) {
+        const searchStr = typeof window !== 'undefined' ? window.location.search : '';
+        const portalHint: 'admin' | 'counter' | 'waiter' | 'rider' = searchStr.includes('mode=waiter')
+          ? 'waiter'
+          : searchStr.includes('mode=counter')
+            ? 'counter'
+            : searchStr.includes('mode=rider')
+              ? 'rider'
+              : 'admin';
+        const summary = await flushSupabaseOfflineQueue(getOrCreateDeviceId(), portalHint);
+        const queuedOps = await getOfflineOps();
+        let supaSynced = summary.synced;
+        for (const op of queuedOps) {
+          try {
+            if (op.action === 'delete') {
+              await deleteCollectionDocSupabase(op.collectionName, op.docId);
+            } else if (op.payload) {
+              await upsertCollectionDocSupabase(op.collectionName, op.docId, op.payload);
+            }
+            await removeOfflineOp(op.id);
+            queuedDocKeysRef.current.delete(`${op.collectionName}:${op.docId}`);
+            supaSynced += 1;
+          } catch (opErr) {
+            const msg = formatSupabaseFriendlyError(opErr);
+            await updateOfflineOpRetry(op.id, msg);
+            setLastSyncError(msg);
+          }
+        }
+        const remainingLegacy = await getOfflineOps();
+        setPendingSyncCount(remainingLegacy.length + summary.remaining);
+        if (remainingLegacy.length === 0 && summary.remaining === 0) {
+          setLastSyncError(null);
+        }
+        if (supaSynced > 0) {
+          setLastSyncedAt(new Date().toISOString());
+          pushToast('success', `Synced ${supaSynced} offline operation(s) to Supabase!`);
+        }
+        return;
+      }
       const ops = (await getOfflineOps()).sort((a, b) => {
         const tDiff = compareDateAsc(a.createdAt, b.createdAt);
         if (tDiff !== 0) return tDiff;
@@ -2525,6 +2828,61 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         pendingSync: offline,
       });
 
+      const isMenuFirestoreCollection =
+        collectionName === 'menuCategories' ||
+        collectionName === 'menuItems' ||
+        collectionName === 'dailyOffers' ||
+        collectionName === 'publicSettings' ||
+        collectionName === 'menuManagers';
+
+      if (isSupabaseActive() && !isMenuFirestoreCollection) {
+        if (offline) {
+          if (collectionName === 'orders') {
+            await enqueueSupabaseOfflineOperation({
+              idempotencyKey: String(clean.idempotencyKey || `${collectionName}:${docId}:${Date.now()}`),
+              deviceId: getOrCreateDeviceId(),
+              appRole: isWaiterStaff && !isCounterStaff ? 'waiter' : 'counter',
+              operationType: 'create_order',
+              entityType: 'orders',
+              entityExternalId: docId,
+              payload: {order: clean, items: Array.isArray(clean.items) ? clean.items : []},
+            });
+            setPendingSyncCount((c) => c + 1);
+            return;
+          }
+          queuedDocKeysRef.current.add(`${collectionName}:${docId}`);
+          await enqueueOfflineOp({
+            id: makeQueueOpId(collectionName, docId),
+            idempotencyKey: `${collectionName}:${docId}:${Date.now()}`,
+            collectionName,
+            docId,
+            action: 'set',
+            payload: clean,
+            createdAt: new Date().toISOString(),
+          }).then(() => refreshPendingCount());
+          return;
+        }
+        try {
+          await upsertCollectionDocSupabase(collectionName, docId, clean);
+          setLastSyncedAt(new Date().toISOString());
+        } catch (err) {
+          recordOpsError(`set_${collectionName}`, err);
+          pushToast('error', formatSupabaseFriendlyError(err));
+          if (options?.awaitCloud) throw err;
+        }
+        return;
+      }
+
+      if (!isMenuFirestoreCollection && !isSupabaseActive()) {
+        const cfgErr =
+          getOperationalBackendConfigError() ||
+          `Operational backend (Supabase) is not configured for writing "${collectionName}".`;
+        recordOpsError(`set_${collectionName}`, new Error(cfgErr));
+        pushToast('error', cfgErr);
+        if (options?.awaitCloud) throw new Error(cfgErr);
+        return;
+      }
+
       if (offline) {
         queuedDocKeysRef.current.add(`${collectionName}:${docId}`);
         await enqueueOfflineOp({
@@ -2536,30 +2894,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           payload: clean,
           createdAt: new Date().toISOString(),
         }).then(() => refreshPendingCount());
-        return;
-      }
-
-      if (isSupabaseActive()) {
-        if (offline && collectionName === 'orders') {
-          await enqueueSupabaseOfflineOperation({
-            idempotencyKey: String(clean.idempotencyKey || `${collectionName}:${docId}:${Date.now()}`),
-            deviceId: getOrCreateDeviceId(),
-            appRole: isWaiterStaff && !isCounterStaff ? 'waiter' : 'counter',
-            operationType: 'create_order',
-            entityType: 'orders',
-            entityExternalId: docId,
-            payload: {order: clean, items: Array.isArray(clean.items) ? clean.items : []},
-          });
-          setPendingSyncCount((c) => c + 1);
-          return;
-        }
-        try {
-          await upsertCollectionDocSupabase(collectionName, docId, clean);
-          setLastSyncedAt(new Date().toISOString());
-        } catch (err) {
-          pushToast('error', formatSupabaseFriendlyError(err));
-          if (options?.awaitCloud) throw err;
-        }
         return;
       }
 
@@ -2699,7 +3033,14 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         collectionName === 'orders'
           ? orders.find((o) => o.id === docId || o.firestoreDocId === docId)
           : undefined;
-      if (isSupabaseActive()) {
+      const isMenuFirestoreCollection =
+        collectionName === 'menuCategories' ||
+        collectionName === 'menuItems' ||
+        collectionName === 'dailyOffers' ||
+        collectionName === 'publicSettings' ||
+        collectionName === 'menuManagers';
+
+      if (isSupabaseActive() && !isMenuFirestoreCollection) {
         try {
           await upsertCollectionDocSupabase(collectionName, docId, {
             ...(matchedOrder || {}),
@@ -2707,8 +3048,18 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           });
           setLastSyncedAt(new Date().toISOString());
         } catch (err) {
+          recordOpsError(`update_${collectionName}`, err);
           pushToast('error', formatSupabaseFriendlyError(err));
         }
+        return;
+      }
+
+      if (!isMenuFirestoreCollection && !isSupabaseActive()) {
+        const cfgErr =
+          getOperationalBackendConfigError() ||
+          `Operational backend (Supabase) is not configured for updating "${collectionName}".`;
+        recordOpsError(`update_${collectionName}`, new Error(cfgErr));
+        pushToast('error', cfgErr);
         return;
       }
 
@@ -2794,11 +3145,31 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         return;
       }
 
-      if (isSupabaseActive()) {
-        await deleteCollectionDocSupabase(collectionName, docId);
-        applyOptimisticMutation(collectionName, docId, 'delete');
-        setLastSyncedAt(new Date().toISOString());
+      const isMenuFirestoreCollection =
+        collectionName === 'menuCategories' ||
+        collectionName === 'menuItems' ||
+        collectionName === 'dailyOffers' ||
+        collectionName === 'publicSettings' ||
+        collectionName === 'menuManagers';
+
+      if (isSupabaseActive() && !isMenuFirestoreCollection) {
+        try {
+          await deleteCollectionDocSupabase(collectionName, docId);
+          applyOptimisticMutation(collectionName, docId, 'delete');
+          setLastSyncedAt(new Date().toISOString());
+        } catch (err) {
+          recordOpsError(`delete_${collectionName}`, err);
+          throw err;
+        }
         return;
+      }
+
+      if (!isMenuFirestoreCollection && !isSupabaseActive()) {
+        const cfgErr =
+          getOperationalBackendConfigError() ||
+          `Operational backend (Supabase) is not configured for deleting "${collectionName}".`;
+        recordOpsError(`delete_${collectionName}`, new Error(cfgErr));
+        throw new Error(cfgErr);
       }
 
       try {
@@ -2834,34 +3205,57 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       if (!order?.id) {
         throw new Error('Cannot delete order: missing order ID.');
       }
+      const statusLower = String(order.status || '').toLowerCase();
+      const payLower = String(order.paymentStatus || '').toLowerCase();
+      if (payLower === 'paid' || statusLower === 'completed' || Number(order.paidPkr || 0) > 0) {
+        throw new Error(
+          'Financial record protection: paid or completed orders cannot be deleted. Use audited cancel/refund override to preserve accounting history.',
+        );
+      }
       if (deletingOrderIdsRef.current.has(order.id)) {
         return;
       }
       deletingOrderIdsRef.current.add(order.id);
       try {
-        await safeDeleteDoc('orders', order.id);
-        if (isOnline && user && user.emailVerified) {
-          await deleteDoc(doc(db, 'publicOrderTracking', order.id)).catch(() => {
-            // Tracking record may not exist for POS walk-in orders; safe to ignore
-          });
-        }
+        const nowIso = new Date().toISOString();
+        const actor = user?.email || adminProfile?.email || 'admin';
+        const auditId = `audit_softdel_ord_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        await safeSetDoc('auditLogs', auditId, {
+          id: auditId,
+          action: 'order_soft_deleted',
+          entityType: 'order',
+          entityId: order.id,
+          summary: `Soft-deleted order #${order.orderNumber}`,
+          details: `Status before delete: ${order.status}, total: Rs ${order.totalPkr}`,
+          actorEmail: actor,
+          actorUid: user?.uid || '',
+          createdAt: nowIso,
+        });
+        await safeUpdateDoc('orders', order.id, {
+          status: 'cancelled',
+          cancelReason: `Soft-deleted by ${actor}`,
+          notes: [order.notes, `[SOFT_DELETED ${nowIso} by ${actor}]`].filter(Boolean).join(' | '),
+          updatedBy: actor,
+          updatedAt: nowIso,
+        });
         if (order.tableId) {
           const linkedTable = tables.find((t) => t.id === order.tableId);
-          if (linkedTable && (linkedTable.activeOrderId === order.id || linkedTable.status === 'occupied')) {
+          if (linkedTable && linkedTable.activeOrderId === order.id) {
             await safeUpdateDoc('tables', order.tableId, {
               status: 'free',
               guestCount: 0,
               activeOrderId: '',
               serverName: '',
+              updatedAt: nowIso,
             });
           }
         }
-        pushToast('success', `Order ${order.orderNumber} permanently deleted.`);
+        pushToast('success', `Order #${order.orderNumber} safely archived (soft-deleted) with audit trail.`);
       } finally {
         deletingOrderIdsRef.current.delete(order.id);
       }
     },
-    [isOwner, isAuthorizedAdmin, safeDeleteDoc, safeUpdateDoc, isOnline, user, tables, pushToast],
+    [isOwner, isAuthorizedAdmin, user, adminProfile, safeSetDoc, safeUpdateDoc, tables, pushToast],
   );
 
   const deleteRiderProfile = useCallback(
@@ -3189,6 +3583,83 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const userUid = user?.uid || null;
   const userEmailVerified = Boolean(user?.emailVerified);
   useEffect(() => {
+    if (isSupabaseActive()) return;
+    if (getActiveBackendProvider() === 'supabase') {
+      const cfgErr = getOperationalBackendConfigError();
+      if (cfgErr) {
+        recordOpsError('supabase_env_config', new Error(cfgErr));
+      }
+      // Keep Firebase menu catalog live for Admin/Counter/Waiter without touching denied operational collections
+      if (!authReady) return;
+      const unsubsMenu: (() => void)[] = [];
+      unsubsMenu.push(
+        onSnapshot(
+          query(collection(db, 'menuCategories'), limit(100)),
+          (snap) => {
+            const list = snap.docs
+              .map((d) => {
+                const raw = d.data() as Record<string, unknown>;
+                return {
+                  ...(raw as unknown as MenuCategory),
+                  id: d.id,
+                  name: String(raw.name || d.id),
+                  sortOrder: Number(raw.sortOrder ?? 999) || 0,
+                  active: raw.active !== false,
+                };
+              })
+              .sort((a, b) => a.sortOrder - b.sortOrder);
+            setCategories(list);
+          },
+          () => {},
+        ),
+      );
+      unsubsMenu.push(
+        onSnapshot(
+          query(collection(db, 'menuItems'), limit(300)),
+          (snap) => {
+            const list = snap.docs.map((d) => {
+              const raw = d.data() as Record<string, unknown>;
+              return applyDefaultCatalogVariants({
+                ...(raw as unknown as MenuItem),
+                id: d.id,
+                name: String(raw.name || d.id),
+                categoryId: String(raw.categoryId || ''),
+                categoryName: String(raw.categoryName || ''),
+                pricePkr: Number(raw.pricePkr ?? raw.price ?? 0) || 0,
+                available: raw.available !== false,
+              });
+            });
+            setMenuItems(list);
+          },
+          () => {},
+        ),
+      );
+      unsubsMenu.push(
+        onSnapshot(
+          doc(db, 'publicSettings', 'default'),
+          (snap) => {
+            if (!snap.exists()) return;
+            const d = snap.data() as Partial<RestaurantSettings>;
+            setSettings((prev) => ({
+              ...DEFAULT_SETTINGS,
+              ...prev,
+              ...d,
+              id: 'default',
+            }));
+          },
+          () => {},
+        ),
+      );
+      return () => {
+        for (const u of unsubsMenu) {
+          try {
+            u();
+          } catch {
+            // ignore teardown error
+          }
+        }
+      };
+    }
     const canAttachAdmin = Boolean(authReady && isAuthorizedAdmin && userUid && userEmailVerified);
     const canAttachCounter = Boolean(
       authReady &&
@@ -4073,8 +4544,52 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
       try {
         if (isSupabaseActive()) {
-          await assignRiderAtomicSupabase(orderDocId, rider.id);
-          pushToast('success', `Rider ${rider.name} assigned to #${order.orderNumber} via Supabase.`);
+          if (
+            order.riderId &&
+            order.riderId !== rider.id &&
+            options?.allowReassign === false
+          ) {
+            pushToast(
+              'warning',
+              `Order #${order.orderNumber} is already assigned to ${order.riderName || order.riderId}. Confirm reassignment first.`,
+            );
+            return;
+          }
+          try {
+            await assignRiderAtomicSupabase(orderDocId, rider.id);
+          } catch (directAssignErr) {
+            if (auth.currentUser) {
+              const idToken = await auth.currentUser.getIdToken().catch(() => '');
+              if (idToken) {
+                await assignRiderViaServerProxy(idToken, {
+                  orderId: orderDocId,
+                  riderId: rider.id,
+                  allowReassign: options?.allowReassign !== false,
+                });
+              } else {
+                throw directAssignErr;
+              }
+            } else {
+              throw directAssignErr;
+            }
+          }
+          // Immediate optimistic local sync across Counter & Admin + background DB refresh
+          setOrders((prev) =>
+            prev.map((o) =>
+              o.id === order.id || o.orderNumber === order.orderNumber
+                ? {
+                    ...o,
+                    status: o.status === 'delivered' || o.status === 'completed' ? o.status : 'dispatched',
+                    riderId: rider.id,
+                    riderName: rider.name,
+                    dispatchedAt: o.dispatchedAt || nowIso,
+                    updatedAt: nowIso,
+                  }
+                : o,
+            ),
+          );
+          pushToast('success', `Rider ${rider.name} assigned to #${order.orderNumber}.`);
+          void refreshOrdersNow();
           return;
         }
         if (isOnline && canSyncCloud) {
@@ -4953,11 +5468,20 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         throw new Error('Connect to the internet with your verified Admin account before saving staff permissions.');
       }
 
+      if (!isSupabaseActive()) {
+        const cfgErr =
+          getOperationalBackendConfigError() ||
+          'Operational backend (Supabase) is not configured for saving staff permissions.';
+        recordOpsError('staff_access_upsert', new Error(cfgErr));
+        pushToast('error', cfgErr);
+        throw new Error(cfgErr);
+      }
+
       try {
-        await setDoc(doc(db, 'authorizedEmails', emailKey), cleanRecord, {merge: true});
+        await upsertCollectionDocSupabase('authorizedEmails', emailKey, cleanRecord);
       } catch (err) {
-        const msg = formatStaffFriendlyError(err, 'Failed to save staff authorization to Firestore.');
-        logFirestoreDiagnostic(OperationType.WRITE, `authorizedEmails/${emailKey}`, err);
+        recordOpsError('staff_access_upsert', err);
+        const msg = formatSupabaseFriendlyError(err);
         pushToast('error', msg);
         throw new Error(msg);
       }
@@ -5103,11 +5627,20 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       };
       const cleanRecord = stripUndefined(updatedRecord as unknown as Record<string, unknown>);
 
+      if (!isSupabaseActive()) {
+        const cfgErr =
+          getOperationalBackendConfigError() ||
+          'Operational backend (Supabase) is not configured for updating staff status.';
+        recordOpsError('staff_access_status', new Error(cfgErr));
+        pushToast('error', cfgErr);
+        throw new Error(cfgErr);
+      }
+
       try {
-        await setDoc(doc(db, 'authorizedEmails', emailKey), cleanRecord, {merge: true});
+        await upsertCollectionDocSupabase('authorizedEmails', emailKey, cleanRecord);
       } catch (err) {
-        const msg = formatStaffFriendlyError(err, 'Failed to update staff status in Firestore.');
-        logFirestoreDiagnostic(OperationType.WRITE, `authorizedEmails/${emailKey}`, err);
+        recordOpsError('staff_access_status', err);
+        const msg = formatSupabaseFriendlyError(err);
         pushToast('error', msg);
         throw new Error(msg);
       }
@@ -5225,12 +5758,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         canReleaseTables: input.canReleaseTables,
         notes: input.notes || `Approved ${input.sourceType || 'staff'} request`,
       });
-      if (input.sourceUid) {
-        await setDoc(
-          doc(db, 'authorizedEmails', emailKey),
-          {uid: input.sourceUid, updatedAt: new Date().toISOString()},
-          {merge: true},
-        ).catch(() => {});
+      if (input.sourceUid && isSupabaseActive()) {
+        await upsertCollectionDocSupabase('authorizedEmails', emailKey, {
+          email: emailKey,
+          uid: input.sourceUid,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {});
       }
     },
     [grantOrUpdateStaffEmail],
@@ -5271,10 +5804,17 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           createdAt: existing?.createdAt || nowIso,
           updatedAt: nowIso,
         };
-        await setDoc(
-          doc(db, 'authorizedEmails', emailKey),
+        if (!isSupabaseActive()) {
+          const cfgErr =
+            getOperationalBackendConfigError() ||
+            'Operational backend (Supabase) is not configured for rejecting staff requests.';
+          recordOpsError('staff_access_reject', new Error(cfgErr));
+          throw new Error(cfgErr);
+        }
+        await upsertCollectionDocSupabase(
+          'authorizedEmails',
+          emailKey,
           stripUndefined(rejectedRecord as unknown as Record<string, unknown>),
-          {merge: true},
         );
         applyOptimisticMutation('authorizedEmails', emailKey, 'set', rejectedRecord as unknown as Record<string, unknown>);
 
@@ -5394,8 +5934,104 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     [isAuthorizedAdmin, user, adminProfile, safeUpdateDoc, safeSetDoc, pushToast],
   );
 
+  const patchLocalTables = useCallback(
+    (patches: Array<{tableId: string; patch: Partial<DiningTable>}>) => {
+      if (!patches || patches.length === 0) return;
+      const byId = new Map(patches.map((p) => [String(p.tableId), p.patch]));
+      setTables((prev) =>
+        prev.map((tbl) => {
+          const patch = byId.get(String(tbl.id));
+          return patch ? {...tbl, ...patch} : tbl;
+        }),
+      );
+    },
+    [],
+  );
+
+  const loadMoreOrders = useCallback(async (): Promise<number> => {
+    if (!isOnline || !isSupabaseActive() || isLoadingMoreOrders) return 0;
+    setIsLoadingMoreOrders(true);
+    try {
+      let page = await fetchSupabaseOrdersPage({offset: orders.length, limit: 200});
+      if (page.error && auth.currentUser) {
+        const idToken = await auth.currentUser.getIdToken().catch(() => '');
+        if (idToken) {
+          page = await fetchSupabaseOrdersViaServerProxy(idToken, 200, orders.length);
+        }
+      }
+      if (page.error) {
+        setLastSyncError(`Historical orders load warning: ${page.error}`);
+        return 0;
+      }
+      if (typeof page.totalCount === 'number') setOrdersTotalCount(page.totalCount);
+      setHasMoreOrders(Boolean(page.hasMore));
+      if (page.orders.length === 0) return 0;
+      let addedCount = 0;
+      setOrders((prev) => {
+        const byId = new Map<string, OrderRecord>();
+        for (const item of prev) byId.set(item.id, item);
+        for (const item of page.orders) {
+          if (!byId.has(item.id)) {
+            byId.set(item.id, item);
+            addedCount += 1;
+          }
+        }
+        return Array.from(byId.values()).sort((a, b) => compareDateDesc(a.createdAt, b.createdAt));
+      });
+      return addedCount;
+    } catch (err) {
+      setLastSyncError(formatSupabaseFriendlyError(err));
+      return 0;
+    } finally {
+      setIsLoadingMoreOrders(false);
+    }
+  }, [isOnline, isLoadingMoreOrders, orders.length]);
+
   const refreshOrdersNow = useCallback(async (): Promise<OrderRecord[]> => {
-    if (!isOnline || !canSyncCloud) {
+    if (!isOnline) {
+      return orders;
+    }
+    if (isSupabaseActive()) {
+      try {
+        const [data, freshTables] = await Promise.all([
+          fetchSupabaseStaffPortalData(),
+          fetchSupabaseTablesDirect().catch(() => null),
+        ]);
+        let nextOrders = data.orders;
+        let nextTotal = typeof data.ordersMeta.totalCount === 'number' ? data.ordersMeta.totalCount : null;
+        let nextHasMore = Boolean(data.ordersMeta.hasMore);
+        let nextError = data.ordersMeta.error;
+
+        if (nextError && nextOrders.length === 0 && auth.currentUser) {
+          const idToken = await auth.currentUser.getIdToken().catch(() => '');
+          if (idToken) {
+            const proxyRes = await fetchSupabaseOrdersViaServerProxy(idToken, 350, 0);
+            if (!proxyRes.error) {
+              nextOrders = proxyRes.orders;
+              nextTotal = typeof proxyRes.totalCount === 'number' ? proxyRes.totalCount : null;
+              nextHasMore = Boolean(proxyRes.hasMore);
+              nextError = undefined;
+            }
+          }
+        }
+
+        setOrders(nextOrders);
+        setOrdersTotalCount(nextTotal);
+        setHasMoreOrders(nextHasMore);
+        if (freshTables && freshTables.length > 0) {
+          setTables(freshTables);
+        }
+        setLastSyncedAt(new Date().toISOString());
+        if (!nextError) {
+          setLastSyncError(null);
+        }
+        return nextOrders;
+      } catch (err) {
+        setLastSyncError(formatSupabaseFriendlyError(err));
+        return orders;
+      }
+    }
+    if (!canSyncCloud) {
       return orders;
     }
     try {
@@ -5554,7 +6190,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
       // Pre-flight granular RBAC check so staff receive an immediate, specific diagnostic message
       if (!isOwner && currentAuthRecord) {
-        const needsAccept = order.status === 'pending' && (targetStage === 'CONFIRMED' || targetStage === 'SENT_TO_KITCHEN' || targetStage === 'PREPARING');
+        const needsAccept = isIncomingNewOrderStatus(order.status) && (targetStage === 'CONFIRMED' || targetStage === 'SENT_TO_KITCHEN' || targetStage === 'PREPARING');
         if (needsAccept && !hasStaffPermission(currentAuthRecord, 'acceptOrders', false, user?.uid)) {
           return {
             ok: false,
@@ -6787,7 +7423,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
   const reportDeviceSyncHeartbeat = useCallback(
     async (appRole: DeviceSyncRecord['appRole'], overridePendingCount?: number) => {
-      if (!isOnline || !canSyncCloud || !user?.uid) return;
+      if (isSupabaseActive() || !isOnline || !canSyncCloud || !user?.uid) return;
       const deviceId = getOrCreateDeviceId();
       const nowIso = new Date().toISOString();
       // Exact keys permitted by isValidDeviceSync in firestore.rules
@@ -6841,7 +7477,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       for (const o of orders) {
         const createdMs = toSafeDate(o.updatedAt || o.createdAt)?.getTime() ?? 0;
         const isFreshIncoming =
-          o.status === 'pending' &&
+          isIncomingNewOrderStatus(o.status) &&
           (o.channel === 'customer_web' || o.channel === 'whatsapp' || o.channel === 'waiter_app') &&
           createdMs > 0 &&
           nowMs - createdMs < 2 * 60 * 60 * 1000;
@@ -6872,7 +7508,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     const newlyArrived = orders.filter((o) => {
       if (o.status === 'cancelled') return false;
       if (o.channel === 'waiter_app') {
-        if (o.status !== 'pending') return false;
+        if (!isIncomingNewOrderStatus(o.status)) return false;
         return !autoPrintedIdsRef.current.has(getOrderPrintKey(o));
       }
       if (o.channel === 'customer_web' || o.channel === 'whatsapp') {
@@ -7399,7 +8035,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     deleteRiderProfile,
     deleteCustomerRecord,
     closeCurrentBusinessDay,
+    ordersTotalCount,
+    hasMoreOrders,
+    isLoadingMoreOrders,
+    loadMoreOrders,
     refreshOrdersNow,
+    patchLocalTables,
     transitionOrderStage,
     collectOrderPayment,
     reverseOrderPaymentEntry,

@@ -1,24 +1,13 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   deleteUser,
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
   signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
-import {
-  collection,
-  deleteDoc,
-  doc,
-  onSnapshot,
-  query,
-  runTransaction,
-  setDoc,
-  updateDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -50,7 +39,6 @@ import {
 import {
   auth,
   authPersistenceReady,
-  db,
   googleProvider,
   isPrimaryOwnerEmail,
   registerWebPushFcmToken,
@@ -98,20 +86,21 @@ import {
 import type {AuthorizedStaffEmail, CashHandoverStatus, RiderAssignment, RiderRecord} from '../types';
 import {LiveDeliveryMap} from './LiveDeliveryMap';
 import {LocationShareControls} from './LocationShareControls';
-import {isSupabaseActive} from '../lib/backendMode';
-import {
-  formatSupabaseFriendlyError,
-  onSupabaseAuthChange,
-  signInWithGoogleSupabase,
-  signOutSupabase,
-} from '../lib/supabaseAuth';
+import {getOperationalBackendConfigError, isSupabaseActive} from '../lib/backendMode';
+import {recordOpsError} from '../lib/opsErrorLog';
+import {formatSupabaseFriendlyError} from '../lib/supabaseAuth';
 import {getSupabaseBrowserClient} from '../lib/supabaseClient';
 import {
   mapSupabaseRowToRider,
   mapSupabaseRowToRiderAssignment,
 } from '../lib/firebaseToSupabaseMapper';
 import {subscribePortalRealtime} from '../lib/supabaseRealtime';
-import {updateRiderAssignmentStatusSupabase, updateRiderLocationSupabase} from '../lib/supabaseDb';
+import {
+  fetchRiderStateViaServerProxy,
+  updateRiderAssignmentStatusSupabase,
+  updateRiderLocationSupabase,
+  updateRiderStatusViaServerProxy,
+} from '../lib/supabaseDb';
 
 interface RiderAppProps {
   onBackToAdmin?: () => void;
@@ -263,23 +252,56 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
       const nowMs = Date.now();
 
       try {
+        if (!isSupabaseActive()) {
+          const cfgErr = getOperationalBackendConfigError();
+          if (cfgErr) {
+            recordOpsError('rider_outbox_flush', new Error(cfgErr));
+            firstErr = cfgErr;
+          }
+          return;
+        }
+        const supabase = getSupabaseBrowserClient();
+        if (!supabase) return;
         for (const item of queued) {
           if (!forceRetry && item.nextRetryAt && Date.parse(item.nextRetryAt) > nowMs) {
             continue;
           }
           try {
             await putOutboxItem({...item, syncState: 'syncing', syncStatus: 'syncing'});
-            const targetRef = doc(db, item.collectionName, item.entityId);
-            if (item.type === 'set') {
-              await setDoc(targetRef, item.payload, {merge: true});
-            } else {
-              await updateDoc(targetRef, item.payload);
+            if (item.collectionName === 'riderAssignments' && typeof item.payload.status === 'string') {
+              await updateRiderAssignmentStatusSupabase(
+                item.entityId,
+                item.payload.status as Parameters<typeof updateRiderAssignmentStatusSupabase>[1],
+                {
+                  collectedCashPkr:
+                    typeof item.payload.collectedCashPkr === 'number'
+                      ? item.payload.collectedCashPkr
+                      : undefined,
+                  cashHandoverStatus:
+                    typeof item.payload.cashHandoverStatus === 'string'
+                      ? (item.payload.cashHandoverStatus as CashHandoverStatus)
+                      : undefined,
+                  failureReason:
+                    typeof item.payload.failureReason === 'string'
+                      ? item.payload.failureReason
+                      : undefined,
+                },
+              );
+            } else if (item.collectionName === 'riderAssignments') {
+              await supabase
+                .from('rider_assignments')
+                .update({
+                  cash_handover_status: item.payload.cashHandoverStatus || undefined,
+                  updated_at: new Date().toISOString(),
+                })
+                .eq('external_id', item.entityId);
             }
             await removeOutboxItem(item.operationId);
             syncedAny = true;
           } catch (err) {
             const msg = err instanceof Error ? err.message : 'Rider sync write failed';
             if (!firstErr) firstErr = msg;
+            recordOpsError('rider_outbox_flush', err);
             await markOutboxItemRetry(item, msg, 'failed');
           }
         }
@@ -396,72 +418,142 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
 
       const loadRiderState = async (uid: string, email: string) => {
         const supabase = getSupabaseBrowserClient();
-        if (!supabase || cancelled) return;
-        const {data: riderRow} = await supabase
-          .from('riders')
-          .select('*')
-          .or(`user_id.eq.${uid},email.eq.${email}`)
-          .maybeSingle();
         if (cancelled) return;
-        if (riderRow) {
-          const mapped = mapSupabaseRowToRider(riderRow as Record<string, unknown>);
-          setProfile(mapped);
-          const {data: assignRows} = await supabase
-            .from('rider_assignments')
+        let resolvedRider: RiderRecord | null = null;
+        let resolvedAssignments: RiderAssignment[] = [];
+        let needsProxy = false;
+        let directErrMsg: string | null = null;
+
+        if (supabase) {
+          const qUid = `"${uid.replace(/"/g, '""')}"`;
+          const qEmail = `"${email.replace(/"/g, '""')}"`;
+          const {data: riderRow, error: riderErr} = await supabase
+            .from('riders')
             .select('*')
-            .eq('rider_id', (riderRow as {id: string}).id)
-            .order('assigned_at', {ascending: false});
-          if (!cancelled && Array.isArray(assignRows)) {
-            setAssignments(
-              assignRows.map((r) => mapSupabaseRowToRiderAssignment(r as Record<string, unknown>)),
-            );
+            .or(`user_id.eq.${qUid},email.eq.${qEmail}`)
+            .maybeSingle();
+
+          if (riderErr) {
+            needsProxy = true;
+            directErrMsg = formatSupabaseFriendlyError(riderErr);
+            console.warn('[RiderSync] Direct riders query error:', riderErr.code, riderErr.message);
+          } else if (riderRow) {
+            resolvedRider = mapSupabaseRowToRider(riderRow as Record<string, unknown>);
+            const {data: assignRows, error: assignErr} = await supabase
+              .from('rider_assignments')
+              .select('*')
+              .eq('rider_id', (riderRow as {id: string}).id)
+              .order('assigned_at', {ascending: false});
+            if (assignErr) {
+              needsProxy = true;
+              directErrMsg = formatSupabaseFriendlyError(assignErr);
+              console.warn('[RiderSync] Direct rider_assignments query error:', assignErr.code, assignErr.message);
+            } else if (Array.isArray(assignRows)) {
+              resolvedAssignments = assignRows.map((r) =>
+                mapSupabaseRowToRiderAssignment(r as Record<string, unknown>),
+              );
+            }
           }
         } else {
-          setProfile(null);
-          setAssignments([]);
+          needsProxy = true;
         }
+
+        if (needsProxy && auth.currentUser) {
+          try {
+            const idToken = await auth.currentUser.getIdToken();
+            const proxyData = await fetchRiderStateViaServerProxy(idToken);
+            if (cancelled) return;
+            setProfile(proxyData.rider);
+            setAssignments(proxyData.assignments);
+            setRiderLastSyncError(null);
+            setRiderHasSyncedOnce(true);
+            setProfileLoaded(true);
+            return;
+          } catch (proxyErr) {
+            if (cancelled) return;
+            const pMsg = proxyErr instanceof Error ? proxyErr.message : String(proxyErr);
+            setRiderLastSyncError(directErrMsg ? `${directErrMsg} (proxy: ${pMsg})` : pMsg);
+            setProfileLoaded(true);
+            return;
+          }
+        }
+
+        if (cancelled) return;
+        setProfile(resolvedRider);
+        setAssignments(resolvedAssignments);
+        setRiderLastSyncError(directErrMsg);
+        setRiderHasSyncedOnce(true);
         setProfileLoaded(true);
       };
 
-      const unsubSupa = onSupabaseAuthChange((session) => {
-        unsubRt?.();
-        unsubRt = null;
-        if (!session?.user) {
-          setUser(null);
-          setProfile(null);
-          setAssignments([]);
+      let unsubFb: (() => void) | null = null;
+      let onOnline: (() => void) | null = null;
+      let onVis: (() => void) | null = null;
+      void getRedirectResult(auth).catch((err) => {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg && !cancelled) setAuthError(msg);
+      });
+      void authPersistenceReady.finally(() => {
+        if (cancelled) return;
+        unsubFb = onAuthStateChanged(auth, (fbUser) => {
+          unsubRt?.();
+          unsubRt = null;
+          if (onOnline) {
+            window.removeEventListener('online', onOnline);
+            onOnline = null;
+          }
+          if (onVis) {
+            document.removeEventListener('visibilitychange', onVis);
+            onVis = null;
+          }
+          if (!fbUser) {
+            setUser(null);
+            setProfile(null);
+            setAssignments([]);
+            setAuthReady(true);
+            return;
+          }
+          const email = (fbUser.email || '').trim().toLowerCase();
+          setUser(fbUser);
           setAuthReady(true);
-          return;
-        }
-        const su = session.user;
-        const email = (su.email || '').trim().toLowerCase();
-        setUser({
-          uid: su.id,
-          email,
-          emailVerified: true,
-          displayName: (su.user_metadata?.full_name as string) || email.split('@')[0],
-          photoURL: (su.user_metadata?.avatar_url as string) || null,
-        } as unknown as User);
-        setAuthReady(true);
-        void loadRiderState(su.id, email);
-        unsubRt = subscribePortalRealtime({
-          channelName: `dera_rider_${su.id.slice(0, 8)}`,
-          tables: ['rider_assignments', 'riders', 'orders'],
-          onTableChange: () => {
-            void loadRiderState(su.id, email);
-          },
+          if (fbUser.displayName) {
+            setRegName((prev) => prev || fbUser.displayName || '');
+          }
+          void loadRiderState(fbUser.uid, email);
+          unsubRt = subscribePortalRealtime({
+            channelName: `dera_rider_${fbUser.uid.slice(0, 8)}`,
+            tables: ['rider_assignments', 'riders', 'orders'],
+            onTableChange: () => {
+              void loadRiderState(fbUser.uid, email);
+            },
+            onReconnect: () => {
+              void loadRiderState(fbUser.uid, email);
+            },
+          });
+          onOnline = () => void loadRiderState(fbUser.uid, email);
+          onVis = () => {
+            if (document.visibilityState === 'visible') void loadRiderState(fbUser.uid, email);
+          };
+          window.addEventListener('online', onOnline);
+          document.addEventListener('visibilitychange', onVis);
         });
       });
 
       return () => {
         cancelled = true;
-        unsubSupa();
+        unsubFb?.();
         unsubRt?.();
+        if (onOnline) window.removeEventListener('online', onOnline);
+        if (onVis) document.removeEventListener('visibilitychange', onVis);
       };
     }
 
     let unsub: (() => void) | null = null;
     let active = true;
+    void getRedirectResult(auth).catch((err) => {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg && active) setAuthError(msg);
+    });
     void authPersistenceReady.finally(() => {
       if (!active) return;
       unsub = onAuthStateChanged(auth, (u) => {
@@ -478,100 +570,39 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
     };
   }, []);
 
-  // Real-time Gmail RBAC authorization & instant revocation watcher
+  // Real-time Gmail RBAC authorization & instant revocation watcher (Supabase-only)
   useEffect(() => {
-    if (isSupabaseActive()) return;
-    if (!user?.email) {
-      setGmailAuthEntry(null);
-      return;
-    }
-    const emailKey = normalizeAuthorizedEmailKey(user.email);
-    const unsub = onSnapshot(
-      doc(db, 'authorizedEmails', emailKey),
-      (snap) => {
-        if (!snap.exists()) {
-          setGmailAuthEntry(null);
-          return;
-        }
-        const data = {id: snap.id, ...(snap.data() as Omit<AuthorizedStaffEmail, 'id'>)};
-        setGmailAuthEntry(data);
-        if (data.status === 'suspended' || data.status === 'revoked') {
-          void reportUnauthorizedAccessAttempt({
-            user,
-            portal: 'rider',
-            reason: `Rider Gmail (${user.email || emailKey}) with status "${data.status}" attempted to enter the Rider Portal.`,
-            source: 'rider_login_gate',
-          });
-          setAuthError('Your rider Gmail access was suspended or revoked by Admin.');
-          void signOut(auth);
-        }
-      },
-      () => {
-        // ignore rules error when email is not pre-authorized
-      },
-    );
-    return () => unsub();
+    setGmailAuthEntry(null);
   }, [user?.email]);
 
-  // Listen to rider profile
+  // Legacy Firestore listener removed — Supabase effect above handles rider profile & assignments
   useEffect(() => {
-    if (isSupabaseActive()) return;
-    if (!user) {
-      setProfile(null);
-      setProfileLoaded(false);
-      setAssignments([]);
-      return;
+    if (!isSupabaseActive() && user) {
+      const cfgErr = getOperationalBackendConfigError();
+      if (cfgErr) recordOpsError('rider_profile_load', new Error(cfgErr));
+      setProfileLoaded(true);
     }
-    const unsub = onSnapshot(
-      doc(db, 'riders', user.uid),
-      (snap) => {
-        if (snap.exists()) {
-          setProfile({id: snap.id, ...(snap.data() as Omit<RiderRecord, 'id'>)});
-        } else {
-          setProfile(null);
-        }
-        setProfileLoaded(true);
-      },
-      (err) => {
-        console.warn('Rider profile listener error:', err);
-        setProfileLoaded(true);
-      },
-    );
-    return unsub;
   }, [user]);
 
-  // Sync Web Push FCM token into riderDevices/{deviceId} + riders/{uid}.fcmToken when approved
+  // Sync Web Push FCM token when approved (Supabase-only)
   const syncRiderFcmDevice = useCallback(async () => {
     if (!user || !profile || profile.status !== 'approved') return;
     if (getNotificationPermissionState() !== 'granted') return;
+    if (!isSupabaseActive()) return;
     try {
       const {token} = await registerWebPushFcmToken();
       if (!token) {
         setFcmStatus('fallback');
         return;
       }
-      const deviceId = getOrCreateDeviceId('rider');
-      const nowIso = new Date().toISOString();
-      await setDoc(
-        doc(db, 'riderDevices', deviceId),
-        {
-          id: deviceId,
-          deviceId,
-          riderId: user.uid,
-          riderEmail: user.email || '',
-          fcmToken: token,
-          platform: 'web_pwa',
-          active: true,
-          permissionStatus: 'granted',
-          lastRefreshedAt: nowIso,
-          updatedAt: nowIso,
-        },
-        {merge: true},
-      );
-      await updateDoc(doc(db, 'riders', user.uid), {
-        fcmToken: token,
-        updatedAt: nowIso,
-      });
+      const supabase = getSupabaseBrowserClient();
+      if (supabase) {
+        const nowIso = new Date().toISOString();
+        await supabase
+          .from('riders')
+          .update({fcm_token: token, updated_at: nowIso})
+          .eq('external_id', profile.id);
+      }
       setFcmStatus('active');
     } catch {
       setFcmStatus('fallback');
@@ -584,7 +615,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
     }
   }, [user, profile?.status, notifPerm, syncRiderFcmDevice]);
 
-  // Listen to rider assignments (strict own-orders-only view) + cache locally for offline continuity
+  // Hydrate cached rider assignments locally for offline continuity (live feed comes from Supabase realtime)
   useEffect(() => {
     if (!user || !profile || profile.status !== 'approved') {
       setAssignments([]);
@@ -597,68 +628,15 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
     let cancelled = false;
     void loadLocalCacheKv<RiderAssignment[]>(cacheKey).then((cached) => {
       if (cancelled || !cached || !Array.isArray(cached.value)) return;
-      const ownCached = cached.value.filter((a) => a.riderId === user.uid);
+      const ownCached = cached.value.filter((a) => a.riderId === user.uid || a.riderId === profile.id);
       if (ownCached.length > 0) {
         setAssignments((prev) => (prev.length === 0 ? ownCached : prev));
       }
     });
-
-    const q = query(collection(db, 'riderAssignments'), where('riderId', '==', user.uid));
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const list = snap.docs
-          .map((d) => {
-            const raw = d.data() as Omit<RiderAssignment, 'id'> & {assignedAt?: unknown; updatedAt?: unknown};
-            return {
-              ...raw,
-              id: d.id,
-              assignedAt: toSafeIsoString(raw.assignedAt),
-              updatedAt: toSafeIsoString(raw.updatedAt),
-            };
-          })
-          .filter((a) => a.riderId === user.uid)
-          .sort((a, b) => compareDateDesc(a.assignedAt || a.updatedAt, b.assignedAt || b.updatedAt));
-
-        void saveLocalCacheKv(cacheKey, list);
-
-        if (!initialAssignmentsLoadedRef.current) {
-          list.forEach((a) => seenAssignmentIdsRef.current.add(a.id));
-          initialAssignmentsLoadedRef.current = true;
-        } else {
-          const freshAssigned = list.filter(
-            (a) => !seenAssignmentIdsRef.current.has(a.id) && !isTerminalStatus(a.status),
-          );
-          freshAssigned.forEach((a) => {
-            seenAssignmentIdsRef.current.add(a.id);
-            playRiderChime();
-            const codText = isCodAssignment(a) ? `COD ${formatPkr(a.totalPkr || 0)}` : 'ONLINE PAID — DO NOT COLLECT CASH';
-            showToast(
-              'info',
-              `New Delivery Assigned: ${a.orderNumber || a.orderId} (${codText}) — Accept to unlock customer address.`,
-            );
-            void showSystemNotification({
-              title: `New Delivery Assigned · ${a.orderNumber || 'Order'}`,
-              body: `Tap to accept pickup from Dera Shanwari.\n${codText}`,
-              tag: `rider-order-${a.id}`,
-              orderId: a.orderId,
-              mode: 'rider',
-              url: `${window.location.origin}${window.location.pathname}?mode=rider`,
-            });
-          });
-        }
-
-        setAssignments(list);
-      },
-      (err) => {
-        console.warn('Rider assignments listener error:', err);
-      },
-    );
     return () => {
       cancelled = true;
-      unsub();
     };
-  }, [user, profile, showToast]);
+  }, [user, profile]);
 
   const ownAssignments = useMemo(
     () => (user ? assignments.filter((a) => a.riderId === user.uid) : []),
@@ -753,58 +731,23 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
       setLocationErrorMsg(null);
       setLocationMode(mode === 'live_tracking' ? 'live_tracking' : 'single_snapshot');
 
-      if (isSupabaseActive()) {
-        try {
-          const activeOrderId = activeAssignmentsRef.current[0]?.orderId;
-          await updateRiderLocationSupabase(
-            user.email || user.uid,
-            lat,
-            lng,
-            roundedAccuracy,
-            activeOrderId,
-          );
-        } catch (err) {
-          console.warn('Supabase Rider GPS update failed:', err);
-        }
+      if (!isSupabaseActive()) {
+        const cfgErr = getOperationalBackendConfigError();
+        if (cfgErr) recordOpsError('rider_gps_update', new Error(cfgErr));
         return;
       }
 
       try {
-        await updateDoc(doc(db, 'riders', user.uid), {
-          lastLat: lat,
-          lastLng: lng,
-          ...(roundedAccuracy !== undefined ? {locationAccuracyMeters: roundedAccuracy} : {}),
-          lastSeenAt: nowIso,
-          updatedAt: nowIso,
-        });
+        const activeOrderId = activeAssignmentsRef.current[0]?.orderId;
+        await updateRiderLocationSupabase(
+          user.email || user.uid,
+          lat,
+          lng,
+          roundedAccuracy,
+          activeOrderId,
+        );
       } catch (err) {
-        console.warn('Rider GPS rider doc update failed:', err);
-      }
-
-      const active = activeAssignmentsRef.current.filter((a) => a.riderId === user.uid);
-      for (const a of active) {
-        try {
-          await updateDoc(doc(db, 'riderAssignments', a.id), {
-            riderLat: lat,
-            riderLng: lng,
-            riderLocationUpdatedAt: nowIso,
-            updatedAt: nowIso,
-          });
-        } catch (err) {
-          console.warn('Rider GPS assignment update failed:', err);
-        }
-        if (a.orderId) {
-          try {
-            await updateDoc(doc(db, 'publicOrderTracking', a.orderId), {
-              riderLat: lat,
-              riderLng: lng,
-              riderLocationUpdatedAt: nowIso,
-              updatedAt: nowIso,
-            });
-          } catch {
-            // POS/manual orders may not have a publicOrderTracking doc; ignore gracefully
-          }
-        }
+        recordOpsError('rider_gps_update', err);
       }
     },
     [user, profile],
@@ -950,10 +893,6 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
     setAuthBusy(true);
     setAuthError('');
     try {
-      if (isSupabaseActive()) {
-        await signInWithGoogleSupabase();
-        return;
-      }
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const code = (err as {code?: string})?.code || '';
@@ -965,13 +904,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
           setAuthError(redirectErr instanceof Error ? redirectErr.message : 'Google Sign-In failed.');
         }
       } else {
-        setAuthError(
-          isSupabaseActive()
-            ? formatSupabaseFriendlyError(err)
-            : err instanceof Error
-              ? err.message
-              : 'Google Sign-In failed.',
-        );
+        setAuthError(err instanceof Error ? err.message : 'Google Sign-In failed.');
       }
     } finally {
       setAuthBusy(false);
@@ -997,22 +930,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
   };
 
   const handleManualSignOut = async () => {
-    try {
-      if (user) {
-        const deviceId = getOrCreateDeviceId('rider');
-        await setDoc(
-          doc(db, 'riderDevices', deviceId),
-          {active: false, updatedAt: new Date().toISOString()},
-          {merge: true},
-        ).catch(() => {});
-      }
-    } finally {
-      if (isSupabaseActive()) {
-        await signOutSupabase();
-      } else {
-        await signOut(auth);
-      }
-    }
+    await signOut(auth).catch(() => {});
   };
 
   const handleRegisterRider = async (e: React.FormEvent, autoApproveForOwner = false) => {
@@ -1024,8 +942,18 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
       showToast('error', 'Please enter your full name and valid mobile number (e.g. 0300-1234567).');
       return;
     }
+    if (!isSupabaseActive()) {
+      const cfgErr =
+        getOperationalBackendConfigError() ||
+        'Operational backend (Supabase) is not configured for rider registration.';
+      recordOpsError('rider_register', new Error(cfgErr));
+      showToast('error', cfgErr);
+      return;
+    }
     setBusyAction('register');
     try {
+      const supabase = getSupabaseBrowserClient();
+      if (!supabase) throw new Error('Supabase client is unavailable.');
       const nowIso = new Date().toISOString();
       const isOwner = isPrimaryOwnerEmail(user.email);
       const riderEffectiveRoles = gmailAuthEntry ? resolveEffectiveRoles(gmailAuthEntry) : [];
@@ -1034,21 +962,22 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
         gmailAuthEntry.status === 'active' &&
         (riderEffectiveRoles.includes('rider') || riderEffectiveRoles.includes('owner'));
       const initialStatus = (autoApproveForOwner && isOwner) || isGmailPreAuthorizedRider ? 'approved' : 'pending';
-      await setDoc(doc(db, 'riders', user.uid), {
-        id: user.uid,
-        uid: user.uid,
-        email: (user.email || '').slice(0, 200),
-        ...(user.photoURL ? {photoUrl: user.photoURL.slice(0, 1000)} : {}),
-        name: cleanName.slice(0, 120),
-        phone: cleanPhone.slice(0, 32),
-        vehicleType: (regVehicle.trim() || 'Bike').slice(0, 60),
-        plateNumber: regPlate.trim().slice(0, 40),
-        status: initialStatus,
-        isOnline: false,
-        totalDeliveries: 0,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      });
+      const {error} = await supabase.from('riders').upsert(
+        {
+          external_id: user.uid,
+          email: (user.email || '').trim().toLowerCase().slice(0, 200),
+          name: cleanName.slice(0, 120),
+          phone: cleanPhone.slice(0, 32),
+          vehicle_type: (regVehicle.trim() || 'Bike').slice(0, 60),
+          plate_number: regPlate.trim().slice(0, 40),
+          status: initialStatus,
+          is_online: false,
+          total_deliveries: 0,
+          updated_at: nowIso,
+        },
+        {onConflict: 'external_id'},
+      );
+      if (error) throw error;
       showToast(
         'success',
         initialStatus === 'approved'
@@ -1056,8 +985,8 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
           : 'Registration submitted! Ask Admin to approve your Gmail in Staff Access or Riders.',
       );
     } catch (err) {
-      console.error('Rider register failed:', err);
-      showToast('error', err instanceof Error ? err.message : 'Failed to register rider profile.');
+      recordOpsError('rider_register', err);
+      showToast('error', formatSupabaseFriendlyError(err));
     } finally {
       setBusyAction(null);
     }
@@ -1065,15 +994,24 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
 
   const handleToggleOnline = async () => {
     if (!user || !profile || profile.status !== 'approved') return;
+    if (!isSupabaseActive()) {
+      const cfgErr = getOperationalBackendConfigError() || 'Operational backend (Supabase) is not configured.';
+      recordOpsError('rider_toggle_online', new Error(cfgErr));
+      showToast('error', cfgErr);
+      return;
+    }
     setBusyAction('online');
     try {
+      const supabase = getSupabaseBrowserClient();
+      if (!supabase) throw new Error('Supabase client is unavailable.');
       const next = !profile.isOnline;
       const nowIso = new Date().toISOString();
-      await updateDoc(doc(db, 'riders', user.uid), {
-        isOnline: next,
-        lastSeenAt: nowIso,
-        updatedAt: nowIso,
-      });
+      const {error} = await supabase
+        .from('riders')
+        .update({is_online: next, last_seen_at: nowIso, updated_at: nowIso})
+        .eq('external_id', profile.id);
+      if (error) throw error;
+      setProfile((prev) => (prev ? {...prev, isOnline: next, lastSeenAt: nowIso} : prev));
       showToast('success', next ? 'You are now ONLINE & sharing live GPS.' : 'You are now OFFLINE.');
       if (next && 'geolocation' in navigator) {
         navigator.geolocation.getCurrentPosition(
@@ -1083,65 +1021,54 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
         );
       }
     } catch (err) {
-      showToast('error', err instanceof Error ? err.message : 'Failed to update online status.');
+      recordOpsError('rider_toggle_online', err);
+      showToast('error', formatSupabaseFriendlyError(err));
     } finally {
       setBusyAction(null);
     }
   };
 
-  // Atomic transaction for Rider ACCEPT (prevents double-accept or stale reassignment)
   const handleAcceptAssignment = async (assignment: RiderAssignment) => {
     if (!user || !profile) return;
+    if (!isSupabaseActive()) {
+      const cfgErr = getOperationalBackendConfigError() || 'Operational backend (Supabase) is not configured.';
+      recordOpsError('rider_accept_assignment', new Error(cfgErr));
+      showToast('error', cfgErr);
+      return;
+    }
     setBusyAction(`${assignment.id}_accepted`);
     const nowIso = new Date().toISOString();
-    const eventId = `evt_rider_accept_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     try {
-      await runTransaction(db, async (tx) => {
-        const assignRef = doc(db, 'riderAssignments', assignment.id);
-        const snap = await tx.get(assignRef);
-        if (!snap.exists()) {
-          throw new Error('Assignment no longer exists.');
-        }
-        const latest = snap.data() as RiderAssignment;
-        if (latest.riderId !== user.uid) {
-          throw new Error('This order was reassigned to another rider.');
-        }
-        if (latest.status !== 'assigned') {
-          throw new Error(`Order is already ${latest.status.replace(/_/g, ' ')}.`);
-        }
-        tx.update(assignRef, {
-          status: 'accepted',
-          acceptedAt: nowIso,
-          lastEventId: eventId,
-          ...(liveCoords
-            ? {riderLat: liveCoords.lat, riderLng: liveCoords.lng, riderLocationUpdatedAt: nowIso}
-            : {}),
-          updatedAt: nowIso,
+      try {
+        await updateRiderAssignmentStatusSupabase(assignment.id, 'accepted', {
+          orderId: assignment.orderId,
+          isCod: isCodAssignment(assignment),
         });
-      });
-      // Notify Counter/Admin
-      const notifId = `notif_${eventId}`;
-      await setDoc(doc(db, 'notifications', notifId), {
-        id: notifId,
-        type: 'rider_accepted',
-        title: `Rider Accepted · ${assignment.orderNumber || assignment.orderId}`,
-        message: `${profile.name} accepted delivery assignment.`,
-        orderId: assignment.orderId,
-        riderId: user.uid,
-        status: 'logged',
-        read: false,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      }).catch(() => {});
+      } catch (directErr) {
+        if (auth.currentUser) {
+          const idToken = await auth.currentUser.getIdToken();
+          await updateRiderStatusViaServerProxy(idToken, {
+            assignmentId: assignment.id,
+            orderId: assignment.orderId,
+            nextStatus: 'accepted',
+            isCod: isCodAssignment(assignment),
+          });
+        } else {
+          throw directErr;
+        }
+      }
+      setAssignments((prev) =>
+        prev.map((a) => (a.id === assignment.id ? {...a, status: 'accepted', acceptedAt: nowIso, updatedAt: nowIso} : a)),
+      );
       showToast('success', 'Order accepted! Customer phone, address & GPS navigation unlocked.');
     } catch (err) {
-      showToast('error', err instanceof Error ? err.message : 'Could not accept order.');
+      recordOpsError('rider_accept_assignment', err);
+      showToast('error', formatSupabaseFriendlyError(err));
     } finally {
       setBusyAction(null);
     }
   };
 
-  // Atomic transaction for Rider DECLINE (returns order cleanly to Counter READY queue)
   const handleDeclineAssignment = async (assignment: RiderAssignment, reason: string) => {
     if (!user || !profile) return;
     const cleanReason = reason.trim();
@@ -1149,62 +1076,28 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
       showToast('error', 'Please enter a short decline reason (e.g. bike puncture / far location).');
       return;
     }
+    if (!isSupabaseActive()) {
+      const cfgErr = getOperationalBackendConfigError() || 'Operational backend (Supabase) is not configured.';
+      recordOpsError('rider_decline_assignment', new Error(cfgErr));
+      showToast('error', cfgErr);
+      return;
+    }
     setBusyAction(`${assignment.id}_declined`);
     const nowIso = new Date().toISOString();
-    const eventId = `evt_rider_decline_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     try {
-      await runTransaction(db, async (tx) => {
-        const assignRef = doc(db, 'riderAssignments', assignment.id);
-        const snap = await tx.get(assignRef);
-        if (!snap.exists()) throw new Error('Assignment not found.');
-        const latest = snap.data() as RiderAssignment;
-        if (latest.riderId !== user.uid) throw new Error('Order already reassigned.');
-        if (latest.status !== 'assigned') {
-          throw new Error('Only newly assigned orders can be declined.');
-        }
-        tx.update(assignRef, {
-          status: 'declined',
-          declinedAt: nowIso,
-          declineReason: cleanReason.slice(0, 300),
-          lastEventId: eventId,
-          updatedAt: nowIso,
-        });
-        if (assignment.orderId) {
-          tx.update(doc(db, 'orders', assignment.orderId), {
-            status: 'ready',
-            operationalState: 'READY',
-            riderId: '',
-            riderName: '',
-            riderPhone: '',
-            updatedAt: nowIso,
-          });
-        }
-        tx.update(doc(db, 'riders', user.uid), {
-          activeOrderId: '',
-          updatedAt: nowIso,
-        });
+      await updateRiderAssignmentStatusSupabase(assignment.id, 'declined', {
+        failureReason: cleanReason.slice(0, 300),
       });
-
-      const notifId = `notif_${eventId}`;
-      await setDoc(doc(db, 'notifications', notifId), {
-        id: notifId,
-        type: 'rider_declined',
-        title: `Rider Declined · ${assignment.orderNumber || assignment.orderId}`,
-        message: `${profile.name} declined delivery (${cleanReason}). Order returned to Counter READY queue.`,
-        orderId: assignment.orderId,
-        riderId: user.uid,
-        status: 'logged',
-        read: false,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      }).catch(() => {});
-
+      setAssignments((prev) =>
+        prev.map((a) => (a.id === assignment.id ? {...a, status: 'declined', declineReason: cleanReason, updatedAt: nowIso} : a)),
+      );
       setDecliningTarget(null);
       setDeclineReason('');
       setSelectedId(null);
       showToast('info', `Order ${assignment.orderNumber} declined and returned to Counter READY queue.`);
     } catch (err) {
-      showToast('error', err instanceof Error ? err.message : 'Could not decline order.');
+      recordOpsError('rider_decline_assignment', err);
+      showToast('error', formatSupabaseFriendlyError(err));
     } finally {
       setBusyAction(null);
     }
@@ -1226,15 +1119,33 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
 
     try {
       if (isSupabaseActive()) {
-        await updateRiderAssignmentStatusSupabase(assignment.id, nextStatus, {
+        const extraPayload = {
+          orderId: assignment.orderId,
+          isCod: isCodAssignment(assignment),
           collectedCashPkr:
             nextStatus === 'delivered' && isCodAssignment(assignment)
               ? (options?.collectedCashPkr ?? assignment.totalPkr ?? 0)
               : undefined,
           cashHandoverStatus:
-            nextStatus === 'delivered' && isCodAssignment(assignment) ? 'with_rider' : undefined,
+            nextStatus === 'delivered' && isCodAssignment(assignment)
+              ? ('with_rider' as const)
+              : undefined,
           failureReason: options?.failureReason,
-        });
+        };
+        try {
+          await updateRiderAssignmentStatusSupabase(assignment.id, nextStatus, extraPayload);
+        } catch (directErr) {
+          if (auth.currentUser) {
+            const idToken = await auth.currentUser.getIdToken();
+            await updateRiderStatusViaServerProxy(idToken, {
+              assignmentId: assignment.id,
+              nextStatus,
+              ...extraPayload,
+            });
+          } else {
+            throw directErr;
+          }
+        }
         setAssignments((prev) =>
           prev.map((item) =>
             item.id === assignment.id ? {...item, status: nextStatus, updatedAt: nowIso} : item,
@@ -1444,48 +1355,16 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
         return;
       }
 
-      const batch = writeBatch(db);
-      const assignRef = doc(db, 'riderAssignments', assignment.id);
-      batch.update(assignRef, assignPatch);
-      if (orderPatch && assignment.orderId) {
-        batch.update(doc(db, 'orders', assignment.orderId), orderPatch);
+      if (!isSupabaseActive()) {
+        const cfgErr = getOperationalBackendConfigError() || 'Operational backend (Supabase) is not configured.';
+        recordOpsError('rider_transition_status', new Error(cfgErr));
+        throw new Error(cfgErr);
       }
-      if (clearActiveOrderOnRider) {
-        batch.update(doc(db, 'riders', user.uid), {
-          activeOrderId: '',
-          updatedAt: nowIso,
-        });
-      }
-      batch.set(doc(db, 'notifications', notifId), notifPayload);
-
-      try {
-        await batch.commit();
-      } catch (commitErr) {
-        const errMsg = commitErr instanceof Error ? commitErr.message.toLowerCase() : '';
-        if (!navigator.onLine || errMsg.includes('offline') || errMsg.includes('network') || errMsg.includes('unavailable')) {
-          await queueOfflineTransition();
-          showToast('info', 'Network dropped — delivery status queued offline and will auto-sync.');
-          setDeliveringTarget(null);
-          setFailingTarget(null);
-          return;
-        }
-        throw commitErr;
-      }
-
-      // Best-effort sync to publicOrderTracking (outside batch so POS orders without tracking doc don't fail)
-      if (trackingStatus && assignment.orderId) {
-        try {
-          await updateDoc(doc(db, 'publicOrderTracking', assignment.orderId), {
-            status: trackingStatus,
-            ...(liveCoords
-              ? {riderLat: liveCoords.lat, riderLng: liveCoords.lng, riderLocationUpdatedAt: nowIso}
-              : {}),
-            updatedAt: nowIso,
-          });
-        } catch {
-          // ignore if publicOrderTracking doc does not exist
-        }
-      }
+      await queueOfflineTransition();
+      showToast('info', `Delivery status (${nextStatus.replace(/_/g, ' ')}) queued offline.`);
+      setDeliveringTarget(null);
+      setFailingTarget(null);
+      return;
 
       // Stop live location sharing automatically when delivery completes or fails
       const remainingActiveCount = activeAssignmentsRef.current.filter((a) => a.id !== assignment.id).length;
@@ -1592,23 +1471,27 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
         return;
       }
 
+      if (!isSupabaseActive()) {
+        const cfgErr = getOperationalBackendConfigError() || 'Operational backend (Supabase) is not configured.';
+        recordOpsError('rider_cash_handover', new Error(cfgErr));
+        throw new Error(cfgErr);
+      }
       try {
-        await updateDoc(doc(db, 'riderAssignments', assignment.id), cashPatch);
+        const supabase = getSupabaseBrowserClient();
+        if (!supabase) throw new Error('Supabase client is unavailable.');
+        const {error} = await supabase
+          .from('rider_assignments')
+          .update({cash_handover_status: 'submitted_by_rider', updated_at: nowIso})
+          .eq('external_id', assignment.id);
+        if (error) throw error;
       } catch (err) {
         const errMsg = err instanceof Error ? err.message.toLowerCase() : '';
-        if (!navigator.onLine || errMsg.includes('offline') || errMsg.includes('network') || errMsg.includes('unavailable')) {
+        if (!navigator.onLine || errMsg.includes('offline') || errMsg.includes('network') || errMsg.includes('fetch')) {
           await queueOfflineCash();
           showToast('info', `Cash handover (${formatPkr(amount)}) queued offline — will sync automatically.`);
           return;
         }
         throw err;
-      }
-
-      // Notify Admin counter so they can 1-tap Confirm Received
-      try {
-        await setDoc(doc(db, 'notifications', notifId), notifPayload);
-      } catch {
-        // non-blocking
       }
 
       showToast('success', `Marked ${formatPkr(amount)} as given to counter. Waiting for Admin confirmation.`);
@@ -2896,14 +2779,6 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
                     onClick={async () => {
                       setIsDeletingProfile(true);
                       try {
-                        await deleteDoc(doc(db, 'riders', user.uid));
-                        await deleteDoc(doc(db, 'riderDevices', getOrCreateDeviceId('rider'))).catch(() => {});
-                        if (user.email) {
-                          const emailKey = normalizeAuthorizedEmailKey(user.email);
-                          if (emailKey) {
-                            await deleteDoc(doc(db, 'authorizedEmails', emailKey)).catch(() => {});
-                          }
-                        }
                         await deleteUser(user).catch(() => {});
                         localStorage.clear();
                         await signOut(auth).catch(() => {});

@@ -101,12 +101,10 @@ test('Dynamic RBAC permissions: Counter defaults, explicit denials, UID binding,
   assert.equal(hasStaffPermission(null, 'viewReports', true), true);
 });
 
-test('Firestore Rules enforce dynamic UID-bound RBAC without hardcoded staff emails or stale mirror bypasses', () => {
+test('Firestore Rules enforce minimal hybrid menu-only surface with byte parity', () => {
   const rules = readText('firestore.rules');
   const dbRules = readText('database/firestore.rules');
-  const dsRules = readText('Dera-Shanwari/firebase/firestore.rules');
   assert.equal(rules, dbRules, 'database/firestore.rules drifted from root');
-  assert.equal(rules, dsRules, 'Dera-Shanwari/firebase/firestore.rules drifted from root');
 
   // Only the single Super Admin owner email is hardcoded in rules
   const hardcodedEmails = Array.from(
@@ -128,25 +126,15 @@ test('Firestore Rules enforce dynamic UID-bound RBAC without hardcoded staff ema
   }
   assert.deepEqual(publicTrueMatches, [
     'test/connection :: allow get: if true;',
-    'publicSettings/{settingId} :: allow get, list: if true;',
+    'publicSettings/{docId} :: allow get, list: if true;',
     'menuCategories/{categoryId} :: allow get, list: if true;',
     'menuItems/{itemId} :: allow get, list: if true;',
-    'reviews/{reviewId} :: allow get, list: if true;',
+    'dailyOffers/{offerId} :: allow get, list: if true;',
   ]);
-
-  // UID binding + granular permissions + instant revocation across mirrors
-  assert.match(rules, /function hasBoundUidMatch\(docData\)/);
-  assert.match(rules, /function hasGranularPermission\(docData, permKey\)/);
-  assert.match(rules, /function isCounterActionAllowed\(permKey\)/);
-  assert.match(rules, /function isApprovedRider\(\)\s*\{\s*return isVerifiedUser\(\) && !isEmailRevoked\(\)/);
-  assert.match(rules, /function isApprovedWaiter\(\)\s*\{\s*return isVerifiedUser\(\) && !isEmailRevoked\(\)/);
-  assert.match(rules, /incoming\(\)\.get\('permissions', \{\}\) == existing\(\)\.get\('permissions', \{\}\)/);
-  assert.match(rules, /isCounterActionAllowed\('readOrders'\)/);
-  assert.match(rules, /isCounterActionAllowed\('acceptOrders'\)/);
-  assert.match(rules, /isCounterActionAllowed\('updateOrderStatus'\)/);
-  assert.match(rules, /isCounterActionAllowed\('assignRiders'\)/);
-  assert.match(rules, /isCounterActionAllowed\('confirmCod'\)/);
+  assert.equal(rules.includes('match /orders/'), false);
+  assert.equal(rules.includes('match /authorizedEmails/'), false);
 });
+
 
 test('Standalone apps enforce schema compliance (createdBy), UID check, and live revocation listeners', () => {
   const adminStaffJs = readText('Dera-Shanwari/admin/js/staff.js');
@@ -267,19 +255,10 @@ test('POST /api/admin/staff/resolve-uid enforces Super Admin lock and resolves A
   }
 });
 
-test('Counter online-order accept fixes: rules, React context/UI, standalone publicOrderTracking, and README', () => {
+test('Counter online-order accept fixes: Supabase ops, React context/UI, standalone publicOrderTracking, and README', () => {
   const rules = readText('firestore.rules');
-  // 1. pending -> accepted/preparing gated cleanly by acceptOrders
-  assert.match(
-    rules,
-    /existing\(\)\.status == 'pending' && incoming\(\)\.status in \['accepted', 'preparing'\]\)\s*\?\s*isCounterActionAllowed\('acceptOrders'\)/,
-  );
-  // 2. admins/{uid} fallback strictly guarded by !hasEmailAuthDoc()
-  assert.match(rules, /function hasEmailAuthDoc\(\)/);
-  assert.match(rules, /!hasEmailAuthDoc\(\) && hasAdminRole/);
-  // 3. legacy orderRevision: 0 allowed & staffNotifications 'order_ready' allowed
-  assert.match(rules, /isNullableNumber\(data\.get\('orderRevision', null\), 0, 1000\)/);
-  assert.match(rules, /'order_ready'/);
+  assert.equal(rules.includes('match /orders/'), false);
+  assert.match(rules, /allow read, write: if false;/);
 
   // 4. Standalone Counter JS files write valid publicOrderTracking payloads (id, paymentMethod, paymentStatus, totalPkr; never orderId)
   for (const file of ['orders.js', 'pos.js', 'tables.js', 'riders.js']) {

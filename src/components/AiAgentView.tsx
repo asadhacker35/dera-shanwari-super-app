@@ -657,7 +657,7 @@ export const AiAgentView: React.FC = () => {
               activeOrderId: r.activeOrderId || null,
             })),
             activeQueue: orders
-              .filter((o) => ['pending', 'accepted', 'preparing', 'ready', 'dispatched'].includes(o.status))
+              .filter((o) => ['new', 'pending', 'accepted', 'preparing', 'ready', 'dispatched'].includes(o.status))
               .slice(0, 25)
               .map((o) => ({
                 id: o.id,

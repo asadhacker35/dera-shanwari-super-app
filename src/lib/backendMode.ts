@@ -15,26 +15,91 @@ export type BackendProvider = 'supabase' | 'firebase';
 export interface SupabaseClientEnvStatus {
   provider: BackendProvider;
   supabaseUrl: string;
+  urlValid: boolean;
   urlMatchesExpectedProject: boolean;
   hasPublishableKey: boolean;
   rejectedSecretInClientEnv: boolean;
   missingClientVars: string[];
 }
 
-function readClientEnv(key: string): string {
-  // Support both Vite browser runtime (import.meta.env) and Node/tsx unit tests (process.env)
+export function validateAndNormalizeSupabaseUrl(raw: string): string | null {
+  const trimmed = String(raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return null;
   try {
-    const metaEnv = (import.meta as unknown as {env?: Record<string, string | undefined>})?.env;
-    if (metaEnv && typeof metaEnv[key] === 'string' && metaEnv[key]!.trim() !== '') {
-      return metaEnv[key]!.trim();
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (!parsed.hostname) return null;
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return null;
+  }
+}
+
+function readProcessEnvFirst(names: string[]): string {
+  if (typeof process === 'undefined' || !process.env) return '';
+  for (const name of names) {
+    const val = process.env[name];
+    if (typeof val === 'string' && val.trim() !== '') {
+      return val.trim();
+    }
+  }
+  return '';
+}
+
+/**
+ * Reads ONLY public browser configuration using static import.meta.env references
+ * so Vite statically replaces values at build time, with process.env fallback for Node/tsx tests.
+ */
+function readPublicSupabaseUrl(): string {
+  try {
+    if (typeof import.meta !== 'undefined' && typeof import.meta.env?.VITE_SUPABASE_URL === 'string') {
+      const val = import.meta.env.VITE_SUPABASE_URL.trim();
+      if (val) return val;
     }
   } catch {
     // ignore in non-ESM runtimes
   }
-  if (typeof process !== 'undefined' && process.env && typeof process.env[key] === 'string') {
-    return process.env[key]!.trim();
+  return readProcessEnvFirst([
+    'VITE_SUPABASE_URL',
+    'SUPABASE_URL',
+    'NEXT_PUBLIC_SUPABASE_URL',
+  ]);
+}
+
+function readPublicSupabaseAnonKey(): string {
+  try {
+    if (
+      typeof import.meta !== 'undefined' &&
+      typeof import.meta.env?.VITE_SUPABASE_ANON_KEY === 'string'
+    ) {
+      const val = import.meta.env.VITE_SUPABASE_ANON_KEY.trim();
+      if (val) return val;
+    }
+  } catch {
+    // ignore in non-ESM runtimes
   }
-  return '';
+  return readProcessEnvFirst([
+    'VITE_SUPABASE_ANON_KEY',
+    'SUPABASE_ANON_KEY',
+    'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+    'SUPABASE_PUBLISHABLE_KEY',
+    'VITE_SUPABASE_PUBLISHABLE_KEY',
+  ]);
+}
+
+function readBackendProviderEnv(): string {
+  try {
+    if (
+      typeof import.meta !== 'undefined' &&
+      typeof import.meta.env?.VITE_BACKEND_PROVIDER === 'string'
+    ) {
+      const val = import.meta.env.VITE_BACKEND_PROVIDER.trim();
+      if (val) return val;
+    }
+  } catch {
+    // ignore in non-ESM runtimes
+  }
+  return readProcessEnvFirst(['VITE_BACKEND_PROVIDER']);
 }
 
 /**
@@ -64,32 +129,33 @@ export function isForbiddenClientKey(keyValue: string): boolean {
 }
 
 export function getSupabaseClientEnvStatus(): SupabaseClientEnvStatus {
-  const rawUrl = readClientEnv('VITE_SUPABASE_URL');
-  const rawAnonKey = readClientEnv('VITE_SUPABASE_ANON_KEY');
-  const forcedProvider = readClientEnv('VITE_BACKEND_PROVIDER').toLowerCase();
+  const rawUrl = readPublicSupabaseUrl();
+  const rawAnonKey = readPublicSupabaseAnonKey();
+  const forcedProvider = readBackendProviderEnv().toLowerCase();
+
+  const normalizedRawUrl = validateAndNormalizeSupabaseUrl(rawUrl);
+  const urlValid = Boolean(normalizedRawUrl);
 
   const missingClientVars: string[] = [];
   if (!rawUrl) missingClientVars.push('VITE_SUPABASE_URL');
   if (!rawAnonKey) missingClientVars.push('VITE_SUPABASE_ANON_KEY');
 
   const rejectedSecretInClientEnv = isForbiddenClientKey(rawAnonKey);
-  const resolvedUrl = rawUrl || EXPECTED_SUPABASE_URL;
+  const resolvedUrl = normalizedRawUrl || EXPECTED_SUPABASE_URL;
   const urlMatchesExpectedProject = resolvedUrl
     .replace(/\/+$/, '')
     .toLowerCase() === EXPECTED_SUPABASE_URL.toLowerCase();
 
   const hasPublishableKey = Boolean(rawAnonKey) && !rejectedSecretInClientEnv;
 
-  let provider: BackendProvider = 'firebase';
-  if (forcedProvider === 'firebase') {
-    provider = 'firebase';
-  } else if (hasPublishableKey && rawUrl) {
-    provider = 'supabase';
-  }
+  // Enforce strict hybrid architecture: Supabase is ALWAYS the operational database.
+  // Never silently fall back to Firestore for orders/tables/customers/staff.
+  const provider: BackendProvider = forcedProvider === 'firebase' ? 'firebase' : 'supabase';
 
   return {
     provider,
     supabaseUrl: resolvedUrl,
+    urlValid,
     urlMatchesExpectedProject,
     hasPublishableKey,
     rejectedSecretInClientEnv,
@@ -101,8 +167,32 @@ export function getActiveBackendProvider(): BackendProvider {
   return getSupabaseClientEnvStatus().provider;
 }
 
+export function isSupabaseConfigured(): boolean {
+  const status = getSupabaseClientEnvStatus();
+  return (
+    status.missingClientVars.length === 0 &&
+    status.urlValid &&
+    status.hasPublishableKey &&
+    !status.rejectedSecretInClientEnv
+  );
+}
+
+export function getOperationalBackendConfigError(): string | null {
+  const status = getSupabaseClientEnvStatus();
+  if (status.rejectedSecretInClientEnv) {
+    return 'Security block: remove SUPABASE_SECRET_KEY / service_role JWT from VITE_SUPABASE_ANON_KEY and use only the Publishable Key.';
+  }
+  if (status.missingClientVars.length > 0) {
+    return `Supabase operations database is not configured. Missing environment variable(s): ${status.missingClientVars.join(', ')}.`;
+  }
+  if (!status.urlValid) {
+    return 'Supabase operations database URL is invalid. Check VITE_SUPABASE_URL (expected an https:// Supabase project URL).';
+  }
+  return null;
+}
+
 export function isSupabaseActive(): boolean {
-  return getActiveBackendProvider() === 'supabase';
+  return getActiveBackendProvider() === 'supabase' && isSupabaseConfigured();
 }
 
 export function getClientSupabaseCredentials(): {url: string; publishableKey: string} | null {
@@ -112,11 +202,13 @@ export function getClientSupabaseCredentials(): {url: string; publishableKey: st
       'Security block: SUPABASE_SECRET_KEY or service_role JWT must never be placed in VITE_SUPABASE_ANON_KEY.',
     );
   }
-  if (!status.hasPublishableKey || !readClientEnv('VITE_SUPABASE_URL')) {
+  const normalizedUrl = validateAndNormalizeSupabaseUrl(readPublicSupabaseUrl());
+  const cleanKey = readPublicSupabaseAnonKey().trim();
+  if (!normalizedUrl || !cleanKey || !status.hasPublishableKey) {
     return null;
   }
   return {
-    url: status.supabaseUrl,
-    publishableKey: readClientEnv('VITE_SUPABASE_ANON_KEY'),
+    url: normalizedUrl,
+    publishableKey: cleanKey,
   };
 }

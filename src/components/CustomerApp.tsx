@@ -42,18 +42,11 @@ import {
 } from 'lucide-react';
 import {
   collection,
-  deleteDoc,
-  deleteField,
   doc,
-  getDoc,
   getDocs,
   limit,
   onSnapshot,
   query,
-  runTransaction,
-  setDoc,
-  updateDoc,
-  writeBatch,
 } from 'firebase/firestore';
 import {onAuthStateChanged, signInAnonymously} from 'firebase/auth';
 import {auth, authPersistenceReady, db} from '../firebase';
@@ -113,7 +106,7 @@ import {
   resolveValidatedOfferPrice,
   subscribePublicDailyOffers,
 } from '../lib/offers';
-import {getLocationFreshness} from '../lib/orderStateMachine';
+import {canCustomerCancelOrder, getLocationFreshness} from '../lib/orderStateMachine';
 import {
   getItemStartingPricePkr,
   getSelectableDishOptions,
@@ -131,10 +124,21 @@ import {
   type PublicOrderTracking,
   type RestaurantSettings,
 } from '../types';
-import {isSupabaseActive} from '../lib/backendMode';
+import {getOperationalBackendConfigError, isSupabaseActive} from '../lib/backendMode';
+import {recordOpsError} from '../lib/opsErrorLog';
 import {
+  addCustomerOrderItemsSupabase,
+  cancelCustomerOrderSupabase,
   createOrderAtomicSupabase,
+  fetchCustomerOrdersViaServerProxy,
+  fetchPublicReviewsSupabase,
+  fetchPublicTableSupabase,
+  fetchSupabaseOrderTracking,
   fetchSupabasePublicCatalog,
+  resubmitPaymentProofSupabase,
+  submitReviewSupabase,
+  trackCustomerOrdersBatchViaProxy,
+  upsertCustomerProfileSupabase,
 } from '../lib/supabaseDb';
 import {subscribePortalRealtime} from '../lib/supabaseRealtime';
 import {formatSupabaseFriendlyError} from '../lib/supabaseAuth';
@@ -333,10 +337,12 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
   const [resubmitTid, setResubmitTid] = useState('');
   const [resubmitProofUrl, setResubmitProofUrl] = useState('');
   const [resubmittingProof, setResubmittingProof] = useState(false);
-  const [customerUid, setCustomerUid] = useState<string>(() => auth.currentUser?.uid || '');
+  const [cancellingOrder, setCancellingOrder] = useState(false);
+  const [customerUid, setCustomerUid] = useState<string>(() => (isSupabaseActive() ? '' : auth.currentUser?.uid || ''));
   const submitLockRef = useRef(false);
 
   useEffect(() => {
+    if (isSupabaseActive()) return;
     const unsub = onAuthStateChanged(auth, (fbUser) => {
       setCustomerUid(fbUser?.uid || '');
     });
@@ -496,9 +502,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
   useEffect(() => {
     if (isSupabaseActive()) {
       let cancelled = false;
+      let debounceTimer: number | null = null;
       const loadSupaCatalog = async () => {
         try {
-          const catalog = await fetchSupabasePublicCatalog();
+          const [catalog, reviews] = await Promise.all([
+            fetchSupabasePublicCatalog(),
+            fetchPublicReviewsSupabase(150).catch(() => null),
+          ]);
           if (cancelled) return;
           if (catalog.settings) {
             setSettings((prev) => ({...prev, ...catalog.settings}));
@@ -511,6 +521,10 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
             for (const o of catalog.dailyOffers) next[o.id] = o;
             return next;
           });
+          if (reviews) {
+            setPublicReviews(reviews);
+            writePublicReviewsCache(reviews);
+          }
         } catch {
           // Keep local offline cache visible if network fails
         }
@@ -518,13 +532,21 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       void loadSupaCatalog();
       const unsubRt = subscribePortalRealtime({
         channelName: 'dera_customer_public',
-        tables: ['menu_items', 'menu_categories', 'daily_offers', 'restaurant_settings', 'public_order_tracking'],
+        tables: ['menu_items', 'menu_categories', 'daily_offers', 'restaurant_settings'],
         onTableChange: () => {
-          void loadSupaCatalog();
+          if (cancelled || typeof window === 'undefined') return;
+          if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+          debounceTimer = window.setTimeout(() => {
+            debounceTimer = null;
+            void loadSupaCatalog();
+          }, 300);
         },
       });
       return () => {
         cancelled = true;
+        if (debounceTimer !== null && typeof window !== 'undefined') {
+          window.clearTimeout(debounceTimer);
+        }
         unsubRt();
       };
     }
@@ -576,7 +598,8 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     return Array.from(set);
   }, [qrDetectedTable, dineInTable]);
 
-  // Load live menu & settings cleanly + cache to localStorage for offline / instant open
+  // Load live menu & public settings from Firebase Firestore (hybrid menu source of truth)
+  // and cache to localStorage for offline / instant open.
   useEffect(() => {
     if (!isOnline) return;
     let cancelled = false;
@@ -632,34 +655,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
 
     void loadPublicCatalog();
 
-    const unsubReviews = onSnapshot(
-      query(collection(db, 'reviews'), limit(150)),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => {
-            const raw = d.data() as Omit<OrderReview, 'id'> & {createdAt?: unknown; updatedAt?: unknown};
-            return {
-              ...raw,
-              id: d.id,
-              createdAt: toSafeIsoString(raw.createdAt),
-              ...(raw.updatedAt !== undefined ? {updatedAt: toSafeIsoString(raw.updatedAt) || undefined} : {}),
-            };
-          })
-          .sort((a, b) => compareDateDesc(a.createdAt, b.createdAt));
-        setPublicReviews(list);
-        writePublicReviewsCache(list);
-      },
-      () => {},
-    );
-
     return () => {
       cancelled = true;
       unsubSettings();
-      unsubReviews();
     };
   }, [isOnline]);
 
-  // Sync Customer Profile + Live Location to Firestore `customers` collection
+  // Sync Customer Profile + Live Location to active backend `customers` collection/table
   const syncCustomerProfileToFirestore = useCallback(
     async (
       profile: SavedCustomerAddress,
@@ -670,50 +672,42 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       const normalizedPhone = normalizePkPhone(profile.phone.trim());
       if (!cleanName || normalizedPhone.length < 7 || profile.phone.startsWith('Table-')) return;
 
-      const custId = `cust_${sanitizeId(normalizedPhone)}`;
       const nowIso = new Date().toISOString();
-      const payload: Record<string, unknown> = {
-        id: custId,
-        phone: normalizedPhone.slice(0, 32),
-        name: cleanName.slice(0, 120),
-        source: 'customer_web',
-        updatedAt: nowIso,
-      };
-      if (profile.address.trim()) {
-        payload.address = profile.address.trim().slice(0, 400);
-      }
-      if (profile.instructions.trim()) {
-        payload.deliveryInstructions = profile.instructions.trim().slice(0, 300);
-      }
-      if (profile.label) {
-        payload.addressLabel = profile.label;
-      }
-      if (options?.clearGps) {
-        payload.lastLat = deleteField();
-        payload.lastLng = deleteField();
-        payload.locationMapUrl = deleteField();
-        payload.locationUpdatedAt = deleteField();
-      } else if (typeof profile.lat === 'number' && typeof profile.lng === 'number') {
-        payload.lastLat = profile.lat;
-        payload.lastLng = profile.lng;
-        payload.locationMapUrl =
-          isValidLatLng(profile.lat, profile.lng)
-            ? buildGoogleMapsUrl(profile.lat, profile.lng)
-            : profile.mapUrl;
-        payload.locationUpdatedAt = nowIso;
-      }
-      if (options?.loggedIn || profile.loggedIn) {
-        payload.websiteLoggedIn = true;
-        payload.loggedInAt = nowIso;
-      }
-      if (options?.lastOrderAt) {
-        payload.lastOrderAt = options.lastOrderAt;
+      const validCoords =
+        !options?.clearGps && typeof profile.lat === 'number' && typeof profile.lng === 'number';
+      const resolvedMapUrl = validCoords
+        ? isValidLatLng(profile.lat, profile.lng)
+          ? buildGoogleMapsUrl(profile.lat as number, profile.lng as number)
+          : profile.mapUrl
+        : undefined;
+
+      if (!isSupabaseActive()) {
+        const cfgErr = getOperationalBackendConfigError();
+        if (cfgErr) recordOpsError('sync_customer_profile', new Error(cfgErr));
+        return;
       }
 
       try {
-        await setDoc(doc(db, 'customers', custId), payload, {merge: true});
-      } catch {
-        // Silent fallback so UI never stalls on transient offline errors
+        await upsertCustomerProfileSupabase({
+          externalId: `cust_${sanitizeId(normalizedPhone)}`,
+          phone: normalizedPhone.slice(0, 32),
+          name: cleanName.slice(0, 120),
+          address: profile.address.trim() ? profile.address.trim().slice(0, 400) : undefined,
+          deliveryInstructions: profile.instructions.trim()
+            ? profile.instructions.trim().slice(0, 300)
+            : undefined,
+          addressLabel: profile.label,
+          lastLat: validCoords ? profile.lat : undefined,
+          lastLng: validCoords ? profile.lng : undefined,
+          locationMapUrl: resolvedMapUrl,
+          locationUpdatedAt: validCoords ? nowIso : undefined,
+          websiteLoggedIn: Boolean(options?.loggedIn || profile.loggedIn),
+          loggedInAt: options?.loggedIn || profile.loggedIn ? nowIso : undefined,
+          lastOrderAt: options?.lastOrderAt,
+          clearGps: Boolean(options?.clearGps),
+        });
+      } catch (err) {
+        recordOpsError('sync_customer_profile', err);
       }
     },
     [isOnline],
@@ -808,179 +802,216 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
 
     let cancelled = false;
     const flush = async () => {
-      let authSession: {uid: string; actorEmail: string};
-      try {
-        authSession = await ensureCustomerAuthUid();
-      } catch (err) {
-        if (!cancelled && err instanceof Error) {
-          showToast(err.message);
-        }
+      if (!isSupabaseActive()) {
+        const cfgErr = getOperationalBackendConfigError();
+        if (cfgErr) recordOpsError('flush_customer_orders', new Error(cfgErr));
         return;
       }
 
       const remaining = [...queued];
-      const mismatched: typeof queued = [];
       let syncedCount = 0;
-
       while (remaining.length > 0 && !cancelled) {
         const next = remaining[0];
-        const orderId = String(next.orderDoc.id || '');
+        const orderDoc = next.orderDoc as unknown as Partial<OrderRecord> & {items?: OrderLineItem[]};
+        const orderId = String(orderDoc.id || '');
         if (!orderId) {
           remaining.shift();
           continue;
         }
-        const existingUid = String(next.orderDoc.customerUid || '');
-        if (existingUid && existingUid !== authSession.uid) {
-          // Never silently reassign a queued order belonging to a different Firebase UID
-          mismatched.push(remaining.shift()!);
-          continue;
-        }
-        const orderPayload: Record<string, unknown> = {
-          ...next.orderDoc,
-          customerUid: authSession.uid,
-        };
         try {
-          await setDoc(doc(db, 'orders', orderId), orderPayload);
-          try {
-            await setDoc(doc(db, 'publicOrderTracking', orderId), next.trackingDoc, {merge: true});
-          } catch {
-            enqueuePendingTrackingDoc(next.trackingDoc);
-          }
-          setOrderHistory(updateLocalOrderStatus(orderId, 'pending'));
+          const res = await createOrderAtomicSupabase({
+            ...orderDoc,
+            items: Array.isArray(orderDoc.items) ? orderDoc.items : [],
+          });
+          setOrderHistory(updateLocalOrderStatus(res.orderId || orderId, 'pending'));
           remaining.shift();
           syncedCount += 1;
         } catch (err) {
-          const errCode = (err as {code?: string})?.code;
-          if (errCode === 'permission-denied') {
-            try {
-              const existingSnap = await getDoc(doc(db, 'orders', orderId));
-              if (
-                existingSnap.exists() &&
-                String((existingSnap.data() as Record<string, unknown>).customerUid || '') ===
-                  authSession.uid
-              ) {
-                try {
-                  await setDoc(doc(db, 'publicOrderTracking', orderId), next.trackingDoc, {merge: true});
-                } catch {
-                  enqueuePendingTrackingDoc(next.trackingDoc);
-                }
-                setOrderHistory(updateLocalOrderStatus(orderId, 'pending'));
-                remaining.shift();
-                syncedCount += 1;
-                continue;
-              }
-            } catch {
-              // Fall through to standard error handling if check fails
-            }
-          }
-          if (!isOfflineLikeCheckoutError(err) && err instanceof Error) {
-            showToast(`Could not sync queued order: ${err.message}`);
+          recordOpsError('flush_customer_orders', err);
+          if (!isOfflineLikeCheckoutError(err)) {
+            showToast(`Could not sync queued order: ${formatSupabaseFriendlyError(err)}`);
           }
           break;
         }
       }
-      const pendingTrack = readPendingTrackingDocs();
-      if (pendingTrack.length > 0 && !cancelled) {
-        const failedTrack: Record<string, unknown>[] = [];
-        for (const tDoc of pendingTrack) {
-          const tId = String(tDoc.id || '');
-          if (!tId) continue;
-          try {
-            await setDoc(doc(db, 'publicOrderTracking', tId), tDoc, {merge: true});
-          } catch {
-            failedTrack.push(tDoc);
-          }
-        }
-        writePendingTrackingDocs(failedTrack);
-      }
-      const persisted = [...mismatched, ...remaining];
-      clearQueuedCustomerOrders(persisted);
-      setQueuedCount(persisted.length);
+      clearQueuedCustomerOrders(remaining);
+      setQueuedCount(remaining.length);
       if (syncedCount > 0) {
         showToast('Offline order synced to Dera Shanwari kitchen!');
-      } else if (mismatched.length > 0 && remaining.length === 0) {
-        showToast('A queued order belongs to a different account session and was not reassigned.');
       }
     };
     void flush();
     return () => {
       cancelled = true;
     };
-  }, [isOnline, showToast, ensureCustomerAuthUid, isOfflineLikeCheckoutError]);
+  }, [isOnline, showToast, isOfflineLikeCheckoutError]);
 
-  // Subscribe to active tracked order non-PII status updates (falls back to owner's orders/{id} if tracking doc is missing/unavailable)
+  // Subscribe to active tracked order non-PII status updates
   useEffect(() => {
-    if (!activeTrackOrderId || !isOnline || !customerUid) {
+    if (!activeTrackOrderId || !isOnline) {
       setLiveTracking(null);
       return;
     }
-    let fallbackUnsub: (() => void) | null = null;
-    const attachFallbackOrderListener = () => {
-      if (fallbackUnsub) return;
-      fallbackUnsub = onSnapshot(
-        doc(db, 'orders', activeTrackOrderId),
-        (ordSnap) => {
-          if (!ordSnap.exists()) return;
-          const o = ordSnap.data() as OrderRecord;
-          const mapped: PublicOrderTracking = {
-            id: ordSnap.id,
-            orderNumber: o.orderNumber,
-            orderType: o.orderType,
-            status: o.status,
-            paymentMethod: o.paymentMethod,
-            paymentStatus: o.paymentStatus,
-            paymentStateNormalized: o.paymentStateNormalized,
-            paymentVerificationStatus: o.paymentVerificationStatus,
-            paidPkr: o.paidPkr,
-            remainingBalancePkr: o.remainingBalancePkr,
-            totalPkr: o.totalPkr,
-            tableId: o.tableId,
-            tableLabel: o.tableLabel,
-            guestCount: o.guestCount,
-            riderId: o.riderId,
-            riderName: o.riderName,
-            riderPhone: o.riderPhone,
-            deliveryLat: o.deliveryLat,
-            deliveryLng: o.deliveryLng,
-            updatedAt: o.updatedAt,
-          };
-          setLiveTracking(mapped);
-          setOrderHistory(
-            updateLocalOrderStatus(activeTrackOrderId, o.status, {
-              riderId: o.riderId,
-              riderName: o.riderName,
-            }),
-          );
-        },
-        () => {},
-      );
+
+    if (!isSupabaseActive()) {
+      setLiveTracking(null);
+      const cfgErr = getOperationalBackendConfigError();
+      if (cfgErr) recordOpsError('order_tracking_subscribe', new Error(cfgErr));
+      return;
+    }
+
+    let cancelled = false;
+    const loadSupaTracking = async () => {
+      try {
+        const data = await fetchSupabaseOrderTracking(activeTrackOrderId);
+        if (cancelled || !data) return;
+        setLiveTracking(data);
+        setOrderHistory(
+          updateLocalOrderStatus(activeTrackOrderId, data.status, {
+            riderId: data.riderId,
+            riderName: data.riderName,
+          }),
+        );
+      } catch (err) {
+        recordOpsError('order_tracking_fetch', err);
+      }
+    };
+    void loadSupaTracking();
+    const unsubRt = subscribePortalRealtime({
+      channelName: `dera_track_${sanitizeId(activeTrackOrderId).slice(0, 24)}`,
+      tables: ['public_order_tracking', 'orders'],
+      onTableChange: () => {
+        void loadSupaTracking();
+      },
+      onReconnect: () => {
+        void loadSupaTracking();
+      },
+    });
+    return () => {
+      cancelled = true;
+      unsubRt();
+    };
+  }, [activeTrackOrderId, isOnline]);
+
+  // Hydrate & live-sync Customer Order History from Supabase (authenticated account + device refs)
+  useEffect(() => {
+    if (!isOnline || !isSupabaseActive()) return;
+    let cancelled = false;
+
+    const syncHistoryFromServer = async () => {
+      try {
+        // 1. If signed in with Firebase, fetch account's persisted orders strictly scoped to that customer
+        if (auth.currentUser) {
+          const idToken = await auth.currentUser.getIdToken().catch(() => '');
+          if (idToken) {
+            const remoteOrders = await fetchCustomerOrdersViaServerProxy(idToken, 50);
+            if (!cancelled && remoteOrders.length > 0) {
+              setOrderHistory((prev) => {
+                const byKey = new Map<string, LocalCustomerOrderSummary>();
+                for (const item of prev) byKey.set(item.orderNumber || item.id, item);
+                for (const r of remoteOrders) {
+                  const key = r.orderNumber || r.id;
+                  const existing = byKey.get(key);
+                  const merged: LocalCustomerOrderSummary = {
+                    ...(existing || {
+                      id: r.id,
+                      orderNumber: r.orderNumber,
+                      orderType: (r.orderType || 'delivery') as OrderRecord['orderType'],
+                      paymentMethod: r.paymentMethod || 'Cash',
+                      totalPkr: r.totalPkr || 0,
+                      status: r.status || 'pending',
+                      items: Array.isArray(r.items) ? r.items : [],
+                      createdAt: r.createdAt || new Date().toISOString(),
+                    }),
+                    id: r.id || existing?.id || key,
+                    orderNumber: r.orderNumber || existing?.orderNumber || key,
+                    status: r.status || existing?.status || 'pending',
+                    totalPkr: r.totalPkr || existing?.totalPkr || 0,
+                    riderId: r.riderId || existing?.riderId,
+                    riderName: r.riderName || existing?.riderName,
+                    items: Array.isArray(r.items) && r.items.length > 0 ? r.items : existing?.items || [],
+                  };
+                  byKey.set(key, merged);
+                }
+                const nextList = Array.from(byKey.values()).sort(
+                  (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+                );
+                // Keep localStorage fallback cache aligned with latest server state
+                for (const entry of nextList.slice().reverse()) {
+                  saveCustomerOrderToHistory(entry);
+                }
+                return nextList;
+              });
+            }
+          }
+        }
+
+        // 2. Refresh status & rider details for all device-tracked orders (supports guest checkout too)
+        const currentRefs = readCustomerOrderHistory()
+          .flatMap((o) => [o.id, o.orderNumber])
+          .filter(Boolean);
+        if (currentRefs.length > 0) {
+          const updates = await trackCustomerOrdersBatchViaProxy(currentRefs);
+          if (!cancelled && updates.length > 0) {
+            setOrderHistory((prev) => {
+              let changed = false;
+              const next = prev.map((o) => {
+                const match = updates.find((u) => u.id === o.id || u.orderNumber === o.orderNumber);
+                if (!match) return o;
+                const nextStatus = (match.status || o.status) as OrderRecord['status'];
+                if (
+                  nextStatus !== o.status ||
+                  (match.riderName && match.riderName !== o.riderName) ||
+                  (match.riderId && match.riderId !== o.riderId)
+                ) {
+                  changed = true;
+                  const updated = {
+                    ...o,
+                    status: nextStatus,
+                    riderId: match.riderId || o.riderId,
+                    riderName: match.riderName || o.riderName,
+                  };
+                  updateLocalOrderStatus(o.id, nextStatus, {
+                    riderId: updated.riderId,
+                    riderName: updated.riderName,
+                  });
+                  return updated;
+                }
+                return o;
+              });
+              return changed ? next : prev;
+            });
+          }
+        }
+      } catch {
+        // Keep existing local history fallback silently if proxy is unavailable
+      }
     };
 
-    const unsub = onSnapshot(
-      doc(db, 'publicOrderTracking', activeTrackOrderId),
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as PublicOrderTracking;
-          setLiveTracking(data);
-          setOrderHistory(
-            updateLocalOrderStatus(activeTrackOrderId, data.status, {
-              riderId: data.riderId,
-              riderName: data.riderName,
-            }),
-          );
-        } else {
-          attachFallbackOrderListener();
-        }
+    void syncHistoryFromServer();
+    const unsubHistRt = subscribePortalRealtime({
+      channelName: 'dera_customer_history_sync',
+      tables: ['orders', 'public_order_tracking'],
+      onTableChange: () => {
+        void syncHistoryFromServer();
       },
-      () => {
-        attachFallbackOrderListener();
+      onReconnect: () => {
+        void syncHistoryFromServer();
       },
-    );
-    return () => {
-      unsub();
-      if (fallbackUnsub) fallbackUnsub();
+    });
+    const onOnline = () => void syncHistoryFromServer();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void syncHistoryFromServer();
     };
-  }, [activeTrackOrderId, isOnline, customerUid]);
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      cancelled = true;
+      unsubHistRt();
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [isOnline]);
 
   const toggleFavorite = (itemId: string) => {
     setFavorites((prev) => {
@@ -1414,18 +1445,17 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     setQrTableError(null);
 
     const resolveTable = async () => {
+      if (!isSupabaseActive()) {
+        const cfgErr = getOperationalBackendConfigError();
+        if (cfgErr) recordOpsError('qr_table_lookup', new Error(cfgErr));
+        if (!cancelled) setQrTableLookupState('valid');
+        return;
+      }
+
       try {
-        let matchedId: string | null = null;
-        for (const cand of candidates) {
-          if (!cand) continue;
-          const snap = await getDoc(doc(db, 'tables', cand));
-          if (snap.exists()) {
-            matchedId = snap.id;
-            break;
-          }
-        }
+        const resolved = await fetchPublicTableSupabase(candidates);
         if (cancelled) return;
-        if (!matchedId) {
+        if (!resolved) {
           setQrTableLookupState('invalid');
           setVerifiedQrTable(null);
           setQrTableError(
@@ -1433,38 +1463,28 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
           );
           return;
         }
-
-        unsubTable = onSnapshot(
-          doc(db, 'tables', matchedId),
-          (snap) => {
-            if (cancelled) return;
-            if (!snap.exists()) {
-              setQrTableLookupState('invalid');
-              setVerifiedQrTable(null);
-              setQrTableError('This table is no longer active. Please scan a valid table QR code.');
-              return;
-            }
-            const data = snap.data() as DiningTable;
-            const resolved: DiningTable = {...data, id: snap.id};
-            setVerifiedQrTable(resolved);
-            setDineInTable(resolved.number || dineInTable);
-            if (typeof resolved.guestCount === 'number' && resolved.guestCount >= 1) {
-              setDineInGuests(resolved.guestCount);
-            }
-            setOrderType('dine_in');
-            setQrTableLookupState('valid');
-            setQrTableError(null);
-          },
-          () => {
-            if (!cancelled) {
-              setQrTableLookupState('valid');
-            }
-          },
-        );
-      } catch {
-        if (!cancelled) {
-          setQrTableLookupState('valid');
+        setVerifiedQrTable(resolved);
+        setDineInTable(resolved.number || dineInTable);
+        if (typeof resolved.guestCount === 'number' && resolved.guestCount >= 1) {
+          setDineInGuests(resolved.guestCount);
         }
+        setOrderType('dine_in');
+        setQrTableLookupState('valid');
+        setQrTableError(null);
+        unsubTable = subscribePortalRealtime({
+          channelName: `dera_qr_table_${sanitizeId(resolved.id).slice(0, 20)}`,
+          tables: ['restaurant_tables', 'dining_tables'],
+          onTableChange: () => {
+            void fetchPublicTableSupabase([resolved.id])
+              .then((next) => {
+                if (!cancelled && next) setVerifiedQrTable(next);
+              })
+              .catch(() => {});
+          },
+        });
+      } catch (err) {
+        recordOpsError('qr_table_lookup', err);
+        if (!cancelled) setQrTableLookupState('valid');
       }
     };
 
@@ -1681,185 +1701,58 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     if (isOnline) {
       if (isSupabaseActive()) {
         try {
-          const res = await createOrderAtomicSupabase({
-            ...(cleanOrderDoc as unknown as Partial<OrderRecord>),
-            items: taggedItems,
-          });
-          finalOrderId = res.orderId || orderId;
-          finalOrderNumber = res.orderNumber || orderNumber;
-          finalTotalPkr = res.totalPkr || grandTotalPkr;
+          const ownActiveTableOrder =
+            orderType === 'dine_in' &&
+            verifiedQrTable?.status === 'occupied' &&
+            verifiedQrTable.activeOrderId
+              ? orderHistory.find(
+                  (o) =>
+                    o.id === verifiedQrTable.activeOrderId &&
+                    !['completed', 'cancelled'].includes(o.status),
+                )
+              : undefined;
+
+          if (ownActiveTableOrder) {
+            const addRes = await addCustomerOrderItemsSupabase({
+              orderIdOrExternalId: ownActiveTableOrder.id,
+              items: taggedItems,
+              guestCount: safeGuests,
+              note: combinedNote,
+            });
+            mergedIntoExistingBill = true;
+            finalOrderId = addRes.orderId || ownActiveTableOrder.id;
+            finalOrderNumber = addRes.orderNumber || ownActiveTableOrder.orderNumber;
+            finalTotalPkr = addRes.totalPkr || ownActiveTableOrder.totalPkr + grandTotalPkr;
+            finalItems = [...ownActiveTableOrder.items, ...taggedItems];
+          } else {
+            const res = await createOrderAtomicSupabase({
+              ...(cleanOrderDoc as unknown as Partial<OrderRecord>),
+              items: taggedItems,
+            });
+            finalOrderId = res.orderId || orderId;
+            finalOrderNumber = res.orderNumber || orderNumber;
+            finalTotalPkr = res.totalPkr || grandTotalPkr;
+          }
           savedOffline = false;
         } catch (supaErr) {
-          submitLockRef.current = false;
-          setSubmitting(false);
-          setCheckoutError(formatSupabaseFriendlyError(supaErr));
-          return;
+          if (isOfflineLikeCheckoutError(supaErr)) {
+            savedOffline = true;
+          } else {
+            submitLockRef.current = false;
+            setSubmitting(false);
+            setCheckoutError(formatSupabaseFriendlyError(supaErr));
+            return;
+          }
         }
       } else {
-      try {
-        const authSession = await ensureCustomerAuthUid();
-        cleanOrderDoc.customerUid = authSession.uid;
-
-        if (orderType === 'dine_in' && resolvedTableId) {
-          // Concurrency-safe Firestore transaction:
-          // - If table already has an active unsettled order, APPEND new items to the SAME table bill.
-          // - Otherwise create new order AND mark table Occupied with guestCount atomically!
-          const txResult = await runTransaction(db, async (tx) => {
-            const tableRef = doc(db, 'tables', resolvedTableId);
-            const tableSnap = await tx.get(tableRef);
-            const tableData = tableSnap.exists() ? (tableSnap.data() as DiningTable) : null;
-
-            if (tableData && tableData.status === 'occupied' && tableData.activeOrderId) {
-              const existingOrderRef = doc(db, 'orders', tableData.activeOrderId);
-              let existingOrderSnap: Awaited<ReturnType<typeof tx.get>> | null = null;
-              try {
-                existingOrderSnap = await tx.get(existingOrderRef);
-              } catch {
-                // Existing table order belongs to a waiter or another guest session;
-                // never weaken rules to read it — fall through and create a fresh order for this table.
-                existingOrderSnap = null;
-              }
-              if (existingOrderSnap && existingOrderSnap.exists()) {
-                const existingOrd = existingOrderSnap.data() as OrderRecord;
-                const isActiveBill =
-                  existingOrd.orderType === 'dine_in' &&
-                  existingOrd.customerUid === authSession.uid &&
-                  !['completed', 'cancelled'].includes(existingOrd.status) &&
-                  existingOrd.paymentStatus !== 'paid';
-
-                if (isActiveBill) {
-                  const addOnBatchId = `addon_${Date.now()}_${randSuffix}`;
-                  const addOnItems: OrderLineItem[] = taggedItems.map((li, idx) => ({
-                    ...li,
-                    lineId: `${li.lineId}_${addOnBatchId}_${idx}`,
-                    isAddOn: true,
-                    batchId: addOnBatchId,
-                    source: 'customer_qr',
-                    addedAt: nowIso,
-                  }));
-                  const mergedItems = [...(existingOrd.items || []), ...addOnItems];
-                  const nextSubtotal = mergedItems.reduce((s, li) => s + Math.round(li.lineTotalPkr || 0), 0);
-                  const taxPct = Number(settings.taxPercent || 0);
-                  const nextTax = taxPct > 0 ? Math.round(nextSubtotal * (taxPct / 100)) : Math.round(existingOrd.taxPkr || 0);
-                  const nextTotal = Math.max(
-                    0,
-                    nextSubtotal -
-                      Math.round(existingOrd.discountPkr || 0) +
-                      nextTax +
-                      Math.round(existingOrd.deliveryFeePkr || 0) +
-                      Math.round(existingOrd.extraChargesPkr || 0),
-                  );
-                  const nextGuests = Math.max(1, Math.min(40, safeGuests || existingOrd.guestCount || tableData.guestCount || 2));
-
-                  tx.update(existingOrderRef, {
-                    items: mergedItems,
-                    subtotalPkr: nextSubtotal,
-                    taxPkr: nextTax,
-                    totalPkr: nextTotal,
-                    guestCount: nextGuests,
-                    lastAddOnId: addOnBatchId,
-                    lastAddOnAt: nowIso,
-                    lastAddOnItems: addOnItems,
-                    notes: (
-                      existingOrd.notes
-                        ? `${existingOrd.notes} | Add-on: ${addOnItems.map((i) => `${i.quantity}x ${i.name}`).join(', ')}`
-                        : combinedNote
-                    ).slice(0, 300),
-                    updatedAt: nowIso,
-                  });
-
-                  const trackRef = doc(db, 'publicOrderTracking', existingOrd.id);
-                  const trackSnap = await tx.get(trackRef);
-                  if (trackSnap.exists()) {
-                    tx.update(trackRef, {
-                      totalPkr: nextTotal,
-                      guestCount: nextGuests,
-                      updatedAt: nowIso,
-                    });
-                  }
-
-                  tx.set(doc(db, `orders/${existingOrd.id}/events`, `evt_${addOnBatchId}`), {
-                    action: 'customer_qr_addon_added',
-                    note: `Customer QR added ${addOnItems.map((i) => `${i.quantity}x ${i.name}`).join(', ')} (${nextGuests} guests)`,
-                    actorEmail: authSession.actorEmail,
-                    createdAt: nowIso,
-                  });
-
-                  return {
-                    merged: true,
-                    orderId: existingOrd.id,
-                    orderNumber: existingOrd.orderNumber,
-                    totalPkr: nextTotal,
-                    items: mergedItems,
-                  };
-                }
-              }
-            }
-
-            // Table is free (or occupied by another session) -> create new order;
-            // only mark the table occupied if it is currently free (matching Firestore rules).
-            tx.set(doc(db, 'orders', orderId), cleanOrderDoc);
-            if (tableSnap.exists() && tableData?.status === 'free') {
-              tx.update(tableRef, {
-                status: 'occupied',
-                activeOrderId: orderId,
-                guestCount: safeGuests,
-                updatedAt: nowIso,
-              });
-            }
-            tx.set(doc(db, `orders/${orderId}/events`, `evt_qr_${Date.now()}`), {
-              action: 'customer_qr_order_created',
-              note: `Dine-in order placed for ${tableBadge} (${safeGuests} guests)`,
-              actorEmail: authSession.actorEmail,
-              createdAt: nowIso,
-            });
-
-            return {
-              merged: false,
-              orderId,
-              orderNumber,
-              totalPkr: grandTotalPkr,
-              items: taggedItems,
-            };
-          });
-
-          if (!txResult.merged) {
-            try {
-              await setDoc(doc(db, 'publicOrderTracking', orderId), trackingDoc, {merge: true});
-            } catch {
-              enqueuePendingTrackingDoc(trackingDoc);
-            }
-          }
-
-          mergedIntoExistingBill = txResult.merged;
-          finalOrderId = txResult.orderId;
-          finalOrderNumber = txResult.orderNumber;
-          finalTotalPkr = txResult.totalPkr;
-          finalItems = txResult.items;
-        } else {
-          // Commit the primary order first; publicOrderTracking writes separately with retry fallback
-          // so a transient tracking failure never fails a legitimate customer checkout.
-          await setDoc(doc(db, 'orders', orderId), cleanOrderDoc);
-          try {
-            await setDoc(doc(db, 'publicOrderTracking', orderId), trackingDoc, {merge: true});
-          } catch {
-            enqueuePendingTrackingDoc(trackingDoc);
-          }
-        }
-      } catch (err) {
-        if (isOfflineLikeCheckoutError(err)) {
-          savedOffline = true;
-        } else {
-          submitLockRef.current = false;
-          setSubmitting(false);
-          setCheckoutError(
-            err instanceof Error
-              ? `Unable to submit order: ${err.message}`
-              : 'Unable to submit order right now. Please try WhatsApp Order below.',
-          );
-          return;
-        }
-      }
+        const cfgErr =
+          getOperationalBackendConfigError() ||
+          'Ordering backend (Supabase) is not configured yet. Please contact the restaurant or use WhatsApp Order below.';
+        recordOpsError('customer_place_order', new Error(cfgErr));
+        submitLockRef.current = false;
+        setSubmitting(false);
+        setCheckoutError(cfgErr);
+        return;
       }
     }
 
@@ -1913,38 +1806,39 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       return;
     }
     setResubmittingProof(true);
-    const nowIso = new Date().toISOString();
     try {
-      const authSession = await ensureCustomerAuthUid();
-      const orderPatch: Record<string, unknown> = {
-        paymentVerificationStatus: 'pending_verification',
-        paymentRejectedReason: '',
-        paymentStatus: 'partial',
-        updatedAt: nowIso,
-      };
-      if (resubmitTid.trim()) orderPatch.transactionId = resubmitTid.trim().slice(0, 80);
-      if (resubmitProofUrl) orderPatch.paymentProofDataUrl = resubmitProofUrl.slice(0, 440000);
-
-      await updateDoc(doc(db, 'orders', orderId), orderPatch);
-      await updateDoc(doc(db, 'publicOrderTracking', orderId), {
-        paymentVerificationStatus: 'pending_verification',
-        paymentRejectedReason: '',
-        paymentStatus: 'partial',
-        updatedAt: nowIso,
-      });
-      await setDoc(doc(db, `orders/${orderId}/events`, `evt_resubmit_${Date.now()}`), {
-        action: 'customer_payment_proof_resubmitted',
-        note: `Customer resubmitted payment proof${resubmitTid.trim() ? ` (TID: ${resubmitTid.trim()})` : ''}`,
-        actorEmail: authSession.actorEmail,
-        createdAt: nowIso,
-      });
+      if (!isSupabaseActive()) {
+        const cfgErr =
+          getOperationalBackendConfigError() ||
+          'Ordering backend (Supabase) is not configured yet.';
+        recordOpsError('resubmit_payment_proof', new Error(cfgErr));
+        showToast(cfgErr);
+        return;
+      }
+      await resubmitPaymentProofSupabase(orderId, resubmitTid.trim(), resubmitProofUrl || undefined);
       setResubmitTid('');
       setResubmitProofUrl('');
       showToast('New payment proof submitted — awaiting Admin verification.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to resubmit proof right now.');
+      recordOpsError('resubmit_payment_proof', err);
+      showToast(formatSupabaseFriendlyError(err));
     } finally {
       setResubmittingProof(false);
+    }
+  };
+
+  const handleCustomerCancelOrder = async (orderId: string) => {
+    if (!isSupabaseActive()) return;
+    setCancellingOrder(true);
+    try {
+      await cancelCustomerOrderSupabase(orderId, 'Cancelled by customer within 5-minute window');
+      setOrderHistory(updateLocalOrderStatus(orderId, 'cancelled'));
+      setLiveTracking((prev) => (prev ? {...prev, status: 'cancelled'} : prev));
+      showToast('Order cancelled within 5-minute window.');
+    } catch (err) {
+      showToast(formatSupabaseFriendlyError(err));
+    } finally {
+      setCancellingOrder(false);
     }
   };
 
@@ -2307,10 +2201,15 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     setMySubmittedReviews(savedLocal);
 
     if (isOnline) {
-      try {
-        await setDoc(doc(db, 'reviews', payload.id), payload, {merge: true});
-      } catch {
-        // Already saved locally; keep graceful UX
+      if (isSupabaseActive()) {
+        try {
+          await submitReviewSupabase(payload);
+        } catch (err) {
+          recordOpsError('submit_review', err);
+        }
+      } else {
+        const cfgErr = getOperationalBackendConfigError();
+        if (cfgErr) recordOpsError('submit_review', new Error(cfgErr));
       }
     }
 
@@ -2384,18 +2283,6 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
   const handleDeleteCustomerProfile = async () => {
     setDeletingProfile(true);
     try {
-      const phoneToClean = savedAddress?.phone || addrForm.phone;
-      if (phoneToClean) {
-        const norm = normalizePkPhone(phoneToClean);
-        if (norm.length >= 7) {
-          const custDocId = `cust_${sanitizeId(norm)}`;
-          await deleteDoc(doc(db, 'customers', custDocId)).catch(() => {});
-          const rawId = (savedAddress as unknown as {id?: string})?.id;
-          if (rawId && rawId !== custDocId) {
-            await deleteDoc(doc(db, 'customers', rawId)).catch(() => {});
-          }
-        }
-      }
       clearAllCustomerLocalData();
       setSavedAddress(null);
       setFavorites([]);
@@ -3823,6 +3710,28 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                       })}
                     </div>
                   )}
+
+                  {isSupabaseActive() && (() => {
+                    const cancelCheck = canCustomerCancelOrder(trackedStatus, activeOrderSummary.createdAt);
+                    if (!cancelCheck.allowed) return null;
+                    const mins = Math.floor(cancelCheck.remainingSeconds / 60);
+                    const secs = String(cancelCheck.remainingSeconds % 60).padStart(2, '0');
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-stone-200 bg-stone-50 px-4 py-3">
+                        <span className="text-xs font-semibold text-stone-600">
+                          Need to cancel? Self-cancel available for {mins}:{secs}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={cancellingOrder}
+                          onClick={() => void handleCustomerCancelOrder(activeOrderSummary.id)}
+                          className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                        >
+                          {cancellingOrder ? 'Cancelling...' : 'Cancel Order'}
+                        </button>
+                      </div>
+                    );
+                  })()}
 
                   {/* Assigned Rider Call + WhatsApp Card & Live Rider Tracking Map */}
                   {liveTracking?.riderName && (

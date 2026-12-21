@@ -264,81 +264,32 @@ test('firestore.rules & app code: strictly enforce exact Primary Owner Gmail (de
   const serverTs = fs.readFileSync(path.join(ROOT_DIR, 'server.ts'), 'utf8');
 
   // Single bootstrapped primary owner email (confirmed main Gmail only)
-  assert.ok(rules.includes("authEmailLower() == 'derashanwariresturantfastfood@gmail.com'"));
+  assert.ok(rules.includes('derashanwariresturantfastfood@gmail.com'));
   assert.equal(rules.includes('derashanwarirestaurantfastfood@gmail.com'), false);
-  assert.ok(dbRules.includes("authEmailLower() == 'derashanwariresturantfastfood@gmail.com'"));
+  assert.ok(dbRules.includes('derashanwariresturantfastfood@gmail.com'));
   assert.equal(dbRules.includes('derashanwarirestaurantfastfood@gmail.com'), false);
   assert.ok(storageRules.includes("authEmailLower() == 'derashanwariresturantfastfood@gmail.com'"));
   assert.equal(storageRules.includes('derashanwarirestaurantfastfood@gmail.com'), false);
   assert.equal(firebaseTs.includes('derashanwarirestaurantfastfood@gmail.com'), false);
   assert.equal(serverTs.includes('derashanwarirestaurantfastfood@gmail.com'), false);
 
-  // Global default deny
+  // Global default deny + exclusive Owner lock
   assert.ok(rules.includes('allow read, write: if false;'));
+  assert.ok(rules.includes('function isOwner()'));
 
-  // Exclusive Super Admin lock (isAdmin strictly locked to isSuperAdmin; no cashier/kitchen/waiter/manager escalation)
-  assert.ok(rules.includes('function isSuperAdmin()'));
-  assert.ok(/function isAdmin\(\)\s*\{\s*return isSuperAdmin\(\);\s*\}/.test(rules));
-
-  // Multi-role support
-  assert.ok(rules.includes('docData.roles is list'));
-  assert.ok(rules.includes('docData.roles.hasAny(allowedRoles)'));
-  assert.ok(rules.includes('function canManageOffers()'));
-  assert.ok(rules.includes('function canReleaseTables()'));
-
-  // Public vs private settings isolation
-  assert.ok(rules.includes('match /publicSettings/{settingId}'));
-  assert.ok(rules.includes('match /restaurantSettings/{settingId}'));
-  assert.ok(rules.includes('allow get, list: if isAdminOrCounter() || isApprovedWaiter();'));
-  assert.ok(rules.includes('match /private/{docId}'));
-
-  // authorizedEmails allowlist supports pending + multi-role + exclusive Super Admin management
-  assert.ok(rules.includes("'roles', 'canManageOffers', 'canReleaseTables'"));
-  assert.ok(rules.includes("data.status in ['pending', 'active', 'suspended', 'revoked']"));
-  assert.ok(rules.includes('data.roles is list && data.roles.size() <= 8'));
-  assert.ok(rules.includes('match /permissionAuditLogs/{logId}'));
-  assert.ok(rules.includes('incoming().actorEmail.lower() == authEmailLower()'));
-  assert.ok(rules.includes('allow update, delete: if false;'));
-  assert.ok(rules.includes("'kitchenSentAt'"));
-
-  // dailyOffers rules, schema, and immutability
+  // Minimal hybrid menu/public settings rules only (all ops moved to Supabase)
+  assert.ok(rules.includes('match /publicSettings/{docId}'));
+  assert.ok(rules.includes('match /menuCategories/{categoryId}'));
+  assert.ok(rules.includes('match /menuItems/{itemId}'));
   assert.ok(rules.includes('match /dailyOffers/{offerId}'));
-  assert.ok(rules.includes("allow get: if resource.data.get('published', false) == true || isAdmin() || isCounterStaff();"));
-  assert.ok(rules.includes('allow list: if resource.data.published == true || isAdmin() || isCounterStaff();'));
-  assert.ok(rules.includes("incoming().get('createdBy', '') == existing().get('createdBy', '')"));
-  assert.ok(rules.includes("incoming().get('createdAt', '') == existing().get('createdAt', '')"));
-  assert.ok(rules.includes('allow delete: if isValidId(offerId) && canManageOffers();'));
-  assert.ok(rules.includes('data.discountedPricePkr < data.regularPricePkr'));
-
-  // printJobs rules: paper widths, 7 job types, strict staff gate
-  for (const width of ['56mm', '58mm', '80mm', 'custom']) {
-    assert.ok(rules.includes(`'${width}'`), `printJobs missing paperWidth ${width}`);
-  }
-  for (const jobType of [
-    'customer_receipt',
-    'kitchen_ticket',
-    'kitchen_addon_ticket',
-    'duplicate_receipt',
-    'waiter_table_order',
-    'counter_pos_receipt',
-    'rider_delivery_slip',
-  ]) {
-    assert.ok(rules.includes(`'${jobType}'`), `printJobs missing jobType ${jobType}`);
-  }
-  assert.ok(
-    rules.includes('allow create, update: if isValidId(jobId) && (isAdminOrCounter() || isApprovedWaiter()) && isValidPrintJob(incoming());'),
-  );
-
-  // tables release protection for waiters & authenticated customer ownership
-  assert.ok(rules.includes('canReleaseTables() &&'));
-  assert.ok(rules.includes("getAfter(/databases/$(database)/documents/orders/$(incoming().activeOrderId)).data.get('customerUid', '') == request.auth.uid"));
-  assert.ok(rules.includes("!(getAfter(/databases/$(database)/documents/orders/$(incoming().activeOrderId)).data.get('status', '') in ['completed', 'cancelled'])"));
-
-  // Customers Khata guard, reviews parent order ownership, rider paymentState, and publicOrderTracking scoping
-  assert.ok(rules.includes("existing().get('khataBalancePkr', 0) == 0"));
-  assert.ok(rules.includes("get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.get('customerUid', '') == request.auth.uid"));
-  assert.ok(rules.includes("incoming().paymentState in ['COD_COLLECTED_BY_RIDER', 'COD_PENDING_COLLECTION']"));
-  assert.ok(rules.includes("isApprovedRider() && existing().get('riderId', '') == request.auth.uid"));
+  assert.equal(rules.includes('match /restaurantSettings/{settingId}'), false);
+  assert.equal(rules.includes('match /orders/{orderId}'), false);
+  assert.equal(rules.includes('match /permissionAuditLogs/'), false);
+  assert.equal(rules.includes('match /printJobs/'), false);
+  assert.equal(rules.includes('match /tables/'), false);
+  assert.equal(rules.includes('match /customers/'), false);
+  assert.equal(rules.includes('match /authorizedEmails/'), false);
+  assert.ok(rules.includes('match /menuManagers/'));
 });
 
 test('staffRoles: strict 5-portal filtering & pending status handling', () => {

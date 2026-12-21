@@ -44,6 +44,11 @@ export function isCodAssignmentRecord(a: Pick<RiderAssignment, 'paymentMethod' |
   return !method || method.includes('cash') || method.includes('cod');
 }
 
+export function isIncomingNewOrderStatus(status?: string | null): boolean {
+  const st = String(status || '').trim().toLowerCase();
+  return st === 'new' || st === 'pending';
+}
+
 export function resolveOperationalState(
   order: Pick<
     OrderRecord,
@@ -55,6 +60,7 @@ export function resolveOperationalState(
     return 'BUMPED_INCOMPLETE';
   }
   switch (order.status) {
+    case 'new':
     case 'pending':
       return 'NEW';
     case 'accepted':
@@ -600,6 +606,42 @@ export function buildSafeRiderAssignmentPushPayload(params: {
     paymentBadge,
     title,
     body,
+  };
+}
+
+export const CUSTOMER_CANCEL_WINDOW_MS = 5 * 60 * 1000;
+
+export function canCustomerCancelOrder(
+  status: OrderStatus | string | undefined,
+  createdAtIso: string | undefined,
+  nowMs = Date.now(),
+): {allowed: boolean; remainingSeconds: number; reason?: string} {
+  const normalized = String(status || 'pending').toLowerCase();
+  if (normalized !== 'pending' && normalized !== 'accepted') {
+    return {
+      allowed: false,
+      remainingSeconds: 0,
+      reason: 'Kitchen preparation has already started.',
+    };
+  }
+  if (!createdAtIso) {
+    return {allowed: false, remainingSeconds: 0, reason: 'Order timestamp unavailable.'};
+  }
+  const createdMs = Date.parse(createdAtIso);
+  if (!Number.isFinite(createdMs)) {
+    return {allowed: false, remainingSeconds: 0, reason: 'Order timestamp invalid.'};
+  }
+  const elapsed = Math.max(0, nowMs - createdMs);
+  if (elapsed > CUSTOMER_CANCEL_WINDOW_MS) {
+    return {
+      allowed: false,
+      remainingSeconds: 0,
+      reason: '5-minute cancellation window expired.',
+    };
+  }
+  return {
+    allowed: true,
+    remainingSeconds: Math.max(1, Math.ceil((CUSTOMER_CANCEL_WINDOW_MS - elapsed) / 1000)),
   };
 }
 

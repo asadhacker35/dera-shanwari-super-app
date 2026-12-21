@@ -32,9 +32,18 @@ import {
   User,
   Wallet,
 } from 'lucide-react';
-import {onAuthStateChanged, signInWithPopup, signOut, type User as FirebaseUser} from 'firebase/auth';
-import {doc, getDoc, onSnapshot} from 'firebase/firestore';
-import {auth, db, googleProvider, isPrimaryOwnerEmail} from '../firebase';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User as FirebaseUser,
+} from 'firebase/auth';
+import {auth, googleProvider, isPrimaryOwnerEmail} from '../firebase';
+import {getOperationalBackendConfigError, isSupabaseActive} from '../lib/backendMode';
+import {recordOpsError} from '../lib/opsErrorLog';
+import {fetchStaffAccessByEmailSupabase} from '../lib/supabaseDb';
 import {
   reverseGeocodeCoordinates,
   type LocalCustomerOrderSummary,
@@ -321,41 +330,32 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
     }
     setStaffAuthLoading(true);
     let active = true;
-    const unsub = onSnapshot(
-      doc(db, 'authorizedEmails', emailLower),
-      (snap) => {
+    if (!isSupabaseActive()) {
+      const cfgErr = getOperationalBackendConfigError();
+      if (cfgErr) recordOpsError('staff_access_verify', new Error(cfgErr));
+      setStaffAuthRecord(null);
+      setLegacyWaiterStatus(null);
+      setLegacyRiderStatus(null);
+      setStaffAuthLoading(false);
+      return;
+    }
+    void fetchStaffAccessByEmailSupabase(emailLower)
+      .then((rec) => {
         if (!active) return;
-        if (snap.exists()) {
-          setStaffAuthRecord({
-            id: snap.id,
-            ...(snap.data() as Omit<AuthorizedStaffEmail, 'id'>),
-          });
-          setStaffAuthLoading(false);
-          return;
-        }
-        setStaffAuthRecord(null);
-        void Promise.all([
-          getDoc(doc(db, 'waiters', googleUser.uid)).catch(() => null),
-          getDoc(doc(db, 'riders', googleUser.uid)).catch(() => null),
-        ])
-          .then(([wSnap, rSnap]) => {
-            if (!active) return;
-            setLegacyWaiterStatus(wSnap?.exists() ? String(wSnap.data()?.status || '') : null);
-            setLegacyRiderStatus(rSnap?.exists() ? String(rSnap.data()?.status || '') : null);
-          })
-          .finally(() => {
-            if (active) setStaffAuthLoading(false);
-          });
-      },
-      () => {
+        setStaffAuthRecord(rec);
+        setLegacyWaiterStatus(null);
+        setLegacyRiderStatus(null);
+      })
+      .catch((err) => {
         if (!active) return;
+        recordOpsError('staff_access_verify', err);
         setStaffAuthRecord(null);
-        setStaffAuthLoading(false);
-      },
-    );
+      })
+      .finally(() => {
+        if (active) setStaffAuthLoading(false);
+      });
     return () => {
       active = false;
-      unsub();
     };
   }, [staffExpanded, googleUser, isOnline]);
 
@@ -395,6 +395,27 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
     writeCustomerExtendedProfile(next);
   };
 
+  useEffect(() => {
+    void getRedirectResult(auth)
+      .then((res) => {
+        if (!res?.user) return;
+        const u = res.user;
+        const next: CustomerExtendedProfile = {
+          ...profile,
+          name: profile.name || u.displayName || '',
+          email: u.email || profile.email || '',
+          photoUrl: u.photoURL || profile.photoUrl,
+          updatedAt: new Date().toISOString(),
+        };
+        persistProfile(next);
+        setNameInput(next.name);
+        setEmailInput(next.email);
+      })
+      .catch(() => {});
+    // Run once on mount to capture mobile/WebView redirect sign-in
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleGoogleSignIn = async () => {
     if (!isOnline) {
       onShowToast('Connect to the internet to sign in with Google.');
@@ -415,7 +436,17 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
       setNameInput(next.name);
       setEmailInput(next.email);
       onShowToast(`Signed in as ${u.displayName || u.email || 'Google User'}`);
-    } catch {
+    } catch (err) {
+      const code = (err as {code?: string})?.code || '';
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch {
+          onShowToast('Google Sign-In redirect was blocked on this device.');
+          return;
+        }
+      }
       onShowToast('Google Sign-In was cancelled or unavailable right now.');
     } finally {
       setSigningInGoogle(false);

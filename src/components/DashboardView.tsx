@@ -12,6 +12,7 @@ import {
   Monitor,
   Printer,
   Radio,
+  RefreshCw,
   Store,
   Tag,
   TrendingUp,
@@ -24,8 +25,8 @@ import {
 import {useAdminData} from '../context/AdminDataContext';
 import {formatKarachiTime, formatPkr, toSafeDate} from '../lib/format';
 import {getOfferStatusLabel} from '../lib/offers';
-import {computeOrderPaymentSummary} from '../lib/paymentLedger';
 import {resolveCounterBoardStage} from '../lib/orderStateMachine';
+import {computeAccurateDailyRevenue} from '../lib/revenueAccuracy';
 import type {AdminTab, OrderRecord} from '../types';
 
 interface DashboardViewProps {
@@ -50,6 +51,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
     isOnline,
     pendingSyncCount,
     lastSyncedAt,
+    lastSyncError,
+    refreshOrdersNow,
   } = useAdminData();
 
   const cycleStartMs = useMemo(
@@ -57,10 +60,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
     [businessCycle.effectiveStartIso],
   );
 
-  const todayOrders = useMemo(
-    () => orders.filter((o) => (toSafeDate(o.createdAt)?.getTime() ?? 0) >= cycleStartMs),
-    [orders, cycleStartMs],
+  const revenueSummary = useMemo(
+    () => computeAccurateDailyRevenue(orders, businessCycle.effectiveStartIso),
+    [orders, businessCycle.effectiveStartIso],
   );
+  const todayOrders = revenueSummary.dailyOrders;
+  const visiblePipelineOrders = revenueSummary.visiblePipelineOrders;
 
   const todayExpensesPkr = useMemo(
     () =>
@@ -72,13 +77,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
 
   const metrics = useMemo(() => {
     const nowMs = Date.now();
-    const validOrders = todayOrders.filter((o) => o.status !== 'cancelled');
-    const grossSalesPkr = validOrders.reduce((s, o) => s + (Number(o.totalPkr) || 0), 0);
-
-    let cashSalesPkr = 0;
-    let onlineSalesPkr = 0;
-    let pendingPaymentsPkr = 0;
-    let pendingPaymentsCount = 0;
+    const validOrdersCount = revenueSummary.validOrdersCount;
+    const grossSalesPkr = revenueSummary.verifiedRevenuePkr;
+    const cashSalesPkr = revenueSummary.cashCollectedPkr;
+    const onlineSalesPkr = revenueSummary.onlineCollectedPkr;
+    const pendingPaymentsPkr = revenueSummary.pendingUnpaidPkr;
+    const pendingPaymentsCount = revenueSummary.pendingUnpaidCount;
 
     const stages = {new: 0, preparing: 0, ready: 0, delivery: 0, completed: 0};
     let dispatchedCount = 0;
@@ -87,7 +91,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
     const waiterOrders: OrderRecord[] = [];
     const onlineOrders: OrderRecord[] = [];
 
-    for (const o of todayOrders) {
+    // Pipeline stage counts & channel counts include active non-terminal orders + today's PKT orders
+    for (const o of visiblePipelineOrders) {
       const stage = resolveCounterBoardStage(o);
       if (stage !== 'exception') stages[stage] += 1;
 
@@ -101,20 +106,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
         onlineOrders.push(o);
       } else {
         counterOrders.push(o);
-      }
-
-      if (o.status !== 'cancelled') {
-        const paySummary = computeOrderPaymentSummary(o);
-        if (paySummary.remainingBalancePkr > 0) {
-          pendingPaymentsPkr += paySummary.remainingBalancePkr;
-          pendingPaymentsCount += 1;
-        }
-        const m = (o.paymentMethod || 'Cash').toLowerCase();
-        if (m.includes('cash') || m.includes('cod')) {
-          cashSalesPkr += Number(o.totalPkr) || 0;
-        } else {
-          onlineSalesPkr += Number(o.totalPkr) || 0;
-        }
       }
     }
 
@@ -151,9 +142,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
     const scheduledOffersCount = dailyOffers.filter((offer) => getOfferStatusLabel(offer, nowMs) === 'scheduled').length;
 
     return {
-      totalCount: todayOrders.length,
-      validCount: validOrders.length,
-      cancelledCount: todayOrders.length - validOrders.length,
+      totalCount: visiblePipelineOrders.length,
+      validCount: validOrdersCount,
+      cancelledCount: revenueSummary.cancelledOrdersCount,
       grossSalesPkr,
       cashSalesPkr,
       onlineSalesPkr,
@@ -180,6 +171,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
     };
   }, [
     todayOrders,
+    visiblePipelineOrders,
     todayExpensesPkr,
     orders,
     printJobs,
@@ -209,6 +201,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
         dot: 'bg-amber-500',
       };
     }
+    if (lastSyncError) {
+      return {
+        label: 'Sync Failed · Action Needed',
+        tone: 'bg-red-100 text-red-900 border-red-300 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-500/45',
+        dot: 'bg-red-600 animate-pulse',
+      };
+    }
     if (metrics.bumpedCount > 0 || metrics.failedPrints > 0) {
       return {
         label: 'Open · Attention Needed',
@@ -221,7 +220,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
       tone: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/35',
       dot: 'bg-emerald-500 animate-pulse',
     };
-  }, [isOnline, metrics.bumpedCount, metrics.failedPrints]);
+  }, [isOnline, lastSyncError, metrics.bumpedCount, metrics.failedPrints]);
+
+  const ordersSyncFailedEmpty = Boolean(lastSyncError && orders.length === 0);
+  const tablesSyncFailedEmpty = Boolean(lastSyncError && tables.length === 0);
 
   const occupancyPct = tables.length > 0 ? Math.round((metrics.occupiedTables.length / tables.length) * 100) : 0;
 
@@ -245,6 +247,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Database Sync Failed Diagnostic Banner */}
+      {isOnline && lastSyncError && (
+        <div
+          role="alert"
+          className="bg-red-50 dark:bg-rose-950/60 border border-red-300 dark:border-rose-500/45 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2.5 shadow-xs"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-red-700 dark:text-rose-300 shrink-0 mt-0.5" />
+            <div className="text-xs text-red-950 dark:text-rose-100 leading-snug">
+              <strong className="font-bold">Supabase Sync Failed — numbers below are NOT confirmed live.</strong>
+              <div className="text-[11px] text-red-800 dark:text-rose-200/90 mt-0.5 break-words">
+                {lastSyncError}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refreshOrdersNow()}
+            className="h-8 px-3 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 transition"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Retry Sync</span>
+          </button>
         </div>
       )}
 
@@ -311,10 +339,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
             <TrendingUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
           <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1">
-            {formatPkr(metrics.grossSalesPkr)}
+            {ordersSyncFailedEmpty ? '—' : formatPkr(metrics.grossSalesPkr)}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-            Net: <strong className="text-emerald-600 dark:text-emerald-400">{formatPkr(metrics.netAfterExpensesPkr)}</strong> · Exp {formatPkr(todayExpensesPkr)}
+            {ordersSyncFailedEmpty ? (
+              <span className="text-red-600 dark:text-rose-400 font-semibold">Unavailable (sync failed)</span>
+            ) : (
+              <>
+                Net: <strong className="text-emerald-600 dark:text-emerald-400">{formatPkr(metrics.netAfterExpensesPkr)}</strong> · Exp {formatPkr(todayExpensesPkr)}
+              </>
+            )}
           </div>
         </div>
 
@@ -325,10 +359,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
             <Banknote className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
           <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1">
-            {formatPkr(metrics.cashSalesPkr)}
+            {ordersSyncFailedEmpty ? '—' : formatPkr(metrics.cashSalesPkr)}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-            Digital: <strong className="text-slate-800 dark:text-slate-200">{formatPkr(metrics.onlineSalesPkr)}</strong> · COD Held {formatPkr(metrics.codPendingPkr)}
+            {ordersSyncFailedEmpty ? (
+              <span className="text-red-600 dark:text-rose-400 font-semibold">Unavailable (sync failed)</span>
+            ) : (
+              <>
+                Digital: <strong className="text-slate-800 dark:text-slate-200">{formatPkr(metrics.onlineSalesPkr)}</strong> · COD Held {formatPkr(metrics.codPendingPkr)}
+              </>
+            )}
           </div>
         </div>
 
@@ -343,10 +383,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
             <CreditCard className={`w-4 h-4 ${metrics.pendingPaymentsPkr > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600'}`} />
           </div>
           <div className={`text-xl sm:text-2xl font-bold font-mono tabular-nums mt-1 ${metrics.pendingPaymentsPkr > 0 ? 'text-amber-700 dark:text-amber-300' : 'text-slate-900 dark:text-white'}`}>
-            {formatPkr(metrics.pendingPaymentsPkr)}
+            {ordersSyncFailedEmpty ? '—' : formatPkr(metrics.pendingPaymentsPkr)}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-            {metrics.pendingPaymentsCount} unpaid/partial order(s)
+            {ordersSyncFailedEmpty ? (
+              <span className="text-red-600 dark:text-rose-400 font-semibold">Sync failed</span>
+            ) : (
+              `${metrics.pendingPaymentsCount} unpaid/partial order(s)`
+            )}
           </div>
         </button>
 
@@ -357,11 +401,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
             <UtensilsCrossed className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
           <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1">
-            {metrics.occupiedTables.length}
-            <span className="text-sm font-semibold text-slate-400"> / {tables.length}</span>
+            {tablesSyncFailedEmpty ? (
+              '—'
+            ) : (
+              <>
+                {metrics.occupiedTables.length}
+                <span className="text-sm font-semibold text-slate-400"> / {tables.length}</span>
+              </>
+            )}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-            {occupancyPct}% occupied · {Math.max(0, tables.length - metrics.occupiedTables.length)} free
+            {tablesSyncFailedEmpty ? (
+              <span className="text-red-600 dark:text-rose-400 font-semibold">Tables unavailable</span>
+            ) : (
+              `${occupancyPct}% occupied · ${Math.max(0, tables.length - metrics.occupiedTables.length)} free`
+            )}
           </div>
         </div>
 
@@ -462,7 +516,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
               className={`rounded-xl border p-3 text-left transition hover:opacity-90 cursor-pointer ${st.cls}`}
             >
               <div className="text-[10px] font-bold uppercase tracking-wider opacity-80">{st.label}</div>
-              <div className="text-2xl font-bold tabular-nums mt-1">{st.count}</div>
+              <div className="text-2xl font-bold tabular-nums mt-1">
+                {ordersSyncFailedEmpty ? '—' : st.count}
+              </div>
             </button>
           ))}
         </div>

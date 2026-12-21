@@ -19,9 +19,8 @@ import {
   X,
 } from 'lucide-react';
 import {deleteUser} from 'firebase/auth';
-import {deleteDoc, doc, runTransaction} from 'firebase/firestore';
 import {useAdminData} from '../context/AdminDataContext';
-import {auth, db} from '../firebase';
+import {auth} from '../firebase';
 import {
   compareDateDesc,
   formatPkr,
@@ -81,6 +80,15 @@ import {
 } from '../types';
 import {LocationShareControls} from './LocationShareControls';
 import {OffersManagerView} from './OffersManagerView';
+import {CounterTablesPanel} from './CounterTablesPanel';
+import {getOperationalBackendConfigError, isSupabaseActive} from '../lib/backendMode';
+import {recordOpsError} from '../lib/opsErrorLog';
+import {
+  tableAddItemsSupabase,
+  tableOpenOrderSupabase,
+  tableSettleSupabase,
+  tableTransferSupabase,
+} from '../lib/supabaseDb';
 
 type ThemeMode = 'dark' | 'light';
 type PrintMode = 'rawbt' | 'browser';
@@ -167,9 +175,11 @@ export const CounterApp: React.FC<{
     authReady,
     user,
     adminProfile,
+    isOwner,
     isAuthorizedAdmin,
     isCounterAuthorized,
     canManageOffers,
+    authorizedEmails,
     authError,
     signInWithGoogle,
     signInWithGoogleRedirect,
@@ -190,6 +200,7 @@ export const CounterApp: React.FC<{
     bumpOrderIncomplete,
     reportDeviceSyncHeartbeat,
     refreshOrdersNow,
+    patchLocalTables,
     transitionOrderStage,
     collectOrderPayment,
     safeSetDoc,
@@ -232,8 +243,6 @@ export const CounterApp: React.FC<{
   const [ordersStageTab, setOrdersStageTab] = useState<PipelineTab>('new');
   const [tablesModalOpen, setTablesModalOpen] = useState<boolean>(false);
   const [tableDetailId, setTableDetailId] = useState<string | null>(null);
-  const [busyPaymentMethod, setBusyPaymentMethod] = useState<BusyPaymentMethod>('Cash');
-  const [settlingTable, setSettlingTable] = useState<boolean>(false);
 
   const [bumpTarget, setBumpTarget] = useState<{
     tableLabel: string;
@@ -395,15 +404,7 @@ export const CounterApp: React.FC<{
     [sortedTables, selectedTableId],
   );
 
-  const detailTableObj = useMemo(
-    () => (tableDetailId ? sortedTables.find((t) => t.id === tableDetailId) || null : null),
-    [sortedTables, tableDetailId],
-  );
 
-  const detailTableOrder = useMemo(
-    () => (detailTableObj ? getTableActiveOrder(detailTableObj, orders) : null),
-    [detailTableObj, orders],
-  );
 
   // Categories & Filtered Menu
   const categories = useMemo(() => {
@@ -684,50 +685,26 @@ export const CounterApp: React.FC<{
         };
 
         let txSucceeded = false;
-        if (isOnline && user?.emailVerified) {
-          try {
-            const txResult = await runTransaction(db, async (tx) => {
-              const orderRef = doc(db, 'orders', orderDocId);
-              const snap = await tx.get(orderRef);
-              if (!snap.exists()) return null;
-              const liveBase = normalizeOrderDoc(snap.id, snap.data() as Record<string, unknown>);
-              if (liveBase.status === 'completed' || liveBase.status === 'cancelled') {
-                throw new Error(
-                  `Order #${liveBase.orderNumber} is already ${liveBase.status} and cannot receive add-ons.`,
-                );
-              }
-              const calc = buildAddOnPatch(liveBase);
-              tx.update(orderRef, {
-                items: calc.mergedItems,
-                lastAddOnId: addOnId,
-                lastAddOnItems: addOnLines,
-                lastAddOnAt: nowIso,
-                subtotalPkr: calc.sub,
-                totalPkr: calc.tot,
-                paidPkr: calc.pay.totalValidPaidPkr,
-                remainingBalancePkr: calc.pay.remainingBalancePkr,
-                paymentStatus: calc.pay.legacyPaymentStatus,
-                paymentStateNormalized: calc.pay.paymentStatusNormalized,
-                orderRevision: calc.rev,
-                ...(calc.note ? {notes: calc.note} : {}),
-                updatedBy: actor,
-                updatedAt: nowIso,
-              });
-              return calc;
-            });
-            if (txResult) {
-              finalUpdatedItems = txResult.mergedItems;
-              nextSubtotal = txResult.sub;
-              nextTotal = txResult.tot;
-              nextSummary = txResult.pay;
-              nextRevision = txResult.rev;
-              txSucceeded = true;
-            }
-          } catch (txErr) {
-            const msg = txErr instanceof Error ? txErr.message.toLowerCase() : '';
-            if (msg.includes('already completed') || msg.includes('already cancelled')) {
-              throw txErr;
-            }
+        if (isOnline && isSupabaseActive()) {
+          const rpcRes = await tableAddItemsSupabase({
+            tableRef: targetTable.id,
+            items: addOnLines,
+            note: orderNote.trim() || undefined,
+            actorSource: 'counter_app',
+            expectedVersion: targetTable.version,
+          });
+          const calc = buildAddOnPatch(existingTableOrder);
+          finalUpdatedItems = calc.mergedItems;
+          nextSubtotal = calc.sub;
+          nextTotal = rpcRes.totalPkr || calc.tot;
+          nextSummary = calc.pay;
+          nextRevision = calc.rev;
+          txSucceeded = true;
+        } else if (isOnline) {
+          const cfgErr = getOperationalBackendConfigError();
+          if (cfgErr) {
+            recordOpsError('table_add_items', new Error(cfgErr));
+            pushToast('warning', cfgErr);
           }
         }
 
@@ -891,24 +868,62 @@ export const CounterApp: React.FC<{
         updatedAt: nowIso,
       };
 
-      if (!isOnline) {
+      if (isOnline && isSupabaseActive() && targetTable) {
+        const rpcRes = await tableOpenOrderSupabase({
+          tableRef: targetTable.id,
+          items: cart,
+          guestCount: effectiveGuests,
+          serverName: operatorName,
+          notes: orderNote.trim() || undefined,
+          channel: 'counter_app',
+          idempotencyKey: orderId,
+          expectedVersion: targetTable.version,
+        });
+        const liveOrderId = rpcRes.orderId || orderId;
+        const liveOrderNumber = rpcRes.orderNumber || orderNumber;
+        newOrder.id = liveOrderId;
+        newOrder.firestoreDocId = liveOrderId;
+        newOrder.orderNumber = liveOrderNumber;
+        patchLocalTables([
+          {
+            tableId: targetTable.id,
+            patch: {
+              status: 'occupied',
+              guestCount: effectiveGuests,
+              activeOrderId: liveOrderId,
+              serverName: operatorName,
+              occupiedSince: nowIso,
+              updatedAt: nowIso,
+            },
+          },
+        ]);
+        void refreshOrdersNow();
+      } else if (!isOnline) {
         void safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
           awaitCloud: false,
         });
+        if (targetTable) {
+          void safeUpdateDoc('tables', targetTable.id, {
+            status: 'occupied',
+            guestCount: effectiveGuests,
+            activeOrderId: orderId,
+            serverName: operatorName,
+            updatedAt: nowIso,
+          });
+        }
       } else {
         await safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
           awaitCloud: true,
         });
-      }
-
-      if (targetTable) {
-        void safeUpdateDoc('tables', targetTable.id, {
-          status: 'occupied',
-          guestCount: effectiveGuests,
-          activeOrderId: orderId,
-          serverName: operatorName,
-          updatedAt: nowIso,
-        });
+        if (targetTable) {
+          void safeUpdateDoc('tables', targetTable.id, {
+            status: 'occupied',
+            guestCount: effectiveGuests,
+            activeOrderId: orderId,
+            serverName: operatorName,
+            updatedAt: nowIso,
+          });
+        }
       }
 
       void safeSetDoc(`orders/${orderId}/events`, `evt_create_${Date.now()}`, {
@@ -944,51 +959,7 @@ export const CounterApp: React.FC<{
     }
   };
 
-  // Busy Table Cash Collect ("Paid & Clear")
-  const handleSettleBusyTable = async () => {
-    if (!detailTableObj || !detailTableOrder || settlingTable) return;
-    setSettlingTable(true);
-    try {
-      const paySummary = computeOrderPaymentSummary(detailTableOrder);
-      const due = Math.max(0, paySummary.remainingBalancePkr);
-      const payments =
-        due > 0 ? [{method: busyPaymentMethod, amountPkr: due}] : [];
 
-      const res = await collectOrderPayment({
-        order: detailTableOrder,
-        payments,
-        note: `Settled at Counter POS (${busyPaymentMethod}) — Table T${detailTableObj.number} cleared`,
-        completeOrderAfter: true,
-      });
-
-      if (!res.ok) {
-        pushToast('error', res.message || 'Could not settle table bill.');
-        return;
-      }
-
-      const nowIso = new Date().toISOString();
-      await safeUpdateDoc('tables', detailTableObj.id, {
-        status: 'free',
-        guestCount: 0,
-        activeOrderId: '',
-        serverName: '',
-        updatedAt: nowIso,
-      });
-
-      if (selectedTableId === detailTableObj.id) {
-        setSelectedTableId('');
-      }
-      setTableDetailId(null);
-      pushToast(
-        'success',
-        `Table T${detailTableObj.number} paid (${formatPkr(detailTableOrder.totalPkr)} · ${busyPaymentMethod}) & cleared!`,
-      );
-    } catch (err) {
-      pushToast('error', err instanceof Error ? err.message : 'Table settlement failed.');
-    } finally {
-      setSettlingTable(false);
-    }
-  };
 
   // Bump Table handler
   const handleConfirmBump = async () => {
@@ -1283,12 +1254,6 @@ export const CounterApp: React.FC<{
     if (deletingAccount) return;
     setDeletingAccount(true);
     try {
-      if (user?.uid) {
-        await deleteDoc(doc(db, 'admins', user.uid)).catch(() => {});
-      }
-      if (user?.email) {
-        await deleteDoc(doc(db, 'authorizedEmails', user.email.trim().toLowerCase())).catch(() => {});
-      }
       if (auth.currentUser) {
         await deleteUser(auth.currentUser).catch(() => {});
       }
@@ -1492,6 +1457,30 @@ export const CounterApp: React.FC<{
               >
                 {isBusy ? 'Updating...' : 'Accept & Kitchen Print'}
               </button>
+              <button
+                type="button"
+                onClick={() => void triggerSlipPrint(order, 'kitchen', true)}
+                className="py-1.5 rounded-[11px] bg-[#eab308] text-slate-950 font-extrabold text-[11px] shadow-[0_2px_0_#a16207] active:scale-[0.97] cursor-pointer"
+              >
+                Kitchen Print
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handlePipelineTransition(order, 'READY')}
+                className="py-1.5 rounded-[11px] bg-[#0ea5e9] text-white font-extrabold text-[11px] shadow-[0_2px_0_#0369a1] active:scale-[0.97] disabled:opacity-60 cursor-pointer"
+              >
+                Ready
+              </button>
+              {order.orderType === 'delivery' && (
+                <button
+                  type="button"
+                  onClick={() => setAssignRiderOrder(order)}
+                  className="col-span-2 py-1.5 rounded-[11px] bg-[#f97316] text-white font-extrabold text-[11px] shadow-[0_2px_0_#c2410c] active:scale-[0.97] cursor-pointer"
+                >
+                  Assign Rider
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void triggerSlipPrint(order, 'bill', true)}
@@ -2159,293 +2148,152 @@ export const CounterApp: React.FC<{
         </div>
       )}
 
-      {/* MODAL 2: TABLES GRID (T) */}
-      {tablesModalOpen && (
-        <div
-          className={`fixed inset-0 z-50 ${ui.backdrop} backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4`}
-          onClick={() => setTablesModalOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-[780px] max-h-[90vh] rounded-t-[24px] sm:rounded-[24px] border flex flex-col overflow-hidden ${ui.modalBg} ${ui.border}`}
-          >
-            <div className={`flex items-center justify-between gap-2 px-4 py-3.5 border-b ${ui.glass}`}>
-              <div>
-                <h3 className="text-base font-extrabold">T — Dining Tables Grid</h3>
-                <p className={`text-[11px] ${ui.muted}`}>
-                  Tap Free Table to assign • Tap Busy Table for + Add Items / Bill / Cash Collect / Bump
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Close Tables Grid"
-                onClick={() => setTablesModalOpen(false)}
-                className={`w-[34px] h-[34px] rounded-[11px] border flex items-center justify-center cursor-pointer ${ui.surface} ${ui.border}`}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-4 overflow-y-auto flex-1">
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                {sortedTables.map((tbl) => {
-                  const activeOrder = getTableActiveOrder(tbl, orders);
-                  const occupied = tbl.status === 'occupied' || Boolean(activeOrder);
-                  const isSelected = selectedTableId === tbl.id && orderType === 'dine_in';
-                  const zone = getZoneLabel(floorNameMap.get(tbl.floorId), tbl.floorId);
-                  const guests = tbl.guestCount || activeOrder?.guestCount || 0;
-                  const bill = activeOrder?.totalPkr || 0;
-
-                  return (
-                    <div
-                      key={tbl.id}
-                      onClick={() => {
-                        if (occupied && cart.length === 0) {
-                          setTableDetailId(tbl.id);
-                          setBusyPaymentMethod('Cash');
-                        }
-                      }}
-                      className={`flex flex-col gap-1.5 p-3 rounded-2xl border transition ${
-                        occupied
-                          ? 'border-[#ef4444]/70 bg-[#ef4444]/10 cursor-pointer'
-                          : 'border-[#22c55e]/50'
-                      } ${isSelected ? 'ring-2 ring-[#f97316]/60 border-[#f97316]' : ''} ${
-                        !occupied ? ui.surface : ''
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-base font-black">T{tbl.number}</span>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
-                            occupied
-                              ? 'bg-[#ef4444]/20 border-[#ef4444]/40 text-red-400'
-                              : 'bg-[#22c55e]/15 border-[#22c55e]/40 text-[#4ade80]'
-                          }`}
-                        >
-                          {occupied ? `${guests || 2} Guests` : 'FREE'}
-                        </span>
-                      </div>
-
-                      <div className={`text-[11px] ${ui.muted}`}>
-                        {zone} · {tbl.seats} Seats
-                      </div>
-
-                      {occupied && activeOrder && (
-                        <>
-                          <div className={`text-[11px] leading-snug px-2 py-1.5 rounded-[10px] max-h-[64px] overflow-hidden ${ui.elevated}`}>
-                            {summarizeOrderItems(activeOrder)}
-                          </div>
-                          <div className="flex items-center justify-between text-[13px] font-black text-[#f97316]">
-                            <span className={`text-[11px] font-bold ${ui.muted}`}>Total Bill</span>
-                            <span>{formatPkr(bill)}</span>
-                          </div>
-                        </>
-                      )}
-
-                      <div className={`grid gap-1.5 mt-auto pt-1 ${occupied && cart.length === 0 ? 'grid-cols-2' : 'grid-cols-1'}`}>
-                        {cart.length > 0 ? (
-                          <button
-                            type="button"
-                            disabled={submittingOrder}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setOrderType('dine_in');
-                              setSelectedTableId(tbl.id);
-                              void submitCounterOrder('kitchen', tbl.id);
-                            }}
-                            className="py-1.5 rounded-[10px] bg-[#eab308] text-slate-950 font-extrabold text-[11px] shadow-[0_2px_0_#a16207] cursor-pointer"
-                          >
-                            Kitchen Print (T{tbl.number})
-                          </button>
-                        ) : occupied ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (activeOrder) {
-                                  void triggerSlipPrint(activeOrder, 'kitchen', true);
-                                }
-                              }}
-                              className="py-1.5 rounded-[10px] bg-[#eab308] text-slate-950 font-extrabold text-[11px] shadow-[0_2px_0_#a16207] cursor-pointer"
-                            >
-                              Kitchen Print
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (activeOrder) {
-                                  setBumpTarget({tableLabel: `T${tbl.number}`, order: activeOrder});
-                                  setBumpReason('customer_walked_out');
-                                  setBumpNotes('');
-                                }
-                              }}
-                              className="py-1.5 rounded-[10px] bg-[#ef4444] text-white font-extrabold text-[11px] shadow-[0_2px_0_#b91c1c] cursor-pointer"
-                            >
-                              Bump
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setOrderType('dine_in');
-                              setSelectedTableId(tbl.id);
-                              setTablesModalOpen(false);
-                              pushToast('info', `Selected Table T${tbl.number} for Dine-In.`);
-                            }}
-                            className="py-1.5 rounded-[10px] bg-[#22c55e] text-white font-extrabold text-[11px] shadow-[0_2px_0_#15803d] cursor-pointer"
-                          >
-                            Select T{tbl.number}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL 3: BUSY TABLE DETAIL & SETTLEMENT (+ Add Items, Kitchen Print, Print Bill, Bump, Paid & Clear) */}
-      {detailTableObj && detailTableOrder && (
-        <div
-          className={`fixed inset-0 z-50 ${ui.backdrop} backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4`}
-          onClick={() => setTableDetailId(null)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-[540px] max-h-[88vh] rounded-t-[24px] sm:rounded-[24px] border flex flex-col overflow-hidden ${ui.modalBg} ${ui.border}`}
-          >
-            <div className={`flex items-center justify-between gap-2 px-4 py-3.5 border-b ${ui.glass}`}>
-              <div>
-                <h3 className="text-base font-extrabold">
-                  Table T{detailTableObj.number}
-                </h3>
-                <p className={`text-[11px] ${ui.muted}`}>
-                  {getZoneLabel(floorNameMap.get(detailTableObj.floorId), detailTableObj.floorId)} ·{' '}
-                  {detailTableObj.guestCount || detailTableOrder.guestCount || 2} Guests · #
-                  {detailTableOrder.orderNumber}
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Close Table Detail"
-                onClick={() => setTableDetailId(null)}
-                className={`w-[34px] h-[34px] rounded-[11px] border flex items-center justify-center cursor-pointer ${ui.surface} ${ui.border}`}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-4 overflow-y-auto flex-1 space-y-3">
-              <div className={`px-3.5 py-3 rounded-[14px] border border-[#f97316] flex items-center justify-between ${ui.surface}`}>
-                <span className="text-sm font-extrabold">Current Table Bill</span>
-                <strong className="text-lg font-black text-[#f97316]">
-                  {formatPkr(detailTableOrder.totalPkr)}
-                </strong>
-              </div>
-
-              <div>
-                <div className={`text-[11px] font-bold mb-1.5 ${ui.muted}`}>Ordered Dishes</div>
-                <div className={`rounded-xl border p-3 space-y-1.5 ${ui.surface} ${ui.border}`}>
-                  {(detailTableOrder.items || []).map((it) => (
-                    <div key={it.lineId} className="flex items-center justify-between text-[13px] gap-2">
-                      <span>
-                        <strong>{it.quantity}x</strong> {it.name}
-                      </span>
-                      <span className="font-bold text-[#f97316] shrink-0">
-                        {formatPkr(it.lineTotalPkr)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <div className={`text-[11px] font-bold mb-1.5 ${ui.muted}`}>Payment Method</div>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['Cash', 'EasyPaisa', 'JazzCash'] as BusyPaymentMethod[]).map((method) => {
-                    const active = busyPaymentMethod === method;
-                    return (
-                      <button
-                        key={method}
-                        type="button"
-                        onClick={() => setBusyPaymentMethod(method)}
-                        className={`py-2 rounded-xl border text-xs font-extrabold cursor-pointer ${
-                          active
-                            ? 'bg-[#f97316] border-[#f97316] text-white'
-                            : `${ui.surface} ${ui.border}`
-                        }`}
-                      >
-                        {method}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            <div className={`p-3.5 border-t grid grid-cols-2 gap-2 ${ui.glass}`}>
-              <button
-                type="button"
-                onClick={() => {
-                  setOrderType('dine_in');
-                  setSelectedTableId(detailTableObj.id);
-                  setGuestCount(detailTableObj.guestCount || detailTableOrder.guestCount || 2);
-                  setTableDetailId(null);
-                  setTablesModalOpen(false);
-                  pushToast('info', `Pick dishes to add to Table T${detailTableObj.number}.`);
-                }}
-                className={`py-2.5 rounded-[13px] font-extrabold text-xs cursor-pointer ${ui.neutralBtn}`}
-              >
-                + Add Items
-              </button>
-              <button
-                type="button"
-                onClick={() => void triggerSlipPrint(detailTableOrder, 'kitchen', true)}
-                className="py-2.5 rounded-[13px] bg-[#eab308] text-slate-950 font-extrabold text-xs shadow-[0_3px_0_#a16207] active:scale-95 cursor-pointer"
-              >
-                Kitchen Print
-              </button>
-              <button
-                type="button"
-                onClick={() => void triggerSlipPrint(detailTableOrder, 'bill', true)}
-                className="col-span-2 py-2.5 rounded-[13px] bg-[#0ea5e9] text-white font-extrabold text-xs active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Print Bill</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setBumpTarget({
-                    tableLabel: `T${detailTableObj.number}`,
-                    order: detailTableOrder,
-                  });
-                  setBumpReason('customer_walked_out');
-                  setBumpNotes('');
-                }}
-                className="py-2.5 rounded-[13px] bg-[#ef4444] text-white font-extrabold text-xs shadow-[0_3px_0_#b91c1c] active:scale-95 cursor-pointer"
-              >
-                Bump Table
-              </button>
-              <button
-                type="button"
-                disabled={settlingTable}
-                onClick={() => void handleSettleBusyTable()}
-                className="py-2.5 rounded-[13px] bg-[#22c55e] text-white font-extrabold text-xs shadow-[0_3px_0_#15803d] active:scale-95 disabled:opacity-60 cursor-pointer"
-              >
-                {settlingTable ? 'Collecting...' : 'Paid & Clear'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* MODAL 2 & 3: UNIFIED TABLES MANAGER PANEL (Floor tabs, search, status chips, orphan handling, transfer/merge/split/move, force-free, repair) */}
+      <CounterTablesPanel
+        open={tablesModalOpen || Boolean(tableDetailId)}
+        onClose={() => {
+          setTablesModalOpen(false);
+          setTableDetailId(null);
+        }}
+        tables={tables}
+        floors={floors}
+        orders={orders}
+        cartCount={cart.length}
+        selectedTableId={selectedTableId}
+        staffRecord={
+          (user?.email
+            ? authorizedEmails.find((e) => e.email.toLowerCase() === user.email!.toLowerCase()) || null
+            : null)
+        }
+        isOwner={Boolean(isOwner)}
+        actorEmail={user?.email || adminProfile?.email || 'counter'}
+        operatorName={operatorName}
+        isDark={themeMode === 'dark'}
+        initialFocusTableId={tableDetailId}
+        onStartOrderForTable={(tbl) => {
+          setOrderType('dine_in');
+          setSelectedTableId(tbl.id);
+          setGuestCount(tbl.seats || 2);
+          pushToast('info', `Selected ${tbl.label || `Table T${tbl.number}`} — pick items to start order.`);
+        }}
+        onAddItemsToTable={(tbl, ord) => {
+          setOrderType('dine_in');
+          setSelectedTableId(tbl.id);
+          setGuestCount(tbl.guestCount || ord.guestCount || 2);
+          pushToast('info', `Pick dishes to add to ${tbl.label || `Table T${tbl.number}`}.`);
+        }}
+        onSendCartToTable={async (tbl) => {
+          setOrderType('dine_in');
+          setSelectedTableId(tbl.id);
+          await submitCounterOrder('kitchen', tbl.id);
+        }}
+        onPrintSlip={async (ord, type, duplicate = true) => {
+          await triggerSlipPrint(ord, type, duplicate);
+        }}
+        onSettleTable={async (tbl, ord, method, discountPkr) => {
+          if (isSupabaseActive()) {
+            const effectiveTotal = Math.max(0, ord.totalPkr - (discountPkr || 0) + (ord.discountPkr || 0));
+            const due = Math.max(0, effectiveTotal - (ord.paidPkr || 0));
+            await tableSettleSupabase({
+              tableRef: tbl.id,
+              paymentMethod: method,
+              amountPkr: due,
+              idempotencyKey: `settle_${ord.id}_${Date.now()}`,
+              discountPkr: discountPkr > 0 ? discountPkr : undefined,
+              completeAndFree: true,
+              note: `Settled at Counter (${method})`,
+            });
+            patchLocalTables([
+              {
+                tableId: tbl.id,
+                patch: {
+                  status: 'free',
+                  activeOrderId: undefined,
+                  guestCount: 0,
+                  occupiedSince: undefined,
+                  serverName: undefined,
+                  updatedAt: new Date().toISOString(),
+                },
+              },
+            ]);
+            await refreshOrdersNow();
+            if (selectedTableId === tbl.id) setSelectedTableId('');
+            pushToast('success', `${tbl.label || `Table T${tbl.number}`} paid (${method}) & cleared!`);
+          } else {
+            const paySummary = computeOrderPaymentSummary(ord);
+            const due = Math.max(0, paySummary.remainingBalancePkr - Math.max(0, discountPkr - (ord.discountPkr || 0)));
+            const res = await collectOrderPayment({
+              order: ord,
+              payments: due > 0 ? [{method, amountPkr: due}] : [],
+              note: `Settled at Counter POS (${method})`,
+              completeOrderAfter: true,
+            });
+            if (!res.ok) throw new Error(res.message || 'Could not settle table bill.');
+            await safeUpdateDoc('tables', tbl.id, {
+              status: 'free',
+              guestCount: 0,
+              activeOrderId: '',
+              serverName: '',
+              updatedAt: new Date().toISOString(),
+            });
+            if (selectedTableId === tbl.id) setSelectedTableId('');
+            pushToast('success', `${tbl.label || `Table T${tbl.number}`} paid (${method}) & cleared!`);
+          }
+        }}
+        onBumpTable={(tbl, ord) => {
+          setBumpTarget({tableLabel: tbl.label || `T${tbl.number}`, order: ord});
+          setBumpReason('customer_walked_out');
+          setBumpNotes('');
+        }}
+        onMarkServed={async (tbl, ord) => {
+          await safeUpdateDoc('orders', resolveOrderDocId(ord), {
+            isServed: true,
+            servedAt: new Date().toISOString(),
+            servedBy: user?.email || operatorName,
+            updatedAt: new Date().toISOString(),
+          });
+          pushToast('success', `Marked ${tbl.label || `Table T${tbl.number}`} as served.`);
+        }}
+        onTransferTable={async (fromTbl, toTbl, ord) => {
+          if (isSupabaseActive()) {
+            await tableTransferSupabase(fromTbl.id, toTbl.id, `Moved by ${operatorName}`, fromTbl.version);
+            await refreshOrdersNow();
+          } else {
+            const nowIso = new Date().toISOString();
+            await safeUpdateDoc('orders', resolveOrderDocId(ord), {
+              tableId: toTbl.id,
+              tableLabel: toTbl.label || `Table ${toTbl.number}`,
+              updatedAt: nowIso,
+            });
+            await safeUpdateDoc('tables', toTbl.id, {
+              status: 'occupied',
+              activeOrderId: resolveOrderDocId(ord),
+              guestCount: fromTbl.guestCount || ord.guestCount || 2,
+              serverName: operatorName,
+              updatedAt: nowIso,
+            });
+            await safeUpdateDoc('tables', fromTbl.id, {
+              status: 'free',
+              activeOrderId: '',
+              guestCount: 0,
+              serverName: '',
+              updatedAt: nowIso,
+            });
+          }
+          pushToast('success', `Transferred #${ord.orderNumber} from T${fromTbl.number} to T${toTbl.number}.`);
+        }}
+        onLocalTableUpdate={async (tblId, patch) => {
+          await safeUpdateDoc('tables', tblId, {
+            ...patch,
+            updatedAt: new Date().toISOString(),
+          });
+        }}
+        onPatchLocalTables={patchLocalTables}
+        onRefreshOps={async () => {
+          await refreshOrdersNow();
+        }}
+        pushToast={pushToast}
+      />
 
       {/* MODAL 4: BUMP REASON MODAL */}
       {bumpTarget && (

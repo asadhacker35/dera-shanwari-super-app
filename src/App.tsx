@@ -26,6 +26,7 @@ import {StaffAccessView} from './components/StaffAccessView';
 import {RidersView, StaffView} from './components/StaffAndRidersView';
 import {WaiterApp} from './components/WaiterApp';
 import {WaitersView} from './components/WaitersView';
+import {BackendHealthView} from './components/BackendHealthView';
 import {WhatsAppOrderBotView} from './components/WhatsAppOrderBotView';
 import {AdminDataProvider, useAdminData} from './context/AdminDataContext';
 import type {AdminTab, PortalKey} from './types';
@@ -180,6 +181,8 @@ function AdminAppShell({
         return <DailyReportsView onNavigate={setActiveTab} />;
       case 'ai_manager':
         return <AiManagerView />;
+      case 'backend_health':
+        return <BackendHealthView />;
       case 'settings':
         return <SettingsView />;
       default:

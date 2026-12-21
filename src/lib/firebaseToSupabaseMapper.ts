@@ -27,7 +27,7 @@ import type {
   StockMovement,
   SupplierRecord,
   WaiterRecord,
-} from '../types';
+} from '../types.ts';
 
 /**
  * Pure deterministic bi-directional mappers between Firestore/App camelCase models
@@ -44,12 +44,31 @@ export function isUuid(value?: string | null): boolean {
 
 export function safeIso(value?: unknown, fallback = new Date().toISOString()): string {
   if (!value) return fallback;
-  if (typeof value === 'string') {
-    const parsed = Date.parse(value);
-    return Number.isNaN(parsed) ? fallback : new Date(parsed).toISOString();
-  }
-  if (typeof value === 'object' && value !== null && 'toDate' in value && typeof (value as {toDate: () => Date}).toDate === 'function') {
-    return (value as {toDate: () => Date}).toDate().toISOString();
+  try {
+    if (value instanceof Date) {
+      const ms = value.getTime();
+      return Number.isNaN(ms) ? fallback : value.toISOString();
+    }
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!trimmed) return fallback;
+      const normalized = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(trimmed)
+        ? `${trimmed.replace(' ', 'T')}Z`
+        : trimmed;
+      const parsed = Date.parse(normalized);
+      return Number.isNaN(parsed) ? fallback : new Date(parsed).toISOString();
+    }
+    if (typeof value === 'number') {
+      const d = new Date(value);
+      return Number.isNaN(d.getTime()) ? fallback : d.toISOString();
+    }
+    if (typeof value === 'object' && value !== null && 'toDate' in value && typeof (value as {toDate: () => Date}).toDate === 'function') {
+      const d = (value as {toDate: () => Date}).toDate();
+      if (!(d instanceof Date) || Number.isNaN(d.getTime())) return fallback;
+      return d.toISOString();
+    }
+  } catch {
+    return fallback;
   }
   return fallback;
 }
@@ -224,33 +243,60 @@ export function mapTableToSupabaseRow(
   table: DiningTable,
   floorUuidMap?: Map<string, string>,
 ): Record<string, unknown> {
+  const validStatus =
+    table.status === 'occupied' || table.status === 'reserved' || table.status === 'cleaning'
+      ? table.status
+      : 'free';
   return {
     external_id: table.id,
     floor_id: floorUuidMap?.get(table.floorId) || (isUuid(table.floorId) ? table.floorId : null),
     floor_external_id: table.floorId || null,
     floor_name: table.floorName || null,
     table_number: String(table.number || ''),
+    label: table.label || `Table ${table.number}`,
     shape: table.shape === 'round' ? 'round' : 'square',
     seats: Math.max(1, safeInt(table.seats, 4)),
-    status: table.status === 'occupied' || table.status === 'reserved' ? table.status : 'free',
+    status: validStatus,
     active_order_external_id: table.activeOrderId || null,
     guest_count: safeNonNegInt(table.guestCount, 0),
     server_name: table.serverName || null,
+    occupied_since: table.occupiedSince ? safeIso(table.occupiedSince) : null,
+    reserved_for: table.reservedFor || null,
+    updated_by: table.updatedBy || null,
+    ...(typeof table.version === 'number' && Number.isFinite(table.version)
+      ? {version: Math.max(1, Math.round(table.version))}
+      : {}),
   };
 }
 
 export function mapSupabaseRowToTable(row: Record<string, unknown>): DiningTable {
+  const rawStatus = String(row.status || 'free').trim().toLowerCase();
+  const status: DiningTable['status'] =
+    rawStatus === 'occupied' || rawStatus === 'reserved' || rawStatus === 'cleaning'
+      ? rawStatus
+      : 'free';
+  const rawId = row.external_id ?? row.table_id ?? row.id ?? '';
+  const rawNumber = row.table_number ?? row.table_no ?? row.table_id ?? '';
+  const rawActiveOrderId = row.active_order_external_id ?? row.active_order_id;
   return {
-    id: String(row.external_id || row.id),
+    id: String(rawId),
     floorId: String(row.floor_external_id || row.floor_id || ''),
     floorName: (row.floor_name as string) || undefined,
-    number: String(row.table_number || ''),
+    number: String(rawNumber),
+    label: (row.label as string) || undefined,
     shape: row.shape === 'round' ? 'round' : 'square',
     seats: Math.max(1, safeInt(row.seats, 4)),
-    status: (row.status as DiningTable['status']) || 'free',
-    activeOrderId: (row.active_order_external_id as string) || (row.active_order_id as string) || undefined,
-    guestCount: safeNonNegInt(row.guest_count, 0),
+    status,
+    activeOrderId: rawActiveOrderId != null && String(rawActiveOrderId).trim() ? String(rawActiveOrderId) : undefined,
+    guestCount: safeNonNegInt(row.guest_count ?? row.current_guests, 0),
     serverName: (row.server_name as string) || undefined,
+    occupiedSince: (row.occupied_since as string) || undefined,
+    reservedFor:
+      row.reserved_for && typeof row.reserved_for === 'object'
+        ? (row.reserved_for as DiningTable['reservedFor'])
+        : undefined,
+    updatedBy: (row.updated_by as string) || undefined,
+    version: row.version != null ? safeInt(row.version, 1) : 1,
     updatedAt: (row.updated_at as string) || undefined,
   };
 }
@@ -689,20 +735,24 @@ export function mapOrderItemToSupabaseRow(
 }
 
 export function mapSupabaseRowToOrderItem(row: Record<string, unknown>): OrderLineItem {
+  const safeItem = row && typeof row === 'object' ? row : {};
+  const qty = Math.max(1, safeInt(safeItem.quantity ?? safeItem.qty, 1));
+  const unitPrice = safeNonNegInt(safeItem.unit_price_pkr ?? safeItem.unitPricePkr ?? safeItem.price_pkr ?? safeItem.price, 0);
+  const lineTotal = safeNonNegInt(safeItem.line_total_pkr ?? safeItem.lineTotalPkr ?? safeItem.total, unitPrice * qty);
   return {
-    lineId: String(row.line_id || row.id),
-    itemId: String(row.item_external_id || row.menu_item_id || ''),
-    name: String(row.name || ''),
-    unitPricePkr: safeNonNegInt(row.unit_price_pkr, 0),
-    quantity: Math.max(1, safeInt(row.quantity, 1)),
-    lineTotalPkr: safeNonNegInt(row.line_total_pkr, 0),
-    department: (row.department as OrderLineItem['department']) || undefined,
-    note: (row.note as string) || undefined,
-    modifiers: Array.isArray(row.modifiers) ? (row.modifiers as OrderLineItem['modifiers']) : undefined,
-    source: (row.source as OrderLineItem['source']) || undefined,
-    isAddOn: Boolean(row.is_add_on),
-    batchId: (row.batch_id as string) || undefined,
-    addedAt: (row.added_at as string) || undefined,
+    lineId: String(safeItem.line_id || safeItem.lineId || safeItem.id || `${safeItem.item_external_id || safeItem.name || 'item'}_${qty}`),
+    itemId: String(safeItem.item_external_id || safeItem.menu_item_id || safeItem.itemId || safeItem.id || ''),
+    name: String(safeItem.name || safeItem.title || 'Item'),
+    unitPricePkr: unitPrice,
+    quantity: qty,
+    lineTotalPkr: lineTotal,
+    department: (safeItem.department as OrderLineItem['department']) || undefined,
+    note: (safeItem.note as string) || undefined,
+    modifiers: Array.isArray(safeItem.modifiers) ? (safeItem.modifiers as OrderLineItem['modifiers']) : undefined,
+    source: (safeItem.source as OrderLineItem['source']) || undefined,
+    isAddOn: Boolean(safeItem.is_add_on ?? safeItem.isAddOn),
+    batchId: (safeItem.batch_id as string) || (safeItem.batchId as string) || undefined,
+    addedAt: (safeItem.added_at as string) || (safeItem.addedAt as string) || undefined,
   };
 }
 
@@ -711,111 +761,136 @@ export function mapSupabaseRowToOrder(
   itemRows: Record<string, unknown>[] = [],
   paymentRows: Record<string, unknown>[] = [],
 ): OrderRecord {
-  const meta = (row.metadata && typeof row.metadata === 'object' ? row.metadata : {}) as Record<string, unknown>;
+  const safeRow = row && typeof row === 'object' ? row : {};
+  const meta = (safeRow.metadata && typeof safeRow.metadata === 'object' ? safeRow.metadata : {}) as Record<string, unknown>;
+  let parsedStringItems: Record<string, unknown>[] = [];
+  if (typeof safeRow.items === 'string' && safeRow.items.trim().startsWith('[')) {
+    try {
+      const parsed = JSON.parse(safeRow.items);
+      if (Array.isArray(parsed)) parsedStringItems = parsed as Record<string, unknown>[];
+    } catch {
+      parsedStringItems = [];
+    }
+  }
+  const rawEmbeddedItems = Array.isArray(safeRow.order_items)
+    ? (safeRow.order_items as Record<string, unknown>[])
+    : Array.isArray(safeRow.items)
+      ? (safeRow.items as Record<string, unknown>[])
+      : parsedStringItems;
   const resolvedItems =
     itemRows.length > 0
-      ? itemRows.map(mapSupabaseRowToOrderItem)
-      : Array.isArray(row.order_items)
-        ? (row.order_items as Record<string, unknown>[]).map(mapSupabaseRowToOrderItem)
-        : [];
+      ? itemRows.filter((x) => x && typeof x === 'object').map(mapSupabaseRowToOrderItem)
+      : rawEmbeddedItems.filter((x) => x && typeof x === 'object').map(mapSupabaseRowToOrderItem);
   const resolvedPayments: PaymentLedgerEntry[] =
     paymentRows.length > 0
-      ? paymentRows.map(mapSupabaseRowToPaymentEntry)
-      : Array.isArray(row.payments)
-        ? (row.payments as Record<string, unknown>[]).map(mapSupabaseRowToPaymentEntry)
+      ? paymentRows.filter((x) => x && typeof x === 'object').map(mapSupabaseRowToPaymentEntry)
+      : Array.isArray(safeRow.payments)
+        ? (safeRow.payments as Record<string, unknown>[]).filter((x) => x && typeof x === 'object').map(mapSupabaseRowToPaymentEntry)
         : [];
 
+  const rawId = safeRow.external_id ?? safeRow.id ?? safeRow.order_number ?? '';
+  const rawStatus = String(safeRow.status || 'pending').trim().toLowerCase();
+  const normalizedStatus = (rawStatus || 'pending') as OrderRecord['status'];
+  const rawTotal = safeRow.total_pkr ?? safeRow.total_amount ?? 0;
+  const rawAddress = safeRow.delivery_address ?? safeRow.customer_address;
+  const rawTableLabel = safeRow.table_label ?? safeRow.table_no;
+  const rawCreatedAt = safeRow.created_at ?? safeRow.updated_at;
+  const rawUpdatedAt = safeRow.updated_at ?? safeRow.created_at;
+
   return {
-    id: String(row.external_id || row.id),
-    firestoreDocId: String(row.id),
-    orderNumber: String(row.order_number || ''),
-    idempotencyKey: (row.idempotency_key as string) || undefined,
-    channel: (row.channel as OrderRecord['channel']) || 'counter_app',
-    orderType: (row.order_type as OrderRecord['orderType']) || 'takeaway',
-    status: (row.status as OrderRecord['status']) || 'pending',
-    operationalState: (row.operational_state as OrderRecord['operationalState']) || undefined,
-    tableId: (row.table_external_id as string) || (row.table_id as string) || undefined,
-    tableLabel: (row.table_label as string) || undefined,
-    guestCount: row.guest_count != null ? Number(row.guest_count) : undefined,
-    serverName: (row.server_name as string) || undefined,
-    customerId: (row.customer_external_id as string) || (row.customer_id as string) || undefined,
-    customerUid: (row.customer_uid as string) || undefined,
-    customerName: (row.customer_name as string) || undefined,
-    customerPhone: (row.customer_phone as string) || undefined,
-    deliveryAddress: (row.delivery_address as string) || undefined,
-    deliveryLat: row.delivery_lat != null ? Number(row.delivery_lat) : undefined,
-    deliveryLng: row.delivery_lng != null ? Number(row.delivery_lng) : undefined,
-    deliveryAddressLabel: (row.delivery_address_label as string) || undefined,
-    locationMapUrl: (row.location_map_url as string) || undefined,
-    deliveryInstructions: (row.delivery_instructions as string) || undefined,
+    id: String(rawId),
+    firestoreDocId: String(safeRow.id ?? rawId),
+    orderNumber: String(safeRow.order_number || ''),
+    idempotencyKey: (safeRow.idempotency_key as string) || undefined,
+    channel: (safeRow.channel as OrderRecord['channel']) || 'counter_app',
+    orderType: (safeRow.order_type as OrderRecord['orderType']) || 'takeaway',
+    status: normalizedStatus,
+    operationalState: (safeRow.operational_state as OrderRecord['operationalState']) || undefined,
+    tableId:
+      (safeRow.table_external_id as string) ||
+      (safeRow.table_id as string) ||
+      (rawTableLabel != null && String(rawTableLabel).trim() ? String(rawTableLabel).trim() : undefined),
+    tableLabel: rawTableLabel != null && String(rawTableLabel).trim() ? String(rawTableLabel).trim() : undefined,
+    guestCount: safeRow.guest_count != null ? Number(safeRow.guest_count) : safeRow.current_guests != null ? Number(safeRow.current_guests) : undefined,
+    serverName: (safeRow.server_name as string) || undefined,
+    customerId: (safeRow.customer_external_id as string) || (safeRow.customer_id as string) || undefined,
+    customerUid: (safeRow.customer_uid as string) || undefined,
+    customerName: (safeRow.customer_name as string) || undefined,
+    customerPhone: (safeRow.customer_phone as string) || undefined,
+    deliveryAddress: rawAddress != null && String(rawAddress).trim() ? String(rawAddress) : undefined,
+    deliveryLat: safeRow.delivery_lat != null ? Number(safeRow.delivery_lat) : undefined,
+    deliveryLng: safeRow.delivery_lng != null ? Number(safeRow.delivery_lng) : undefined,
+    deliveryAddressLabel: (safeRow.delivery_address_label as string) || undefined,
+    locationMapUrl: (safeRow.location_map_url as string) || undefined,
+    deliveryInstructions: (safeRow.delivery_instructions as string) || undefined,
     items: resolvedItems,
-    subtotalPkr: safeNonNegInt(row.subtotal_pkr, 0),
-    discountPkr: safeNonNegInt(row.discount_pkr, 0),
-    taxPkr: safeNonNegInt(row.tax_pkr, 0),
-    deliveryFeePkr: safeNonNegInt(row.delivery_fee_pkr, 0),
-    extraChargesPkr: safeNonNegInt(row.extra_charges_pkr, 0),
-    totalPkr: safeNonNegInt(row.total_pkr, 0),
-    paidPkr: safeNonNegInt(row.paid_pkr, 0),
-    remainingBalancePkr: safeNonNegInt(row.remaining_balance_pkr, 0),
-    refundedPkr: safeNonNegInt(row.refunded_pkr, 0),
-    creditTransferredPkr: safeNonNegInt(row.credit_transferred_pkr, 0),
-    paymentMethod: String(row.payment_method || 'Cash'),
-    paymentStatus: (row.payment_status as OrderRecord['paymentStatus']) || 'unpaid',
-    paymentState: (row.payment_state as OrderRecord['paymentState']) || undefined,
-    paymentVerificationStatus: (row.payment_verification_status as OrderRecord['paymentVerificationStatus']) || undefined,
-    paymentVerifiedBy: (row.payment_verified_by as string) || undefined,
-    paymentVerifiedAt: (row.payment_verified_at as string) || undefined,
-    paymentRejectedReason: (row.payment_rejected_reason as string) || undefined,
+    subtotalPkr: safeNonNegInt(safeRow.subtotal_pkr ?? safeRow.subtotal_amount ?? rawTotal, 0),
+    discountPkr: safeNonNegInt(safeRow.discount_pkr, 0),
+    taxPkr: safeNonNegInt(safeRow.tax_pkr, 0),
+    deliveryFeePkr: safeNonNegInt(safeRow.delivery_fee_pkr, 0),
+    extraChargesPkr: safeNonNegInt(safeRow.extra_charges_pkr, 0),
+    totalPkr: safeNonNegInt(rawTotal, 0),
+    paidPkr: safeNonNegInt(safeRow.paid_pkr, 0),
+    remainingBalancePkr: safeNonNegInt(safeRow.remaining_balance_pkr, 0),
+    refundedPkr: safeNonNegInt(safeRow.refunded_pkr, 0),
+    creditTransferredPkr: safeNonNegInt(safeRow.credit_transferred_pkr, 0),
+    paymentMethod: String(safeRow.payment_method || 'Cash'),
+    paymentStatus: (safeRow.payment_status as OrderRecord['paymentStatus']) || 'unpaid',
+    paymentState: (safeRow.payment_state as OrderRecord['paymentState']) || undefined,
+    paymentVerificationStatus: (safeRow.payment_verification_status as OrderRecord['paymentVerificationStatus']) || undefined,
+    paymentVerifiedBy: (safeRow.payment_verified_by as string) || undefined,
+    paymentVerifiedAt: (safeRow.payment_verified_at as string) || undefined,
+    paymentRejectedReason: (safeRow.payment_rejected_reason as string) || undefined,
     paymentLedger: resolvedPayments.length > 0 ? resolvedPayments : undefined,
-    codCollectionStatus: (row.cod_collection_status as OrderRecord['codCollectionStatus']) || undefined,
-    codExpectedPkr: safeNonNegInt(row.cod_expected_pkr, 0),
-    codCollectedByRiderPkr: safeNonNegInt(row.cod_collected_by_rider_pkr, 0),
-    codConfirmedAmountPkr: safeNonNegInt(row.cod_confirmed_amount_pkr, 0),
-    codShortagePkr: safeInt(row.cod_shortage_pkr, 0),
-    codReconciliationNote: (row.cod_reconciliation_note as string) || undefined,
-    transactionId: (row.transaction_id as string) || undefined,
-    paymentProofDataUrl: (row.payment_proof_url as string) || undefined,
-    riderId: (row.rider_external_id as string) || (row.rider_id as string) || undefined,
-    riderName: (row.rider_name as string) || undefined,
-    riderPhone: (row.rider_phone as string) || undefined,
-    notes: (row.notes as string) || undefined,
-    cancelReason: (row.cancel_reason as string) || undefined,
-    qrVerifiedTable: Boolean(row.qr_verified_table),
-    preparationStartedAt: (row.preparation_started_at as string) || undefined,
-    preparationTargetMinutes: row.preparation_target_minutes != null ? Number(row.preparation_target_minutes) : undefined,
-    acceptedAt: (row.accepted_at as string) || undefined,
-    acceptedBy: (row.accepted_by as string) || undefined,
-    kitchenSentAt: (row.kitchen_sent_at as string) || undefined,
-    readyAt: (row.ready_at as string) || undefined,
-    readyBy: (row.ready_by as string) || undefined,
-    dispatchedAt: (row.dispatched_at as string) || undefined,
-    deliveredAt: (row.delivered_at as string) || undefined,
-    completedAt: (row.completed_at as string) || undefined,
-    completedBy: (row.completed_by as string) || undefined,
-    isServed: Boolean(row.is_served),
-    servedAt: (row.served_at as string) || undefined,
-    servedBy: (row.served_by as string) || undefined,
-    bumpedIncomplete: Boolean(row.bumped_incomplete),
-    incompleteReason: (row.incomplete_reason as OrderRecord['incompleteReason']) || undefined,
-    incompleteNote: (row.incomplete_note as string) || undefined,
-    bumpedAt: (row.bumped_at as string) || undefined,
-    bumpedBy: (row.bumped_by as string) || undefined,
-    bumpResolvedAt: (row.bump_resolved_at as string) || undefined,
-    bumpResolvedBy: (row.bump_resolved_by as string) || undefined,
-    bumpResolutionAction: (row.bump_resolution_action as OrderRecord['bumpResolutionAction']) || undefined,
-    printCount: safeNonNegInt(row.print_count, 0),
-    kitchenPrintCount: safeNonNegInt(row.kitchen_print_count, 0),
-    customerPrintCount: safeNonNegInt(row.customer_print_count, 0),
-    lastPrintJobId: (row.last_print_job_id as string) || undefined,
-    lastPrintStatus: (row.last_print_status as OrderRecord['lastPrintStatus']) || undefined,
-    lastPrintedAt: (row.last_printed_at as string) || undefined,
-    orderRevision: Math.max(1, safeInt(row.order_revision, 1)),
-    offlinePriceSnapshot: Boolean(row.offline_price_snapshot),
-    createdDeviceId: (row.created_device_id as string) || undefined,
-    createdBy: (row.created_by as string) || undefined,
-    createdByUid: (row.created_by_uid as string) || undefined,
-    createdByRole: (row.created_by_role as OrderRecord['createdByRole']) || undefined,
-    updatedBy: (row.updated_by as string) || undefined,
+    codCollectionStatus: (safeRow.cod_collection_status as OrderRecord['codCollectionStatus']) || undefined,
+    codExpectedPkr: safeNonNegInt(safeRow.cod_expected_pkr, 0),
+    codCollectedByRiderPkr: safeNonNegInt(safeRow.cod_collected_by_rider_pkr, 0),
+    codConfirmedAmountPkr: safeNonNegInt(safeRow.cod_confirmed_amount_pkr, 0),
+    codShortagePkr: safeInt(safeRow.cod_shortage_pkr, 0),
+    codReconciliationNote: (safeRow.cod_reconciliation_note as string) || undefined,
+    transactionId: (safeRow.transaction_id as string) || undefined,
+    paymentProofDataUrl: (safeRow.payment_proof_url as string) || undefined,
+    riderId: (safeRow.rider_external_id as string) || (safeRow.rider_id as string) || undefined,
+    riderName: (safeRow.rider_name as string) || undefined,
+    riderPhone: (safeRow.rider_phone as string) || undefined,
+    notes: (safeRow.notes as string) || (safeRow.note as string) || undefined,
+    cancelReason: (safeRow.cancel_reason as string) || undefined,
+    qrVerifiedTable: Boolean(safeRow.qr_verified_table),
+    preparationStartedAt: (safeRow.preparation_started_at as string) || (safeRow.preparing_at as string) || undefined,
+    preparationTargetMinutes: safeRow.preparation_target_minutes != null ? Number(safeRow.preparation_target_minutes) : undefined,
+    acceptedAt: (safeRow.accepted_at as string) || undefined,
+    acceptedBy: (safeRow.accepted_by as string) || (safeRow.accepted_by_email as string) || undefined,
+    kitchenSentAt: (safeRow.kitchen_sent_at as string) || undefined,
+    readyAt: (safeRow.ready_at as string) || undefined,
+    readyBy: (safeRow.ready_by as string) || undefined,
+    dispatchedAt: (safeRow.dispatched_at as string) || undefined,
+    deliveredAt: (safeRow.delivered_at as string) || undefined,
+    completedAt: (safeRow.completed_at as string) || undefined,
+    completedBy: (safeRow.completed_by as string) || undefined,
+    isServed: Boolean(safeRow.is_served),
+    servedAt: (safeRow.served_at as string) || undefined,
+    servedBy: (safeRow.served_by as string) || undefined,
+    bumpedIncomplete: Boolean(safeRow.bumped_incomplete),
+    incompleteReason: (safeRow.incomplete_reason as OrderRecord['incompleteReason']) || undefined,
+    incompleteNote: (safeRow.incomplete_note as string) || (safeRow.bump_reason as string) || undefined,
+    bumpedAt: (safeRow.bumped_at as string) || undefined,
+    bumpedBy: (safeRow.bumped_by as string) || undefined,
+    bumpResolvedAt: (safeRow.bump_resolved_at as string) || undefined,
+    bumpResolvedBy: (safeRow.bump_resolved_by as string) || undefined,
+    bumpResolutionAction: (safeRow.bump_resolution_action as OrderRecord['bumpResolutionAction']) || undefined,
+    printCount: safeNonNegInt(safeRow.print_count, 0),
+    kitchenPrintCount: safeNonNegInt(safeRow.kitchen_print_count, 0),
+    customerPrintCount: safeNonNegInt(safeRow.customer_print_count, 0),
+    lastPrintJobId: (safeRow.last_print_job_id as string) || undefined,
+    lastPrintStatus: (safeRow.last_print_status as OrderRecord['lastPrintStatus']) || undefined,
+    lastPrintedAt: (safeRow.last_printed_at as string) || (safeRow.printed_at as string) || undefined,
+    orderRevision: Math.max(1, safeInt(safeRow.order_revision, 1)),
+    offlinePriceSnapshot: Boolean(safeRow.offline_price_snapshot),
+    createdDeviceId: (safeRow.created_device_id as string) || undefined,
+    createdBy: (safeRow.created_by as string) || (safeRow.created_by_email as string) || undefined,
+    createdByUid: (safeRow.created_by_uid as string) || undefined,
+    createdByRole: (safeRow.created_by_role as OrderRecord['createdByRole']) || undefined,
+    updatedBy: (safeRow.updated_by as string) || undefined,
     lastAddOnId: (meta.lastAddOnId as string) || undefined,
     lastAddOnAt: (meta.lastAddOnAt as string) || undefined,
     lastAddOnItems: Array.isArray(meta.lastAddOnItems) ? (meta.lastAddOnItems as OrderLineItem[]) : undefined,
@@ -829,10 +904,12 @@ export function mapSupabaseRowToOrder(
     khataTransactionIds: Array.isArray(meta.khataTransactionIds) ? (meta.khataTransactionIds as string[]) : undefined,
     whatsappNotifiedAt: (meta.whatsappNotifiedAt as string) || undefined,
     needsAdminReview: Boolean(meta.needsAdminReview),
-    createdAt: safeIso(row.created_at),
-    updatedAt: safeIso(row.updated_at),
+    createdAt: safeIso(rawCreatedAt),
+    updatedAt: safeIso(rawUpdatedAt),
   };
 }
+
+export const supabaseRowToOrder = mapSupabaseRowToOrder;
 
 // ============================================================================
 // 7. PAYMENTS, KHATA, CASH SESSIONS, EXPENSES, RIDERS ASSIGNMENTS, INVENTORY, LOGS

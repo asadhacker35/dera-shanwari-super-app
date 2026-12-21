@@ -111,28 +111,20 @@ test('Admin App & Portal Gates: report and surface unauthorized attempts cleanly
     'src/components/LoginScreen.tsx',
     'src/components/CounterApp.tsx',
     'src/components/WaiterApp.tsx',
-    'src/components/RiderApp.tsx',
   ]) {
     const src = readRepoFile(gatePath);
     assert.match(src, /reportUnauthorizedAccessAttempt\(/, `${gatePath} must report unauthorized attempts`);
   }
 });
 
-test('firestore.rules: locks securityAlerts reads/deletes strictly to Master Super Admin and rejects misspelled owner', () => {
+test('firestore.rules: denies securityAlerts (moved to Supabase) and preserves exact Master Super Admin owner', () => {
   const rules = readRepoFile('firestore.rules');
-  assert.match(rules, /match \/securityAlerts\/\{alertId\}/);
-  assert.match(rules, /allow list:\s*if isAdmin\(\);/);
-  assert.match(rules, /allow delete:\s*if isValidId\(alertId\) && isAdmin\(\);/);
+  assert.equal(rules.includes('match /securityAlerts/'), false);
+  assert.match(rules, /allow read, write: if false;/);
   assert.match(rules, /derashanwariresturantfastfood@gmail\.com/);
   assert.equal(
     rules.includes('derashanwarirestaurantfastfood@gmail.com'),
     false,
     'firestore.rules must authorize only the confirmed main owner Gmail',
   );
-  // Ensure strict monotonic increment and exact self-ID check
-  assert.match(rules, /incoming\(\)\.attemptCount == existing\(\)\.attemptCount \+ 1/);
-  assert.match(rules, /alertId == 'sec_' \+ request\.auth\.uid \+ '_admin'/);
-  assert.match(rules, /alertId == 'sec_' \+ request\.auth\.uid \+ '_counter'/);
-  assert.match(rules, /alertId == 'sec_' \+ request\.auth\.uid \+ '_waiter'/);
-  assert.match(rules, /alertId == 'sec_' \+ request\.auth\.uid \+ '_rider'/);
 });

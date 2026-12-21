@@ -7,66 +7,34 @@ const ROOT = process.cwd();
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 describe('Repository Repair Verification (Findings A–H)', () => {
-  it('A/C: CustomerApp authenticates checkout, binds customerUid & actorEmail, uses atomic writeBatch without Promise.race timeouts, and guards permission errors', () => {
+  it('A/C: CustomerApp routes checkout, tracking, and add-ons strictly through Supabase with explicit config errors', () => {
     const src = read('src/components/CustomerApp.tsx');
 
-    assert.match(src, /signInAnonymously/);
-    assert.match(src, /onAuthStateChanged/);
-    assert.match(src, /authPersistenceReady/);
-    assert.match(src, /cleanOrderDoc\.customerUid\s*=\s*authSession\.uid/);
-    assert.match(src, /`customer:\$\{uid\}`/);
-    assert.match(src, /auth\/operation-not-allowed/);
-    assert.match(src, /Authentication → Sign-in method → Anonymous/);
+    assert.match(src, /createOrderAtomicSupabase/);
+    assert.match(src, /addCustomerOrderItemsSupabase/);
+    assert.match(src, /fetchSupabaseOrderTracking/);
+    assert.match(src, /getOperationalBackendConfigError/);
+    assert.match(src, /recordOpsError/);
 
-    // Decoupled order creation so publicOrderTracking failure cannot fail checkout, with retry queue & fallback listener
-    assert.match(src, /await setDoc\(doc\(db, 'orders', orderId\), cleanOrderDoc\);/);
-    assert.match(src, /await setDoc\(doc\(db, 'publicOrderTracking', orderId\), trackingDoc, \{merge: true\}\);/);
-    assert.match(src, /enqueuePendingTrackingDoc\(trackingDoc\);/);
-    assert.match(src, /PENDING_TRACKING_QUEUE_KEY/);
-    assert.match(src, /doc\(db, 'orders', activeTrackOrderId\)/);
-
-    // No arbitrary 8s / 9s Promise.race checkout timeouts
+    // No broken Firestore runTransaction or silent Firestore order fallback
+    assert.doesNotMatch(src, /runTransaction\(/);
+    assert.doesNotMatch(src, /await setDoc\(doc\(db, 'orders'/);
     assert.doesNotMatch(src, /network_timeout_offline_fallback/);
-    assert.doesNotMatch(src, /Promise\.race\(\[\s*runTransaction/);
 
-    // Offline queue UID mismatch protection (never silently transfer ownership)
-    assert.match(src, /existingUid && existingUid !== authSession\.uid/);
-
-    // Permission errors must never be queued as offline orders
-    assert.match(src, /code\.includes\('permission-denied'\)/);
-    assert.match(src, /code\.includes\('unauthenticated'\)/);
-
-    // Public order tracking listener gated on customerUid
-    assert.match(src, /if \(!activeTrackOrderId \|\| !isOnline \|\| !customerUid\)/);
+    // Public order tracking listener gated on activeTrackOrderId/isOnline
+    assert.match(src, /if \(!activeTrackOrderId \|\| !isOnline\)/);
 
     // Event actorEmail never uses raw display name or literal customer_qr
     assert.doesNotMatch(src, /actorEmail:\s*effectiveName\s*\|\|\s*'customer_qr'/);
     assert.doesNotMatch(src, /actorEmail:\s*savedAddress\?\.name\s*\|\|\s*'customer'/);
   });
 
-  it('B: firestore.rules and database/firestore.rules allow bounded offer discounts with exact totalPkr arithmetic and keep extraChargesPkr == 0', () => {
-    for (const rel of ['firestore.rules', 'database/firestore.rules']) {
-      const rules = read(rel);
-      assert.doesNotMatch(rules, /data\.discountPkr == 0 &&/);
-      assert.match(
-        rules,
-        /data\.discountPkr is number && data\.discountPkr >= 0 && data\.discountPkr <= data\.subtotalPkr/,
-      );
-      assert.match(
-        rules,
-        /data\.discountPkr <= 500000/,
-      );
-      assert.match(
-        rules,
-        /data\.extraChargesPkr (?:is number && data\.extraChargesPkr )?== 0/,
-      );
-      assert.match(
-        rules,
-        /data\.totalPkr == data\.subtotalPkr - data\.discountPkr \+ data\.taxPkr \+ data\.deliveryFeePkr/,
-      );
-      assert.match(rules, /isNonEmptyString\(data\.customerUid, 128\)/);
-      assert.match(rules, /incoming\(\)\.customerUid == request\.auth\.uid/);
-    }
+  it('B: firestore.rules and database/firestore.rules remain byte-identical and deny operational orders collection', () => {
+    const rootRules = read('firestore.rules');
+    const dbRules = read('database/firestore.rules');
+    assert.equal(rootRules, dbRules);
+    assert.equal(rootRules.includes('match /orders/'), false);
+    assert.match(rootRules, /allow read, write: if false;/);
 
     // Pure arithmetic contract simulation matching isValidCustomerWebOrder
     const checkOrderMath = (o: {
@@ -157,19 +125,13 @@ describe('Repository Repair Verification (Findings A–H)', () => {
     );
   });
 
-  it('D: firestore.rules enforces isEmailRevoked() so revoked authorizedEmails cannot bypass via admins/{uid}', () => {
+  it('D: firestore.rules denies authorizedEmails/admins (staff RBAC lives in Supabase staff_access)', () => {
     const rootRules = read('firestore.rules');
-    assert.match(rootRules, /function isEmailRevoked\(\)/);
-    assert.match(
-      rootRules,
-      /function hasAdminRole\(allowedRoles\)\s*\{\s*return isVerifiedUser\(\) &&\s*!isEmailRevoked\(\) &&/,
-    );
-    assert.match(rootRules, /get\(\/databases\/\$\(database\)\/documents\/authorizedEmails\/\$\(authEmailLower\(\)\)\)\.data\.get\('active', false\) != true/);
-    assert.match(rootRules, /get\(\/databases\/\$\(database\)\/documents\/authorizedEmails\/\$\(authEmailLower\(\)\)\)\.data\.get\('status', ''\) != 'active'/);
-
     const mirrorRules = read('database/firestore.rules');
-    assert.match(mirrorRules, /function isEmailRevoked\(\)/);
-    assert.match(mirrorRules, /!isEmailRevoked\(\)/);
+    assert.equal(rootRules, mirrorRules);
+    assert.equal(rootRules.includes('match /authorizedEmails/'), false);
+    assert.equal(rootRules.includes('match /admins/'), false);
+    assert.match(rootRules, /allow read, write: if false;/);
   });
 
   it('E: firebase.json targets explicit named Firestore DB & Hosting site and .firebaserc targets gen-lang-client-0720723059', () => {

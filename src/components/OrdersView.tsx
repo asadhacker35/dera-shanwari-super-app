@@ -1,5 +1,4 @@
 import React, {useEffect, useMemo, useState} from 'react';
-import {collection, onSnapshot, orderBy, query} from 'firebase/firestore';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -21,14 +20,16 @@ import {
   XCircle,
 } from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
-import {db} from '../firebase';
-import {formatKarachiTime, formatPkr, toSafeIsoString} from '../lib/format';
+import {formatKarachiTime, formatPkr, getKarachiDateKey} from '../lib/format';
 import {isValidLatLng, normalizeGoogleMapsUrl} from '../lib/locationSharing';
 import {
   getLocationFreshness,
   resolveCounterBoardStage,
   resolveOrderDisplayStatusLabel,
 } from '../lib/orderStateMachine';
+import {getOperationalBackendConfigError, isSupabaseActive} from '../lib/backendMode';
+import {recordOpsError} from '../lib/opsErrorLog';
+import {fetchSupabaseOrderHistory} from '../lib/supabaseDb';
 import {formatReceiptText, triggerSystemPrintWindow} from '../lib/printer';
 import type {
   CounterStageKey,
@@ -47,6 +48,7 @@ type StageFilter = 'all' | CounterStageKey | 'cancelled';
 
 function getStatusBadgeClass(status: OrderStatus): string {
   switch (status) {
+    case 'new':
     case 'pending':
       return 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/40';
     case 'accepted':
@@ -81,6 +83,10 @@ export const OrdersView: React.FC = () => {
   const {
     user,
     orders,
+    ordersTotalCount,
+    hasMoreOrders,
+    isLoadingMoreOrders,
+    loadMoreOrders,
     riders,
     riderAssignments,
     printJobs,
@@ -97,6 +103,8 @@ export const OrdersView: React.FC = () => {
   const [channelFilter, setChannelFilter] = useState<'all' | OrderChannel>('all');
   const [stageFilter, setStageFilter] = useState<StageFilter>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | OrderType>('all');
+  const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'yesterday' | 'last7' | 'custom'>('all');
+  const [customDateKey, setCustomDateKey] = useState<string>('');
   const [onlyBumped, setOnlyBumped] = useState(false);
   const [onlyNeedsReview, setOnlyNeedsReview] = useState(false);
   const [migratingLegacy, setMigratingLegacy] = useState(false);
@@ -134,33 +142,25 @@ export const OrdersView: React.FC = () => {
       setOrderEvents([]);
       return;
     }
-    const q = query(
-      collection(db, 'orders', selectedOrder.id, 'events'),
-      orderBy('createdAt', 'desc'),
-    );
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const list: OrderEvent[] = snap.docs.map((d) => {
-          const data = d.data() as Record<string, unknown>;
-          return {
-            id: d.id,
-            action: String(data.action || 'event'),
-            fromStatus: data.fromStatus ? String(data.fromStatus) : undefined,
-            toStatus: data.toStatus ? String(data.toStatus) : undefined,
-            note: data.note ? String(data.note) : undefined,
-            actorEmail: String(data.actorEmail || 'system'),
-            createdAt: toSafeIsoString(data.createdAt),
-          };
-        });
-        setOrderEvents(list);
-      },
-      () => {
-        setOrderEvents([]);
-      },
-    );
-    return () => unsub();
-  }, [selectedOrder?.id]);
+    if (!isSupabaseActive()) {
+      const cfgErr = getOperationalBackendConfigError();
+      if (cfgErr) recordOpsError('order_history_load', new Error(cfgErr));
+      setOrderEvents([]);
+      return;
+    }
+    let cancelled = false;
+    void fetchSupabaseOrderHistory(selectedOrder.id)
+      .then((list) => {
+        if (!cancelled) setOrderEvents(list);
+      })
+      .catch((err) => {
+        recordOpsError('order_history_load', err);
+        if (!cancelled) setOrderEvents([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedOrder?.id, selectedOrder?.updatedAt]);
 
   const [orderToDelete, setOrderToDelete] = useState<OrderRecord | null>(null);
   const [bumpResolutionNote, setBumpResolutionNote] = useState('');
@@ -257,11 +257,21 @@ export const OrdersView: React.FC = () => {
 
   const filtered = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
+    const todayKey = getKarachiDateKey();
+    const yesterdayKey = getKarachiDateKey(new Date(Date.now() - 86_400_000));
+    const sevenDaysAgoKey = getKarachiDateKey(new Date(Date.now() - 6 * 86_400_000));
     return orders.filter((o) => {
       if (onlyBumped && !o.bumpedIncomplete) return false;
       if (onlyNeedsReview && !o.needsAdminReview) return false;
       if (channelFilter !== 'all' && o.channel !== channelFilter) return false;
       if (typeFilter !== 'all' && o.orderType !== typeFilter) return false;
+      if (dateFilter !== 'all') {
+        const orderKey = getKarachiDateKey(o.createdAt);
+        if (dateFilter === 'today' && orderKey !== todayKey) return false;
+        if (dateFilter === 'yesterday' && orderKey !== yesterdayKey) return false;
+        if (dateFilter === 'last7' && orderKey < sevenDaysAgoKey) return false;
+        if (dateFilter === 'custom' && customDateKey && orderKey !== customDateKey) return false;
+      }
       if (stageFilter !== 'all') {
         if (stageFilter === 'cancelled') {
           if (o.status !== 'cancelled') return false;
@@ -280,7 +290,7 @@ export const OrdersView: React.FC = () => {
         o.items.some((i) => i.name.toLowerCase().includes(q))
       );
     });
-  }, [orders, channelFilter, stageFilter, typeFilter, onlyBumped, onlyNeedsReview, searchTerm]);
+  }, [orders, channelFilter, stageFilter, typeFilter, dateFilter, customDateKey, onlyBumped, onlyNeedsReview, searchTerm]);
 
   const handleVerifyPayment = async (order: OrderRecord, methodOverride?: string) => {
     if (paymentBusy) return;
@@ -559,6 +569,25 @@ export const OrdersView: React.FC = () => {
             <option value="takeaway">Takeaway</option>
             <option value="delivery">Delivery</option>
           </select>
+          <select
+            value={dateFilter}
+            onChange={(e) => setDateFilter(e.target.value as 'all' | 'today' | 'yesterday' | 'last7' | 'custom')}
+            className="h-9 px-3 rounded-lg bg-white dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-xs font-medium text-[#172033] dark:text-slate-200 shrink-0"
+          >
+            <option value="all">All Dates</option>
+            <option value="today">Today (PKT)</option>
+            <option value="yesterday">Yesterday (PKT)</option>
+            <option value="last7">Last 7 Days (PKT)</option>
+            <option value="custom">Pick Date (PKT)</option>
+          </select>
+          {dateFilter === 'custom' && (
+            <input
+              type="date"
+              value={customDateKey}
+              onChange={(e) => setCustomDateKey(e.target.value)}
+              className="h-9 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-xs text-[#172033] dark:text-slate-200 shrink-0"
+            />
+          )}
         </div>
 
         {/* 5-Stage Pipeline Pills */}
@@ -751,7 +780,7 @@ export const OrdersView: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => setOrderToDelete(o)}
-                            title="Delete Order (Requires PIN)"
+                            title="Soft-Delete Order (Requires PIN; paid/completed orders protected)"
                             className="w-7 h-7 rounded-lg bg-red-50 dark:bg-rose-500/15 border border-red-200 dark:border-rose-500/40 hover:bg-red-100 text-[#DC2626] dark:text-rose-300 flex items-center justify-center cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -763,6 +792,24 @@ export const OrdersView: React.FC = () => {
                 </tbody>
               </table>
             </div>
+            {(hasMoreOrders || ordersTotalCount !== null) && (
+              <div className="px-4 py-3 border-t border-[#E5E7EB] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 text-xs text-[#667085] dark:text-slate-400">
+                <span>
+                  Loaded <strong className="text-[#172033] dark:text-white">{orders.length}</strong>
+                  {ordersTotalCount !== null ? ` of ${ordersTotalCount}` : ''} orders
+                </span>
+                {hasMoreOrders && (
+                  <button
+                    type="button"
+                    disabled={isLoadingMoreOrders}
+                    onClick={() => void loadMoreOrders()}
+                    className="h-8 px-3.5 rounded-lg bg-[#172033] text-white dark:bg-blue-600 text-xs font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  >
+                    {isLoadingMoreOrders ? 'Loading...' : 'Load More Historical Orders'}
+                  </button>
+                )}
+              </div>
+            )}
           </>
         )}
       </div>

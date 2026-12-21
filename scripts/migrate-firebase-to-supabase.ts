@@ -33,8 +33,8 @@ import {
   mapTableToSupabaseRow,
   mapWaiterToSupabaseRow,
   validateMigrationIntegrity,
-} from '../src/lib/firebaseToSupabaseMapper';
-import {EXPECTED_SUPABASE_URL} from '../src/lib/backendMode';
+} from '../src/lib/firebaseToSupabaseMapper.ts';
+import {EXPECTED_SUPABASE_URL} from '../src/lib/backendMode.ts';
 import type {
   AuthorizedStaffEmail,
   CashSession,
@@ -53,7 +53,7 @@ import type {
   RiderAssignment,
   RiderRecord,
   WaiterRecord,
-} from '../src/types';
+} from '../src/types.ts';
 
 export interface FirebaseExportBundle {
   restaurantSettings?: Partial<RestaurantSettings>;

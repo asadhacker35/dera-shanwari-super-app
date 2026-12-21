@@ -1,5 +1,6 @@
 import React, {createContext, useContext, useEffect, useState} from 'react';
 import {
+  Activity,
   AlertOctagon,
   Archive,
   BarChart3,
@@ -47,6 +48,7 @@ import {useAdminData} from '../context/AdminDataContext';
 import {usePWAInstall} from '../hooks/usePWA';
 import {getKarachiDateKey, safeExternalUrl, t, toSafeDate} from '../lib/format';
 import {getOfferStatusLabel} from '../lib/offers';
+import {isIncomingNewOrderStatus} from '../lib/orderStateMachine';
 import {ThemeToggleButton} from '../lib/theme';
 import type {AdminTab, OrderRecord} from '../types';
 
@@ -162,7 +164,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     return st === 'active' || st === 'scheduled';
   }).length;
   const pendingWaiterOrders = orders.filter(
-    (o) => o.channel === 'waiter_app' && o.status === 'pending',
+    (o) => o.channel === 'waiter_app' && isIncomingNewOrderStatus(o.status),
   );
   const bumpedIncompleteOrders = orders.filter((o) => o.bumpedIncomplete === true);
   const [dismissedPendingWebIds, setDismissedPendingWebIds] = useState<string[]>([]);
@@ -174,7 +176,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     for (const o of orders) {
       if (
         (o.channel === 'customer_web' || o.channel === 'whatsapp') &&
-        o.status === 'pending' &&
+        isIncomingNewOrderStatus(o.status) &&
         !dismissedPendingWebIds.includes(o.id)
       ) {
         byId.set(o.id, o);
@@ -361,6 +363,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       labelEn: 'System',
       labelUr: 'سسٹم',
       items: [
+        {id: 'backend_health', en: 'Backend Health', ur: 'بیک اینڈ صحت', icon: <Activity className="w-4 h-4 shrink-0" />},
         {id: 'settings', en: 'Settings', ur: 'ترتیبات', icon: <Settings className="w-4 h-4 shrink-0" />},
       ],
     },

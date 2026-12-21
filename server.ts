@@ -10,15 +10,22 @@ import {getApp, getApps, initializeApp} from 'firebase-admin/app';
 import {getAuth} from 'firebase-admin/auth';
 import {GoogleGenAI, Type} from '@google/genai';
 import {
+  buildServerPermissionDiagnostic,
   getSupabaseServerAdminClient,
   getSupabaseServerEnvReport,
   probeSupabaseHealth,
   verifySupabaseBearerToken,
-} from './server/supabaseAdmin';
+} from './server/supabaseAdmin.ts';
 import {
   runFirebaseToSupabaseMigration,
   type FirebaseExportBundle,
-} from './scripts/migrate-firebase-to-supabase';
+} from './scripts/migrate-firebase-to-supabase.ts';
+import {
+  mapSupabaseRowToOrder,
+  mapSupabaseRowToRider,
+  mapSupabaseRowToRiderAssignment,
+  mapSupabaseRowToTable,
+} from './src/lib/firebaseToSupabaseMapper.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1463,6 +1470,7 @@ app.get('/api/supabase/health', async (_req: Request, res: Response) => {
     projectRef: 'ljxazpzltfnowsrhdgwe',
     projectUrl: env.projectUrl,
     urlMatchesExpectedProject: env.urlMatchesExpectedProject,
+    secretKeyKind: env.secretKeyKind,
     configuredVars: env.configuredVars,
     missingVars: env.missingVars,
     securityWarnings: env.securityWarnings,
@@ -1643,6 +1651,958 @@ app.post(
     }
   },
 );
+
+async function verifyStaffForSupabaseOrders(req: Request, res: Response, next: NextFunction) {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    res.status(401).json({error: 'Authorization Bearer token is required.'});
+    return;
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    res.status(401).json({error: 'Missing Bearer token.'});
+    return;
+  }
+
+  // Allow verified Supabase Auth staff/owner sessions directly
+  const supaCaller = await verifySupabaseBearerToken(token);
+  if (supaCaller) {
+    if (!supaCaller.isOwner && supaCaller.role === 'customer') {
+      res.status(403).json({error: 'Active staff or owner role required.'});
+      return;
+    }
+    (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser = {
+      localId: supaCaller.uid,
+      email: supaCaller.email,
+      emailVerified: true,
+      isOwner: supaCaller.isOwner,
+      role: supaCaller.role as VerifiedUser['role'],
+      superAdminClaim: supaCaller.isOwner ? true : null,
+      idToken: token,
+    };
+    next();
+    return;
+  }
+
+  // Verify Firebase ID token server-side
+  try {
+    let localId = '';
+    let email = '';
+    let emailVerified = false;
+    let superAdminClaim: boolean | null = null;
+
+    if (serverAuthTestHooks?.verifyToken) {
+      const mocked = await serverAuthTestHooks.verifyToken(token);
+      if (!mocked) {
+        res.status(401).json({error: 'Invalid or expired Firebase session.'});
+        return;
+      }
+      localId = String(mocked.uid || '');
+      email = String(mocked.email || '');
+      emailVerified = mocked.email_verified === true;
+      superAdminClaim = typeof mocked.superAdmin === 'boolean' ? mocked.superAdmin : null;
+    } else {
+      let decodedFromAdmin = false;
+      const adminAuth = getAdminAuthInstance();
+      if (adminAuth) {
+        try {
+          const decoded = await adminAuth.verifyIdToken(token);
+          localId = decoded.uid;
+          email = String(decoded.email || '');
+          emailVerified = decoded.email_verified === true;
+          superAdminClaim =
+            typeof (decoded as Record<string, unknown>).superAdmin === 'boolean'
+              ? Boolean((decoded as Record<string, unknown>).superAdmin)
+              : null;
+          decodedFromAdmin = true;
+        } catch {
+          decodedFromAdmin = false;
+        }
+      }
+      if (!decodedFromAdmin) {
+        if (!firebaseConfig.apiKey) {
+          res.status(401).json({error: 'Firebase project configuration unavailable.'});
+          return;
+        }
+        const resp = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+          {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({idToken: token}),
+          },
+        );
+        if (!resp.ok) {
+          res.status(401).json({error: 'Invalid or expired Firebase session.'});
+          return;
+        }
+        const data = (await resp.json()) as {
+          users?: {localId: string; email?: string; emailVerified?: boolean; customAttributes?: string}[];
+        };
+        const rawUser = data.users?.[0];
+        if (!rawUser) {
+          res.status(401).json({error: 'Invalid or expired Firebase session.'});
+          return;
+        }
+        localId = rawUser.localId;
+        email = String(rawUser.email || '');
+        emailVerified = rawUser.emailVerified === true;
+        if (typeof rawUser.customAttributes === 'string' && rawUser.customAttributes.trim()) {
+          try {
+            const claims = JSON.parse(rawUser.customAttributes) as Record<string, unknown>;
+            if (typeof claims.superAdmin === 'boolean') superAdminClaim = claims.superAdmin;
+          } catch {
+            // ignore malformed customAttributes
+          }
+        }
+      }
+    }
+
+    if (!localId || !emailVerified || !email.trim()) {
+      res.status(403).json({error: 'Verified Google account required.'});
+      return;
+    }
+
+    const emailLower = email.trim().toLowerCase();
+    const isOwner = Boolean(isSuperAdminEmail(emailLower) && superAdminClaim !== false);
+    let resolvedRole: VerifiedUser['role'] | null = isOwner ? 'owner' : null;
+
+    if (!resolvedRole) {
+      const admin = getSupabaseServerAdminClient();
+      if (!admin) {
+        res.status(503).json({error: 'SUPABASE_SECRET_KEY is not configured on the server.'});
+        return;
+      }
+      const nonOwnerAllowedRoles: VerifiedUser['role'][] = [
+        'manager',
+        'cashier',
+        'counter',
+        'waiter',
+        'kitchen',
+        'accountant',
+        'rider',
+      ];
+      const pickAllowedRole = (roleVal: unknown, rolesVal: unknown): VerifiedUser['role'] | null => {
+        const candidate = String(roleVal || '').toLowerCase() as VerifiedUser['role'];
+        if (nonOwnerAllowedRoles.includes(candidate)) return candidate;
+        if (Array.isArray(rolesVal)) {
+          const matched = rolesVal.find(
+            (r): r is VerifiedUser['role'] =>
+              typeof r === 'string' && nonOwnerAllowedRoles.includes(r.toLowerCase() as VerifiedUser['role']),
+          );
+          if (matched) return matched.toLowerCase() as VerifiedUser['role'];
+        }
+        return null;
+      };
+
+      const {data: staffRow} = await admin
+        .from('staff_access')
+        .select('role, roles, status, active')
+        .eq('email', emailLower)
+        .maybeSingle();
+
+      if (staffRow) {
+        if (staffRow.active === true && staffRow.status === 'active') {
+          resolvedRole = pickAllowedRole(staffRow.role, staffRow.roles) ?? 'counter';
+        }
+      } else {
+        // Fallback to Firebase authorizedEmails when staff_access has not yet been synced to Supabase
+        const readDoc = serverAuthTestHooks?.lookupDoc ?? lookupFirestoreDocWithToken;
+        const emailAuthDoc = await readDoc('authorizedEmails', emailLower, token);
+        if (emailAuthDoc && emailAuthDoc.active === true && emailAuthDoc.status === 'active') {
+          resolvedRole = pickAllowedRole(emailAuthDoc.role, emailAuthDoc.roles) ?? 'counter';
+        }
+      }
+    }
+
+    if (!resolvedRole) {
+      res.status(403).json({error: 'Access denied: active staff or owner authorization required.'});
+      return;
+    }
+
+    (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser = {
+      localId,
+      email: emailLower,
+      emailVerified,
+      role: resolvedRole,
+      isOwner,
+      superAdminClaim,
+      idToken: token,
+    };
+    next();
+  } catch (err) {
+    res.status(500).json({error: err instanceof Error ? err.message : 'Auth verification error'});
+  }
+}
+
+app.get(
+  '/api/ops/orders',
+  verifyStaffForSupabaseOrders,
+  async (req: Request, res: Response) => {
+    try {
+      const admin = getSupabaseServerAdminClient();
+      if (!admin) {
+        const diag = buildServerPermissionDiagnostic(null, 'orders');
+        res.status(503).json({
+          error: diag.hint,
+          secretKeyKind: diag.secretKeyKind,
+        });
+        return;
+      }
+      const rawLimit = Number(req.query.limit || 350);
+      const safeLimit = Number.isFinite(rawLimit) ? Math.min(1000, Math.max(1, Math.floor(rawLimit))) : 350;
+      const rawOffset = Number(req.query.offset || 0);
+      const safeOffset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+      const rangeEnd = safeOffset + safeLimit - 1;
+
+      let rows: Record<string, unknown>[] = [];
+      let totalCount: number | undefined;
+      let source = 'plain';
+
+      // Prefer direct single-table query first to match the live JSONB items schema without failed join round-trips
+      const plainRes = await admin
+        .from('orders')
+        .select('*', {count: 'exact'})
+        .order('created_at', {ascending: false})
+        .range(safeOffset, rangeEnd);
+
+      if (!plainRes.error) {
+        rows = Array.isArray(plainRes.data) ? (plainRes.data as Record<string, unknown>[]) : [];
+        totalCount = typeof plainRes.count === 'number' ? plainRes.count : undefined;
+      } else if (plainRes.error.code === '42501') {
+        const diag = buildServerPermissionDiagnostic('42501', 'orders');
+        res.status(500).json({
+          error: plainRes.error.message,
+          code: '42501',
+          secretKeyKind: diag.secretKeyKind,
+          hint: diag.hint,
+        });
+        return;
+      } else {
+        const unorderedRes = await admin
+          .from('orders')
+          .select('*', {count: 'exact'})
+          .range(safeOffset, rangeEnd);
+        if (unorderedRes.error) {
+          const diag = buildServerPermissionDiagnostic(unorderedRes.error.code, 'orders');
+          res.status(500).json({
+            error: unorderedRes.error.message,
+            code: unorderedRes.error.code,
+            secretKeyKind: diag.secretKeyKind,
+            hint: diag.hint,
+          });
+          return;
+        }
+        source = 'plain_unordered';
+        rows = Array.isArray(unorderedRes.data) ? (unorderedRes.data as Record<string, unknown>[]) : [];
+        totalCount = typeof unorderedRes.count === 'number' ? unorderedRes.count : undefined;
+      }
+
+      const orders = rows.flatMap((r) => {
+        try {
+          return [mapSupabaseRowToOrder(r)];
+        } catch (mapErr) {
+          console.warn('[OpsProxy:/api/ops/orders] Skipped malformed row:', mapErr instanceof Error ? mapErr.message : String(mapErr));
+          return [];
+        }
+      });
+      const hasMore = totalCount !== undefined ? safeOffset + rows.length < totalCount : rows.length >= safeLimit;
+      res.json({
+        ok: true,
+        count: orders.length,
+        totalCount,
+        hasMore,
+        source,
+        orders,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed loading orders from Supabase.',
+      });
+    }
+  },
+);
+
+app.get(
+  '/api/ops/identity-bridge/status',
+  verifyAnyStaffOrOwnerToken,
+  async (req: Request, res: Response) => {
+    const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
+    const env = getSupabaseServerEnvReport();
+    const health = await probeSupabaseHealth();
+    res.json({
+      ok: true,
+      architecture: 'hybrid-firebase-auth-menu+supabase-ops',
+      identityBridge: 'firebase-id-token-verified-server-side',
+      caller: {
+        email: verifiedUser.email,
+        emailVerified: verifiedUser.emailVerified,
+        role: verifiedUser.role,
+        isOwner: verifiedUser.isOwner,
+      },
+      supabase: {
+        projectUrl: env.projectUrl,
+        readyForFrontend: env.readyForFrontend,
+        readyForServerAdmin: env.readyForServerAdmin,
+        missingVars: env.missingVars,
+        reachable: health.reachable,
+        schemaReady: health.schemaReady,
+      },
+    });
+  },
+);
+
+app.post(
+  '/api/ops/table-repair',
+  verifyAnyStaffOrOwnerToken,
+  async (req: Request, res: Response) => {
+    const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
+    if (!verifiedUser.isOwner && !['owner', 'manager', 'counter', 'cashier'].includes(verifiedUser.role)) {
+      res.status(403).json({error: 'Only Owner, Manager, Counter, or Cashier can run table orphan repair.'});
+      return;
+    }
+    const admin = getSupabaseServerAdminClient();
+    if (!admin) {
+      res.status(503).json({
+        error: 'Supabase server credentials are not configured yet (missing SUPABASE_SECRET_KEY).',
+        step: 'config',
+      });
+      return;
+    }
+    try {
+      const dryRun = Boolean((req.body as {dryRun?: boolean} | undefined)?.dryRun);
+      const {data, error} = await admin.rpc('table_repair_orphans', {p_dry_run: dryRun});
+      if (error) {
+        res.status(500).json({error: error.message, code: error.code, step: 'RLS'});
+        return;
+      }
+      res.json({ok: true, result: data});
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Table orphan repair failed.',
+        step: 'network',
+      });
+    }
+  },
+);
+
+// Helper: verify ANY signed-in Firebase customer (does NOT require staff role)
+async function verifyAnyFirebaseCustomerToken(req: Request): Promise<{
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+} | null> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token) return null;
+
+  if (serverAuthTestHooks?.verifyToken) {
+    const mocked = await serverAuthTestHooks.verifyToken(token);
+    if (!mocked?.uid) return null;
+    return {
+      uid: String(mocked.uid),
+      email: String(mocked.email || '').trim().toLowerCase(),
+      emailVerified: mocked.email_verified === true,
+    };
+  }
+
+  const adminAuth = getAdminAuthInstance();
+  if (adminAuth) {
+    try {
+      const decoded = await adminAuth.verifyIdToken(token);
+      return {
+        uid: decoded.uid,
+        email: String(decoded.email || '').trim().toLowerCase(),
+        emailVerified: decoded.email_verified === true,
+      };
+    } catch {
+      // Fall through to Identity Toolkit lookup
+    }
+  }
+
+  if (!firebaseConfig.apiKey) return null;
+  const resp = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+    {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({idToken: token}),
+    },
+  );
+  if (!resp.ok) return null;
+  const data = (await resp.json()) as {
+    users?: {localId: string; email?: string; emailVerified?: boolean}[];
+  };
+  const rawUser = data.users?.[0];
+  if (!rawUser?.localId) return null;
+  return {
+    uid: rawUser.localId,
+    email: String(rawUser.email || '').trim().toLowerCase(),
+    emailVerified: rawUser.emailVerified === true,
+  };
+}
+
+// Customer Order History (Authenticated Firebase customer — strictly scoped to own email/UID)
+app.get('/api/customer/orders', async (req: Request, res: Response) => {
+  try {
+    const customer = await verifyAnyFirebaseCustomerToken(req);
+    if (!customer || !customer.email) {
+      res.status(401).json({error: 'Valid Firebase sign-in required for account order history.'});
+      return;
+    }
+    const admin = getSupabaseServerAdminClient();
+    if (!admin) {
+      const diag = buildServerPermissionDiagnostic(null, 'orders');
+      res.status(503).json({error: diag.hint, secretKeyKind: diag.secretKeyKind});
+      return;
+    }
+    const rawLimit = Number(req.query.limit || 50);
+    const safeLimit = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, Math.floor(rawLimit))) : 50;
+
+    // Try created_by_email / customer_uid cleanly without failing if one column doesn't exist
+    const qEmail = customer.email;
+    const byEmail = await admin
+      .from('orders')
+      .select('*')
+      .ilike('created_by_email', qEmail)
+      .order('created_at', {ascending: false})
+      .limit(safeLimit);
+
+    let rows: Record<string, unknown>[] = [];
+    if (!byEmail.error && Array.isArray(byEmail.data)) {
+      rows = byEmail.data as Record<string, unknown>[];
+    } else if (byEmail.error?.code === '42501') {
+      const diag = buildServerPermissionDiagnostic('42501', 'orders');
+      res.status(500).json({error: byEmail.error.message, code: '42501', secretKeyKind: diag.secretKeyKind, hint: diag.hint});
+      return;
+    } else if (customer.uid) {
+      const byUid = await admin
+        .from('orders')
+        .select('*')
+        .eq('customer_uid', customer.uid)
+        .order('created_at', {ascending: false})
+        .limit(safeLimit);
+      if (byUid.error) {
+        const diag = buildServerPermissionDiagnostic(byUid.error.code, 'orders');
+        res.status(500).json({error: byUid.error.message, code: byUid.error.code, secretKeyKind: diag.secretKeyKind, hint: diag.hint});
+        return;
+      }
+      rows = Array.isArray(byUid.data) ? (byUid.data as Record<string, unknown>[]) : [];
+    }
+
+    // Deduplicate & map safely (strip staff-only internal audit notes)
+    const seen = new Set<string>();
+    const orders = rows.flatMap((r) => {
+      try {
+        const mapped = mapSupabaseRowToOrder(r);
+        if (!mapped.id || seen.has(mapped.id)) return [];
+        seen.add(mapped.id);
+        return [
+          {
+            id: mapped.id,
+            orderNumber: mapped.orderNumber,
+            orderType: mapped.orderType,
+            tableLabel: mapped.tableLabel,
+            paymentMethod: mapped.paymentMethod,
+            paymentStatus: mapped.paymentStatus,
+            totalPkr: mapped.totalPkr,
+            status: mapped.status,
+            items: mapped.items,
+            deliveryAddress: mapped.deliveryAddress,
+            riderId: mapped.riderId,
+            riderName: mapped.riderName,
+            createdAt: mapped.createdAt,
+            updatedAt: mapped.updatedAt,
+            dispatchedAt: mapped.dispatchedAt,
+            deliveredAt: mapped.deliveredAt,
+            completedAt: mapped.completedAt,
+          },
+        ];
+      } catch {
+        return [];
+      }
+    });
+
+    res.json({ok: true, count: orders.length, orders});
+  } catch (err) {
+    res.status(500).json({error: err instanceof Error ? err.message : 'Failed loading customer orders.'});
+  }
+});
+
+// Guest/Device Batch Order Status Refresh (strictly by explicit known order refs; no PII list leak)
+app.post('/api/customer/track-batch', async (req: Request, res: Response) => {
+  try {
+    const rawRefs = (req.body as {refs?: unknown} | undefined)?.refs;
+    if (!Array.isArray(rawRefs) || rawRefs.length === 0) {
+      res.json({ok: true, orders: []});
+      return;
+    }
+    const refs = Array.from(
+      new Set(
+        rawRefs
+          .map((r) => String(r || '').trim())
+          .filter((r) => r.length >= 4 && r.length <= 80 && /^[a-zA-Z0-9_-]+$/.test(r)),
+      ),
+    ).slice(0, 30);
+    if (refs.length === 0) {
+      res.json({ok: true, orders: []});
+      return;
+    }
+    const admin = getSupabaseServerAdminClient();
+    if (!admin) {
+      const diag = buildServerPermissionDiagnostic(null, 'orders');
+      res.status(503).json({error: diag.hint, secretKeyKind: diag.secretKeyKind});
+      return;
+    }
+    const uuidRefs = refs.filter((r) =>
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(r),
+    );
+    const numRefs = refs.filter((r) => !uuidRefs.includes(r));
+
+    const results: Record<string, unknown>[] = [];
+    if (uuidRefs.length > 0) {
+      const r1 = await admin.from('orders').select('id, order_number, status, payment_status, total_amount, rider_id, rider_name, dispatched_at, delivered_at, completed_at, updated_at, created_at').in('id', uuidRefs);
+      if (!r1.error && Array.isArray(r1.data)) results.push(...(r1.data as Record<string, unknown>[]));
+    }
+    if (numRefs.length > 0) {
+      const r2 = await admin.from('orders').select('id, order_number, status, payment_status, total_amount, rider_id, rider_name, dispatched_at, delivered_at, completed_at, updated_at, created_at').in('order_number', numRefs);
+      if (!r2.error && Array.isArray(r2.data)) results.push(...(r2.data as Record<string, unknown>[]));
+    }
+
+    const seen = new Set<string>();
+    const orders = results.flatMap((row) => {
+      const id = String(row.id || '');
+      const orderNumber = String(row.order_number || '');
+      const key = id || orderNumber;
+      if (!key || seen.has(key)) return [];
+      seen.add(key);
+      return [
+        {
+          id,
+          orderNumber,
+          status: String(row.status || 'pending'),
+          paymentStatus: String(row.payment_status || 'unpaid'),
+          totalPkr: Number(row.total_amount ?? 0),
+          riderId: row.rider_id ? String(row.rider_id) : undefined,
+          riderName: row.rider_name ? String(row.rider_name) : undefined,
+          dispatchedAt: row.dispatched_at ? String(row.dispatched_at) : undefined,
+          deliveredAt: row.delivered_at ? String(row.delivered_at) : undefined,
+          completedAt: row.completed_at ? String(row.completed_at) : undefined,
+          updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+        },
+      ];
+    });
+    res.json({ok: true, count: orders.length, orders});
+  } catch (err) {
+    res.status(500).json({error: err instanceof Error ? err.message : 'Failed refreshing order statuses.'});
+  }
+});
+
+// Staff/Owner Tables Proxy (bypasses anon 42501 securely via Firebase ID token)
+app.get('/api/ops/tables', verifyStaffForSupabaseOrders, async (_req: Request, res: Response) => {
+  try {
+    const admin = getSupabaseServerAdminClient();
+    if (!admin) {
+      const diag = buildServerPermissionDiagnostic(null, 'restaurant_tables');
+      res.status(503).json({error: diag.hint, secretKeyKind: diag.secretKeyKind});
+      return;
+    }
+    const primary = await admin.from('restaurant_tables').select('*');
+    if (!primary.error && Array.isArray(primary.data) && primary.data.length > 0) {
+      const tables = primary.data
+        .map((r) => mapSupabaseRowToTable(r as Record<string, unknown>))
+        .sort((a, b) => {
+          const na = Number.parseInt(String(a.number), 10);
+          const nb = Number.parseInt(String(b.number), 10);
+          if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
+          return String(a.number).localeCompare(String(b.number));
+        });
+      res.json({ok: true, source: 'restaurant_tables', count: tables.length, tables});
+      return;
+    }
+    const fallback = await admin.from('dining_tables').select('*').order('table_number', {ascending: true});
+    if (!fallback.error && Array.isArray(fallback.data)) {
+      const tables = fallback.data.map((r) => mapSupabaseRowToTable(r as Record<string, unknown>));
+      res.json({ok: true, source: 'dining_tables', count: tables.length, tables});
+      return;
+    }
+    if (primary.error) {
+      const diag = buildServerPermissionDiagnostic(primary.error.code, 'restaurant_tables');
+      res.status(500).json({error: primary.error.message, code: primary.error.code, secretKeyKind: diag.secretKeyKind, hint: diag.hint});
+      return;
+    }
+    res.json({ok: true, source: 'restaurant_tables', count: 0, tables: []});
+  } catch (err) {
+    res.status(500).json({error: err instanceof Error ? err.message : 'Failed loading tables.'});
+  }
+});
+
+// Rider / Staff Assignments Proxy (riders see ONLY their own profile & assigned deliveries)
+app.get('/api/ops/rider-assignments', verifyStaffForSupabaseOrders, async (req: Request, res: Response) => {
+  try {
+    const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
+    const admin = getSupabaseServerAdminClient();
+    if (!admin) {
+      const diag = buildServerPermissionDiagnostic(null, 'rider_assignments');
+      res.status(503).json({error: diag.hint, secretKeyKind: diag.secretKeyKind});
+      return;
+    }
+    const isAdminOrDispatch =
+      verifiedUser.isOwner || ['owner', 'manager', 'counter', 'cashier'].includes(verifiedUser.role);
+
+    if (isAdminOrDispatch) {
+      const [ridersRes, assignRes] = await Promise.all([
+        admin.from('riders').select('*').order('name', {ascending: true}),
+        admin.from('rider_assignments').select('*').order('assigned_at', {ascending: false}).limit(250),
+      ]);
+      const riders = !ridersRes.error && Array.isArray(ridersRes.data)
+        ? ridersRes.data.map((r) => mapSupabaseRowToRider(r as Record<string, unknown>))
+        : [];
+      const assignments = !assignRes.error && Array.isArray(assignRes.data)
+        ? assignRes.data.map((r) => mapSupabaseRowToRiderAssignment(r as Record<string, unknown>))
+        : [];
+      res.json({ok: true, riders, assignments});
+      return;
+    }
+
+    // Scoped strictly to signed-in rider
+    const qUid = `"${verifiedUser.localId.replace(/"/g, '""')}"`;
+    const qEmail = `"${verifiedUser.email.replace(/"/g, '""')}"`;
+    const riderRes = await admin
+      .from('riders')
+      .select('*')
+      .or(`user_id.eq.${qUid},email.eq.${qEmail}`)
+      .maybeSingle();
+
+    if (riderRes.error) {
+      res.status(500).json({error: riderRes.error.message, code: riderRes.error.code});
+      return;
+    }
+    if (!riderRes.data) {
+      res.json({ok: true, rider: null, assignments: []});
+      return;
+    }
+    const rawRider = riderRes.data as Record<string, unknown>;
+    const rider = mapSupabaseRowToRider(rawRider);
+    const riderUuid = String(rawRider.id || rider.id);
+    const assignRes = await admin
+      .from('rider_assignments')
+      .select('*')
+      .eq('rider_id', riderUuid)
+      .order('assigned_at', {ascending: false})
+      .limit(100);
+    if (assignRes.error) {
+      res.status(500).json({error: assignRes.error.message, code: assignRes.error.code});
+      return;
+    }
+    const assignments = Array.isArray(assignRes.data)
+      ? assignRes.data.map((r) => mapSupabaseRowToRiderAssignment(r as Record<string, unknown>))
+      : [];
+    res.json({ok: true, rider, assignments});
+  } catch (err) {
+    res.status(500).json({error: err instanceof Error ? err.message : 'Failed loading rider assignments.'});
+  }
+});
+
+// Authenticated Rider Assignment (prevents double-assign unless allowReassign=true; syncs orders + rider_assignments)
+app.post('/api/ops/rider-assign', verifyStaffForSupabaseOrders, async (req: Request, res: Response) => {
+  try {
+    const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
+    if (!verifiedUser.isOwner && !['owner', 'manager', 'counter', 'cashier'].includes(verifiedUser.role)) {
+      res.status(403).json({error: 'Only Owner, Manager, Counter, or Cashier can assign riders.'});
+      return;
+    }
+    const admin = getSupabaseServerAdminClient();
+    if (!admin) {
+      const diag = buildServerPermissionDiagnostic(null, 'rider_assignments');
+      res.status(503).json({error: diag.hint, secretKeyKind: diag.secretKeyKind});
+      return;
+    }
+    const body = (req.body || {}) as {
+      orderId?: string;
+      riderId?: string;
+      allowReassign?: boolean;
+    };
+    const rawOrderId = String(body.orderId || '').trim();
+    const rawRiderId = String(body.riderId || '').trim();
+    if (!rawOrderId || !rawRiderId) {
+      res.status(400).json({error: 'orderId and riderId are required.'});
+      return;
+    }
+
+    const isUuidLike = (v: string) =>
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+
+    // Resolve order
+    const orderQuery = isUuidLike(rawOrderId)
+      ? admin.from('orders').select('*').eq('id', rawOrderId).maybeSingle()
+      : admin.from('orders').select('*').eq('order_number', rawOrderId).maybeSingle();
+    const {data: orderRow, error: orderErr} = await orderQuery;
+    if (orderErr || !orderRow) {
+      res.status(404).json({error: orderErr?.message || 'Order not found in Supabase.'});
+      return;
+    }
+    const orderRec = orderRow as Record<string, unknown>;
+    const orderUuid = String(orderRec.id);
+    const existingRiderId = orderRec.rider_id ? String(orderRec.rider_id) : '';
+
+    // Resolve rider
+    const riderQuery = isUuidLike(rawRiderId)
+      ? admin.from('riders').select('*').eq('id', rawRiderId).maybeSingle()
+      : admin.from('riders').select('*').eq('external_id', rawRiderId).maybeSingle();
+    const {data: riderRow, error: riderErr} = await riderQuery;
+    if (riderErr || !riderRow) {
+      res.status(404).json({error: riderErr?.message || 'Rider not found in Supabase.'});
+      return;
+    }
+    const riderRec = riderRow as Record<string, unknown>;
+    const riderUuid = String(riderRec.id);
+
+    if (existingRiderId && existingRiderId !== riderUuid && !body.allowReassign) {
+      res.status(409).json({
+        error: `Order is already assigned to another rider. Confirm reassignment to switch riders.`,
+        code: 'ALREADY_ASSIGNED',
+      });
+      return;
+    }
+
+    // Prefer atomic RPC when available
+    const rpcRes = await admin.rpc('rpc_assign_rider_atomic', {
+      p_order_id: orderUuid,
+      p_rider_id: riderUuid,
+    });
+    if (!rpcRes.error) {
+      const rpcData = (rpcRes.data || {}) as Record<string, unknown>;
+      res.json({
+        ok: true,
+        source: 'rpc_assign_rider_atomic',
+        assignmentId: String(rpcData.assignment_id || ''),
+        orderId: String(rpcData.order_id || orderUuid),
+        riderId: String(rpcData.rider_id || riderUuid),
+      });
+      return;
+    }
+
+    // Fallback synchronized write on rider_assignments + orders
+    const nowIso = new Date().toISOString();
+    const riderName = String(riderRec.name || 'Rider');
+    const orderNum = String(orderRec.order_number || orderUuid);
+    const totalPkr = Number(orderRec.total_amount ?? orderRec.total_pkr ?? 0);
+    const payMethod = String(orderRec.payment_method || 'Cash');
+    const payStatus = String(orderRec.payment_status || 'unpaid').toLowerCase();
+    const isCod = payStatus !== 'paid' && (payMethod.toLowerCase().includes('cash') || payMethod.toLowerCase().includes('cod'));
+
+    const existingAssign = await admin
+      .from('rider_assignments')
+      .select('id')
+      .eq('order_id', orderUuid)
+      .maybeSingle();
+
+    let assignmentId = '';
+    if (!existingAssign.error && existingAssign.data) {
+      assignmentId = String((existingAssign.data as {id: string}).id);
+      await admin
+        .from('rider_assignments')
+        .update({
+          rider_id: riderUuid,
+          status: 'assigned',
+          assigned_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq('id', assignmentId);
+    } else {
+      const ins = await admin
+        .from('rider_assignments')
+        .insert({
+          order_id: orderUuid,
+          order_number: orderNum,
+          rider_id: riderUuid,
+          status: 'assigned',
+          customer_name: orderRec.customer_name ?? null,
+          customer_phone: orderRec.customer_phone ?? null,
+          delivery_address: orderRec.customer_address ?? orderRec.delivery_address ?? null,
+          total_pkr: totalPkr,
+          payment_method: payMethod,
+          is_cod: isCod,
+          cash_handover_status: isCod ? 'pending' : 'not_applicable',
+          assigned_at: nowIso,
+          updated_at: nowIso,
+        })
+        .select('id')
+        .maybeSingle();
+      if (ins.error) {
+        res.status(500).json({error: ins.error.message, code: ins.error.code});
+        return;
+      }
+      assignmentId = String((ins.data as {id?: string} | null)?.id || '');
+    }
+
+    const orderStatus = String(orderRec.status || '').toLowerCase();
+    const nextOrderStatus =
+      orderStatus === 'delivered' || orderStatus === 'completed' ? orderStatus : 'dispatched';
+    const orderUpd = await admin
+      .from('orders')
+      .update({
+        status: nextOrderStatus,
+        rider_id: riderUuid,
+        rider_name: riderName,
+        dispatched_at: orderRec.dispatched_at || nowIso,
+        dispatched_by: verifiedUser.email,
+        updated_at: nowIso,
+      })
+      .eq('id', orderUuid);
+
+    if (orderUpd.error) {
+      res.status(500).json({error: orderUpd.error.message, code: orderUpd.error.code});
+      return;
+    }
+
+    res.json({
+      ok: true,
+      source: 'synchronized_fallback',
+      assignmentId,
+      orderId: orderUuid,
+      riderId: riderUuid,
+    });
+  } catch (err) {
+    res.status(500).json({error: err instanceof Error ? err.message : 'Failed assigning rider.'});
+  }
+});
+
+// Authenticated Rider Delivery Status Sync (updates BOTH public.rider_assignments AND public.orders)
+app.post('/api/ops/rider-status', verifyStaffForSupabaseOrders, async (req: Request, res: Response) => {
+  try {
+    const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
+    const admin = getSupabaseServerAdminClient();
+    if (!admin) {
+      const diag = buildServerPermissionDiagnostic(null, 'rider_assignments');
+      res.status(503).json({error: diag.hint, secretKeyKind: diag.secretKeyKind});
+      return;
+    }
+    const body = (req.body || {}) as {
+      assignmentId?: string;
+      orderId?: string;
+      nextStatus?: string;
+      collectedCashPkr?: number;
+      cashHandoverStatus?: string;
+      failureReason?: string;
+      declineReason?: string;
+      isCod?: boolean;
+    };
+    const assignmentId = String(body.assignmentId || '').trim();
+    const nextStatus = String(body.nextStatus || '').trim();
+    const allowedStatuses = new Set([
+      'assigned',
+      'accepted',
+      'arrived_restaurant',
+      'picked_up',
+      'arrived_customer',
+      'delivered',
+      'failed',
+      'declined',
+    ]);
+    if (!assignmentId || !allowedStatuses.has(nextStatus)) {
+      res.status(400).json({error: 'Valid assignmentId and nextStatus are required.'});
+      return;
+    }
+
+    const isUuidLike = (v: string) =>
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+    const col = isUuidLike(assignmentId) ? 'id' : 'external_id';
+
+    const {data: existingAssign, error: lookupErr} = await admin
+      .from('rider_assignments')
+      .select('*')
+      .eq(col, assignmentId)
+      .maybeSingle();
+
+    if (lookupErr || !existingAssign) {
+      res.status(404).json({error: lookupErr?.message || 'Rider assignment not found.'});
+      return;
+    }
+    const assignRec = existingAssign as Record<string, unknown>;
+
+    // Authorization check: riders can ONLY update their own assignment
+    const isAdminOrDispatch =
+      verifiedUser.isOwner || ['owner', 'manager', 'counter', 'cashier'].includes(verifiedUser.role);
+    if (!isAdminOrDispatch) {
+      const qUid = `"${verifiedUser.localId.replace(/"/g, '""')}"`;
+      const qEmail = `"${verifiedUser.email.replace(/"/g, '""')}"`;
+      const {data: myRider} = await admin
+        .from('riders')
+        .select('id')
+        .or(`user_id.eq.${qUid},email.eq.${qEmail}`)
+        .maybeSingle();
+      if (!myRider || String((myRider as {id: string}).id) !== String(assignRec.rider_id)) {
+        res.status(403).json({error: 'You can only update your own assigned deliveries.'});
+        return;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const assignPatch: Record<string, unknown> = {
+      status: nextStatus,
+      updated_at: nowIso,
+    };
+    if (nextStatus === 'accepted') assignPatch.accepted_at = nowIso;
+    if (nextStatus === 'arrived_restaurant') assignPatch.arrived_restaurant_at = nowIso;
+    if (nextStatus === 'picked_up') assignPatch.picked_up_at = nowIso;
+    if (nextStatus === 'arrived_customer') assignPatch.arrived_customer_at = nowIso;
+    if (nextStatus === 'delivered') assignPatch.delivered_at = nowIso;
+    if (nextStatus === 'failed') {
+      assignPatch.failed_at = nowIso;
+      if (body.failureReason) assignPatch.failure_reason = String(body.failureReason).slice(0, 300);
+    }
+    if (nextStatus === 'declined') {
+      assignPatch.declined_at = nowIso;
+      if (body.declineReason) assignPatch.decline_reason = String(body.declineReason).slice(0, 300);
+    }
+    if (body.collectedCashPkr != null && Number.isFinite(Number(body.collectedCashPkr))) {
+      assignPatch.collected_cash_pkr = Math.max(0, Math.round(Number(body.collectedCashPkr)));
+      assignPatch.cash_collected_at = nowIso;
+    }
+    if (body.cashHandoverStatus) {
+      assignPatch.cash_handover_status = String(body.cashHandoverStatus);
+    }
+
+    const updAssign = await admin
+      .from('rider_assignments')
+      .update(assignPatch)
+      .eq('id', String(assignRec.id));
+    if (updAssign.error) {
+      res.status(500).json({error: updAssign.error.message, code: updAssign.error.code});
+      return;
+    }
+
+    // Synchronize canonical public.orders row so Counter, Admin & Customer Website update together
+    const targetOrderId = String(body.orderId || assignRec.order_id || '').trim();
+    if (targetOrderId) {
+      const orderPatch: Record<string, unknown> = {updated_at: nowIso};
+      if (nextStatus === 'picked_up' || nextStatus === 'arrived_customer') {
+        orderPatch.status = 'dispatched';
+        orderPatch.dispatched_at = nowIso;
+      } else if (nextStatus === 'delivered') {
+        const isCod = body.isCod ?? Boolean(assignRec.is_cod);
+        orderPatch.status = isCod ? 'delivered' : 'completed';
+        orderPatch.delivered_at = nowIso;
+        if (!isCod) orderPatch.completed_at = nowIso;
+      } else if (nextStatus === 'failed' || nextStatus === 'declined') {
+        orderPatch.status = 'ready';
+        orderPatch.rider_id = null;
+        orderPatch.rider_name = null;
+      }
+      if (Object.keys(orderPatch).length > 1) {
+        const orderCol = isUuidLike(targetOrderId) ? 'id' : 'order_number';
+        await admin.from('orders').update(orderPatch).eq(orderCol, targetOrderId);
+      }
+    }
+
+    res.json({ok: true, assignmentId: String(assignRec.id), orderId: targetOrderId, status: nextStatus});
+  } catch (err) {
+    res.status(500).json({error: err instanceof Error ? err.message : 'Failed updating rider status.'});
+  }
+});
 
 export async function startServer() {
   const httpServer = http.createServer(app);

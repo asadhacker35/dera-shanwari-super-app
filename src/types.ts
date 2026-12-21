@@ -237,6 +237,7 @@ export function resolveMenuClassification(item: {
 export type OrderChannel = 'pos_walkin' | 'counter_app' | 'whatsapp' | 'customer_web' | 'phone_call' | 'waiter_app';
 export type OrderType = 'dine_in' | 'takeaway' | 'delivery';
 export type OrderStatus =
+  | 'new'
   | 'pending'
   | 'accepted'
   | 'preparing'
@@ -265,7 +266,10 @@ export type StaffPermissionKey =
   | 'managePos'
   | 'manageTables'
   | 'releaseTables'
+  | 'forceFreeTable'
+  | 'applyDiscount'
   | 'manageOffers'
+  | 'manageMenu'
   | 'assignRiders'
   | 'confirmCod'
   | 'viewReports';
@@ -701,17 +705,30 @@ export interface Floor {
   active: boolean;
 }
 
+export interface DiningTableReservation {
+  guestName: string;
+  phone?: string;
+  time?: string;
+  partySize?: number;
+  note?: string;
+}
+
 export interface DiningTable {
   id: string;
   floorId: string;
   floorName?: string;
   number: string;
+  label?: string;
   shape: 'round' | 'square';
   seats: number;
-  status: 'free' | 'occupied' | 'reserved';
+  status: 'free' | 'occupied' | 'reserved' | 'cleaning';
   activeOrderId?: string;
   guestCount?: number;
   serverName?: string;
+  occupiedSince?: string;
+  reservedFor?: DiningTableReservation;
+  updatedBy?: string;
+  version?: number;
   updatedAt?: string;
 }
 
@@ -1373,5 +1390,6 @@ export type AdminTab =
   | 'reports'
   | 'daily_reports'
   | 'ai_manager'
+  | 'backend_health'
   | 'settings';
 

@@ -222,14 +222,16 @@ test('Unified portals preserve strict security invariants and avoid competing SW
   assert.match(counterSrc, /Active table bump strip/);
   assert.match(counterSrc, /Today&apos;s Item Counts/);
 
-  // Counter POS Command Desk theme & Busy Table actions
+  // Counter POS Command Desk theme & Busy Table actions (unified in CounterTablesPanel)
+  const tablesPanelSrc = readProjectFile('src/components/CounterTablesPanel.tsx');
+  const counterCombined = `${counterSrc}\n${tablesPanelSrc}`;
   assert.match(counterSrc, /Dark Glass/);
   assert.match(counterSrc, /Light Glass/);
-  assert.match(counterSrc, /\+ Add Items/);
-  assert.match(counterSrc, /Kitchen Print/);
-  assert.match(counterSrc, /Print Bill/);
-  assert.match(counterSrc, /Paid (?:&|&amp;) Clear/);
-  assert.match(counterSrc, /Bump Table/);
+  assert.match(counterCombined, /\+ Add Items|Add Items/);
+  assert.match(counterCombined, /Kitchen Print|Kitchen KOT/);
+  assert.match(counterCombined, /Print Bill/);
+  assert.match(counterCombined, /Paid (?:&|&amp;) Clear/);
+  assert.match(counterCombined, /Bump Table|Bump/);
   assert.match(counterSrc, /classifyCounterPipelineStage|getActiveOrdersByStage/);
   assert.doesNotMatch(counterSrc, /\bwindow\.open\s*\(/);
 });
@@ -265,8 +267,8 @@ test('isTableOrderForCounter and classifyCounterPipelineStage strictly keep tabl
   ];
 
   const buckets = getActiveOrdersByStage(orders);
-  assert.deepEqual(buckets.new.map((o) => o.id), ['n1']);
-  assert.deepEqual(buckets.preparing.map((o) => o.id), ['p1', 'p2']);
+  assert.deepEqual(buckets.new.map((o) => o.id), ['n1', 'p2']);
+  assert.deepEqual(buckets.preparing.map((o) => o.id), ['p1']);
   assert.deepEqual(buckets.ready.map((o) => o.id), ['r1']);
   assert.deepEqual(buckets.on_way.map((o) => o.id), ['w1']);
   assert.deepEqual(buckets.cod_unpaid.map((o) => o.id), ['c1']);

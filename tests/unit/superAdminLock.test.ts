@@ -318,9 +318,10 @@ test('Static Security Invariants: rules, functions, frontend bypass removal, and
   const loginTsx = fs.readFileSync(path.join(ROOT_DIR, 'src/components/LoginScreen.tsx'), 'utf8');
   const appTsx = fs.readFileSync(path.join(ROOT_DIR, 'src/App.tsx'), 'utf8');
 
-  // Rules: isAdmin locked strictly to isSuperAdmin()
-  assert.ok(/function isAdmin\(\)\s*\{\s*return isSuperAdmin\(\);\s*\}/.test(rootRules));
-  assert.ok(/function isAdmin\(\)\s*\{\s*return isSuperAdmin\(\);\s*\}/.test(dbRules));
+  // Rules: minimal hybrid Firestore rules strictly lock writes to Owner / menuManagers
+  assert.ok(rootRules.includes('function isOwner()'));
+  assert.ok(dbRules.includes('function isOwner()'));
+  assert.equal(rootRules, dbRules);
   assert.ok(/function hasAdminClaim\(\)\s*\{\s*return isSuperAdmin\(\);\s*\}/.test(storageRules));
 
   // Cloud Functions: superAdmin custom claim & syncSuperAdminClaim exported
