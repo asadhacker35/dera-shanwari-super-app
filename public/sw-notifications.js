@@ -69,18 +69,28 @@ self.addEventListener('activate', (event) => {
 function shouldBypassNetworkOnly(urlObj) {
   const host = urlObj.hostname.toLowerCase();
   const path = urlObj.pathname.toLowerCase();
-  // Never cache Firebase Auth, Firestore, Identity Toolkit, OAuth, or backend API routes
+  // Never cache Firebase Auth, Firestore, Supabase API, Identity Toolkit, OAuth, Vite dev modules, or backend API routes
   if (
     host.includes('firestore.googleapis.com') ||
     host.includes('identitytoolkit.googleapis.com') ||
     host.includes('securetoken.googleapis.com') ||
     host.includes('firebaseio.com') ||
     host.includes('firebaseapp.com') ||
+    host.includes('supabase.co') ||
     host.includes('accounts.google.com') ||
     host.includes('oauth2.googleapis.com') ||
     (host.includes('googleapis.com') && !host.includes('fonts.googleapis.com')) ||
     path.includes('/__/auth/') ||
     path.startsWith('/api/') ||
+    path.startsWith('/@vite/') ||
+    path.startsWith('/@fs/') ||
+    path.startsWith('/@react-refresh') ||
+    path.startsWith('/src/') ||
+    path.startsWith('/database/') ||
+    path.startsWith('/node_modules/') ||
+    path.endsWith('.ts') ||
+    path.endsWith('.tsx') ||
+    urlObj.searchParams.has('import') ||
     path === '/health'
   ) {
     return true;
@@ -242,6 +252,14 @@ self.addEventListener('fetch', (event) => {
 
 const seenPushEventIds = new Set();
 
+function getPortalIcon(mode) {
+  if (mode === 'rider') return './branding/rider/rider-icon-192.png';
+  if (mode === 'counter') return './branding/counter/counter-icon-192.png';
+  if (mode === 'waiter') return './branding/waiter/waiter-icon-192.png';
+  if (mode === 'admin') return './branding/admin/admin-icon-192.png';
+  return './pwa-192x192.png';
+}
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = (event.notification && event.notification.data) || {};
@@ -249,27 +267,52 @@ self.addEventListener('notificationclick', (event) => {
   const orderId = data.orderId || '';
   const targetUrl =
     data.url ||
+    data.targetUrl ||
     (orderId
       ? `./?mode=${encodeURIComponent(mode)}&orderId=${encodeURIComponent(orderId)}`
       : `./?mode=${encodeURIComponent(mode)}`);
 
   event.waitUntil(
     self.clients.matchAll({type: 'window', includeUncontrolled: true}).then((clientList) => {
+      // Prefer an already-open window on the matching portal mode
+      let matchedClient = null;
       for (const client of clientList) {
-        if ('focus' in client) {
-          client.focus();
+        try {
+          const cUrl = new URL(client.url);
+          const cMode = cUrl.searchParams.get('mode') || '';
+          if (cMode === mode) {
+            matchedClient = client;
+            break;
+          }
+        } catch {
+          // ignore malformed url
+        }
+      }
+      if (matchedClient && 'focus' in matchedClient) {
+        return matchedClient.focus().then(() => {
           if (orderId) {
-            client.postMessage({
+            matchedClient.postMessage({
               type: 'NOTIFICATION_ORDER_CLICK',
               orderId,
               mode,
             });
           }
-          return;
-        }
+        });
       }
       if (self.clients.openWindow) {
-        return self.clients.openWindow(targetUrl);
+        return self.clients.openWindow(getScopeUrl(targetUrl));
+      }
+      const fallbackClient = clientList[0];
+      if (fallbackClient && 'focus' in fallbackClient) {
+        return fallbackClient.focus().then(() => {
+          if (orderId) {
+            fallbackClient.postMessage({
+              type: 'NOTIFICATION_ORDER_CLICK',
+              orderId,
+              mode,
+            });
+          }
+        });
       }
       return undefined;
     }),
@@ -290,30 +333,31 @@ self.addEventListener('push', (event) => {
   if (eventId) {
     if (seenPushEventIds.has(eventId)) return;
     seenPushEventIds.add(eventId);
-    if (seenPushEventIds.size > 100) {
+    if (seenPushEventIds.size > 150) {
       const first = seenPushEventIds.values().next().value;
       if (first) seenPushEventIds.delete(first);
     }
   }
 
-  const title = notif.title || payload.title || 'Dera Shanwari Order Alert';
-  const body = notif.body || payload.body || 'Tap to view assigned order.';
   const orderId = data.orderId || '';
   const mode = data.mode || (data.type === 'rider_assignment' ? 'rider' : 'admin');
+  const title = notif.title || payload.title || 'Dera Shanwari Order Alert';
+  const body = notif.body || payload.body || 'Tap to view order details.';
+  const portalIcon = getPortalIcon(mode);
   const deepUrl = orderId
     ? `./?mode=${encodeURIComponent(mode)}&orderId=${encodeURIComponent(orderId)}`
-    : data.url || `./?mode=${encodeURIComponent(mode)}`;
+    : data.targetUrl || data.url || `./?mode=${encodeURIComponent(mode)}`;
 
   event.waitUntil(
     self.registration.showNotification(title, {
       body,
-      icon: './pwa-192x192.png',
-      badge: './pwa-192x192.png',
-      tag: eventId || payload.tag || (orderId ? `dera-order-${orderId}` : 'dera-order-alert'),
+      icon: portalIcon,
+      badge: portalIcon,
+      tag: eventId || payload.tag || (orderId ? `dera-${mode}-${orderId}` : `dera-${mode}-alert`),
       renotify: true,
       requireInteraction: true,
       vibrate: [300, 120, 300, 120, 300],
-      data: {...data, orderId, mode, url: deepUrl},
+      data: {...data, orderId, mode, url: deepUrl, targetUrl: deepUrl},
     }),
   );
 });

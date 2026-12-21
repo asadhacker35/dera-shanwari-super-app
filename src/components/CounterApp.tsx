@@ -1,8 +1,11 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
+  Bell,
   Bike,
+  Bot,
   CheckCircle2,
   FileText,
+  History,
   LogOut,
   MapPin,
   Minus,
@@ -81,6 +84,15 @@ import {
 import {LocationShareControls} from './LocationShareControls';
 import {OffersManagerView} from './OffersManagerView';
 import {CounterTablesPanel} from './CounterTablesPanel';
+import {WhatsAppOrderBotView} from './WhatsAppOrderBotView';
+import {PortalSyncHistoryModal} from './PortalSyncHistoryModal';
+import {NotificationSettingsPanel} from './NotificationSettingsPanel';
+import {patchSyncHistoryEntry, recordSyncHistoryEntry} from '../lib/offlineSyncEngine';
+import {getNotificationPermissionState} from '../lib/notifications';
+import {
+  subscribeForegroundFcmMessages,
+  syncPortalPushRegistration,
+} from '../lib/pushNotifications';
 import {getOperationalBackendConfigError, isSupabaseActive} from '../lib/backendMode';
 import {recordOpsError} from '../lib/opsErrorLog';
 import {
@@ -258,6 +270,10 @@ export const CounterApp: React.FC<{
   const [riderGpsOrder, setRiderGpsOrder] = useState<OrderRecord | null>(null);
   const [profileModalOpen, setProfileModalOpen] = useState<boolean>(false);
   const [offersModalOpen, setOffersModalOpen] = useState<boolean>(false);
+  const [whatsappBotOpen, setWhatsappBotOpen] = useState<boolean>(false);
+  const [syncHistoryOpen, setSyncHistoryOpen] = useState<boolean>(false);
+  const [notificationsModalOpen, setNotificationsModalOpen] = useState<boolean>(false);
+  const [highlightedOrderId, setHighlightedOrderId] = useState<string | null>(null);
 
   const [rejectingOrder, setRejectingOrder] = useState<OrderRecord | null>(null);
   const [rejectReason, setRejectReason] = useState<string>('Item out of stock');
@@ -304,6 +320,77 @@ export const CounterApp: React.FC<{
       source: 'counter_login_gate',
     });
   }, [authReady, user, isCounterAuthorized]);
+
+  // Auto-register Counter FCM token when permission is already granted & subscribe to foreground dedup
+  useEffect(() => {
+    if (!authReady || !user || !isCounterAuthorized) return;
+    if (getNotificationPermissionState() !== 'granted') return;
+    let unsub: (() => void) | null = null;
+    let cancelled = false;
+    void (async () => {
+      const idToken = await user.getIdToken().catch(() => null);
+      if (idToken && !cancelled) {
+        await syncPortalPushRegistration({idToken, portal: 'counter'});
+      }
+      if (!cancelled) {
+        unsub = await subscribeForegroundFcmMessages('counter');
+      }
+    })();
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, [authReady, user, isCounterAuthorized]);
+
+  // Deep-link to specific order when Counter taps a push notification (?orderId= or SW postMessage)
+  useEffect(() => {
+    const openDeepLinkedOrder = (rawOrderId: string) => {
+      const cleanId = rawOrderId.trim();
+      if (!cleanId) return;
+      const found = orders.find((o) => o.id === cleanId || o.orderNumber === cleanId);
+      if (!found) {
+        setHighlightedOrderId(cleanId);
+        setOrdersModalOpen(true);
+        return;
+      }
+      setHighlightedOrderId(found.id);
+      if (isTableOrderForCounter(found) && found.tableId) {
+        setTablesModalOpen(true);
+        setTableDetailId(found.tableId);
+      } else {
+        setOrdersModalOpen(true);
+        const st = String(found.status || '').toLowerCase();
+        if (st === 'preparing' || st === 'accepted') setOrdersStageTab('preparing');
+        else if (st === 'ready') setOrdersStageTab('ready');
+        else if (st === 'dispatched' || st === 'out_for_delivery') setOrdersStageTab('on_way');
+        else if (st === 'delivered' && found.paymentStatus !== 'paid') setOrdersStageTab('cod_unpaid');
+        else setOrdersStageTab('new');
+      }
+      pushToast('info', `Opened Order #${found.orderNumber}`);
+    };
+
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const oid = params.get('orderId');
+      if (oid && orders.length > 0) {
+        openDeepLinkedOrder(oid);
+        params.delete('orderId');
+        const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    } catch {
+      // ignore URL errors
+    }
+
+    const onNotifOrderClick = (e: Event) => {
+      const custom = e as CustomEvent<{orderId?: string; mode?: string}>;
+      if (custom.detail?.orderId) {
+        openDeepLinkedOrder(custom.detail.orderId);
+      }
+    };
+    window.addEventListener('dera-notification-order-click', onNotifOrderClick);
+    return () => window.removeEventListener('dera-notification-order-click', onNotifOrderClick);
+  }, [orders, pushToast]);
 
   // Device sync heartbeat for Admin dashboard
   useEffect(() => {
@@ -868,6 +955,22 @@ export const CounterApp: React.FC<{
         updatedAt: nowIso,
       };
 
+      await recordSyncHistoryEntry({
+        eventId: orderId,
+        localRecordId: orderId,
+        orderNumber,
+        portal: 'counter',
+        operationType: targetTable ? 'table_open' : 'create_order',
+        source: 'counter',
+        tableLabel: targetTable ? `Table ${targetTable.number}` : undefined,
+        deviceId: getOrCreateDeviceId(),
+        syncStatus: isOnline ? 'syncing' : 'waiting_for_internet',
+        printStatus: 'not_printed',
+        bumpSyncStatus: 'none',
+        retryCount: 0,
+        createdAt: nowIso,
+      });
+
       if (isOnline && isSupabaseActive() && targetTable) {
         const rpcRes = await tableOpenOrderSupabase({
           tableRef: targetTable.id,
@@ -897,6 +1000,11 @@ export const CounterApp: React.FC<{
             },
           },
         ]);
+        void patchSyncHistoryEntry(orderId, {
+          serverRecordId: liveOrderId,
+          orderNumber: liveOrderNumber,
+          syncStatus: 'synced_to_admin',
+        });
         void refreshOrdersNow();
       } else if (!isOnline) {
         void safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
@@ -911,6 +1019,9 @@ export const CounterApp: React.FC<{
             updatedAt: nowIso,
           });
         }
+        void patchSyncHistoryEntry(orderId, {
+          syncStatus: 'waiting_for_internet',
+        });
       } else {
         await safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
           awaitCloud: true,
@@ -924,6 +1035,10 @@ export const CounterApp: React.FC<{
             updatedAt: nowIso,
           });
         }
+        void patchSyncHistoryEntry(orderId, {
+          serverRecordId: orderId,
+          syncStatus: 'synced_to_admin',
+        });
       }
 
       void safeSetDoc(`orders/${orderId}/events`, `evt_create_${Date.now()}`, {
@@ -934,7 +1049,9 @@ export const CounterApp: React.FC<{
         createdAt: nowIso,
       });
 
-      void triggerSlipPrint(newOrder, slipType, false);
+      void triggerSlipPrint(newOrder, slipType, false).then(() => {
+        void patchSyncHistoryEntry(orderId, {printStatus: 'printed_locally'});
+      });
 
       setCart([]);
       setOrderNote('');
@@ -1726,6 +1843,51 @@ export const CounterApp: React.FC<{
             <span>Orders</span>
           </button>
 
+          {/* WhatsApp Bot Import Tab */}
+          <button
+            type="button"
+            data-testid="counter-whatsapp-bot-tab"
+            onClick={() => setWhatsappBotOpen(true)}
+            title="WhatsApp Bot Order Import"
+            className={`relative flex flex-col items-center justify-center min-w-[66px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer transition ${
+              whatsappBotOpen
+                ? 'bg-emerald-500 border-emerald-400 text-slate-950'
+                : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+            }`}
+          >
+            <Bot className="w-[17px] h-[17px]" />
+            <span className="whitespace-nowrap">WhatsApp Bot</span>
+          </button>
+
+          {/* Counter Sync History Button */}
+          <button
+            type="button"
+            data-testid="counter-sync-history-btn"
+            onClick={() => setSyncHistoryOpen(true)}
+            title="Counter Sync & Print History"
+            className={`relative flex flex-col items-center justify-center min-w-[52px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer ${ui.surface} ${ui.border}`}
+          >
+            <History className="w-[17px] h-[17px]" />
+            {pendingSyncCount > 0 && (
+              <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-400 text-slate-950 text-[10px] font-extrabold flex items-center justify-center">
+                {pendingSyncCount}
+              </span>
+            )}
+            <span>Sync</span>
+          </button>
+
+          {/* Push Notifications Settings Button */}
+          <button
+            type="button"
+            data-testid="counter-notifications-btn"
+            onClick={() => setNotificationsModalOpen(true)}
+            title="Push Notification Settings (FCM)"
+            className={`relative flex flex-col items-center justify-center min-w-[52px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer ${ui.surface} ${ui.border}`}
+          >
+            <Bell className="w-[17px] h-[17px]" />
+            <span>Alerts</span>
+          </button>
+
           {/* Profile & Printer Button */}
           <button
             type="button"
@@ -2024,6 +2186,23 @@ export const CounterApp: React.FC<{
             </button>
           </div>
 
+          {/* Deep-linked Order Banner when opened via Push Notification */}
+          {highlightedOrderId && (
+            <div className="px-4 py-2 bg-amber-500/15 border-b border-amber-500/40 text-xs font-bold text-amber-300 flex items-center justify-between gap-2 shrink-0">
+              <span>
+                Focused Order from Notification:{' '}
+                {orders.find((o) => o.id === highlightedOrderId)?.orderNumber || highlightedOrderId}
+              </span>
+              <button
+                type="button"
+                onClick={() => setHighlightedOrderId(null)}
+                className="px-2 py-0.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-[11px] font-extrabold cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+
           {/* 50PX Per-Table Bump Bar inside Orders Pipeline (NO "Bump All") */}
           <div className={`w-full h-[50px] px-3 border-b flex items-center gap-2 shrink-0 ${ui.surface} ${ui.border}`}>
             <span className="shrink-0 px-2 py-1 rounded-lg bg-[#ef4444]/15 border border-[#ef4444]/50 text-[#f87171] text-[10px] font-black tracking-wider">
@@ -2135,9 +2314,7 @@ export const CounterApp: React.FC<{
                       </div>
                       <div className="text-right shrink-0">
                         <div className="text-sm font-black text-[#f97316]">{row.qty}x</div>
-                        <div className={`text-[10px] font-bold ${ui.muted}`}>
-                          {formatPkr(row.revenuePkr)}
-                        </div>
+                        <div className={`text-[10px] font-semibold ${ui.muted}`}>items</div>
                       </div>
                     </div>
                   ))
@@ -3265,6 +3442,39 @@ export const CounterApp: React.FC<{
         </div>
       )}
 
+      {/* FULL-SCREEN WHATSAPP BOT ORDER IMPORT SCREEN */}
+      {whatsappBotOpen && (
+        <div className="fixed inset-0 z-50 bg-[#070b14] text-white overflow-y-auto">
+          <WhatsAppOrderBotView
+            embeddedInCounter
+            onClose={() => setWhatsappBotOpen(false)}
+          />
+        </div>
+      )}
+
+      {/* COUNTER SYNC & PRINT HISTORY MODAL */}
+      <PortalSyncHistoryModal
+        open={syncHistoryOpen}
+        onClose={() => setSyncHistoryOpen(false)}
+        portal="counter"
+        title="Counter Sync & Print History"
+        onRetryPrint={(entry) => {
+          const matchedOrder = orders.find(
+            (o) =>
+              o.id === entry.localRecordId ||
+              o.id === entry.serverRecordId ||
+              o.orderNumber === entry.orderNumber,
+          );
+          if (matchedOrder) {
+            void triggerSlipPrint(matchedOrder, 'kitchen', false).then(() => {
+              void patchSyncHistoryEntry(entry.eventId, {printStatus: 'printed_locally'});
+            });
+          } else {
+            pushToast('warning', 'Order record is not loaded locally for reprint.');
+          }
+        }}
+      />
+
       {/* DAILY OFFERS MODAL */}
       {offersModalOpen && (
         <div
@@ -3290,6 +3500,36 @@ export const CounterApp: React.FC<{
             </div>
             <div className="p-4 overflow-y-auto flex-1">
               <OffersManagerView compact />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PUSH NOTIFICATIONS SETTINGS MODAL */}
+      {notificationsModalOpen && (
+        <div
+          className={`fixed inset-0 z-50 ${ui.backdrop} backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4`}
+          onClick={() => setNotificationsModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-[600px] max-h-[90vh] rounded-t-[24px] sm:rounded-[24px] border flex flex-col overflow-hidden ${ui.modalBg} ${ui.border}`}
+          >
+            <div className={`flex items-center justify-between px-4 py-3.5 border-b ${ui.glass}`}>
+              <div className="flex items-center gap-2">
+                <Bell className="w-4 h-4 text-[#f97316]" />
+                <h3 className="text-base font-extrabold">Counter Notification Settings</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNotificationsModalOpen(false)}
+                className={`w-[34px] h-[34px] rounded-[11px] border flex items-center justify-center cursor-pointer ${ui.surface} ${ui.border}`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto flex-1">
+              <NotificationSettingsPanel portal="counter" theme={themeMode} />
             </div>
           </div>
         </div>

@@ -1,16 +1,19 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {
   AlertTriangle,
+  Archive,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
+  CloudOff,
   CreditCard,
   ExternalLink,
   History,
   Image as ImageIcon,
   MapPin,
   Printer,
+  RefreshCw,
   Search,
   ShieldAlert,
   Trash2,
@@ -82,11 +85,18 @@ function formatChannelLabel(channel: string): string {
 export const OrdersView: React.FC = () => {
   const {
     user,
+    isOwner,
     orders,
     ordersTotalCount,
     hasMoreOrders,
     isLoadingMoreOrders,
+    ordersCacheStatus,
+    ordersCacheLoadedFromIdb,
+    ordersCacheLastSyncedAt,
+    lastSyncedAt,
+    lastSyncError,
     loadMoreOrders,
+    refreshOrdersNow,
     riders,
     riderAssignments,
     printJobs,
@@ -100,6 +110,7 @@ export const OrdersView: React.FC = () => {
     pushToast,
   } = useAdminData();
 
+  const [archiveScope, setArchiveScope] = useState<'active' | 'cancelled' | 'archived'>('active');
   const [channelFilter, setChannelFilter] = useState<'all' | OrderChannel>('all');
   const [stageFilter, setStageFilter] = useState<StageFilter>('all');
   const [typeFilter, setTypeFilter] = useState<'all' | OrderType>('all');
@@ -109,6 +120,7 @@ export const OrdersView: React.FC = () => {
   const [onlyNeedsReview, setOnlyNeedsReview] = useState(false);
   const [migratingLegacy, setMigratingLegacy] = useState(false);
   const [reviewBusy, setReviewBusy] = useState(false);
+  const [cancelBusy, setCancelBusy] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
 
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
@@ -181,7 +193,9 @@ export const OrdersView: React.FC = () => {
   // Auto-open order if Admin tapped a notification
   useEffect(() => {
     const openById = (orderId: string) => {
-      const found = orders.find((o) => o.id === orderId);
+      const clean = orderId.trim();
+      if (!clean) return;
+      const found = orders.find((o) => o.id === clean || o.orderNumber === clean);
       if (found) setSelectedOrderId(found.id);
     };
     try {
@@ -204,18 +218,40 @@ export const OrdersView: React.FC = () => {
     return () => window.removeEventListener('dera-notification-order-click', onNotifClick);
   }, [orders]);
 
+  const scopeCounts = useMemo(() => {
+    let active = 0;
+    let cancelled = 0;
+    let archived = 0;
+    for (const o of orders) {
+      if (o.deletedAt) {
+        archived += 1;
+      } else if (o.status === 'cancelled') {
+        cancelled += 1;
+      } else {
+        active += 1;
+      }
+    }
+    return {active, cancelled, archived};
+  }, [orders]);
+
+  const scopedOrders = useMemo(() => {
+    if (archiveScope === 'archived') return orders.filter((o) => Boolean(o.deletedAt));
+    if (archiveScope === 'cancelled') return orders.filter((o) => !o.deletedAt && o.status === 'cancelled');
+    return orders.filter((o) => !o.deletedAt);
+  }, [orders, archiveScope]);
+
   const bumpedCount = useMemo(
-    () => orders.filter((o) => o.bumpedIncomplete === true).length,
-    [orders],
+    () => scopedOrders.filter((o) => o.bumpedIncomplete === true).length,
+    [scopedOrders],
   );
   const needsReviewCount = useMemo(
-    () => orders.filter((o) => o.needsAdminReview === true).length,
-    [orders],
+    () => scopedOrders.filter((o) => o.needsAdminReview === true).length,
+    [scopedOrders],
   );
 
   const channelCounts = useMemo(() => {
     const map: Record<string, number> = {
-      all: orders.length,
+      all: scopedOrders.length,
       counter_app: 0,
       pos_walkin: 0,
       customer_web: 0,
@@ -223,11 +259,11 @@ export const OrdersView: React.FC = () => {
       waiter_app: 0,
       phone_call: 0,
     };
-    orders.forEach((o) => {
+    scopedOrders.forEach((o) => {
       if (map[o.channel] !== undefined) map[o.channel] += 1;
     });
     return map;
-  }, [orders]);
+  }, [scopedOrders]);
 
   const stageCounts = useMemo(() => {
     const map: Record<StageFilter, number> = {
@@ -239,7 +275,7 @@ export const OrdersView: React.FC = () => {
       completed: 0,
       cancelled: 0,
     };
-    orders.forEach((o) => {
+    scopedOrders.forEach((o) => {
       if (channelFilter !== 'all' && o.channel !== channelFilter) return;
       if (typeFilter !== 'all' && o.orderType !== typeFilter) return;
       if (onlyBumped && !o.bumpedIncomplete) return;
@@ -253,14 +289,14 @@ export const OrdersView: React.FC = () => {
       }
     });
     return map;
-  }, [orders, channelFilter, typeFilter, onlyBumped, onlyNeedsReview]);
+  }, [scopedOrders, channelFilter, typeFilter, onlyBumped, onlyNeedsReview]);
 
   const filtered = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     const todayKey = getKarachiDateKey();
     const yesterdayKey = getKarachiDateKey(new Date(Date.now() - 86_400_000));
     const sevenDaysAgoKey = getKarachiDateKey(new Date(Date.now() - 6 * 86_400_000));
-    return orders.filter((o) => {
+    return scopedOrders.filter((o) => {
       if (onlyBumped && !o.bumpedIncomplete) return false;
       if (onlyNeedsReview && !o.needsAdminReview) return false;
       if (channelFilter !== 'all' && o.channel !== channelFilter) return false;
@@ -290,7 +326,7 @@ export const OrdersView: React.FC = () => {
         o.items.some((i) => i.name.toLowerCase().includes(q))
       );
     });
-  }, [orders, channelFilter, stageFilter, typeFilter, dateFilter, customDateKey, onlyBumped, onlyNeedsReview, searchTerm]);
+  }, [scopedOrders, channelFilter, stageFilter, typeFilter, dateFilter, customDateKey, onlyBumped, onlyNeedsReview, searchTerm]);
 
   const handleVerifyPayment = async (order: OrderRecord, methodOverride?: string) => {
     if (paymentBusy) return;
@@ -442,6 +478,65 @@ export const OrdersView: React.FC = () => {
   return (
     <div className="space-y-3.5">
       {/* Monitoring Notice + Legacy Migration Utility */}
+      {/* Persistent Admin Offline Order Cache & Sync Status Bar */}
+      <div
+        data-testid="admin-orders-cache-bar"
+        className={`rounded-xl border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+          ordersCacheStatus === 'offline'
+            ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-500/40 text-amber-950 dark:text-amber-100'
+            : ordersCacheStatus === 'sync_failed'
+              ? 'bg-red-50 dark:bg-rose-950/50 border-red-300 dark:border-rose-500/40 text-red-950 dark:text-rose-100'
+              : 'bg-slate-50 dark:bg-slate-900/80 border-[#E5E7EB] dark:border-slate-800 text-[#172033] dark:text-slate-200'
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          {ordersCacheStatus === 'offline' ? (
+            <span className="inline-flex items-center gap-1.5 font-bold text-amber-800 dark:text-amber-200">
+              <CloudOff className="w-3.5 h-3.5" />
+              <span>Offline — showing cached orders from this device</span>
+            </span>
+          ) : ordersCacheStatus === 'sync_failed' ? (
+            <span className="inline-flex items-center gap-1.5 font-bold text-[#DC2626] dark:text-rose-300">
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>Sync Failed — preserved cached orders ({lastSyncError || 'check connection'})</span>
+            </span>
+          ) : ordersCacheStatus === 'loading_initial' ? (
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[#2563EB] dark:text-blue-300">
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              <span>Loading orders from Supabase...</span>
+            </span>
+          ) : ordersCacheStatus === 'syncing' || ordersCacheStatus === 'cached' ? (
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[#2563EB] dark:text-blue-300">
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              <span>
+                {ordersCacheLoadedFromIdb
+                  ? 'Refreshing in background — showing saved orders'
+                  : 'Syncing orders in background...'}
+              </span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>Synced</span>
+            </span>
+          )}
+          <span className="text-[11px] opacity-80">
+            · {orders.filter((o) => !o.deletedAt).length} active/history orders loaded
+            {ordersCacheLastSyncedAt || lastSyncedAt
+              ? ` · Last synced ${formatKarachiTime(ordersCacheLastSyncedAt || lastSyncedAt || '')}`
+              : ''}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => void refreshOrdersNow()}
+          className="h-7 px-2.5 rounded-lg bg-white dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+        >
+          <RefreshCw className={`w-3 h-3 ${ordersCacheStatus === 'syncing' ? 'animate-spin' : ''}`} />
+          <span>Refresh</span>
+        </button>
+      </div>
+
       <div className="bg-blue-50/70 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 rounded-xl px-3.5 py-2.5 text-xs text-blue-950 dark:text-blue-100 flex flex-wrap items-center justify-between gap-2">
         <span>
           <strong>Orders Monitor (Read-Only Routine Flow):</strong> Inspect orders across all 5 stages, timelines, printing logs, online payment proofs, and Admin Review exceptions. Routine processing &amp; rider dispatch run in the Counter App.
@@ -463,6 +558,45 @@ export const OrdersView: React.FC = () => {
         >
           {migratingLegacy ? 'Normalizing Legacy Orders...' : 'Normalize Legacy Orders'}
         </button>
+      </div>
+
+      {/* Active / Cancelled / Archived Orders Scope Selector */}
+      <div className="flex flex-wrap items-center gap-2">
+        {(
+          [
+            {id: 'active', label: 'Active Orders', count: scopeCounts.active + scopeCounts.cancelled},
+            {id: 'cancelled', label: 'Cancelled Orders', count: scopeCounts.cancelled},
+            ...(isOwner
+              ? [{id: 'archived' as const, label: 'Archived / Deleted Orders', count: scopeCounts.archived}]
+              : []),
+          ] as const
+        ).map((scope) => {
+          const active = archiveScope === scope.id;
+          return (
+            <button
+              key={scope.id}
+              type="button"
+              onClick={() => {
+                setArchiveScope(scope.id);
+                if (scope.id === 'cancelled') setStageFilter('cancelled');
+                else if (stageFilter === 'cancelled') setStageFilter('all');
+              }}
+              className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 border transition cursor-pointer ${
+                active
+                  ? scope.id === 'archived'
+                    ? 'bg-slate-800 text-white border-slate-800 dark:bg-rose-600 dark:border-rose-600'
+                    : 'bg-[#172033] text-white border-[#172033] dark:bg-blue-600 dark:border-blue-600'
+                  : 'bg-white dark:bg-slate-900 border-[#E5E7EB] dark:border-slate-700 text-[#344054] dark:text-slate-300'
+              }`}
+            >
+              {scope.id === 'archived' && <Archive className="w-3.5 h-3.5" />}
+              <span>{scope.label}</span>
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums bg-black/10 dark:bg-white/10">
+                {scope.count}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {/* Unified Source Tabs + Search + Type Filter */}
@@ -625,9 +759,17 @@ export const OrdersView: React.FC = () => {
 
       {/* Orders Table & Mobile List */}
       <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
-        {filtered.length === 0 ? (
+        {ordersCacheStatus === 'loading_initial' && orders.length === 0 ? (
+          <div className="p-4 space-y-2.5 animate-pulse" data-testid="admin-orders-loading-skeleton">
+            {[1, 2, 3, 4].map((row) => (
+              <div key={row} className="h-12 rounded-lg bg-slate-100 dark:bg-slate-800/80" />
+            ))}
+          </div>
+        ) : filtered.length === 0 ? (
           <div className="py-10 text-center text-xs text-[#667085]">
-            No orders match the selected filters.
+            {archiveScope === 'archived'
+              ? 'No archived/soft-deleted orders found.'
+              : 'No orders match the selected filters.'}
           </div>
         ) : (
           <>
@@ -1324,7 +1466,22 @@ export const OrdersView: React.FC = () => {
               )}
             </div>
 
-            {/* Footer Utilities */}
+            {/* Archived Audit Notice if order is soft-deleted */}
+            {selectedOrder.deletedAt && (
+              <div className="rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700 p-3 text-xs space-y-1">
+                <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Archive className="w-3.5 h-3.5 text-rose-500" />
+                  <span>Archived / Soft-Deleted Order</span>
+                </div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                  Archived at {formatKarachiTime(selectedOrder.deletedAt)} by{' '}
+                  <strong>{selectedOrder.deletedBy || 'Admin'}</strong>
+                  {selectedOrder.deleteReason ? ` — Reason: ${selectedOrder.deleteReason}` : ''}
+                </div>
+              </div>
+            )}
+
+            {/* Footer Utilities — Separate Cancel Order vs Delete / Archive Order */}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E5E7EB] dark:border-slate-800">
               <button
                 type="button"
@@ -1341,14 +1498,47 @@ export const OrdersView: React.FC = () => {
                 <Printer className="w-3.5 h-3.5" />
                 <span>View / Print Duplicate Copy</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setOrderToDelete(selectedOrder)}
-                className="h-8 px-3 rounded-lg bg-[#DC2626] hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Delete (PIN)</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {!selectedOrder.deletedAt &&
+                  selectedOrder.status !== 'cancelled' &&
+                  selectedOrder.status !== 'completed' && (
+                    <button
+                      type="button"
+                      disabled={cancelBusy}
+                      onClick={async () => {
+                        setCancelBusy(true);
+                        try {
+                          const nowIso = new Date().toISOString();
+                          await safeUpdateDoc('orders', selectedOrder.id, {
+                            status: 'cancelled',
+                            cancelReason: `Cancelled by Admin (${user?.email || 'owner'})`,
+                            updatedBy: user?.email || 'admin',
+                            updatedAt: nowIso,
+                          });
+                          pushToast('success', `Order #${selectedOrder.orderNumber} cancelled.`);
+                        } catch (err) {
+                          pushToast('error', err instanceof Error ? err.message : 'Failed cancelling order.');
+                        } finally {
+                          setCancelBusy(false);
+                        }
+                      }}
+                      className="h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>{cancelBusy ? 'Cancelling...' : 'Cancel Order'}</span>
+                    </button>
+                  )}
+                {isOwner && !selectedOrder.deletedAt && (
+                  <button
+                    type="button"
+                    onClick={() => setOrderToDelete(selectedOrder)}
+                    className="h-8 px-3 rounded-lg bg-[#DC2626] hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete / Archive Order</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -1383,8 +1573,8 @@ export const OrdersView: React.FC = () => {
         order={orderToDelete}
         expectedPin={settings.deletePinCode || ''}
         onClose={() => setOrderToDelete(null)}
-        onConfirmDelete={async (ord) => {
-          await deleteOrderWithCleanup(ord);
+        onConfirmDelete={async (ord, reason) => {
+          await deleteOrderWithCleanup(ord, reason);
           if (selectedOrder?.id === ord.id) {
             setSelectedOrderId(null);
           }

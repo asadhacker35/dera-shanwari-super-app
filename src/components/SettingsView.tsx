@@ -51,6 +51,7 @@ import {
   printTableQrCards,
   type TableQrCardItem,
 } from '../lib/qrHelper';
+import {NotificationSettingsPanel} from './NotificationSettingsPanel';
 import type {
   AdminRole,
   AdminTab,
@@ -171,6 +172,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
 
   const restaurantSectionRef = useRef<HTMLFormElement | null>(null);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
+  const notificationsSectionRef = useRef<HTMLDivElement | null>(null);
   const systemStatusRef = useRef<HTMLDivElement | null>(null);
   const securitySectionRef = useRef<HTMLDivElement | null>(null);
 
@@ -558,17 +560,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
     {
       id: 'notifications',
       label: 'Notifications',
-      sub: notificationPermission === 'granted' ? 'OS alerts active' : 'Tap to enable alerts',
+      sub: notificationPermission === 'granted' ? 'FCM push settings' : 'Configure push alerts',
       icon: <Bell className="w-4 h-4" />,
       accent: 'text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/15',
-      onClick: async () => {
-        const res = await enableSystemNotifications();
-        pushToast(
-          res === 'granted' ? 'success' : 'info',
-          res === 'granted'
-            ? 'System push notifications are enabled.'
-            : 'In-app live order alerts and sound chimes are active.',
-        );
+      onClick: () => {
+        notificationsSectionRef.current?.scrollIntoView({behavior: 'smooth', block: 'start'});
       },
     },
     {
@@ -719,6 +715,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
             </button>
           ))}
         </div>
+      </div>
+
+      {/* 2B. PUSH NOTIFICATIONS (FCM) STATUS & SETTINGS */}
+      <div ref={notificationsSectionRef}>
+        <NotificationSettingsPanel portal="admin" theme="light" />
       </div>
 
       {/* 3. SYSTEM STATUS & SYNC HEALTH CARD */}

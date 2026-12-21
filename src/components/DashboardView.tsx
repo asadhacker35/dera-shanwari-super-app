@@ -52,8 +52,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
     pendingSyncCount,
     lastSyncedAt,
     lastSyncError,
+    ordersCacheStatus,
+    ordersCacheLastSyncedAt,
     refreshOrdersNow,
   } = useAdminData();
+
+  const nonDeletedOrders = useMemo(() => orders.filter((o) => !o.deletedAt), [orders]);
 
   const cycleStartMs = useMemo(
     () => toSafeDate(businessCycle.effectiveStartIso)?.getTime() ?? 0,
@@ -61,8 +65,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
   );
 
   const revenueSummary = useMemo(
-    () => computeAccurateDailyRevenue(orders, businessCycle.effectiveStartIso),
-    [orders, businessCycle.effectiveStartIso],
+    () => computeAccurateDailyRevenue(nonDeletedOrders, businessCycle.effectiveStartIso),
+    [nonDeletedOrders, businessCycle.effectiveStartIso],
   );
   const todayOrders = revenueSummary.dailyOrders;
   const visiblePipelineOrders = revenueSummary.visiblePipelineOrders;
@@ -222,7 +226,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
     };
   }, [isOnline, lastSyncError, metrics.bumpedCount, metrics.failedPrints]);
 
-  const ordersSyncFailedEmpty = Boolean(lastSyncError && orders.length === 0);
+  const ordersSyncFailedEmpty = Boolean(
+    (lastSyncError || ordersCacheStatus === 'loading_initial') && nonDeletedOrders.length === 0,
+  );
   const tablesSyncFailedEmpty = Boolean(lastSyncError && tables.length === 0);
 
   const occupancyPct = tables.length > 0 ? Math.round((metrics.occupiedTables.length / tables.length) * 100) : 0;
@@ -239,10 +245,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
             <WifiOff className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0 mt-0.5" />
             <div className="text-xs text-amber-950 dark:text-amber-100 leading-snug">
               <strong className="font-bold">
-                Offline — displaying cached dashboard snapshot; sensitive actions require internet confirmation.
+                Offline — displaying cached Admin orders &amp; dashboard snapshot; sensitive actions require internet confirmation.
               </strong>
               <div className="text-[11px] text-amber-800 dark:text-amber-200/80 mt-0.5">
-                {lastSyncedAt ? `Last synced: ${formatKarachiTime(lastSyncedAt)}` : 'Waiting for cloud connection'}
+                {ordersCacheLastSyncedAt || lastSyncedAt
+                  ? `Last synced: ${formatKarachiTime(ordersCacheLastSyncedAt || lastSyncedAt || '')}`
+                  : 'Waiting for cloud connection'}
                 {pendingSyncCount > 0 ? ` · ${pendingSyncCount} local change(s) queued for auto-sync` : ''}
               </div>
             </div>

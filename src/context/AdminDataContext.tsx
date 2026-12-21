@@ -67,6 +67,11 @@ import {
   type SystemNotificationPermission,
 } from '../lib/notifications';
 import {
+  subscribeForegroundFcmMessages,
+  syncPortalPushRegistration,
+  unregisterPortalPush,
+} from '../lib/pushNotifications';
+import {
   enqueueOfflineOp,
   getOfflineOps,
   removeOfflineOp,
@@ -148,6 +153,14 @@ import {
   mapSupabaseRowToTable,
 } from '../lib/firebaseToSupabaseMapper';
 import {
+  clearAdminOrderCache,
+  loadAdminOrderCache,
+  mergeAdminOrdersConsistent,
+  resolveAdminOrderRefreshOutcome,
+  saveAdminOrderCache,
+  type AdminOrdersCacheStatus,
+} from '../lib/adminOrderCache';
+import {
   assignRiderAtomicSupabase,
   assignRiderViaServerProxy,
   deleteCollectionDocSupabase,
@@ -158,6 +171,7 @@ import {
   fetchSupabaseStaffPortalData,
   fetchSupabaseTablesDirect,
   fetchSupabaseTablesViaServerProxy,
+  softDeleteOrderViaServerProxy,
   transitionOrderStageSupabase,
   upsertCollectionDocSupabase,
 } from '../lib/supabaseDb';
@@ -437,7 +451,7 @@ interface AdminDataContextValue {
     updatedCount: number;
     flaggedReviewCount: number;
   }>;
-  deleteOrderWithCleanup: (order: OrderRecord) => Promise<void>;
+  deleteOrderWithCleanup: (order: OrderRecord, reason?: string) => Promise<void>;
   deleteRiderProfile: (riderId: string, reason?: string) => Promise<{ok: boolean; message: string}>;
   deleteCustomerRecord: (customerId: string, reason?: string) => Promise<{ok: boolean; message: string}>;
   closeCurrentBusinessDay: (downloadPdf?: boolean) => Promise<DailyReportRecord>;
@@ -445,6 +459,9 @@ interface AdminDataContextValue {
   ordersTotalCount: number | null;
   hasMoreOrders: boolean;
   isLoadingMoreOrders: boolean;
+  ordersCacheStatus: AdminOrdersCacheStatus;
+  ordersCacheLoadedFromIdb: boolean;
+  ordersCacheLastSyncedAt: string | null;
   loadMoreOrders: () => Promise<number>;
   refreshOrdersNow: () => Promise<OrderRecord[]>;
   patchLocalTables: (patches: Array<{tableId: string; patch: Partial<DiningTable>}>) => void;
@@ -810,6 +827,14 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const [ordersTotalCount, setOrdersTotalCount] = useState<number | null>(null);
   const [hasMoreOrders, setHasMoreOrders] = useState<boolean>(false);
   const [isLoadingMoreOrders, setIsLoadingMoreOrders] = useState<boolean>(false);
+  const [ordersCacheStatus, setOrdersCacheStatus] = useState<AdminOrdersCacheStatus>('loading_initial');
+  const [ordersCacheLoadedFromIdb, setOrdersCacheLoadedFromIdb] = useState<boolean>(false);
+  const [ordersCacheLastSyncedAt, setOrdersCacheLastSyncedAt] = useState<string | null>(null);
+  const ordersRef = useRef<OrderRecord[]>(orders);
+  const activeAdminCacheUidRef = useRef<string | null>(null);
+  useEffect(() => {
+    ordersRef.current = orders;
+  }, [orders]);
   const [printJobs, setPrintJobs] = useState<PrintJob[]>(() =>
     (initialSnapshot?.printJobs || []).map((j) => ({
       ...j,
@@ -1099,13 +1124,79 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           }
 
           if (signedIn) {
+            // Background refresh preserves previously cached Admin orders and never flashes 0 on failure
+            const isAdminMode =
+              typeof window === 'undefined' ||
+              (!window.location.search.includes('mode=counter') &&
+                !window.location.search.includes('mode=waiter') &&
+                !window.location.search.includes('mode=rider'));
+            const activeAdminUid = activeAdminCacheUidRef.current;
+            if (isAdminMode && activeAdminUid) {
+              setOrdersCacheStatus((prev) =>
+                ordersRef.current.length > 0 ? 'syncing' : prev === 'loading_initial' ? 'loading_initial' : 'syncing',
+              );
+            }
+
             const data = await fetchSupabaseStaffPortalData();
             if (cancelled) return;
 
-            // Set orders immediately from direct Supabase browser client read — NEVER block on /api/ops/orders.
-            setOrders(data.orders);
-            setOrdersTotalCount(typeof data.ordersMeta.totalCount === 'number' ? data.ordersMeta.totalCount : null);
-            setHasMoreOrders(Boolean(data.ordersMeta.hasMore));
+            let incomingOrders = data.orders;
+            let incomingTotal = typeof data.ordersMeta.totalCount === 'number' ? data.ordersMeta.totalCount : null;
+            let incomingHasMore = Boolean(data.ordersMeta.hasMore);
+            let finalError: string | null = data.ordersMeta.error
+              ? `Orders sync warning (${data.ordersMeta.source}): ${data.ordersMeta.error}`
+              : null;
+
+            if (data.ordersMeta.error && data.orders.length === 0 && auth.currentUser) {
+              const idToken = await auth.currentUser.getIdToken().catch(() => '');
+              if (idToken) {
+                const proxyRes = await fetchSupabaseOrdersViaServerProxy(idToken, 350, 0);
+                if (cancelled) return;
+                if (!proxyRes.error) {
+                  incomingOrders = proxyRes.orders;
+                  incomingTotal = typeof proxyRes.totalCount === 'number' ? proxyRes.totalCount : null;
+                  incomingHasMore = Boolean(proxyRes.hasMore);
+                  finalError = null;
+                } else {
+                  console.error('[OrdersSync] Both direct anon read and /api/ops/orders failed:', {
+                    direct: data.ordersMeta.errorCode || data.ordersMeta.error,
+                    proxy: proxyRes.error,
+                  });
+                  finalError = `Orders sync error: ${data.ordersMeta.error} (proxy fallback: ${proxyRes.error})`;
+                }
+              }
+            }
+
+            const offlineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+            const refreshOutcome = resolveAdminOrderRefreshOutcome({
+              cachedOrders: ordersRef.current,
+              incomingOrders,
+              hadError: Boolean(finalError),
+              isOffline: offlineNow,
+              errorMessage: finalError,
+              totalCount: incomingTotal,
+              hasMore: incomingHasMore,
+              pageSize: 350,
+            });
+
+            setOrders(refreshOutcome.orders);
+            ordersRef.current = refreshOutcome.orders;
+            setOrdersTotalCount(refreshOutcome.pagination.totalKnown);
+            setHasMoreOrders(refreshOutcome.pagination.hasMore);
+            setOrdersCacheStatus(refreshOutcome.status);
+            setLastSyncError(refreshOutcome.errorMessage);
+            if (refreshOutcome.lastSyncedAt) {
+              setLastSyncedAt(refreshOutcome.lastSyncedAt);
+              setOrdersCacheLastSyncedAt(refreshOutcome.lastSyncedAt);
+            }
+            if (isAdminMode && activeAdminUid && refreshOutcome.shouldPersistCache) {
+              void saveAdminOrderCache(activeAdminUid, {
+                orders: refreshOutcome.orders,
+                pagination: refreshOutcome.pagination,
+                lastSyncedAt: refreshOutcome.lastSyncedAt || new Date().toISOString(),
+              });
+            }
+
             setCustomers(data.customers);
             setKhataTransactions(data.khataTransactions);
             setRiders(data.riders);
@@ -1122,7 +1213,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             setPrintJobs(data.printJobs);
             setNotifications(data.notifications);
             setHeldSales(data.heldSales);
-            setLastSyncedAt(new Date().toISOString());
 
             if (signedIn && auth.currentUser) {
               const idTokenForFallback = await auth.currentUser.getIdToken().catch(() => '');
@@ -1142,39 +1232,11 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                 }
               }
             }
-
-            if (data.ordersMeta.error) {
-              if (data.orders.length === 0 && auth.currentUser) {
-                const idToken = await auth.currentUser.getIdToken().catch(() => '');
-                if (idToken) {
-                  const proxyRes = await fetchSupabaseOrdersViaServerProxy(idToken, 350, 0);
-                  if (cancelled) return;
-                  if (!proxyRes.error) {
-                    setOrders(proxyRes.orders);
-                    setOrdersTotalCount(typeof proxyRes.totalCount === 'number' ? proxyRes.totalCount : null);
-                    setHasMoreOrders(Boolean(proxyRes.hasMore));
-                    setLastSyncError(null);
-                  } else {
-                    console.error('[OrdersSync] Both direct anon read and /api/ops/orders failed:', {
-                      direct: data.ordersMeta.errorCode || data.ordersMeta.error,
-                      proxy: proxyRes.error,
-                    });
-                    setLastSyncError(
-                      `Orders sync error: ${data.ordersMeta.error} (proxy fallback: ${proxyRes.error})`,
-                    );
-                  }
-                } else {
-                  setLastSyncError(`Orders sync warning (${data.ordersMeta.source}): ${data.ordersMeta.error}`);
-                }
-              } else {
-                setLastSyncError(`Orders sync warning (${data.ordersMeta.source}): ${data.ordersMeta.error}`);
-              }
-            } else {
-              setLastSyncError(null);
-            }
           }
         } catch (err) {
           if (!cancelled) {
+            const offlineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+            setOrdersCacheStatus(offlineNow ? 'offline' : 'sync_failed');
             setLastSyncError(formatSupabaseFriendlyError(err));
           }
         } finally {
@@ -1210,6 +1272,13 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         }
 
         if (!fbUser) {
+          if (activeAdminCacheUidRef.current) {
+            void clearAdminOrderCache(activeAdminCacheUidRef.current);
+            activeAdminCacheUidRef.current = null;
+          }
+          setOrdersCacheLoadedFromIdb(false);
+          setOrdersCacheLastSyncedAt(null);
+          setOrdersCacheStatus('loading_initial');
           setUser(null);
           setSuperAdminClaim(null);
           setCurrentAuthRecord(null);
@@ -1221,6 +1290,14 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           return;
         }
 
+        // If switching accounts, immediately wipe previous Admin IndexedDB cache
+        if (activeAdminCacheUidRef.current && activeAdminCacheUidRef.current !== fbUser.uid) {
+          void clearAdminOrderCache(activeAdminCacheUidRef.current);
+          activeAdminCacheUidRef.current = null;
+          setOrders([]);
+          ordersRef.current = [];
+        }
+
         setUser(fbUser);
         setAuthError(null);
         loggedOutExplicitlyRef.current = false;
@@ -1228,6 +1305,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
         const emailLower = normalizeAuthorizedEmailKey(fbUser.email || '');
         if (!fbUser.emailVerified) {
+          void clearAdminOrderCache();
+          activeAdminCacheUidRef.current = null;
           setSuperAdminClaim(null);
           setCurrentAuthRecord(null);
           setAdminProfile(null);
@@ -1264,6 +1343,27 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                 ? 'rider'
                 : 'admin';
 
+        // Instant Admin IndexedDB hydration BEFORE waiting on Supabase network calls (strictly Owner + Admin portal only)
+        if (portalHint === 'admin' && isSuperAdminEmail(emailLower)) {
+          activeAdminCacheUidRef.current = fbUser.uid;
+          const cached = await loadAdminOrderCache(fbUser.uid).catch(() => null);
+          if (!cancelled && cached && cached.orders.length > 0) {
+            setOrders(cached.orders);
+            ordersRef.current = cached.orders;
+            setOrdersTotalCount(cached.pagination.totalKnown);
+            setHasMoreOrders(cached.pagination.hasMore);
+            setOrdersCacheLoadedFromIdb(true);
+            setOrdersCacheLastSyncedAt(cached.lastSyncedAt);
+            const offlineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+            setOrdersCacheStatus(offlineNow ? 'offline' : 'cached');
+          } else if (!cancelled) {
+            const offlineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
+            setOrdersCacheStatus(offlineNow ? 'offline' : 'loading_initial');
+          }
+        } else {
+          activeAdminCacheUidRef.current = null;
+        }
+
         const resolved = await resolveSupabaseStaffAccess(
           {
             id: fbUser.uid,
@@ -1275,6 +1375,16 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           portalHint,
         );
         if (cancelled) return;
+
+        // Respect server-side access revocation immediately
+        if (!resolved.authorized || (portalHint === 'admin' && !resolved.isOwner)) {
+          void clearAdminOrderCache(fbUser.uid);
+          activeAdminCacheUidRef.current = null;
+          if (!resolved.authorized) {
+            setOrders([]);
+            ordersRef.current = [];
+          }
+        }
 
         setCurrentAuthRecord(resolved.staffRecord);
         setAdminProfile(resolved.adminProfile);
@@ -1339,23 +1449,20 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                   const mapped = mapSupabaseRowToOrder(record);
                   if (mapped.id || mapped.orderNumber) {
                     setOrders((prev) => {
-                      const idx = prev.findIndex(
-                        (o) =>
-                          o.id === mapped.id ||
-                          (mapped.firestoreDocId && o.firestoreDocId === mapped.firestoreDocId) ||
-                          (mapped.orderNumber && o.orderNumber === mapped.orderNumber),
-                      );
-                      if (idx === -1) {
-                        return [mapped, ...prev];
+                      const next = mergeAdminOrdersConsistent(prev, [mapped]);
+                      ordersRef.current = next;
+                      if (activeAdminCacheUidRef.current) {
+                        void saveAdminOrderCache(activeAdminCacheUidRef.current, {
+                          orders: next,
+                          pagination: {
+                            loadedPages: Math.max(1, Math.ceil(next.length / 350)),
+                            pageSize: 350,
+                            hasMore: false,
+                            totalKnown: next.length,
+                          },
+                          lastSyncedAt: new Date().toISOString(),
+                        });
                       }
-                      const existing = prev[idx];
-                      const merged: OrderRecord = {
-                        ...existing,
-                        ...mapped,
-                        items: mapped.items.length > 0 ? mapped.items : existing.items,
-                      };
-                      const next = [...prev];
-                      next[idx] = merged;
                       return next;
                     });
                   }
@@ -1418,6 +1525,11 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       const onBrowserOnline = () => {
         if (!cancelled) void refreshSupabasePortalData(Boolean(auth.currentUser));
       };
+      const onBrowserOffline = () => {
+        if (!cancelled && activeAdminCacheUidRef.current) {
+          setOrdersCacheStatus('offline');
+        }
+      };
       const onVisibilityChange = () => {
         if (!cancelled && typeof document !== 'undefined' && document.visibilityState === 'visible') {
           void refreshSupabasePortalData(Boolean(auth.currentUser));
@@ -1425,6 +1537,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       };
       if (typeof window !== 'undefined') {
         window.addEventListener('online', onBrowserOnline);
+        window.addEventListener('offline', onBrowserOffline);
         document.addEventListener('visibilitychange', onVisibilityChange);
       }
 
@@ -2156,6 +2269,19 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     writeCachedAdminSession(null);
     writeCachedWaiterSession(null);
     clearWorkspaceSnapshot();
+    activeAdminCacheUidRef.current = null;
+    setOrdersCacheLoadedFromIdb(false);
+    setOrdersCacheLastSyncedAt(null);
+    setOrdersCacheStatus('loading_initial');
+    await clearAdminOrderCache().catch(() => {});
+    const currentIdToken = await auth.currentUser?.getIdToken().catch(() => null);
+    if (currentIdToken) {
+      await Promise.allSettled([
+        unregisterPortalPush({idToken: currentIdToken, portal: 'admin'}),
+        unregisterPortalPush({idToken: currentIdToken, portal: 'counter'}),
+        unregisterPortalPush({idToken: currentIdToken, portal: 'waiter'}),
+      ]);
+    }
     await signOut(auth);
   }, []);
 
@@ -3198,12 +3324,16 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   );
 
   const deleteOrderWithCleanup = useCallback(
-    async (order: OrderRecord) => {
+    async (order: OrderRecord, reason?: string) => {
       if (!isOwner || !isAuthorizedAdmin) {
-        throw new Error('Only the verified Super Admin may delete orders.');
+        throw new Error('Only the verified Super Admin may archive/delete orders.');
       }
       if (!order?.id) {
-        throw new Error('Cannot delete order: missing order ID.');
+        throw new Error('Cannot archive order: missing order ID.');
+      }
+      const cleanReason = (reason || 'Admin archived/soft-deleted order').trim().slice(0, 400);
+      if (cleanReason.length < 3) {
+        throw new Error('Please enter a valid deletion/archive reason (at least 3 characters).');
       }
       const statusLower = String(order.status || '').toLowerCase();
       const payLower = String(order.paymentStatus || '').toLowerCase();
@@ -3219,6 +3349,55 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       try {
         const nowIso = new Date().toISOString();
         const actor = user?.email || adminProfile?.email || 'admin';
+
+        if (isSupabaseActive() && auth.currentUser) {
+          const idToken = await auth.currentUser.getIdToken();
+          const res = await softDeleteOrderViaServerProxy({
+            firebaseIdToken: idToken,
+            orderId: order.firestoreDocId || order.id,
+            reason: cleanReason,
+          });
+          setOrders((prev) => {
+            const next = prev.map((o) =>
+              o.id === order.id
+                ? {
+                    ...o,
+                    deletedAt: res.deletedAt || nowIso,
+                    deletedBy: res.deletedBy || actor,
+                    deleteReason: res.deleteReason || cleanReason,
+                    updatedBy: actor,
+                    updatedAt: res.deletedAt || nowIso,
+                  }
+                : o,
+            );
+            ordersRef.current = next;
+            if (activeAdminCacheUidRef.current) {
+              void saveAdminOrderCache(activeAdminCacheUidRef.current, {
+                orders: next,
+                pagination: {
+                  loadedPages: Math.max(1, Math.ceil(next.length / 350)),
+                  pageSize: 350,
+                  hasMore: hasMoreOrders,
+                  totalKnown: ordersTotalCount ?? next.length,
+                },
+                lastSyncedAt: new Date().toISOString(),
+              });
+            }
+            return next;
+          });
+          if (order.tableId) {
+            setTables((prev) =>
+              prev.map((t) =>
+                t.id === order.tableId && t.activeOrderId === order.id
+                  ? {...t, status: 'free', guestCount: 0, activeOrderId: undefined, serverName: undefined}
+                  : t,
+              ),
+            );
+          }
+          pushToast('success', `Order #${order.orderNumber} safely archived (soft-deleted) with audit trail.`);
+          return;
+        }
+
         const auditId = `audit_softdel_ord_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         await safeSetDoc('auditLogs', auditId, {
           id: auditId,
@@ -3226,15 +3405,16 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           entityType: 'order',
           entityId: order.id,
           summary: `Soft-deleted order #${order.orderNumber}`,
-          details: `Status before delete: ${order.status}, total: Rs ${order.totalPkr}`,
+          details: `Status before delete: ${order.status}, reason: ${cleanReason}`,
           actorEmail: actor,
           actorUid: user?.uid || '',
           createdAt: nowIso,
         });
         await safeUpdateDoc('orders', order.id, {
-          status: 'cancelled',
-          cancelReason: `Soft-deleted by ${actor}`,
-          notes: [order.notes, `[SOFT_DELETED ${nowIso} by ${actor}]`].filter(Boolean).join(' | '),
+          deletedAt: nowIso,
+          deletedBy: actor,
+          deleteReason: cleanReason,
+          notes: [order.notes, `[SOFT_DELETED ${nowIso} by ${actor}: ${cleanReason}]`].filter(Boolean).join(' | '),
           updatedBy: actor,
           updatedAt: nowIso,
         });
@@ -3255,7 +3435,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         deletingOrderIdsRef.current.delete(order.id);
       }
     },
-    [isOwner, isAuthorizedAdmin, user, adminProfile, safeSetDoc, safeUpdateDoc, tables, pushToast],
+    [isOwner, isAuthorizedAdmin, user, adminProfile, safeSetDoc, safeUpdateDoc, tables, pushToast, hasMoreOrders, ordersTotalCount],
   );
 
   const deleteRiderProfile = useCallback(
@@ -4208,13 +4388,49 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const enableSystemNotifications = useCallback(async () => {
     const next = await requestSystemNotificationPermission();
     setNotificationPermission(next);
-    if (next === 'granted') {
-      pushToast('success', 'Live background order notifications enabled! Alerts will show even if tab is minimized.');
+    if (next === 'granted' && user && isOwner) {
+      const idToken = await user.getIdToken().catch(() => null);
+      if (idToken) {
+        const regRes = await syncPortalPushRegistration({
+          idToken,
+          portal: 'admin',
+          requestPermissionIfDefault: false,
+        });
+        if (regRes.ok && regRes.tokenRegistered && regRes.fcmPushConfigured) {
+          pushToast('success', 'Real FCM background notifications registered for this Admin device.');
+        } else {
+          pushToast(
+            'info',
+            regRes.reason ||
+              'Notification permission granted; open Settings -> Push Notifications to verify FCM token & server status.',
+          );
+        }
+      }
     } else if (next === 'denied') {
-      pushToast('warning', 'Notifications blocked in browser settings. Allow notifications for this site to get background alerts.');
+      pushToast('warning', 'Notifications blocked in browser settings. Allow notifications for this site to enable alerts.');
     }
     return next;
-  }, [pushToast]);
+  }, [pushToast, user, isOwner]);
+
+  // Auto-register Owner Admin FCM token when permission is already granted & subscribe to foreground dedup
+  useEffect(() => {
+    if (!user || !isOwner || disableAutoPrint || notificationPermission !== 'granted') return;
+    let unsub: (() => void) | null = null;
+    let cancelled = false;
+    void (async () => {
+      const idToken = await user.getIdToken().catch(() => null);
+      if (idToken && !cancelled) {
+        await syncPortalPushRegistration({idToken, portal: 'admin'});
+      }
+      if (!cancelled) {
+        unsub = await subscribeForegroundFcmMessages('admin');
+      }
+    })();
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, [user, isOwner, disableAutoPrint, notificationPermission]);
 
   // Persist workspace snapshot locally for <1.5s instant cold launch & offline work
   useEffect(() => {
@@ -4835,22 +5051,21 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               assignmentId: assignId,
               orderNumber: liveOrderForPush.orderNumber,
               riderId: rider.id,
+              riderEmail: rider.email || '',
               title: safePush.title,
               body: safePush.body,
-              paymentTypeLabel: safePush.paymentBadge,
-              totalPkr: Math.round(liveOrderForPush.totalPkr || 0),
-              targetUrl: `/?mode=rider&orderId=${encodeURIComponent(orderDocId)}`,
             }),
           });
           if (resp.ok) {
             const pushResult = (await resp.json()) as {
               delivered?: boolean;
-              deliveryMode?: 'fcm_push' | 'realtime_fallback' | 'failed';
+              deliveryMode?: 'fcm_push' | 'unconfigured' | 'no_tokens' | 'realtime_fallback' | 'failed';
+              status?: 'succeeded' | 'failed';
               reason?: string;
             };
             await safeUpdateDoc('notifications', notifId, {
-              status: pushResult.deliveryMode === 'failed' ? 'failed' : 'sent',
-              deliveryMode: pushResult.deliveryMode || 'realtime_fallback',
+              status: pushResult.delivered ? 'sent' : 'failed',
+              deliveryMode: pushResult.deliveryMode === 'fcm_push' ? 'fcm_push' : 'failed',
               deliveryError: pushResult.reason || '',
               updatedAt: new Date().toISOString(),
             });
@@ -5968,15 +6183,25 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       if (page.orders.length === 0) return 0;
       let addedCount = 0;
       setOrders((prev) => {
-        const byId = new Map<string, OrderRecord>();
-        for (const item of prev) byId.set(item.id, item);
+        const prevIds = new Set(prev.map((o) => o.id));
         for (const item of page.orders) {
-          if (!byId.has(item.id)) {
-            byId.set(item.id, item);
-            addedCount += 1;
-          }
+          if (!prevIds.has(item.id)) addedCount += 1;
         }
-        return Array.from(byId.values()).sort((a, b) => compareDateDesc(a.createdAt, b.createdAt));
+        const merged = mergeAdminOrdersConsistent(prev, page.orders);
+        ordersRef.current = merged;
+        if (activeAdminCacheUidRef.current) {
+          void saveAdminOrderCache(activeAdminCacheUidRef.current, {
+            orders: merged,
+            pagination: {
+              loadedPages: Math.max(1, Math.ceil(merged.length / 200)),
+              pageSize: 200,
+              hasMore: Boolean(page.hasMore),
+              totalKnown: typeof page.totalCount === 'number' ? page.totalCount : merged.length,
+            },
+            lastSyncedAt: new Date().toISOString(),
+          });
+        }
+        return merged;
       });
       return addedCount;
     } catch (err) {
@@ -5989,25 +6214,27 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
   const refreshOrdersNow = useCallback(async (): Promise<OrderRecord[]> => {
     if (!isOnline) {
-      return orders;
+      setOrdersCacheStatus('offline');
+      return ordersRef.current;
     }
     if (isSupabaseActive()) {
+      setOrdersCacheStatus((prev) => (ordersRef.current.length > 0 ? 'syncing' : prev));
       try {
         const [data, freshTables] = await Promise.all([
           fetchSupabaseStaffPortalData(),
           fetchSupabaseTablesDirect().catch(() => null),
         ]);
-        let nextOrders = data.orders;
+        let incomingOrders = data.orders;
         let nextTotal = typeof data.ordersMeta.totalCount === 'number' ? data.ordersMeta.totalCount : null;
         let nextHasMore = Boolean(data.ordersMeta.hasMore);
         let nextError = data.ordersMeta.error;
 
-        if (nextError && nextOrders.length === 0 && auth.currentUser) {
+        if (nextError && incomingOrders.length === 0 && auth.currentUser) {
           const idToken = await auth.currentUser.getIdToken().catch(() => '');
           if (idToken) {
             const proxyRes = await fetchSupabaseOrdersViaServerProxy(idToken, 350, 0);
             if (!proxyRes.error) {
-              nextOrders = proxyRes.orders;
+              incomingOrders = proxyRes.orders;
               nextTotal = typeof proxyRes.totalCount === 'number' ? proxyRes.totalCount : null;
               nextHasMore = Boolean(proxyRes.hasMore);
               nextError = undefined;
@@ -6015,20 +6242,42 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           }
         }
 
-        setOrders(nextOrders);
-        setOrdersTotalCount(nextTotal);
-        setHasMoreOrders(nextHasMore);
+        const outcome = resolveAdminOrderRefreshOutcome({
+          cachedOrders: ordersRef.current,
+          incomingOrders,
+          hadError: Boolean(nextError),
+          isOffline: typeof navigator !== 'undefined' && navigator.onLine === false,
+          errorMessage: nextError || null,
+          totalCount: nextTotal,
+          hasMore: nextHasMore,
+          pageSize: 350,
+        });
+
+        setOrders(outcome.orders);
+        ordersRef.current = outcome.orders;
+        setOrdersTotalCount(outcome.pagination.totalKnown);
+        setHasMoreOrders(outcome.pagination.hasMore);
+        setOrdersCacheStatus(outcome.status);
+        setLastSyncError(outcome.errorMessage);
         if (freshTables && freshTables.length > 0) {
           setTables(freshTables);
         }
-        setLastSyncedAt(new Date().toISOString());
-        if (!nextError) {
-          setLastSyncError(null);
+        if (outcome.lastSyncedAt) {
+          setLastSyncedAt(outcome.lastSyncedAt);
+          setOrdersCacheLastSyncedAt(outcome.lastSyncedAt);
         }
-        return nextOrders;
+        if (activeAdminCacheUidRef.current && outcome.shouldPersistCache) {
+          void saveAdminOrderCache(activeAdminCacheUidRef.current, {
+            orders: outcome.orders,
+            pagination: outcome.pagination,
+            lastSyncedAt: outcome.lastSyncedAt || new Date().toISOString(),
+          });
+        }
+        return outcome.orders;
       } catch (err) {
+        setOrdersCacheStatus('sync_failed');
         setLastSyncError(formatSupabaseFriendlyError(err));
-        return orders;
+        return ordersRef.current;
       }
     }
     if (!canSyncCloud) {
@@ -8038,6 +8287,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     ordersTotalCount,
     hasMoreOrders,
     isLoadingMoreOrders,
+    ordersCacheStatus,
+    ordersCacheLoadedFromIdb,
+    ordersCacheLastSyncedAt,
     loadMoreOrders,
     refreshOrdersNow,
     patchLocalTables,

@@ -926,6 +926,10 @@ export interface OrderRecord {
   lastEditReason?: string;
   needsAdminReview?: boolean;
   legacyMigratedAt?: string;
+  deletedAt?: string;
+  deletedBy?: string;
+  deleteReason?: string;
+  revision?: number;
   createdBy?: string;
   createdAt: string;
   updatedAt: string;

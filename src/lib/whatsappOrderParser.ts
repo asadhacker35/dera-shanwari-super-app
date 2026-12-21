@@ -2,6 +2,13 @@ import {normalizePkPhone} from './format';
 import {buildGoogleMapsUrl, isValidLatLng} from './locationSharing';
 import {getSelectableDishOptions, type MenuItem, type OrderLineItem, type OrderType} from '../types';
 
+export interface UnresolvedWhatsAppItem {
+  rawLine: string;
+  rawName: string;
+  quantity: number;
+  parsedPricePkr?: number;
+}
+
 export interface ParsedWhatsAppOrder {
   orderNumber?: string;
   orderType: OrderType;
@@ -14,7 +21,9 @@ export interface ParsedWhatsAppOrder {
   deliveryLat?: number;
   deliveryLng?: number;
   items: OrderLineItem[];
+  unresolvedItems: UnresolvedWhatsAppItem[];
   unmatchedLines: string[];
+  messageFingerprint: string;
   subtotalPkr: number;
   deliveryFeePkr: number;
   taxPkr: number;
@@ -24,6 +33,29 @@ export interface ParsedWhatsAppOrder {
   notes?: string;
   warnings: string[];
   confidence: 'high' | 'medium' | 'low';
+}
+
+/**
+ * Produces a deterministic fingerprint for a pasted WhatsApp message so repeated pastes
+ * or accidental double confirmations do not create duplicate Supabase orders.
+ */
+export function computeWhatsAppOrderFingerprint(rawText: string): string {
+  const normalized = rawText
+    .replace(/\r/g, '\n')
+    .toLowerCase()
+    .replace(/[*_`~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `wa_fp_${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
 function parsePkrAmount(raw: string): number {
@@ -170,6 +202,7 @@ export function parseWhatsAppOrderText(
 
   const {lat, lng, mapUrl} = extractLatLngFromText(text);
   const items: OrderLineItem[] = [];
+  const unresolvedItems: UnresolvedWhatsAppItem[] = [];
   const unmatchedLines: string[] = [];
 
   for (const rawLine of lines) {
@@ -327,23 +360,37 @@ export function parseWhatsAppOrderText(
       }
 
       const matched = matchMenuItem(rawName, menuItems);
-      const unitPricePkr =
-        explicitUnit > 0
-          ? explicitUnit
-          : explicitLineTotal > 0
-            ? Math.round(explicitLineTotal / qty)
-            : matched.unitPricePkr;
-      const lineTotalPkr = explicitLineTotal > 0 ? explicitLineTotal : unitPricePkr * qty;
 
-      if (matched.item || explicitUnit > 0 || explicitLineTotal > 0 || inItemsBlock) {
+      if (matched.item) {
+        // Always prefer trusted catalog pricing for matched menu items
+        const unitPricePkr =
+          matched.unitPricePkr > 0
+            ? matched.unitPricePkr
+            : explicitUnit > 0
+              ? explicitUnit
+              : explicitLineTotal > 0
+                ? Math.round(explicitLineTotal / qty)
+                : 0;
+        const lineTotalPkr = unitPricePkr * qty;
         items.push({
-          lineId: `${matched.item?.id || 'wa_custom'}_${items.length}_${Date.now().toString().slice(-4)}`,
-          itemId: matched.item?.id || `wa_item_${items.length + 1}`,
+          lineId: `${matched.item.id}_${items.length}_${Date.now().toString().slice(-4)}`,
+          itemId: matched.item.id,
           name: matched.resolvedName,
           unitPricePkr,
           quantity: qty,
           lineTotalPkr,
         });
+        continue;
+      }
+
+      if (inItemsBlock || explicitUnit > 0 || explicitLineTotal > 0 || /^\d+\s*[x×]/i.test(strippedBullet)) {
+        unresolvedItems.push({
+          rawLine: strippedBullet,
+          rawName,
+          quantity: qty,
+          parsedPricePkr: explicitUnit > 0 ? explicitUnit : explicitLineTotal > 0 ? Math.round(explicitLineTotal / qty) : undefined,
+        });
+        unmatchedLines.push(strippedBullet);
         continue;
       }
     }
@@ -366,6 +413,11 @@ export function parseWhatsAppOrderText(
     }
 
     if (inItemsBlock) {
+      unresolvedItems.push({
+        rawLine: strippedBullet,
+        rawName: strippedBullet,
+        quantity: 1,
+      });
       unmatchedLines.push(strippedBullet);
     }
   }
@@ -413,10 +465,20 @@ export function parseWhatsAppOrderText(
   if (items.length === 0) warnings.push('No menu items could be extracted — add/verify items before creating.');
   if (orderType !== 'dine_in' && !customerPhone) warnings.push('Customer mobile number missing.');
   if (orderType === 'delivery' && !deliveryAddress && !mapUrl) warnings.push('Delivery address missing.');
-  if (unmatchedLines.length > 0) warnings.push(`Check unmatched item line(s): ${unmatchedLines.join(', ')}`);
+  if (unresolvedItems.length > 0) {
+    warnings.push(
+      `Resolve ${unresolvedItems.length} unmatched item(s) against the menu before confirming: ${unresolvedItems
+        .map((u) => u.rawName)
+        .join(', ')}`,
+    );
+  }
 
   const confidence: ParsedWhatsAppOrder['confidence'] =
-    items.length > 0 && warnings.length === 0 ? 'high' : items.length > 0 ? 'medium' : 'low';
+    items.length > 0 && unresolvedItems.length === 0 && warnings.length === 0
+      ? 'high'
+      : items.length > 0
+        ? 'medium'
+        : 'low';
 
   return {
     orderNumber,
@@ -430,7 +492,9 @@ export function parseWhatsAppOrderText(
     deliveryLat: lat,
     deliveryLng: lng,
     items,
+    unresolvedItems,
     unmatchedLines,
+    messageFingerprint: computeWhatsAppOrderFingerprint(text),
     subtotalPkr,
     deliveryFeePkr,
     taxPkr: parsedTax,

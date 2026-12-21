@@ -67,7 +67,7 @@ export interface SystemNotificationPayload {
   tag?: string;
   url?: string;
   orderId?: string;
-  mode?: 'admin' | 'rider' | 'customer';
+  mode?: 'admin' | 'counter' | 'waiter' | 'rider' | 'customer';
 }
 
 export async function showSystemNotification(payload: SystemNotificationPayload): Promise<boolean> {
@@ -85,9 +85,13 @@ export async function showSystemNotification(payload: SystemNotificationPayload)
   const notifIcon =
     payload.mode === 'rider'
       ? './branding/rider/rider-icon-192.png'
-      : payload.mode === 'customer'
-        ? './branding/customer/customer-icon-192.png'
-        : './branding/admin/admin-icon-192.png';
+      : payload.mode === 'counter'
+        ? './branding/counter/counter-icon-192.png'
+        : payload.mode === 'waiter'
+          ? './branding/waiter/waiter-icon-192.png'
+          : payload.mode === 'customer'
+            ? './branding/customer/customer-icon-192.png'
+            : './branding/admin/admin-icon-192.png';
 
   const options: NotificationOptions & {vibrate?: number[]; renotify?: boolean} = {
     body: payload.body,

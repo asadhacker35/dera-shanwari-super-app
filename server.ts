@@ -26,6 +26,19 @@ import {
   mapSupabaseRowToRiderAssignment,
   mapSupabaseRowToTable,
 } from './src/lib/firebaseToSupabaseMapper.ts';
+import {
+  buildAdminPushPayload,
+  buildCounterPushPayload,
+  buildRiderPushPayload,
+  dispatchPushNotification,
+  getPushDeviceStatus,
+  isRoleAllowedForPushPortal,
+  registerPushDeviceToken,
+  unregisterPushDeviceToken,
+  updatePushDevicePreferences,
+  type FcmSendTransport,
+  type PushPortal,
+} from './server/pushNotifications.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -165,6 +178,9 @@ export interface ServerAuthTestHooks {
   lookupDoc?: (collectionPath: string, docId: string, idToken: string) => Promise<Record<string, unknown> | null>;
   aiGenerator?: (prompt: string, systemInstruction: string) => Promise<string>;
   resolveUserByEmail?: (email: string) => Promise<{uid: string; email?: string; displayName?: string; photoURL?: string; emailVerified?: boolean} | null>;
+  sendFcmPush?: FcmSendTransport;
+  forceFcmConfigured?: boolean;
+  verifyPushUserAuthorized?: (email: string, portal: PushPortal) => Promise<boolean>;
 }
 
 let serverAuthTestHooks: ServerAuthTestHooks | null = null;
@@ -640,6 +656,99 @@ async function fetchRiderFcmTokens(riderId: string, idToken: string): Promise<st
   return Array.from(tokens);
 }
 
+function isFcmPushConfigured(): boolean {
+  if (typeof serverAuthTestHooks?.forceFcmConfigured === 'boolean') {
+    return serverAuthTestHooks.forceFcmConfigured;
+  }
+  return Boolean(parseServiceAccount());
+}
+
+function createFcmSendTransport(): FcmSendTransport | null {
+  if (serverAuthTestHooks?.sendFcmPush) {
+    return serverAuthTestHooks.sendFcmPush;
+  }
+  const sa = parseServiceAccount();
+  if (!sa) return null;
+  const projectId = sa.project_id || FIRESTORE_PROJECT_ID;
+  const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`;
+
+  return async (_token: string, body: Record<string, unknown>) => {
+    const accessToken = await getFcmOAuthToken(sa);
+    const fcmResp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+    if (fcmResp.ok) {
+      return {ok: true, statusCode: fcmResp.status};
+    }
+    const errText = await fcmResp.text().catch(() => '');
+    const upper = errText.toUpperCase();
+    const unregistered =
+      fcmResp.status === 404 ||
+      upper.includes('UNREGISTERED') ||
+      upper.includes('REGISTRATION_TOKEN_NOT_REGISTERED') ||
+      (fcmResp.status === 400 && upper.includes('NOT A VALID FCM REGISTRATION TOKEN'));
+    return {
+      ok: false,
+      statusCode: fcmResp.status,
+      errorText: errText.slice(0, 200),
+      unregistered,
+    };
+  };
+}
+
+async function verifyUserStillAuthorizedForPush(email: string, portal: PushPortal): Promise<boolean> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) return false;
+  if (serverAuthTestHooks?.verifyPushUserAuthorized) {
+    return serverAuthTestHooks.verifyPushUserAuthorized(cleanEmail, portal);
+  }
+  if (isSuperAdminEmail(cleanEmail)) return true;
+
+  const admin = getSupabaseServerAdminClient();
+  if (!admin) return true;
+
+  try {
+    const {data: staffRow} = await admin
+      .from('staff_access')
+      .select('role, roles, active, status')
+      .ilike('email', cleanEmail)
+      .maybeSingle();
+
+    if (staffRow && staffRow.active === true && staffRow.status === 'active') {
+      const rolesToCheck: string[] = [];
+      if (typeof staffRow.role === 'string') rolesToCheck.push(staffRow.role);
+      if (Array.isArray(staffRow.roles)) {
+        for (const r of staffRow.roles) {
+          if (typeof r === 'string') rolesToCheck.push(r);
+        }
+      }
+      if (rolesToCheck.some((r) => isRoleAllowedForPushPortal(r, false, portal))) {
+        return true;
+      }
+    }
+
+    if (portal === 'rider') {
+      const {data: riderRow} = await admin
+        .from('riders')
+        .select('status')
+        .ilike('email', cleanEmail)
+        .maybeSingle();
+      if (riderRow && String(riderRow.status || '').toLowerCase() === 'approved') {
+        return true;
+      }
+    }
+
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Health Endpoint
 // ---------------------------------------------------------------------------
@@ -650,7 +759,7 @@ function buildHealthPayload() {
     timestamp: new Date().toISOString(),
     uptimeSeconds: Math.round((Date.now() - SERVER_START_MS) / 1000),
     hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
-    fcmPushConfigured: Boolean(parseServiceAccount()),
+    fcmPushConfigured: isFcmPushConfigured(),
   };
 }
 
@@ -732,178 +841,463 @@ app.post('/api/admin/staff/resolve-uid', verifyFirebaseIdToken, requireSuperAdmi
 });
 
 // ---------------------------------------------------------------------------
-// Rider Assignment Push Notification Sender (/api/notifications/rider-push)
+// Push Notification Token Registry & Multi-Portal FCM Dispatch
 // ---------------------------------------------------------------------------
-app.post('/api/notifications/rider-push', verifyFirebaseIdToken, async (req: Request, res: Response) => {
+const VALID_PUSH_PORTALS: PushPortal[] = ['admin', 'counter', 'waiter', 'rider'];
+
+function parsePushPortal(raw: unknown): PushPortal | null {
+  const s = String(raw || '').trim().toLowerCase() as PushPortal;
+  return VALID_PUSH_PORTALS.includes(s) ? s : null;
+}
+
+app.post('/api/push/register', verifyStaffForSupabaseOrders, async (req: Request, res: Response) => {
   try {
     const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
-    if (!['owner', 'manager', 'counter', 'cashier'].includes(verifiedUser.role)) {
-      res.status(403).json({error: 'Only Counter or Admin staff may dispatch rider push notifications.'});
-      return;
-    }
-
-    const body = req.body as {
-      eventId?: string;
-      orderId?: string;
-      orderNumber?: string;
-      riderId?: string;
-      title?: string;
-      body?: string;
-      paymentTypeLabel?: string;
-      totalPkr?: number;
-      targetUrl?: string;
+    const body = (req.body || {}) as {
+      portal?: unknown;
+      deviceId?: unknown;
+      fcmToken?: unknown;
+      riderId?: unknown;
+      platform?: unknown;
+      permissionState?: unknown;
+      enabled?: unknown;
     };
+    const portal = parsePushPortal(body.portal);
+    const deviceId = String(body.deviceId || '').trim();
+    const fcmToken = String(body.fcmToken || '').trim();
 
-    const eventId = String(body.eventId || '').trim().slice(0, 128);
-    const orderId = String(body.orderId || '').trim().slice(0, 128);
-    const orderNumber = String(body.orderNumber || '').trim().slice(0, 40);
-    const riderId = String(body.riderId || '').trim().slice(0, 128);
-    const title = String(body.title || `New Delivery Assigned: #${orderNumber}`).trim().slice(0, 140);
-    const messageBody = String(
-      body.body || 'Open Dera Shanwari Rider App to accept or decline this delivery.',
-    )
-      .trim()
-      .slice(0, 260);
-    const paymentTypeLabel = String(body.paymentTypeLabel || 'COD').trim().slice(0, 60);
-    const totalPkr = Math.max(0, Math.round(Number(body.totalPkr || 0) || 0));
-    const targetUrl = String(body.targetUrl || `/?mode=rider&orderId=${encodeURIComponent(orderId)}`).slice(
-      0,
-      300,
-    );
-
-    if (!eventId || !orderId || !riderId) {
-      res.status(400).json({error: 'eventId, orderId, and riderId are required.'});
+    if (!portal) {
+      res.status(400).json({error: 'Valid portal (admin, counter, waiter, rider) is required.'});
       return;
     }
-
-    // Cleanup old event IDs & enforce idempotency so retries never send duplicate notifications
-    const nowMs = Date.now();
-    for (const [k, exp] of processedPushEventIds.entries()) {
-      if (exp < nowMs) processedPushEventIds.delete(k);
-    }
-    if (processedPushEventIds.has(eventId)) {
-      res.json({
-        ok: true,
-        deduplicated: true,
-        delivered: true,
-        deliveryMode: 'fcm_push',
-        sentCount: 0,
-        reason: 'Duplicate push eventId suppressed.',
+    if (!isRoleAllowedForPushPortal(verifiedUser.role, verifiedUser.isOwner, portal)) {
+      res.status(403).json({
+        error: `Account role '${verifiedUser.role}' is not authorized to receive '${portal}' push notifications.`,
       });
       return;
     }
-
-    const tokens = await fetchRiderFcmTokens(riderId, verifiedUser.idToken);
-    const sa = parseServiceAccount();
-    if (!sa) {
-      res.json({
-        ok: true,
-        delivered: false,
-        deliveryMode: 'realtime_fallback',
-        sentCount: 0,
-        tokenCount: tokens.length,
-        reason:
-          'FIREBASE_SERVICE_ACCOUNT_JSON is not configured on backend; delivered via Firestore real-time fallback while Rider App is open.',
-      });
+    if (!deviceId || deviceId.length < 4 || !fcmToken || fcmToken.length < 16) {
+      res.status(400).json({error: 'Valid deviceId and FCM token are required.'});
       return;
     }
 
-    if (tokens.length === 0) {
-      res.json({
-        ok: true,
-        delivered: false,
-        deliveryMode: 'realtime_fallback',
-        sentCount: 0,
-        tokenCount: 0,
-        reason: 'No active FCM device token registered for this rider yet; delivered via Firestore real-time fallback.',
-      });
-      return;
+    const admin = getSupabaseServerAdminClient();
+    const {persistedToDb, record} = await registerPushDeviceToken(admin, {
+      userUid: verifiedUser.localId,
+      userEmail: verifiedUser.email,
+      role: verifiedUser.role,
+      portal,
+      riderId: typeof body.riderId === 'string' && body.riderId.trim() ? body.riderId.trim() : null,
+      deviceId,
+      fcmToken,
+      platform: typeof body.platform === 'string' ? body.platform : 'web_pwa',
+      permissionState: typeof body.permissionState === 'string' ? body.permissionState : 'granted',
+      enabled: body.enabled !== false,
+    });
+
+    const tok = record.fcmToken;
+    res.json({
+      ok: true,
+      registered: true,
+      persistedToDb,
+      fcmPushConfigured: isFcmPushConfigured(),
+      portal: record.portal,
+      enabled: record.enabled,
+      tokenPreview: tok.length > 16 ? `${tok.slice(0, 8)}...${tok.slice(-6)}` : tok,
+    });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to register push device token.',
+    });
+  }
+});
+
+app.post('/api/push/unregister', async (req: Request, res: Response) => {
+  try {
+    let callerEmail = '';
+    let callerUid = '';
+
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      const supaCaller = await verifySupabaseBearerToken(token);
+      if (supaCaller) {
+        callerEmail = supaCaller.email;
+        callerUid = supaCaller.uid;
+      }
     }
-
-    const accessToken = await getFcmOAuthToken(sa);
-    const projectId = sa.project_id || FIRESTORE_PROJECT_ID;
-    const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`;
-
-    let sentCount = 0;
-    const errors: string[] = [];
-
-    for (const token of tokens) {
-      try {
-        const fcmResp = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            message: {
-              token,
-              notification: {
-                title,
-                body: messageBody,
-              },
-              data: {
-                eventId,
-                type: 'order_assigned',
-                orderId,
-                orderNumber,
-                paymentType: paymentTypeLabel,
-                totalPkr: String(totalPkr),
-                targetUrl,
-              },
-              android: {
-                priority: 'HIGH',
-                notification: {
-                  channel_id: 'dera_rider_orders_high',
-                  sound: 'default',
-                  visibility: 'PUBLIC',
-                },
-              },
-              webpush: {
-                headers: {
-                  Urgency: 'high',
-                },
-                notification: {
-                  title,
-                  body: messageBody,
-                  tag: `rider_order_${orderId}`,
-                  requireInteraction: true,
-                },
-                fcm_options: {
-                  link: targetUrl,
-                },
-              },
-            },
-          }),
-        });
-        if (fcmResp.ok) {
-          sentCount++;
-        } else {
-          const errText = await fcmResp.text().catch(() => '');
-          errors.push(`HTTP ${fcmResp.status}: ${errText.slice(0, 120)}`);
-        }
-      } catch (sendErr) {
-        errors.push(sendErr instanceof Error ? sendErr.message : 'FCM send error');
+    if (!callerEmail) {
+      const fbCaller = await verifyAnyFirebaseCustomerToken(req);
+      if (fbCaller) {
+        callerEmail = fbCaller.email;
+        callerUid = fbCaller.uid;
       }
     }
 
-    if (sentCount > 0) {
-      processedPushEventIds.set(eventId, nowMs + 10 * 60_000);
+    if (!callerEmail && !callerUid) {
+      res.status(401).json({error: 'Authenticated session required to unregister device token.'});
+      return;
     }
 
-    res.json({
-      ok: true,
-      delivered: sentCount > 0,
-      deliveryMode: sentCount > 0 ? 'fcm_push' : 'failed',
-      sentCount,
-      tokenCount: tokens.length,
-      reason: errors.length > 0 ? errors.join(' | ').slice(0, 350) : undefined,
+    const body = (req.body || {}) as {
+      portal?: unknown;
+      deviceId?: unknown;
+      fcmToken?: unknown;
+    };
+    const portal = body.portal ? parsePushPortal(body.portal) ?? undefined : undefined;
+    const deviceId = typeof body.deviceId === 'string' && body.deviceId.trim() ? body.deviceId.trim() : undefined;
+    const fcmToken = typeof body.fcmToken === 'string' && body.fcmToken.trim() ? body.fcmToken.trim() : undefined;
+
+    const admin = getSupabaseServerAdminClient();
+    const {deactivatedCount} = await unregisterPushDeviceToken(admin, {
+      userEmail: callerEmail,
+      userUid: callerUid,
+      portal,
+      deviceId,
+      fcmToken,
     });
+
+    res.json({ok: true, deactivatedCount});
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to unregister push device token.',
+    });
+  }
+});
+
+app.post('/api/push/preferences', verifyStaffForSupabaseOrders, async (req: Request, res: Response) => {
+  try {
+    const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
+    const body = (req.body || {}) as {
+      portal?: unknown;
+      deviceId?: unknown;
+      enabled?: unknown;
+      permissionState?: unknown;
+    };
+    const portal = parsePushPortal(body.portal);
+    const deviceId = String(body.deviceId || '').trim();
+    if (!portal || !deviceId) {
+      res.status(400).json({error: 'portal and deviceId are required.'});
+      return;
+    }
+    if (!isRoleAllowedForPushPortal(verifiedUser.role, verifiedUser.isOwner, portal)) {
+      res.status(403).json({error: 'Not authorized for this notification portal.'});
+      return;
+    }
+    const enabled = body.enabled === true;
+    const admin = getSupabaseServerAdminClient();
+    const updated = await updatePushDevicePreferences(admin, {
+      userEmail: verifiedUser.email,
+      portal,
+      deviceId,
+      enabled,
+      permissionState: typeof body.permissionState === 'string' ? body.permissionState : undefined,
+    });
+    res.json({ok: true, updated, enabled});
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to update notification preferences.',
+    });
+  }
+});
+
+app.get('/api/push/status', verifyStaffForSupabaseOrders, async (req: Request, res: Response) => {
+  try {
+    const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
+    const portal = parsePushPortal(req.query.portal);
+    const deviceId = typeof req.query.deviceId === 'string' ? req.query.deviceId.trim() : undefined;
+    if (!portal) {
+      res.status(400).json({error: 'Valid portal query parameter is required.'});
+      return;
+    }
+    if (!isRoleAllowedForPushPortal(verifiedUser.role, verifiedUser.isOwner, portal)) {
+      res.status(403).json({error: 'Not authorized for this notification portal.'});
+      return;
+    }
+
+    const admin = getSupabaseServerAdminClient();
+    const status = await getPushDeviceStatus(admin, {
+      userEmail: verifiedUser.email,
+      portal,
+      deviceId,
+      fcmPushConfigured: isFcmPushConfigured(),
+    });
+    res.json({ok: true, portal, ...status});
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to fetch notification status.',
+    });
+  }
+});
+
+app.post('/api/push/test', verifyStaffForSupabaseOrders, async (req: Request, res: Response) => {
+  try {
+    const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
+    const body = (req.body || {}) as {portal?: unknown};
+    const portal = parsePushPortal(body.portal);
+    if (!portal) {
+      res.status(400).json({error: 'Valid portal is required.'});
+      return;
+    }
+    if (!isRoleAllowedForPushPortal(verifiedUser.role, verifiedUser.isOwner, portal)) {
+      res.status(403).json({error: 'Not authorized to test notifications for this portal.'});
+      return;
+    }
+
+    const eventId = `test_${portal}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const fcmPayload =
+      portal === 'rider'
+        ? buildRiderPushPayload({
+            eventId,
+            orderId: 'test-order',
+            orderNumber: 'TEST',
+            title: 'Dera Shanwari Rider Test Notification',
+            body: 'Real FCM push test for your registered Rider device.',
+          })
+        : portal === 'counter'
+          ? buildCounterPushPayload({
+              eventId,
+              orderId: 'test-order',
+              orderNumber: 'TEST',
+              orderSource: 'counter_test',
+              orderType: 'test',
+            })
+          : buildAdminPushPayload({
+              eventId,
+              orderId: 'test-order',
+              orderNumber: 'TEST',
+              eventType: 'operational_alert',
+              title: 'Dera Shanwari Admin Test Notification',
+              body: 'Real FCM push test for your authorized Owner Admin device.',
+            });
+
+    const summary = await dispatchPushNotification({
+      admin: getSupabaseServerAdminClient(),
+      eventId,
+      portal,
+      onlyUserEmail: verifiedUser.email,
+      orderId: 'test-order',
+      orderNumber: 'TEST',
+      orderSource: 'test_push',
+      fcmPayload,
+      fcmPushConfigured: isFcmPushConfigured(),
+      sendTransport: createFcmSendTransport(),
+      verifyUserStillAuthorized: verifyUserStillAuthorizedForPush,
+    });
+
+    res.json(summary);
   } catch (err) {
     res.status(500).json({
       ok: false,
       delivered: false,
       deliveryMode: 'failed',
+      status: 'failed',
+      error: err instanceof Error ? err.message : 'Failed to send test push notification.',
+    });
+  }
+});
+
+// New Order Push Notification Dispatch -> Counter & Admin Devices
+app.post('/api/push/notify-new-order', async (req: Request, res: Response) => {
+  try {
+    const body = (req.body || {}) as {
+      eventId?: unknown;
+      orderId?: unknown;
+      orderNumber?: unknown;
+      orderSource?: unknown;
+      orderType?: unknown;
+      customerName?: unknown;
+    };
+
+    const orderId = String(body.orderId || '').trim().slice(0, 128);
+    const orderNumber = String(body.orderNumber || orderId).trim().slice(0, 40);
+    const orderSource = String(body.orderSource || 'customer_web').trim().slice(0, 60);
+    const orderType = String(body.orderType || 'delivery').trim().slice(0, 40);
+    const customerName = typeof body.customerName === 'string' ? body.customerName.trim().slice(0, 60) : '';
+    const baseEventId = String(body.eventId || `new_order_${orderId || orderNumber}`).trim().slice(0, 110);
+
+    if (!orderId && !orderNumber) {
+      res.status(400).json({error: 'orderId or orderNumber is required.'});
+      return;
+    }
+
+    // Security check: require either verified staff/owner Bearer token OR an authentic recent order in Supabase
+    let authorized = false;
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      const supaCaller = await verifySupabaseBearerToken(token);
+      if (supaCaller && (supaCaller.isOwner || supaCaller.role !== 'customer')) {
+        authorized = true;
+      } else if (serverAuthTestHooks?.verifyToken) {
+        const mocked = await serverAuthTestHooks.verifyToken(token);
+        if (mocked?.email) authorized = true;
+      } else {
+        const fbCaller = await verifyAnyFirebaseCustomerToken(req);
+        if (fbCaller?.uid) authorized = true;
+      }
+    }
+
+    const admin = getSupabaseServerAdminClient();
+    if (!authorized && admin) {
+      const isUuidLike = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId);
+      const orderLookup = isUuidLike
+        ? admin.from('orders').select('id, created_at').eq('id', orderId).maybeSingle()
+        : admin.from('orders').select('id, created_at').eq('order_number', orderNumber).maybeSingle();
+      const {data: orderRow} = await orderLookup;
+      if (orderRow && orderRow.created_at) {
+        const ageMs = Date.now() - new Date(String(orderRow.created_at)).getTime();
+        if (Number.isFinite(ageMs) && ageMs >= -60_000 && ageMs <= 15 * 60_000) {
+          authorized = true;
+        }
+      }
+    }
+
+    if (!authorized) {
+      res.status(403).json({
+        error: 'Order push notifications require an authenticated session or a verified recent order record.',
+      });
+      return;
+    }
+
+    const fcmConfigured = isFcmPushConfigured();
+    const transport = createFcmSendTransport();
+
+    const counterEventId = `${baseEventId}_counter`;
+    const adminEventId = `${baseEventId}_admin`;
+
+    const counterPayload = buildCounterPushPayload({
+      eventId: counterEventId,
+      orderId: orderId || orderNumber,
+      orderNumber,
+      orderSource,
+      orderType,
+      customerName,
+    });
+    const adminPayload = buildAdminPushPayload({
+      eventId: adminEventId,
+      orderId: orderId || orderNumber,
+      orderNumber,
+      orderSource,
+      eventType: 'new_order',
+    });
+
+    const [counterSummary, adminSummary] = await Promise.all([
+      dispatchPushNotification({
+        admin,
+        eventId: counterEventId,
+        portal: 'counter',
+        orderId: orderId || orderNumber,
+        orderNumber,
+        orderSource,
+        fcmPayload: counterPayload,
+        fcmPushConfigured: fcmConfigured,
+        sendTransport: transport,
+        verifyUserStillAuthorized: verifyUserStillAuthorizedForPush,
+      }),
+      dispatchPushNotification({
+        admin,
+        eventId: adminEventId,
+        portal: 'admin',
+        orderId: orderId || orderNumber,
+        orderNumber,
+        orderSource,
+        fcmPayload: adminPayload,
+        fcmPushConfigured: fcmConfigured,
+        sendTransport: transport,
+        verifyUserStillAuthorized: verifyUserStillAuthorizedForPush,
+      }),
+    ]);
+
+    res.json({
+      ok: true,
+      delivered: counterSummary.delivered || adminSummary.delivered,
+      counter: counterSummary,
+      admin: adminSummary,
+    });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      delivered: false,
+      error: err instanceof Error ? err.message : 'Failed to dispatch new order push notifications.',
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Rider Assignment Push Notification Sender (/api/notifications/rider-push)
+// Strictly excludes payment amounts, PKR totals, COD, or financial details.
+// ---------------------------------------------------------------------------
+app.post('/api/notifications/rider-push', verifyStaffForSupabaseOrders, async (req: Request, res: Response) => {
+  try {
+    const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
+    if (!verifiedUser.isOwner && !['owner', 'manager', 'counter', 'cashier'].includes(verifiedUser.role)) {
+      res.status(403).json({error: 'Only Counter or Admin staff may dispatch rider push notifications.'});
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      eventId?: string;
+      orderId?: string;
+      orderNumber?: string;
+      riderId?: string;
+      riderEmail?: string;
+      title?: string;
+      body?: string;
+    };
+
+    const eventId = String(body.eventId || '').trim().slice(0, 128);
+    const orderId = String(body.orderId || '').trim().slice(0, 128);
+    const orderNumber = String(body.orderNumber || orderId).trim().slice(0, 40);
+    const riderId = String(body.riderId || '').trim().slice(0, 128);
+    const riderEmail = typeof body.riderEmail === 'string' ? body.riderEmail.trim().toLowerCase() : '';
+
+    if (!eventId || !orderId || (!riderId && !riderEmail)) {
+      res.status(400).json({error: 'eventId, orderId, and riderId (or riderEmail) are required.'});
+      return;
+    }
+
+    const fcmPayload = buildRiderPushPayload({
+      eventId,
+      orderId,
+      orderNumber,
+      title: body.title,
+      body: body.body,
+    });
+
+    // Legacy Firestore token fallback (merged & deduplicated with Supabase device_push_tokens + riders)
+    const legacyFirestoreTokens =
+      riderId && !serverAuthTestHooks?.verifyToken
+        ? await fetchRiderFcmTokens(riderId, verifiedUser.idToken).catch(() => [])
+        : [];
+
+    const summary = await dispatchPushNotification({
+      admin: getSupabaseServerAdminClient(),
+      eventId,
+      portal: 'rider',
+      riderId: riderId || null,
+      riderEmail: riderEmail || null,
+      orderId,
+      orderNumber,
+      orderSource: 'rider_assignment',
+      fcmPayload,
+      extraTokens: legacyFirestoreTokens,
+      fcmPushConfigured: isFcmPushConfigured(),
+      sendTransport: createFcmSendTransport(),
+      verifyUserStillAuthorized: verifyUserStillAuthorizedForPush,
+    });
+
+    res.json(summary);
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      delivered: false,
+      deliveryMode: 'failed',
+      status: 'failed',
       error: err instanceof Error ? err.message : 'Failed to dispatch rider push notification.',
     });
   }
@@ -1768,11 +2162,6 @@ async function verifyStaffForSupabaseOrders(req: Request, res: Response, next: N
     let resolvedRole: VerifiedUser['role'] | null = isOwner ? 'owner' : null;
 
     if (!resolvedRole) {
-      const admin = getSupabaseServerAdminClient();
-      if (!admin) {
-        res.status(503).json({error: 'SUPABASE_SECRET_KEY is not configured on the server.'});
-        return;
-      }
       const nonOwnerAllowedRoles: VerifiedUser['role'][] = [
         'manager',
         'cashier',
@@ -1795,23 +2184,44 @@ async function verifyStaffForSupabaseOrders(req: Request, res: Response, next: N
         return null;
       };
 
-      const {data: staffRow} = await admin
-        .from('staff_access')
-        .select('role, roles, status, active')
-        .eq('email', emailLower)
-        .maybeSingle();
+      const admin = getSupabaseServerAdminClient();
+      if (admin) {
+        const {data: staffRow} = await admin
+          .from('staff_access')
+          .select('role, roles, status, active')
+          .eq('email', emailLower)
+          .maybeSingle();
 
-      if (staffRow) {
-        if (staffRow.active === true && staffRow.status === 'active') {
-          resolvedRole = pickAllowedRole(staffRow.role, staffRow.roles) ?? 'counter';
+        if (staffRow) {
+          if (staffRow.active === true && staffRow.status === 'active') {
+            resolvedRole = pickAllowedRole(staffRow.role, staffRow.roles) ?? 'counter';
+          }
+        } else {
+          // Check approved riders table before Firestore fallback
+          const {data: riderRow} = await admin
+            .from('riders')
+            .select('status')
+            .ilike('email', emailLower)
+            .maybeSingle();
+          if (riderRow && String(riderRow.status || '').toLowerCase() === 'approved') {
+            resolvedRole = 'rider';
+          } else {
+            // Fallback to Firebase authorizedEmails when staff_access has not yet been synced to Supabase
+            const readDoc = serverAuthTestHooks?.lookupDoc ?? lookupFirestoreDocWithToken;
+            const emailAuthDoc = await readDoc('authorizedEmails', emailLower, token);
+            if (emailAuthDoc && emailAuthDoc.active === true && emailAuthDoc.status === 'active') {
+              resolvedRole = pickAllowedRole(emailAuthDoc.role, emailAuthDoc.roles) ?? 'counter';
+            }
+          }
         }
-      } else {
-        // Fallback to Firebase authorizedEmails when staff_access has not yet been synced to Supabase
-        const readDoc = serverAuthTestHooks?.lookupDoc ?? lookupFirestoreDocWithToken;
-        const emailAuthDoc = await readDoc('authorizedEmails', emailLower, token);
+      } else if (serverAuthTestHooks?.lookupDoc) {
+        const emailAuthDoc = await serverAuthTestHooks.lookupDoc('authorizedEmails', emailLower, token);
         if (emailAuthDoc && emailAuthDoc.active === true && emailAuthDoc.status === 'active') {
           resolvedRole = pickAllowedRole(emailAuthDoc.role, emailAuthDoc.roles) ?? 'counter';
         }
+      } else {
+        res.status(503).json({error: 'SUPABASE_SECRET_KEY is not configured on the server.'});
+        return;
       }
     }
 
@@ -1840,6 +2250,13 @@ app.get(
   verifyStaffForSupabaseOrders,
   async (req: Request, res: Response) => {
     try {
+      const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser;
+      if (verifiedUser && !verifiedUser.isOwner && verifiedUser.role === 'rider') {
+        res.status(403).json({
+          error: 'Forbidden: Riders may only access their own assigned deliveries via /api/ops/rider-assignments.',
+        });
+        return;
+      }
       const admin = getSupabaseServerAdminClient();
       if (!admin) {
         const diag = buildServerPermissionDiagnostic(null, 'orders');
@@ -2367,6 +2784,32 @@ app.post('/api/ops/rider-assign', verifyStaffForSupabaseOrders, async (req: Requ
       return;
     }
 
+    const triggerRiderPush = (assignedOrderId: string, assignedRiderId: string) => {
+      const orderNum = String(orderRec.order_number || assignedOrderId);
+      const riderExtId = riderRec.external_id ? String(riderRec.external_id) : assignedRiderId;
+      const riderEmail = riderRec.email ? String(riderRec.email).trim().toLowerCase() : null;
+      const pushEventId = `push_${assignedOrderId}_r${Number(orderRec.order_revision || 1)}_${riderExtId}`;
+      const fcmPayload = buildRiderPushPayload({
+        eventId: pushEventId,
+        orderId: assignedOrderId,
+        orderNumber: orderNum,
+      });
+      void dispatchPushNotification({
+        admin,
+        eventId: pushEventId,
+        portal: 'rider',
+        riderId: riderExtId,
+        riderEmail,
+        orderId: assignedOrderId,
+        orderNumber: orderNum,
+        orderSource: 'rider_assignment',
+        fcmPayload,
+        fcmPushConfigured: isFcmPushConfigured(),
+        sendTransport: createFcmSendTransport(),
+        verifyUserStillAuthorized: verifyUserStillAuthorizedForPush,
+      }).catch(() => {});
+    };
+
     // Prefer atomic RPC when available
     const rpcRes = await admin.rpc('rpc_assign_rider_atomic', {
       p_order_id: orderUuid,
@@ -2374,12 +2817,15 @@ app.post('/api/ops/rider-assign', verifyStaffForSupabaseOrders, async (req: Requ
     });
     if (!rpcRes.error) {
       const rpcData = (rpcRes.data || {}) as Record<string, unknown>;
+      const assignedOrderId = String(rpcData.order_id || orderUuid);
+      const assignedRiderId = String(rpcData.rider_id || riderUuid);
+      triggerRiderPush(assignedOrderId, assignedRiderId);
       res.json({
         ok: true,
         source: 'rpc_assign_rider_atomic',
         assignmentId: String(rpcData.assignment_id || ''),
-        orderId: String(rpcData.order_id || orderUuid),
-        riderId: String(rpcData.rider_id || riderUuid),
+        orderId: assignedOrderId,
+        riderId: assignedRiderId,
       });
       return;
     }
@@ -2458,6 +2904,7 @@ app.post('/api/ops/rider-assign', verifyStaffForSupabaseOrders, async (req: Requ
       return;
     }
 
+    triggerRiderPush(orderUuid, riderUuid);
     res.json({
       ok: true,
       source: 'synchronized_fallback',
@@ -2603,6 +3050,361 @@ app.post('/api/ops/rider-status', verifyStaffForSupabaseOrders, async (req: Requ
     res.status(500).json({error: err instanceof Error ? err.message : 'Failed updating rider status.'});
   }
 });
+
+// ============================================================================
+// OWNER-ONLY FINANCIAL RECORDS & ADMIN SOFT-DELETE + OFFLINE SYNC BATCH ROUTES
+// ============================================================================
+
+app.get(
+  '/api/admin/financials/summary',
+  verifyStaffForSupabaseOrders,
+  async (req: Request, res: Response) => {
+    const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser;
+    if (!verifiedUser || !verifiedUser.isOwner || verifiedUser.role !== 'owner') {
+      res.status(403).json({
+        error: 'Forbidden: Financial records and revenue ledgers are strictly restricted to the verified Owner/Admin.',
+      });
+      return;
+    }
+    try {
+      const admin = getSupabaseServerAdminClient();
+      if (!admin) {
+        const diag = buildServerPermissionDiagnostic(null, 'payments');
+        res.status(503).json({error: diag.hint, secretKeyKind: diag.secretKeyKind});
+        return;
+      }
+      const [ordersRes, paymentsRes, expensesRes, cashSessionsRes] = await Promise.all([
+        admin.from('orders').select('id, status, payment_status, total_pkr, paid_pkr, deleted_at').limit(1000),
+        admin.from('payments').select('id, amount_pkr, method, created_at').limit(1000),
+        admin.from('expenses').select('id, amount_pkr, category, created_at').limit(500),
+        admin.from('cash_sessions').select('id, status, opening_float_pkr, closing_cash_pkr, opened_at').limit(100),
+      ]);
+      const validOrders = (Array.isArray(ordersRes.data) ? ordersRes.data : []).filter(
+        (o) => !o.deleted_at && String(o.status || '').toLowerCase() !== 'cancelled',
+      );
+      const totalRevenuePkr = validOrders.reduce((sum, o) => sum + Number(o.total_pkr || 0), 0);
+      const totalCollectedPkr = (Array.isArray(paymentsRes.data) ? paymentsRes.data : []).reduce(
+        (sum, p) => sum + Number(p.amount_pkr || 0),
+        0,
+      );
+      const totalExpensesPkr = (Array.isArray(expensesRes.data) ? expensesRes.data : []).reduce(
+        (sum, e) => sum + Number(e.amount_pkr || 0),
+        0,
+      );
+      res.json({
+        ok: true,
+        orderCount: validOrders.length,
+        totalRevenuePkr,
+        totalCollectedPkr,
+        totalExpensesPkr,
+        openCashSessions: (Array.isArray(cashSessionsRes.data) ? cashSessionsRes.data : []).filter(
+          (c) => String(c.status || '').toLowerCase() === 'open',
+        ).length,
+      });
+    } catch (err) {
+      res.status(500).json({error: err instanceof Error ? err.message : 'Failed loading financial summary.'});
+    }
+  },
+);
+
+const UUID_LIKE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function isUuidLike(value: string): boolean {
+  return UUID_LIKE_RE.test(value);
+}
+
+app.post(
+  '/api/ops/orders/soft-delete',
+  verifyStaffForSupabaseOrders,
+  async (req: Request, res: Response) => {
+    const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser;
+    if (!verifiedUser || !verifiedUser.isOwner || verifiedUser.role !== 'owner') {
+      res.status(403).json({
+        error: 'Forbidden: Only the verified Owner/Super Admin may archive/delete orders.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {orderId?: string; reason?: string};
+    const orderId = String(body.orderId || '').trim();
+    const reason = String(body.reason || '').trim().slice(0, 400);
+    if (!orderId) {
+      res.status(400).json({error: 'orderId is required.'});
+      return;
+    }
+    if (reason.length < 3) {
+      res.status(400).json({error: 'A deletion/archive reason (at least 3 characters) is required.'});
+      return;
+    }
+
+    try {
+      const admin = getSupabaseServerAdminClient();
+      if (!admin) {
+        const diag = buildServerPermissionDiagnostic(null, 'orders');
+        res.status(503).json({error: diag.hint, secretKeyKind: diag.secretKeyKind});
+        return;
+      }
+
+      const lookupCol = isUuidLike(orderId) ? 'id' : 'external_id';
+      let orderRowRes = await admin.from('orders').select('*').eq(lookupCol, orderId).maybeSingle();
+      if (!orderRowRes.data && !isUuidLike(orderId)) {
+        orderRowRes = await admin.from('orders').select('*').eq('order_number', orderId).maybeSingle();
+      }
+      const orderRec = orderRowRes.data as Record<string, unknown> | null;
+      if (!orderRec) {
+        res.status(404).json({error: 'Order not found.'});
+        return;
+      }
+
+      const payStatus = String(orderRec.payment_status || '').toLowerCase();
+      const ordStatus = String(orderRec.status || '').toLowerCase();
+      const paidPkr = Number(orderRec.paid_pkr || 0);
+      if (payStatus === 'paid' || ordStatus === 'completed' || paidPkr > 0) {
+        res.status(409).json({
+          error:
+            'Financial record protection: paid or completed orders cannot be deleted. Use audited cancel/refund override instead.',
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const targetUuid = String(orderRec.id);
+      const rpcRes = await admin.rpc('rpc_soft_delete_order', {
+        p_order_id: targetUuid,
+        p_reason: reason,
+      });
+
+      if (rpcRes.error) {
+        // Fallback update if rpc_soft_delete_order was not yet refreshed with service_role support
+        const existingMeta =
+          orderRec.metadata && typeof orderRec.metadata === 'object'
+            ? (orderRec.metadata as Record<string, unknown>)
+            : {};
+        const fallbackPatch: Record<string, unknown> = {
+          deleted_at: nowIso,
+          deleted_by: verifiedUser.email,
+          delete_reason: reason,
+          updated_by: verifiedUser.email,
+          updated_at: nowIso,
+          metadata: {
+            ...existingMeta,
+            deletedAt: nowIso,
+            deletedBy: verifiedUser.email,
+            deleteReason: reason,
+          },
+        };
+        const updRes = await admin.from('orders').update(fallbackPatch).eq('id', targetUuid);
+        if (updRes.error) {
+          res.status(500).json({error: updRes.error.message, code: updRes.error.code});
+          return;
+        }
+      } else {
+        // Ensure deleted_by stores the verified Firebase owner email (not generic service_role)
+        await admin
+          .from('orders')
+          .update({deleted_by: verifiedUser.email, delete_reason: reason, updated_by: verifiedUser.email})
+          .eq('id', targetUuid);
+      }
+
+      // Release linked dining table if this order was still occupying it
+      if (orderRec.table_id) {
+        await admin
+          .from('restaurant_tables')
+          .update({status: 'free', active_order_id: null, guest_count: 0, updated_at: nowIso})
+          .eq('id', String(orderRec.table_id))
+          .eq('active_order_id', targetUuid);
+      }
+
+      // Best-effort audit record
+      await admin.from('audit_logs').insert({
+        actor_id: verifiedUser.localId,
+        actor_email: verifiedUser.email,
+        action: 'order_soft_deleted',
+        entity_type: 'order',
+        entity_id: targetUuid,
+        details: {
+          order_number: orderRec.order_number,
+          previous_status: orderRec.status,
+          delete_reason: reason,
+        },
+        created_at: nowIso,
+      });
+
+      res.json({
+        ok: true,
+        orderId: targetUuid,
+        deletedAt: nowIso,
+        deletedBy: verifiedUser.email,
+        deleteReason: reason,
+      });
+    } catch (err) {
+      res.status(500).json({error: err instanceof Error ? err.message : 'Failed archiving order.'});
+    }
+  },
+);
+
+const processedSyncIdempotencyKeys = new Map<string, {status: 'applied'; serverRecordId: string; ts: number}>();
+
+app.post(
+  '/api/ops/sync-batch',
+  verifyStaffForSupabaseOrders,
+  async (req: Request, res: Response) => {
+    const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
+    const body = (req.body || {}) as {
+      deviceId?: string;
+      portal?: string;
+      operations?: Array<{
+        eventId?: string;
+        idempotencyKey?: string;
+        operationType?: string;
+        orderId?: string;
+        expectedRevision?: number;
+        clientUpdatedAt?: string;
+        payload?: Record<string, unknown>;
+      }>;
+    };
+    const operations = Array.isArray(body.operations) ? body.operations.slice(0, 50) : [];
+    if (operations.length === 0) {
+      res.json({ok: true, results: []});
+      return;
+    }
+
+    const admin = getSupabaseServerAdminClient();
+    if (!admin) {
+      const diag = buildServerPermissionDiagnostic(null, 'orders');
+      res.status(503).json({error: diag.hint, secretKeyKind: diag.secretKeyKind});
+      return;
+    }
+
+    const results: Array<{
+      eventId: string;
+      idempotencyKey: string;
+      status: 'applied' | 'duplicate_skipped' | 'conflict' | 'failed';
+      serverRecordId?: string;
+      serverRevision?: number;
+      error?: string;
+    }> = [];
+
+    for (const op of operations) {
+      const eventId = String(op.eventId || '');
+      const idempotencyKey = String(op.idempotencyKey || eventId);
+      const orderId = String(op.orderId || '').trim();
+      const opType = String(op.operationType || '').trim();
+
+      if (!idempotencyKey || !orderId) {
+        results.push({eventId, idempotencyKey, status: 'failed', error: 'Missing idempotencyKey or orderId.'});
+        continue;
+      }
+
+      const prevHit = processedSyncIdempotencyKeys.get(idempotencyKey);
+      if (prevHit) {
+        results.push({
+          eventId,
+          idempotencyKey,
+          status: 'duplicate_skipped',
+          serverRecordId: prevHit.serverRecordId,
+        });
+        continue;
+      }
+
+      try {
+        const lookupCol = isUuidLike(orderId) ? 'id' : 'external_id';
+        let rowRes = await admin.from('orders').select('*').eq(lookupCol, orderId).maybeSingle();
+        if (!rowRes.data && !isUuidLike(orderId)) {
+          rowRes = await admin.from('orders').select('*').eq('order_number', orderId).maybeSingle();
+        }
+        const existing = rowRes.data as Record<string, unknown> | null;
+        if (!existing) {
+          results.push({eventId, idempotencyKey, status: 'failed', error: 'Target order not found on server.'});
+          continue;
+        }
+
+        const serverRevision = Number(existing.order_revision ?? existing.revision ?? 1);
+        const serverUpdatedMs = Date.parse(String(existing.updated_at || '')) || 0;
+        const clientUpdatedMs = op.clientUpdatedAt ? Date.parse(op.clientUpdatedAt) || 0 : 0;
+
+        // Safe conflict protection: never silently overwrite newer server state
+        if (
+          typeof op.expectedRevision === 'number' &&
+          Number.isFinite(op.expectedRevision) &&
+          serverRevision > op.expectedRevision &&
+          serverUpdatedMs > clientUpdatedMs
+        ) {
+          results.push({
+            eventId,
+            idempotencyKey,
+            status: 'conflict',
+            serverRecordId: String(existing.id),
+            serverRevision,
+            error: `Server revision (${serverRevision}) is newer than offline client revision (${op.expectedRevision}).`,
+          });
+          continue;
+        }
+
+        const nowIso = new Date().toISOString();
+        const nextRevision = serverRevision + 1;
+        const payload = op.payload || {};
+
+        if (opType === 'bump_order') {
+          if (verifiedUser.role === 'rider') {
+            results.push({eventId, idempotencyKey, status: 'failed', error: 'Riders cannot perform kitchen bump.'});
+            continue;
+          }
+          const existingStatus = String(existing.status || '').toLowerCase();
+          if (existingStatus === 'completed' || existingStatus === 'cancelled') {
+            results.push({
+              eventId,
+              idempotencyKey,
+              status: 'conflict',
+              serverRecordId: String(existing.id),
+              serverRevision,
+              error: `Order is already ${existingStatus} on server.`,
+            });
+            continue;
+          }
+          const bumpPatch: Record<string, unknown> = {
+            bumped_incomplete: true,
+            incomplete_reason: String(payload.reason || payload.incompleteReason || 'other'),
+            incomplete_note: payload.note ? String(payload.note).slice(0, 400) : null,
+            bumped_at: String(payload.bumpedAt || nowIso),
+            bumped_by: String(payload.bumpedBy || verifiedUser.email),
+            updated_by: verifiedUser.email,
+            updated_at: nowIso,
+            order_revision: nextRevision,
+          };
+          const upd = await admin.from('orders').update(bumpPatch).eq('id', String(existing.id));
+          if (upd.error) {
+            results.push({eventId, idempotencyKey, status: 'failed', error: upd.error.message});
+            continue;
+          }
+          processedSyncIdempotencyKeys.set(idempotencyKey, {
+            status: 'applied',
+            serverRecordId: String(existing.id),
+            ts: Date.now(),
+          });
+          results.push({
+            eventId,
+            idempotencyKey,
+            status: 'applied',
+            serverRecordId: String(existing.id),
+            serverRevision: nextRevision,
+          });
+          continue;
+        }
+
+        results.push({eventId, idempotencyKey, status: 'failed', error: `Unsupported operationType: ${opType}`});
+      } catch (opErr) {
+        results.push({
+          eventId,
+          idempotencyKey,
+          status: 'failed',
+          error: opErr instanceof Error ? opErr.message : 'Batch op failed',
+        });
+      }
+    }
+
+    res.json({ok: true, results});
+  },
+);
 
 export async function startServer() {
   const httpServer = http.createServer(app);

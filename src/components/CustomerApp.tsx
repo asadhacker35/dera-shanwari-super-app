@@ -96,6 +96,17 @@ import {
 } from '../lib/format';
 import {applyDefaultCatalogVariants} from '../lib/localCache';
 import {
+  loadCustomerCatalogFromIdb,
+  prewarmMenuImagesCache,
+  saveCustomerCatalogToIdb,
+  selectCatalogAfterRefresh,
+} from '../lib/customerOfflineCatalog';
+import {
+  checkServerConnectivity,
+  patchSyncHistoryEntry,
+  recordSyncHistoryEntry,
+} from '../lib/offlineSyncEngine';
+import {
   buildGoogleMapsUrl,
   canViewRiderLocationForOrder,
   isValidLatLng,
@@ -142,6 +153,7 @@ import {
 } from '../lib/supabaseDb';
 import {subscribePortalRealtime} from '../lib/supabaseRealtime';
 import {formatSupabaseFriendlyError} from '../lib/supabaseAuth';
+import {triggerNewOrderPushNotification} from '../lib/pushNotifications';
 
 const PENDING_TRACKING_QUEUE_KEY = 'dera_pending_tracking_v1';
 
@@ -498,6 +510,34 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     }, 3500);
   }, []);
 
+  const [catalogSyncedAt, setCatalogSyncedAt] = useState<string | null>(
+    () => readPublicCatalogCache()?.cachedAt || null,
+  );
+
+  // Hydrate durable IndexedDB offline catalog immediately on startup (survives browser/device restart)
+  useEffect(() => {
+    let cancelled = false;
+    void loadCustomerCatalogFromIdb().then((idbSnap) => {
+      if (cancelled || !idbSnap) return;
+      if (idbSnap.categories.length > 0 && idbSnap.menuItems.length > 0) {
+        setCategories(idbSnap.categories);
+        setMenuItems(idbSnap.menuItems);
+        if (idbSnap.settings) {
+          setSettings((prev) => ({...prev, ...idbSnap.settings}));
+        }
+        if (idbSnap.dailyOffers && idbSnap.dailyOffers.length > 0) {
+          setLiveOffers((prev) => (prev.length > 0 ? prev : idbSnap.dailyOffers));
+        }
+        if (idbSnap.updatedAt) {
+          setCatalogSyncedAt((prev) => prev || idbSnap.updatedAt);
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Subscribe to real-time published Daily Offers & Supabase Public Catalog when Supabase is active
   useEffect(() => {
     if (isSupabaseActive()) {
@@ -510,23 +550,71 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
             fetchPublicReviewsSupabase(150).catch(() => null),
           ]);
           if (cancelled) return;
+          const nowIso = new Date().toISOString();
+          const currentSnap = {
+            key: 'primary' as const,
+            categories: catalogStateRef.current.categories,
+            menuItems: catalogStateRef.current.menuItems,
+            dailyOffers: [],
+            settings: catalogStateRef.current.settings,
+            updatedAt: nowIso,
+          };
+          const incomingFresh =
+            catalog.categories.length > 0 && catalog.menuItems.length > 0
+              ? {
+                  categories: catalog.categories,
+                  menuItems: catalog.menuItems,
+                  dailyOffers: catalog.dailyOffers,
+                  settings: catalog.settings
+                    ? {...catalogStateRef.current.settings, ...catalog.settings}
+                    : catalogStateRef.current.settings,
+                }
+              : null;
+          const selection = selectCatalogAfterRefresh({
+            cached: currentSnap,
+            fresh: incomingFresh,
+            refreshFailed: !incomingFresh,
+          });
+          const resolvedCatalog = selection.catalog;
           if (catalog.settings) {
             setSettings((prev) => ({...prev, ...catalog.settings}));
           }
-          if (catalog.categories.length > 0) setCategories(catalog.categories);
-          if (catalog.menuItems.length > 0) setMenuItems(catalog.menuItems);
-          setLiveOffers(catalog.dailyOffers);
-          setOfferSnapshots((prev) => {
-            const next = {...prev};
-            for (const o of catalog.dailyOffers) next[o.id] = o;
-            return next;
-          });
+          if (resolvedCatalog && resolvedCatalog.categories.length > 0) {
+            setCategories(resolvedCatalog.categories);
+          }
+          if (resolvedCatalog && resolvedCatalog.menuItems.length > 0) {
+            setMenuItems(resolvedCatalog.menuItems);
+          }
+          if (catalog.dailyOffers.length > 0 || selection.updated) {
+            setLiveOffers(catalog.dailyOffers);
+            setOfferSnapshots((prev) => {
+              const next = {...prev};
+              for (const o of catalog.dailyOffers) next[o.id] = o;
+              return next;
+            });
+          }
+          if (selection.updated && resolvedCatalog) {
+            setCatalogSyncedAt(nowIso);
+            writePublicCatalogCache({
+              categories: resolvedCatalog.categories,
+              menuItems: resolvedCatalog.menuItems,
+              settings: (resolvedCatalog.settings || catalogStateRef.current.settings) as RestaurantSettings,
+              cachedAt: nowIso,
+            });
+            void saveCustomerCatalogToIdb({
+              categories: resolvedCatalog.categories,
+              menuItems: resolvedCatalog.menuItems,
+              dailyOffers: catalog.dailyOffers,
+              settings: resolvedCatalog.settings || catalogStateRef.current.settings,
+            });
+            void prewarmMenuImagesCache(resolvedCatalog.menuItems);
+          }
           if (reviews) {
             setPublicReviews(reviews);
             writePublicReviewsCache(reviews);
           }
         } catch {
-          // Keep local offline cache visible if network fails
+          // Never delete or wipe usable cached menu when refresh fails
         }
       };
       void loadSupaCatalog();
@@ -639,14 +727,23 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
           .filter((m) => m.available !== false);
 
         if (cats.length > 0 && items.length > 0) {
+          const nowIso = new Date().toISOString();
           setCategories(cats);
           setMenuItems(items);
+          setCatalogSyncedAt(nowIso);
           writePublicCatalogCache({
             categories: cats,
             menuItems: items,
             settings: catalogStateRef.current.settings,
-            cachedAt: new Date().toISOString(),
+            cachedAt: nowIso,
           });
+          void saveCustomerCatalogToIdb({
+            categories: cats,
+            menuItems: items,
+            dailyOffers: [],
+            settings: catalogStateRef.current.settings,
+          });
+          void prewarmMenuImagesCache(items);
         }
       } catch {
         // Keep instant cached/bundled catalog silently if offline or restricted
@@ -808,6 +905,10 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
         return;
       }
 
+      // Verify real server reachability before flushing queued customer orders
+      const conn = await checkServerConnectivity();
+      if (!conn.online || cancelled) return;
+
       const remaining = [...queued];
       let syncedCount = 0;
       while (remaining.length > 0 && !cancelled) {
@@ -821,13 +922,30 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
         try {
           const res = await createOrderAtomicSupabase({
             ...orderDoc,
+            idempotencyKey: orderDoc.idempotencyKey || orderId,
             items: Array.isArray(orderDoc.items) ? orderDoc.items : [],
           });
           setOrderHistory(updateLocalOrderStatus(res.orderId || orderId, 'pending'));
+          void patchSyncHistoryEntry(orderId, {
+            serverRecordId: res.orderId || orderId,
+            syncStatus: 'synced_to_admin',
+            failureReason: undefined,
+          });
+          void triggerNewOrderPushNotification({
+            orderId: res.orderId || orderId,
+            orderNumber: res.orderNumber || String(orderDoc.orderNumber || orderId),
+            orderSource: 'customer_web',
+            orderType: String(orderDoc.orderType || 'delivery'),
+            customerName: String(orderDoc.customerName || ''),
+          });
           remaining.shift();
           syncedCount += 1;
         } catch (err) {
           recordOpsError('flush_customer_orders', err);
+          void patchSyncHistoryEntry(orderId, {
+            syncStatus: isOfflineLikeCheckoutError(err) ? 'waiting_for_internet' : 'sync_failed',
+            failureReason: err instanceof Error ? err.message : 'Sync failed',
+          });
           if (!isOfflineLikeCheckoutError(err)) {
             showToast(`Could not sync queued order: ${formatSupabaseFriendlyError(err)}`);
           }
@@ -837,7 +955,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       clearQueuedCustomerOrders(remaining);
       setQueuedCount(remaining.length);
       if (syncedCount > 0) {
-        showToast('Offline order synced to Dera Shanwari kitchen!');
+        showToast('Saved offline order confirmed with Dera Shanwari kitchen!');
       }
     };
     void flush();
@@ -1732,6 +1850,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
             finalOrderId = res.orderId || orderId;
             finalOrderNumber = res.orderNumber || orderNumber;
             finalTotalPkr = res.totalPkr || grandTotalPkr;
+            void triggerNewOrderPushNotification({
+              orderId: finalOrderId,
+              orderNumber: finalOrderNumber,
+              orderSource: 'customer_web',
+              orderType,
+              customerName: savedProfile.name,
+            });
           }
           savedOffline = false;
         } catch (supaErr) {
@@ -1777,6 +1902,23 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       localSummary.pendingSync = true;
     }
 
+    void recordSyncHistoryEntry({
+      eventId: finalOrderId,
+      localRecordId: finalOrderId,
+      serverRecordId: savedOffline ? undefined : finalOrderId,
+      orderNumber: finalOrderNumber,
+      portal: 'customer',
+      operationType: 'create_order',
+      source: `customer_web_${orderType}`,
+      tableLabel: orderType === 'dine_in' ? tableBadge : undefined,
+      deviceId: 'customer-web',
+      syncStatus: savedOffline ? 'waiting_for_internet' : 'synced_to_admin',
+      printStatus: 'not_applicable',
+      bumpSyncStatus: 'none',
+      retryCount: 0,
+      createdAt: nowIso,
+    });
+
     const updatedHist = saveCustomerOrderToHistory(localSummary);
     setOrderHistory(updatedHist);
     setActiveTrackOrderId(finalOrderId);
@@ -1791,7 +1933,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     setView('track');
     showToast(
       savedOffline
-        ? `Order ${finalOrderNumber} saved offline & queued — or tap WhatsApp to send instantly.`
+        ? `Order ${finalOrderNumber} saved locally — waiting for internet to confirm with restaurant.`
         : mergedIntoExistingBill
           ? `Added to ${tableBadge} live bill (#${finalOrderNumber}) — kitchen add-on ticket sent!`
           : orderType === 'dine_in'
@@ -3101,15 +3243,20 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
               </span>
             </button>
             <span
-              className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${
+              data-testid="customer-connectivity-badge"
+              className={`hidden sm:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${
                 isOnline
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
                   : 'bg-amber-50 border-amber-300 text-amber-800'
               }`}
-              title={isOnline ? 'Connected — live menu & order updates' : 'Offline — showing cached data'}
+              title={
+                isOnline
+                  ? `Online · Menu updated${catalogSyncedAt ? ` (${formatKarachiTime(catalogSyncedAt)})` : ''}`
+                  : 'Offline · Using saved menu'
+              }
             >
               {isOnline ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
-              <span>{isOnline ? 'Online' : 'Offline'}</span>
+              <span>{isOnline ? 'Online · Menu updated' : 'Offline · Using saved menu'}</span>
             </span>
           </div>
 
@@ -3231,18 +3378,19 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
         {(!isOnline || queuedCount > 0) && (
           <div
             role="status"
-            className="rounded-2xl bg-amber-50 border border-amber-300 px-4 py-2.5 text-xs font-semibold text-amber-950 flex items-center justify-between gap-3 shadow-xs"
+            data-testid="customer-offline-banner"
+            className="rounded-2xl bg-amber-50 border border-amber-300 px-4 py-2.5 text-xs font-semibold text-amber-800 flex items-center justify-between gap-3 shadow-xs"
           >
             <span className="flex items-center gap-2">
               {isOnline ? (
                 <Wifi className="w-4 h-4 text-emerald-600 shrink-0" />
               ) : (
-                <WifiOff className="w-4 h-4 text-amber-700 shrink-0" />
+                <WifiOff className="w-4 h-4 text-amber-600 shrink-0" />
               )}
               <span>
                 {!isOnline
-                  ? 'Offline mode — showing cached menu; live availability & prices will confirm when back online'
-                  : `Syncing ${queuedCount} queued order(s) to kitchen...`}
+                  ? `Offline · Using saved menu — browse & add items freely; orders save locally and wait for internet to confirm with restaurant.${catalogSyncedAt ? ` (Menu saved ${formatKarachiTime(catalogSyncedAt)})` : ''}`
+                  : `Syncing ${queuedCount} locally saved order(s) to confirm with restaurant...`}
               </span>
             </span>
           </div>

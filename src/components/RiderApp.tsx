@@ -30,7 +30,6 @@ import {
   Trash2,
   Truck,
   User as UserIcon,
-  Wallet,
   Wifi,
   WifiOff,
   X,
@@ -41,16 +40,15 @@ import {
   authPersistenceReady,
   googleProvider,
   isPrimaryOwnerEmail,
-  registerWebPushFcmToken,
 } from '../firebase';
 import {
   compareDateDesc,
   formatKarachiTime,
-  formatPkr,
   normalizePkPhone,
   toSafeIsoString,
   toWhatsAppNumber,
 } from '../lib/format';
+import {checkServerConnectivity} from '../lib/offlineSyncEngine';
 import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
 import {resolveEffectiveRoles} from '../lib/staffRoles';
 import {
@@ -60,6 +58,12 @@ import {
   showSystemNotification,
   type SystemNotificationPermission,
 } from '../lib/notifications';
+import {
+  subscribeForegroundFcmMessages,
+  syncPortalPushRegistration,
+  unregisterPortalPush,
+} from '../lib/pushNotifications';
+import {NotificationSettingsPanel} from './NotificationSettingsPanel';
 import {
   createOutboxRecord,
   listOutboxItems,
@@ -83,7 +87,7 @@ import {
   isRiderAuthorizedForCustomerDetails,
   normalizeAuthorizedEmailKey,
 } from '../lib/orderStateMachine';
-import type {AuthorizedStaffEmail, CashHandoverStatus, RiderAssignment, RiderRecord} from '../types';
+import type {AuthorizedStaffEmail, RiderAssignment, RiderRecord} from '../types';
 import {LiveDeliveryMap} from './LiveDeliveryMap';
 import {LocationShareControls} from './LocationShareControls';
 import {getOperationalBackendConfigError, isSupabaseActive} from '../lib/backendMode';
@@ -107,7 +111,7 @@ interface RiderAppProps {
   onOpenCustomerMenu?: () => void;
 }
 
-type RiderTab = 'orders' | 'cash';
+type RiderTab = 'orders' | 'history';
 
 function isTerminalStatus(status: RiderAssignment['status']): boolean {
   return (
@@ -116,19 +120,6 @@ function isTerminalStatus(status: RiderAssignment['status']): boolean {
     status === 'failed' ||
     status === 'declined'
   );
-}
-
-function isCodAssignment(a: RiderAssignment): boolean {
-  const paid = a.paymentStatus === 'paid';
-  const method = (a.paymentMethod || '').toLowerCase();
-  return !paid && (!method || method.includes('cash') || method.includes('cod'));
-}
-
-function effectiveCashStatus(a: RiderAssignment): CashHandoverStatus {
-  if (a.cashHandoverStatus) return a.cashHandoverStatus;
-  if (!isCodAssignment(a)) return 'not_applicable';
-  if (a.status === 'delivered') return 'with_rider';
-  return 'pending_collection';
 }
 
 function playRiderChime() {
@@ -171,6 +162,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [toast, setToast] = useState<{type: 'success' | 'error' | 'info'; text: string} | null>(null);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [notificationsModalOpen, setNotificationsModalOpen] = useState(false);
   const [confirmDeleteProfile, setConfirmDeleteProfile] = useState(false);
   const [isDeletingProfile, setIsDeletingProfile] = useState(false);
 
@@ -180,10 +172,8 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
   const [regVehicle, setRegVehicle] = useState('Bike');
   const [regPlate, setRegPlate] = useState('');
 
-  // Cash delivery modal state
+  // Delivery confirmation modal state (delivery records only — no financial data)
   const [deliveringTarget, setDeliveringTarget] = useState<RiderAssignment | null>(null);
-  const [collectedInput, setCollectedInput] = useState('');
-  const [mismatchNote, setMismatchNote] = useState('');
 
   // Failure & Decline modal state
   const [failingTarget, setFailingTarget] = useState<RiderAssignment | null>(null);
@@ -245,6 +235,9 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
         return;
       }
 
+      const conn = await checkServerConnectivity();
+      if (!conn.online) return;
+
       flushingOutboxRef.current = true;
       setRiderSyncing(true);
       let firstErr: string | null = null;
@@ -260,8 +253,6 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
           }
           return;
         }
-        const supabase = getSupabaseBrowserClient();
-        if (!supabase) return;
         for (const item of queued) {
           if (!forceRetry && item.nextRetryAt && Date.parse(item.nextRetryAt) > nowMs) {
             continue;
@@ -273,28 +264,12 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
                 item.entityId,
                 item.payload.status as Parameters<typeof updateRiderAssignmentStatusSupabase>[1],
                 {
-                  collectedCashPkr:
-                    typeof item.payload.collectedCashPkr === 'number'
-                      ? item.payload.collectedCashPkr
-                      : undefined,
-                  cashHandoverStatus:
-                    typeof item.payload.cashHandoverStatus === 'string'
-                      ? (item.payload.cashHandoverStatus as CashHandoverStatus)
-                      : undefined,
                   failureReason:
                     typeof item.payload.failureReason === 'string'
                       ? item.payload.failureReason
                       : undefined,
                 },
               );
-            } else if (item.collectionName === 'riderAssignments') {
-              await supabase
-                .from('rider_assignments')
-                .update({
-                  cash_handover_status: item.payload.cashHandoverStatus || undefined,
-                  updated_at: new Date().toISOString(),
-                })
-                .eq('external_id', item.entityId);
             }
             await removeOutboxItem(item.operationId);
             syncedAny = true;
@@ -313,7 +288,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
         setRiderLastSyncError(firstErr);
         if (syncedAny && remaining.length === 0) {
           setRiderHasSyncedOnce(true);
-          showToast('success', 'Offline rider delivery & cash updates synced to Counter.');
+          showToast('success', 'Offline rider delivery status updates synced.');
         }
       }
     },
@@ -584,36 +559,51 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
     }
   }, [user]);
 
-  // Sync Web Push FCM token when approved (Supabase-only)
+  // Sync Web Push FCM token when approved via authenticated server registry
   const syncRiderFcmDevice = useCallback(async () => {
     if (!user || !profile || profile.status !== 'approved') return;
     if (getNotificationPermissionState() !== 'granted') return;
-    if (!isSupabaseActive()) return;
     try {
-      const {token} = await registerWebPushFcmToken();
-      if (!token) {
+      const idToken = await user.getIdToken();
+      const res = await syncPortalPushRegistration({
+        idToken,
+        portal: 'rider',
+        riderId: profile.id,
+      });
+      if (res.ok && res.tokenRegistered && res.fcmPushConfigured) {
+        setFcmStatus('active');
+      } else {
         setFcmStatus('fallback');
-        return;
       }
-      const supabase = getSupabaseBrowserClient();
-      if (supabase) {
-        const nowIso = new Date().toISOString();
-        await supabase
-          .from('riders')
-          .update({fcm_token: token, updated_at: nowIso})
-          .eq('external_id', profile.id);
-      }
-      setFcmStatus('active');
     } catch {
       setFcmStatus('fallback');
     }
   }, [user, profile]);
 
   useEffect(() => {
-    if (user && profile?.status === 'approved' && notifPerm === 'granted') {
+    if (!user || !profile) return;
+    if (profile.status === 'suspended') {
+      void user
+        .getIdToken()
+        .then((idToken) => unregisterPortalPush({idToken, portal: 'rider'}))
+        .catch(() => {});
+      return;
+    }
+    if (profile.status !== 'approved') return;
+    if (notifPerm === 'granted') {
       void syncRiderFcmDevice();
     }
-  }, [user, profile?.status, notifPerm, syncRiderFcmDevice]);
+    let unsub: (() => void) | null = null;
+    let cancelled = false;
+    void subscribeForegroundFcmMessages('rider').then((fn) => {
+      if (cancelled) fn();
+      else unsub = fn;
+    });
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, [user, profile, notifPerm, syncRiderFcmDevice]);
 
   // Hydrate cached rider assignments locally for offline continuity (live feed comes from Supabase realtime)
   useEffect(() => {
@@ -679,32 +669,11 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
     [assignments, selectedId],
   );
 
-  // Cash handover summaries
-  const codDeliveredList = useMemo(
-    () => assignments.filter((a) => a.status === 'delivered' && isCodAssignment(a)),
+  // Completed & past delivery records only (no financial totals)
+  const completedDeliveryCount = useMemo(
+    () => assignments.filter((a) => a.status === 'delivered').length,
     [assignments],
   );
-
-  const cashMetrics = useMemo(() => {
-    let withRiderPkr = 0;
-    let submittedPkr = 0;
-    let receivedAtCounterPkr = 0;
-    let withRiderCount = 0;
-
-    for (const a of codDeliveredList) {
-      const amount = typeof a.collectedCashPkr === 'number' ? a.collectedCashPkr : a.totalPkr || 0;
-      const st = effectiveCashStatus(a);
-      if (st === 'with_rider' || st === 'pending_collection') {
-        withRiderPkr += amount;
-        withRiderCount += 1;
-      } else if (st === 'submitted_by_rider') {
-        submittedPkr += amount;
-      } else if (st === 'received_at_counter') {
-        receivedAtCounterPkr += amount;
-      }
-    }
-    return {withRiderPkr, submittedPkr, receivedAtCounterPkr, withRiderCount};
-  }, [codDeliveredList]);
 
   // Push GPS coordinates to rider profile, own active assignments, and publicOrderTracking (only when explicitly shared)
   const pushLiveGpsCoords = useCallback(
@@ -916,20 +885,19 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
     setNotifPerm(perm);
     playRiderChime();
     if (perm === 'granted') {
-      void syncRiderFcmDevice();
-      showToast('success', 'Order alerts enabled! FCM push & real-time alerts are active.');
-      void showSystemNotification({
-        title: 'Dera Shanwari Rider Alerts Active',
-        body: 'New delivery assignments will alert you here. Accept to view customer details.',
-        tag: 'rider-test-alert',
-        mode: 'rider',
-      });
+      await syncRiderFcmDevice();
+      setNotificationsModalOpen(true);
     } else if (perm === 'denied') {
       showToast('error', 'Notifications blocked in browser settings. Enable Notifications for this site.');
+      setNotificationsModalOpen(true);
     }
   };
 
   const handleManualSignOut = async () => {
+    const idToken = await user?.getIdToken().catch(() => null);
+    if (idToken) {
+      await unregisterPortalPush({idToken, portal: 'rider'}).catch(() => {});
+    }
     await signOut(auth).catch(() => {});
   };
 
@@ -1042,7 +1010,6 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
       try {
         await updateRiderAssignmentStatusSupabase(assignment.id, 'accepted', {
           orderId: assignment.orderId,
-          isCod: isCodAssignment(assignment),
         });
       } catch (directErr) {
         if (auth.currentUser) {
@@ -1051,7 +1018,6 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
             assignmentId: assignment.id,
             orderId: assignment.orderId,
             nextStatus: 'accepted',
-            isCod: isCodAssignment(assignment),
           });
         } else {
           throw directErr;
@@ -1106,7 +1072,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
   const handleTransitionStatus = async (
     assignment: RiderAssignment,
     nextStatus: 'accepted' | 'arrived_restaurant' | 'picked_up' | 'arrived_customer' | 'delivered' | 'failed',
-    options?: {collectedCashPkr?: number; cashMismatchNote?: string; failureReason?: string},
+    options?: {failureReason?: string},
   ) => {
     if (!user || !profile) return;
     if (nextStatus === 'accepted') {
@@ -1118,20 +1084,41 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
     const eventId = `evt_rider_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
     try {
+      const currentlyOnline = typeof navigator === 'undefined' ? isOnlineNet : navigator.onLine;
       if (isSupabaseActive()) {
         const extraPayload = {
           orderId: assignment.orderId,
-          isCod: isCodAssignment(assignment),
-          collectedCashPkr:
-            nextStatus === 'delivered' && isCodAssignment(assignment)
-              ? (options?.collectedCashPkr ?? assignment.totalPkr ?? 0)
-              : undefined,
-          cashHandoverStatus:
-            nextStatus === 'delivered' && isCodAssignment(assignment)
-              ? ('with_rider' as const)
-              : undefined,
           failureReason: options?.failureReason,
         };
+        if (!currentlyOnline) {
+          await putOutboxItem(
+            createOutboxRecord({
+              collectionName: 'riderAssignments',
+              entityId: assignment.id,
+              type: 'update',
+              payload: {status: nextStatus, ...extraPayload, updatedAt: nowIso},
+              sourcePortal: 'rider',
+              userId: user.uid,
+              idempotencyKey: `rider_status_${assignment.id}_${nextStatus}_${nowIso}`,
+            }),
+          );
+          setAssignments((prev) => {
+            const updated = prev.map((item) =>
+              item.id === assignment.id ? {...item, status: nextStatus, updatedAt: nowIso} : item,
+            );
+            void saveLocalCacheKv(`rider_assignments_${user.uid}`, updated);
+            return updated;
+          });
+          await refreshRiderPendingCount();
+          showToast(
+            'info',
+            `Delivery #${assignment.orderNumber} saved offline (${nextStatus.replace(/_/g, ' ')}) — will sync automatically.`,
+          );
+          setDeliveringTarget(null);
+          setFailingTarget(null);
+          setBusyAction(null);
+          return;
+        }
         try {
           await updateRiderAssignmentStatusSupabase(assignment.id, nextStatus, extraPayload);
         } catch (directErr) {
@@ -1152,11 +1139,13 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
           ),
         );
         showToast('success', `Delivery #${assignment.orderNumber} updated to ${nextStatus.replace(/_/g, ' ')}.`);
+        setDeliveringTarget(null);
+        setFailingTarget(null);
         setBusyAction(null);
         return;
       }
 
-      // Build patches so both online Firestore batch and offline IndexedDB outbox stay identical
+      // Build patches so both online writes and offline IndexedDB outbox stay identical (delivery status only)
       const assignPatch: Record<string, unknown> = {
         status: nextStatus,
         lastEventId: eventId,
@@ -1171,24 +1160,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
       if (nextStatus === 'arrived_restaurant') assignPatch.arrivedRestaurantAt = nowIso;
       if (nextStatus === 'picked_up') assignPatch.pickedUpAt = nowIso;
       if (nextStatus === 'arrived_customer') assignPatch.arrivedCustomerAt = nowIso;
-
-      if (nextStatus === 'delivered') {
-        assignPatch.deliveredAt = nowIso;
-        if (isCodAssignment(assignment)) {
-          const collected =
-            typeof options?.collectedCashPkr === 'number' && Number.isFinite(options.collectedCashPkr)
-              ? Math.max(0, options.collectedCashPkr)
-              : assignment.totalPkr || 0;
-          assignPatch.collectedCashPkr = collected;
-          assignPatch.cashHandoverStatus = 'with_rider';
-          assignPatch.cashCollectedAt = nowIso;
-          if (options?.cashMismatchNote?.trim()) {
-            assignPatch.cashMismatchNote = options.cashMismatchNote.trim().slice(0, 300);
-          }
-        } else {
-          assignPatch.cashHandoverStatus = 'not_applicable';
-        }
-      }
+      if (nextStatus === 'delivered') assignPatch.deliveredAt = nowIso;
 
       if (nextStatus === 'failed') {
         const cleanFailure = (options?.failureReason || 'Customer unreachable').trim().slice(0, 300);
@@ -1209,31 +1181,12 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
           updatedAt: nowIso,
         };
       } else if (nextStatus === 'delivered' && assignment.orderId) {
-        const codOrder = isCodAssignment(assignment);
-        if (codOrder) {
-          const collected = Number(assignPatch.collectedCashPkr ?? assignment.totalPkr ?? 0);
-          trackingStatus = 'delivered';
-          orderPatch = {
-            status: 'delivered',
-            operationalState: 'DELIVERED_PENDING_HANDOVER',
-            paymentState: 'COD_COLLECTED_BY_RIDER',
-            codCollectedByRiderPkr: collected,
-            codCollectionStatus: 'collected_by_rider',
-            deliveredAt: nowIso,
-            updatedAt: nowIso,
-          };
-        } else {
-          // Verified online-paid orders complete directly with ZERO COD handover
-          trackingStatus = 'completed';
-          orderPatch = {
-            status: 'completed',
-            operationalState: 'COMPLETED',
-            paymentState: 'ONLINE_PAID_VERIFIED',
-            deliveredAt: nowIso,
-            completedAt: nowIso,
-            updatedAt: nowIso,
-          };
-        }
+        trackingStatus = 'delivered';
+        orderPatch = {
+          status: 'delivered',
+          deliveredAt: nowIso,
+          updatedAt: nowIso,
+        };
         clearActiveOrderOnRider = true;
       } else if (nextStatus === 'failed') {
         const cleanFailure = (options?.failureReason || 'Delivery issue reported by rider')
@@ -1245,7 +1198,6 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
             operationalState: 'READY',
             incompleteReason: 'delivery_failed',
             incompleteNote: cleanFailure,
-            paymentState: 'PAYMENT_ISSUE',
             needsAdminReview: true,
             riderId: '',
             riderName: '',
@@ -1270,10 +1222,10 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
         type: notifTypeMap[nextStatus],
         title: `Order ${assignment.orderNumber || assignment.orderId} · ${nextStatus.replace(/_/g, ' ')}`.slice(0, 160),
         message:
-          nextStatus === 'delivered' && isCodAssignment(assignment)
-            ? `${profile.name} delivered order & collected ${formatPkr(Number(assignPatch.collectedCashPkr || 0))} COD (cash with rider).`
+          nextStatus === 'delivered'
+            ? `${profile.name} marked delivery complete.`
             : nextStatus === 'failed'
-              ? `${profile.name} reported delivery issue (${String(assignPatch.failureReason || 'Unreachable')}). Order returned to Counter READY & flagged for Admin Review.`
+              ? `${profile.name} reported delivery issue (${String(assignPatch.failureReason || 'Unreachable')}).`
               : `${profile.name} updated status to ${nextStatus.replace(/_/g, ' ')}.`,
         orderId: assignment.orderId,
         riderId: user.uid,
@@ -1343,7 +1295,6 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
         await refreshRiderPendingCount();
       };
 
-      const currentlyOnline = typeof navigator === 'undefined' ? isOnlineNet : navigator.onLine;
       if (!currentlyOnline) {
         await queueOfflineTransition();
         showToast(
@@ -1383,121 +1334,14 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
       showToast(
         'success',
         nextStatus === 'delivered'
-          ? isCodAssignment(assignment)
-            ? `Delivered! ${formatPkr(Number(assignPatch.collectedCashPkr || 0))} added to your Cash-in-Hand counter balance.`
-            : 'Order marked Delivered!'
-          : `Status updated: ${nextStatus.replace(/_/g, ' ')}`,
+          ? 'Delivery marked complete!'
+          : `Delivery status updated: ${nextStatus.replace(/_/g, ' ')}`,
       );
       setDeliveringTarget(null);
       setFailingTarget(null);
     } catch (err) {
       console.error('Status transition error:', err);
       showToast('error', err instanceof Error ? err.message : 'Failed to update delivery status.');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleSubmitCashToCounter = async (assignment: RiderAssignment) => {
-    if (!user || !profile) return;
-    const currentCashStatus = effectiveCashStatus(assignment);
-    if (currentCashStatus === 'submitted_by_rider' || currentCashStatus === 'received_at_counter') {
-      showToast('info', 'This COD handover is already submitted or confirmed at Counter.');
-      return;
-    }
-    setBusyAction(`cash_${assignment.id}`);
-    const nowIso = new Date().toISOString();
-    const amount =
-      typeof assignment.collectedCashPkr === 'number'
-        ? assignment.collectedCashPkr
-        : assignment.totalPkr || 0;
-    const cashPatch: Record<string, unknown> = {
-      cashHandoverStatus: 'submitted_by_rider',
-      cashSubmittedAt: nowIso,
-      updatedAt: nowIso,
-    };
-    const notifId = `notif_cash_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const notifPayload: Record<string, unknown> = {
-      id: notifId,
-      type: 'rider_cash_submitted',
-      title: `Cash Submitted · ${assignment.orderNumber || assignment.orderId}`,
-      message: `${profile.name} handed over ${formatPkr(amount)} to the restaurant counter. Tap Confirm in Riders & Cash Ledger.`,
-      orderId: assignment.orderId,
-      riderId: user.uid,
-      status: 'logged',
-      read: false,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-
-    const queueOfflineCash = async () => {
-      await putOutboxItem(
-        createOutboxRecord({
-          collectionName: 'riderAssignments',
-          entityId: assignment.id,
-          type: 'update',
-          payload: cashPatch,
-          sourcePortal: 'rider',
-          userId: user.uid,
-          idempotencyKey: `rider_cash_${assignment.id}_${nowIso}`,
-        }),
-      );
-      await putOutboxItem(
-        createOutboxRecord({
-          collectionName: 'notifications',
-          entityId: notifId,
-          type: 'set',
-          payload: notifPayload,
-          sourcePortal: 'rider',
-          userId: user.uid,
-          idempotencyKey: `rider_cash_notif_${notifId}`,
-        }),
-      );
-      setAssignments((prev) => {
-        const updated = prev.map((a) =>
-          a.id === assignment.id ? ({...a, ...cashPatch} as RiderAssignment) : a,
-        );
-        void saveLocalCacheKv(`rider_assignments_${user.uid}`, updated);
-        return updated;
-      });
-      await refreshRiderPendingCount();
-    };
-
-    try {
-      const currentlyOnline = typeof navigator === 'undefined' ? isOnlineNet : navigator.onLine;
-      if (!currentlyOnline) {
-        await queueOfflineCash();
-        showToast('info', `Cash handover (${formatPkr(amount)}) queued offline — will sync automatically when online.`);
-        return;
-      }
-
-      if (!isSupabaseActive()) {
-        const cfgErr = getOperationalBackendConfigError() || 'Operational backend (Supabase) is not configured.';
-        recordOpsError('rider_cash_handover', new Error(cfgErr));
-        throw new Error(cfgErr);
-      }
-      try {
-        const supabase = getSupabaseBrowserClient();
-        if (!supabase) throw new Error('Supabase client is unavailable.');
-        const {error} = await supabase
-          .from('rider_assignments')
-          .update({cash_handover_status: 'submitted_by_rider', updated_at: nowIso})
-          .eq('external_id', assignment.id);
-        if (error) throw error;
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message.toLowerCase() : '';
-        if (!navigator.onLine || errMsg.includes('offline') || errMsg.includes('network') || errMsg.includes('fetch')) {
-          await queueOfflineCash();
-          showToast('info', `Cash handover (${formatPkr(amount)}) queued offline — will sync automatically.`);
-          return;
-        }
-        throw err;
-      }
-
-      showToast('success', `Marked ${formatPkr(amount)} as given to counter. Waiting for Admin confirmation.`);
-    } catch (err) {
-      console.error('Cash submission error:', err);
-      showToast('error', err instanceof Error ? err.message : 'Failed to submit cash handover.');
     } finally {
       setBusyAction(null);
     }
@@ -1528,15 +1372,15 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
             />
             <div>
               <h1 className="text-xl font-black text-white">Dera Shanwari Rider</h1>
-              <p className="text-xs text-slate-400">Live Orders · Customer GPS · Cash Counter Sync</p>
+              <p className="text-xs text-slate-400">Assigned Deliveries · Customer GPS · Delivery Status Sync</p>
             </div>
           </div>
 
           <div className="rounded-2xl bg-slate-900/80 border border-slate-800 p-4 space-y-2 text-xs text-slate-300">
             <div className="font-bold text-emerald-300">How Rider Delivery Works:</div>
-            <p>1. Sign in with Google to receive instant order notifications from Admin.</p>
-            <p>2. Open any assigned order to see Customer GPS pin, Call &amp; WhatsApp buttons.</p>
-            <p>3. Stream your live GPS to Customer &amp; record COD cash handed to counter.</p>
+            <p>1. Sign in with Google to receive assigned delivery notifications.</p>
+            <p>2. Open any assigned delivery to see Customer GPS pin, address, Call &amp; WhatsApp buttons.</p>
+            <p>3. Stream your live GPS to Customer &amp; update delivery completion status (auto-syncs offline).</p>
           </div>
 
           {authError && (
@@ -1790,19 +1634,20 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
 
             <button
               type="button"
-              onClick={() => void handleEnableNotifications()}
-              title={
-                notifPerm === 'granted'
-                  ? 'Background notifications enabled'
-                  : 'Tap to enable pop-up order alerts'
-              }
+              data-testid="rider-notifications-btn"
+              onClick={() => setNotificationsModalOpen(true)}
+              title="Push Notification Settings & Status"
               className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer ${
-                notifPerm === 'granted'
+                notifPerm === 'granted' && fcmStatus === 'active'
                   ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
-                  : 'bg-amber-500/20 border-amber-400/50 text-amber-300 animate-pulse'
+                  : 'bg-amber-500/20 border-amber-400/50 text-amber-300'
               }`}
             >
-              {notifPerm === 'granted' ? <BellRing className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
+              {notifPerm === 'granted' && fcmStatus === 'active' ? (
+                <BellRing className="w-4 h-4" />
+              ) : (
+                <Bell className="w-4 h-4" />
+              )}
             </button>
 
             <button
@@ -1849,7 +1694,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
           <div className="rounded-2xl bg-amber-500/20 border border-amber-400/50 px-4 py-2.5 text-xs text-amber-100 flex items-center gap-2 font-semibold">
             <WifiOff className="w-4 h-4 text-amber-300 shrink-0" />
             <span>
-              Offline Mode — Delivery status &amp; COD cash updates are queued locally in IndexedDB ({riderPendingSyncCount} pending) and auto-sync when online.
+              Offline Mode — Delivery status updates are queued locally in IndexedDB ({riderPendingSyncCount} pending) and auto-sync when online.
             </span>
           </div>
         </div>
@@ -1925,9 +1770,16 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
         </div>
       ) : fcmStatus === 'fallback' ? (
         <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3">
-          <div className="rounded-xl bg-slate-900/80 border border-slate-700 px-3.5 py-2 text-[11px] text-slate-300">
-            Live real-time order alerts are active while app is open. Full background push requires FCM VAPID key &amp; Android battery optimization turned off.
-          </div>
+          <button
+            type="button"
+            onClick={() => setNotificationsModalOpen(true)}
+            className="w-full text-left rounded-xl bg-slate-900/80 border border-slate-700 hover:border-amber-400/50 px-3.5 py-2 text-[11px] text-slate-300 flex items-center justify-between gap-2 cursor-pointer"
+          >
+            <span>
+              Background FCM push is not active yet (check VAPID key / backend FCM setup). Tap to inspect Notification Settings.
+            </span>
+            <span className="text-amber-300 font-bold shrink-0">Settings</span>
+          </button>
         </div>
       ) : null}
 
@@ -1957,27 +1809,25 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
           <button
             type="button"
             onClick={() => {
-              setActiveTab('cash');
+              setActiveTab('history');
               setSelectedId(null);
             }}
             className={`p-3.5 rounded-2xl border text-left transition cursor-pointer ${
-              activeTab === 'cash'
-                ? 'bg-amber-500/15 border-amber-400/50 text-white'
+              activeTab === 'history'
+                ? 'bg-cyan-500/15 border-cyan-400/50 text-white'
                 : 'bg-slate-900/70 border-slate-800 text-slate-300'
             }`}
           >
             <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>Cash to Handover</span>
-              <Wallet className="w-4 h-4 text-amber-400" />
+              <span>Delivery History</span>
+              <Clock className="w-4 h-4 text-cyan-400" />
             </div>
-            <div className="text-2xl font-black text-amber-300 mt-1 tabular-nums">
-              {formatPkr(cashMetrics.withRiderPkr)}
+            <div className="text-2xl font-black text-cyan-300 mt-1 tabular-nums">
+              {completedDeliveryCount}
             </div>
-            {cashMetrics.withRiderCount > 0 && (
-              <div className="text-[11px] text-amber-200/80">
-                {cashMetrics.withRiderCount} order(s) to give counter
-              </div>
-            )}
+            <div className="text-[11px] text-slate-400">
+              {recentHistory.length} total recorded
+            </div>
           </button>
         </div>
 
@@ -2082,19 +1932,8 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
                   </div>
                 </div>
                 <div className="text-right">
-                  <div className="text-xl font-black text-amber-300 tabular-nums">
-                    {formatPkr(selectedAssignment.totalPkr || 0)}
-                  </div>
-                  <span
-                    className={`inline-block mt-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase ${
-                      isCodAssignment(selectedAssignment)
-                        ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40'
-                        : 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
-                    }`}
-                  >
-                    {isCodAssignment(selectedAssignment)
-                      ? 'COD — COLLECT CASH'
-                      : 'ONLINE PAID — DO NOT COLLECT CASH'}
+                  <span className="inline-block px-2.5 py-1 rounded-full text-[11px] font-bold uppercase bg-cyan-500/20 text-cyan-200 border border-cyan-400/40">
+                    {String(selectedAssignment.status || 'assigned').replace(/_/g, ' ')}
                   </span>
                 </div>
               </div>
@@ -2289,15 +2128,11 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
                       <button
                         type="button"
                         disabled={Boolean(busyAction)}
-                        onClick={() => {
-                          setDeliveringTarget(selectedAssignment);
-                          setCollectedInput(String(Math.round(selectedAssignment.totalPkr || 0)));
-                          setMismatchNote('');
-                        }}
+                        onClick={() => setDeliveringTarget(selectedAssignment)}
                         className="py-3.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                       >
                         <CheckCircle2 className="w-5 h-5" />
-                        <span>Mark Delivered &amp; Cash (ڈیلیور ہو گیا)</span>
+                        <span>Mark Delivered (ڈیلیور ہو گیا)</span>
                       </button>
                     )}
                   </div>
@@ -2315,40 +2150,22 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
                   </button>
                 </div>
               )}
-
-              {/* Delivered Cash Handover Button right on detail screen too */}
-              {selectedAssignment.status === 'delivered' &&
-                isCodAssignment(selectedAssignment) &&
-                effectiveCashStatus(selectedAssignment) === 'with_rider' && (
-                  <button
-                    type="button"
-                    disabled={busyAction === `cash_${selectedAssignment.id}`}
-                    onClick={() => void handleSubmitCashToCounter(selectedAssignment)}
-                    className="w-full py-3.5 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                  >
-                    <Wallet className="w-4 h-4" />
-                    <span>
-                      Cash Given to Counter ({formatPkr(selectedAssignment.collectedCashPkr ?? selectedAssignment.totalPkr ?? 0)})
-                    </span>
-                  </button>
-                )}
             </div>
           </div>
         ) : activeTab === 'orders' ? (
-          /* ACTIVE ORDERS LIST */
+          /* ACTIVE DELIVERIES LIST (Delivery Records Only — Zero Financial Data) */
           <div className="space-y-3">
             {activeAssignments.length === 0 ? (
               <div className="rounded-3xl bg-[#0b1222] border border-slate-800 p-8 text-center space-y-2">
                 <Truck className="w-10 h-10 text-slate-600 mx-auto" />
                 <div className="font-bold text-slate-200">No Active Deliveries Right Now</div>
                 <p className="text-xs text-slate-400">
-                  Keep your status <strong>ONLINE</strong>. As soon as Admin assigns a ready order, you will get an instant ring &amp; pop-up alert.
+                  Keep your status <strong>ONLINE</strong>. As soon as a delivery is assigned, you will receive an alert with pickup and customer drop-off details.
                 </p>
               </div>
             ) : (
               activeAssignments.map((a) => {
                 const unlocked = isRiderAuthorizedForCustomerDetails(a.status);
-                const isCod = isCodAssignment(a);
                 return (
                   <button
                     key={a.id}
@@ -2370,17 +2187,8 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
                           {unlocked ? a.customerName || 'Customer' : 'Pickup · Dera Shanwari Counter'}
                         </div>
                       </div>
-                      <div className="text-right">
-                        <div className="text-base font-black text-amber-300 tabular-nums">
-                          {formatPkr(a.totalPkr || 0)}
-                        </div>
-                        <div
-                          className={`text-[10px] font-extrabold ${
-                            isCod ? 'text-amber-300' : 'text-emerald-300'
-                          }`}
-                        >
-                          {isCod ? 'COD — Collect Cash' : 'ONLINE PAID — NO CASH'}
-                        </div>
+                      <div className="text-right text-[11px] text-slate-400 font-mono">
+                        {formatKarachiTime(a.assignedAt || a.updatedAt)}
                       </div>
                     </div>
 
@@ -2389,7 +2197,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
                       <span className="line-clamp-2">
                         {unlocked
                           ? a.deliveryAddress || 'Tap to open Customer GPS Pin'
-                          : 'Accept order to unlock customer address, phone & GPS map'}
+                          : 'Accept delivery to unlock customer address, phone & GPS map'}
                       </span>
                     </div>
 
@@ -2397,7 +2205,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
                       <span>
                         {unlocked
                           ? 'Tap to view Live Map, Call & WhatsApp →'
-                          : 'Tap to Accept Order →'}
+                          : 'Tap to Accept Delivery →'}
                       </span>
                       {unlocked && a.customerPhone && (
                         <span className="text-slate-400 font-mono">{a.customerPhone}</span>
@@ -2407,190 +2215,82 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
                 );
               })
             )}
-
-            {/* Recent Delivery History */}
-            {recentHistory.length > 0 && (
-              <div className="pt-2 space-y-2">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-1">
-                  Recent Delivery History ({recentHistory.length})
-                </div>
-                <div className="space-y-2">
-                  {recentHistory.map((h) => {
-                    const isCod = isCodAssignment(h);
-                    const cashSt = effectiveCashStatus(h);
-                    return (
-                      <div
-                        key={h.id}
-                        className="rounded-2xl bg-[#0b1222]/80 border border-slate-800/90 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-mono font-bold text-slate-200">{h.orderNumber || h.orderId}</span>
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
-                                h.status === 'delivered'
-                                  ? 'bg-emerald-500/15 text-emerald-300'
-                                  : 'bg-rose-500/15 text-rose-300'
-                              }`}
-                            >
-                              {h.status}
-                            </span>
-                            {h.status === 'delivered' && isCod && (
-                              <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                                  cashSt === 'received_at_counter'
-                                    ? 'bg-emerald-500/15 text-emerald-300'
-                                    : cashSt === 'submitted_by_rider'
-                                      ? 'bg-cyan-500/15 text-cyan-200'
-                                      : 'bg-amber-500/15 text-amber-300'
-                                }`}
-                              >
-                                {cashSt === 'received_at_counter'
-                                  ? 'Counter Received ✓'
-                                  : cashSt === 'submitted_by_rider'
-                                    ? 'Handover Pending Confirm'
-                                    : 'Cash to Handover'}
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                            {formatKarachiTime(h.deliveredAt || h.failedAt || h.declinedAt || h.updatedAt)}
-                            {h.failureReason ? ` · Issue: ${h.failureReason}` : ''}
-                          </div>
-                        </div>
-                        <div className="text-right shrink-0 font-mono font-bold text-slate-200 tabular-nums">
-                          {formatPkr(h.totalPkr || 0)}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
           </div>
         ) : (
-          /* CASH COLLECTION & COUNTER HANDOVER TAB */
-          <div className="space-y-4">
-            <div className="grid grid-cols-3 gap-2">
-              <div className="rounded-2xl bg-amber-500/10 border border-amber-400/35 p-3">
-                <div className="text-[10px] font-bold text-amber-200 uppercase">Cash to Handover</div>
-                <div className="text-base sm:text-lg font-black text-amber-300 mt-1 tabular-nums">
-                  {formatPkr(cashMetrics.withRiderPkr)}
+          /* DELIVERY HISTORY TAB (Delivery Records Only — Strictly No Financial Data) */
+          <div className="space-y-3" data-testid="rider-delivery-history-tab">
+            <div className="rounded-2xl bg-[#0b1222] border border-slate-800 px-4 py-3 flex items-center justify-between text-xs">
+              <div>
+                <div className="font-bold text-white">Delivery History</div>
+                <div className="text-[11px] text-slate-400">
+                  Order ID, delivery address, timestamps &amp; delivery completion status
                 </div>
               </div>
-              <div className="rounded-2xl bg-cyan-500/10 border border-cyan-400/35 p-3">
-                <div className="text-[10px] font-bold text-cyan-200 uppercase">Submitted</div>
-                <div className="text-base sm:text-lg font-black text-cyan-300 mt-1 tabular-nums">
-                  {formatPkr(cashMetrics.submittedPkr)}
-                </div>
-              </div>
-              <div className="rounded-2xl bg-emerald-500/10 border border-emerald-400/35 p-3">
-                <div className="text-[10px] font-bold text-emerald-200 uppercase">Counter Received ✓</div>
-                <div className="text-base sm:text-lg font-black text-emerald-300 mt-1 tabular-nums">
-                  {formatPkr(cashMetrics.receivedAtCounterPkr)}
-                </div>
-              </div>
+              <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 font-bold">
+                {completedDeliveryCount} Delivered
+              </span>
             </div>
 
-            {codDeliveredList.length === 0 ? (
+            {recentHistory.length === 0 ? (
               <div className="rounded-3xl bg-[#0b1222] border border-slate-800 p-8 text-center text-xs text-slate-400">
-                No COD deliveries recorded yet. When you deliver a Cash on Delivery order, it appears here so you can submit the cash to the restaurant counter.
+                No completed or past deliveries recorded yet.
               </div>
             ) : (
               <div className="space-y-2.5">
-                {codDeliveredList.map((a) => {
-                  const st = effectiveCashStatus(a);
-                  const amount = typeof a.collectedCashPkr === 'number' ? a.collectedCashPkr : a.totalPkr || 0;
-                  return (
-                    <div
-                      key={a.id}
-                      className="rounded-2xl bg-[#0b1222] border border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3"
-                    >
-                      <div className="space-y-0.5">
-                        <div className="text-xs font-black text-white">
-                          {a.orderNumber || a.orderId} · {a.customerName || 'Customer'}
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          Delivered {formatKarachiTime(a.deliveredAt || a.updatedAt)}
-                        </div>
-                        <div className="text-sm font-black text-amber-300 tabular-nums">
-                          Collected: {formatPkr(amount)}
-                        </div>
+                {recentHistory.map((h) => (
+                  <div
+                    key={h.id}
+                    className="rounded-2xl bg-[#0b1222] border border-slate-800 p-4 space-y-1.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-mono font-bold text-white">{h.orderNumber || h.orderId}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                            h.status === 'delivered'
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : 'bg-rose-500/15 text-rose-300'
+                          }`}
+                        >
+                          {h.status}
+                        </span>
                       </div>
-
-                      <div>
-                        {st === 'received_at_counter' ? (
-                          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-xs font-bold">
-                            <CheckCircle2 className="w-4 h-4" />
-                            <span>Counter Received ✓</span>
-                          </span>
-                        ) : st === 'submitted_by_rider' ? (
-                          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 text-xs font-bold">
-                            <Clock className="w-4 h-4" />
-                            <span>Waiting Admin Confirm</span>
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={busyAction === `cash_${a.id}`}
-                            onClick={() => void handleSubmitCashToCounter(a)}
-                            className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black cursor-pointer disabled:opacity-50"
-                          >
-                            Cash Given to Counter
-                          </button>
-                        )}
-                      </div>
+                      <span className="text-[11px] text-slate-400 font-mono">
+                        {formatKarachiTime(h.deliveredAt || h.failedAt || h.declinedAt || h.updatedAt)}
+                      </span>
                     </div>
-                  );
-                })}
+                    {h.customerName && (
+                      <div className="text-slate-200 font-semibold">{h.customerName}</div>
+                    )}
+                    {h.deliveryAddress && (
+                      <div className="text-[11px] text-slate-400 flex items-start gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-orange-400 shrink-0 mt-0.5" />
+                        <span>{h.deliveryAddress}</span>
+                      </div>
+                    )}
+                    {h.failureReason && (
+                      <div className="text-[11px] text-rose-300">Issue: {h.failureReason}</div>
+                    )}
+                  </div>
+                ))}
               </div>
             )}
           </div>
         )}
       </main>
 
-      {/* Deliver & Record Cash Modal */}
+      {/* Confirm Delivery Modal (Operational Confirmation Only — No Cash Input) */}
       {deliveringTarget && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="max-w-sm w-full rounded-3xl bg-[#0b1222] border border-slate-700 p-5 space-y-4">
             <h3 className="text-lg font-black text-white">Confirm Delivery</h3>
             <p className="text-xs text-slate-300">
-              Order <strong>{deliveringTarget.orderNumber}</strong> for{' '}
-              <strong>{deliveringTarget.customerName}</strong>
+              Mark order <strong>{deliveringTarget.orderNumber || deliveringTarget.orderId}</strong> for{' '}
+              <strong>{deliveringTarget.customerName || 'Customer'}</strong> as delivered?
             </p>
-
-            {isCodAssignment(deliveringTarget) ? (
-              <div className="space-y-3">
-                <div>
-                  <label className="text-xs font-bold text-amber-300 block mb-1">
-                    Cash Collected from Customer (PKR)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={collectedInput}
-                    onChange={(e) => setCollectedInput(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-amber-400/50 text-white text-base font-black"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs text-slate-400 block mb-1">
-                    Note (only if cash differs from {formatPkr(deliveringTarget.totalPkr || 0)})
-                  </label>
-                  <input
-                    value={mismatchNote}
-                    onChange={(e) => setMismatchNote(e.target.value)}
-                    placeholder="Optional cash note..."
-                    className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white"
-                  />
-                </div>
-              </div>
-            ) : (
-              <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/40 p-3 text-xs text-emerald-200 font-bold">
-                ONLINE PAID — DO NOT COLLECT CASH. Tapping Confirm completes this delivery directly
-                with no COD cash handover required.
-              </div>
-            )}
+            <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/35 p-3 text-xs text-emerald-200">
+              Delivery completion timestamp will be saved immediately and synced automatically.
+            </div>
 
             <div className="flex items-center gap-2 pt-1">
               <button
@@ -2603,12 +2303,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
               <button
                 type="button"
                 disabled={Boolean(busyAction)}
-                onClick={() =>
-                  void handleTransitionStatus(deliveringTarget, 'delivered', {
-                    collectedCashPkr: Number(collectedInput || 0),
-                    cashMismatchNote: mismatchNote,
-                  })
-                }
+                onClick={() => void handleTransitionStatus(deliveringTarget, 'delivered')}
                 className="flex-1 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black cursor-pointer disabled:opacity-50"
               >
                 Confirm Delivered
@@ -2779,6 +2474,10 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
                     onClick={async () => {
                       setIsDeletingProfile(true);
                       try {
+                        const idToken = await user.getIdToken().catch(() => null);
+                        if (idToken) {
+                          await unregisterPortalPush({idToken, portal: 'rider'}).catch(() => {});
+                        }
                         await deleteUser(user).catch(() => {});
                         localStorage.clear();
                         await signOut(auth).catch(() => {});
@@ -2794,6 +2493,44 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Rider Push Notification Settings Modal */}
+      {notificationsModalOpen && profile && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+          onClick={() => setNotificationsModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[90vh] rounded-t-3xl sm:rounded-3xl bg-slate-950 border border-slate-800 flex flex-col overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-800">
+              <div className="flex items-center gap-2 text-white">
+                <Bell className="w-4 h-4 text-amber-400" />
+                <h3 className="text-sm font-extrabold">Rider Notification Settings</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNotificationsModalOpen(false)}
+                className="w-8 h-8 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto flex-1">
+              <NotificationSettingsPanel
+                portal="rider"
+                riderId={profile.id}
+                theme="dark"
+                onStatusChange={(st) => {
+                  setNotifPerm(st.permission);
+                  setFcmStatus(st.tokenRegistered && st.fcmPushConfigured && st.enabled ? 'active' : 'fallback');
+                }}
+              />
+            </div>
           </div>
         </div>
       )}

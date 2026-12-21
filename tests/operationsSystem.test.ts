@@ -373,7 +373,7 @@ test('Rider pre-accept push notification payload strictly strips customer phone 
   assert.equal(serialized.includes('Secret Customer'), false);
   assert.equal(push.eventId, 'evt_push_1');
   assert.equal(push.orderId, order.id);
-  assert.equal(push.paymentBadge, 'COD_COLLECT_CASH');
+  assert.equal(/\b(?:3200|3,200|pkr|rs|cod|collect cash)\b/i.test(serialized), false);
 
   const paidOrder = makeOrder({
     orderNumber: 'DS-9992',
@@ -387,7 +387,7 @@ test('Rider pre-accept push notification payload strictly strips customer phone 
     riderId: 'rider_1',
     eventId: 'evt_push_2',
   });
-  assert.equal(paidPush.paymentBadge, 'ONLINE_PAID_DO_NOT_COLLECT_CASH');
+  assert.equal(/\b(?:pkr|rs|cod|online paid|payment)\b/i.test(JSON.stringify(paidPush)), false);
 });
 
 test('Firebase client enforces experimentalForceLongPolling and persistent auth; Admin disables auto-print', () => {

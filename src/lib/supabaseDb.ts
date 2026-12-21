@@ -1159,15 +1159,34 @@ export async function upsertCollectionDocSupabase(
       break;
     case 'orders': {
       const orderPayload = {...(payload as unknown as OrderRecord), id: docId};
-      const mappedOrder = mapOrderToSupabaseRow(orderPayload);
-      const {data: savedOrder, error: ordErr} = await supabase
-        .from('orders')
-        .upsert(mappedOrder, {onConflict: 'external_id'})
-        .select('id')
-        .single();
-      if (ordErr) throw new Error(formatSupabaseFriendlyError(ordErr));
+      const mappedOrder: Record<string, unknown> = {...mapOrderToSupabaseRow(orderPayload)};
+      let savedOrder: {id: string} | null = null;
+      let lastErr: unknown = null;
+
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const res = await supabase
+          .from('orders')
+          .upsert(mappedOrder, {onConflict: 'external_id'})
+          .select('id')
+          .single();
+        if (!res.error) {
+          savedOrder = (res.data as {id: string}) || null;
+          lastErr = null;
+          break;
+        }
+        lastErr = res.error;
+        const msg = String(res.error.message || '');
+        const missingColMatch = msg.match(/Could not find the '([^']+)' column of 'orders' in the schema cache/i);
+        if (missingColMatch && missingColMatch[1] && Object.prototype.hasOwnProperty.call(mappedOrder, missingColMatch[1])) {
+          delete mappedOrder[missingColMatch[1]];
+          continue;
+        }
+        break;
+      }
+
+      if (lastErr) throw new Error(formatSupabaseFriendlyError(lastErr));
       if (Array.isArray(orderPayload.items) && orderPayload.items.length > 0 && savedOrder) {
-        const orderUuid = String((savedOrder as {id: string}).id);
+        const orderUuid = String(savedOrder.id);
         const {error: delItemsErr} = await supabase.from('order_items').delete().eq('order_id', orderUuid);
         if (delItemsErr) throw new Error(formatSupabaseFriendlyError(delItemsErr));
         const itemRows = orderPayload.items.map((it) => mapOrderItemToSupabaseRow(orderUuid, it));
@@ -1824,3 +1843,40 @@ export async function checkSupabaseOpsHealth(): Promise<{
     };
   }
 }
+
+export async function softDeleteOrderViaServerProxy(params: {
+  firebaseIdToken: string;
+  orderId: string;
+  reason: string;
+}): Promise<{ok: boolean; orderId: string; deletedAt: string; deletedBy: string; deleteReason: string}> {
+  const resp = await fetch('/api/ops/orders/soft-delete', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${params.firebaseIdToken}`,
+    },
+    body: JSON.stringify({
+      orderId: params.orderId,
+      reason: params.reason,
+    }),
+  });
+  const body = (await resp.json().catch(() => ({}))) as {
+    ok?: boolean;
+    orderId?: string;
+    deletedAt?: string;
+    deletedBy?: string;
+    deleteReason?: string;
+    error?: string;
+  };
+  if (!resp.ok || !body.ok) {
+    throw new Error(body.error || `Archive/delete request failed (${resp.status}).`);
+  }
+  return {
+    ok: true,
+    orderId: String(body.orderId || params.orderId),
+    deletedAt: String(body.deletedAt || new Date().toISOString()),
+    deletedBy: String(body.deletedBy || ''),
+    deleteReason: String(body.deleteReason || params.reason),
+  };
+}
+

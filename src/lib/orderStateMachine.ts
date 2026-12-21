@@ -573,8 +573,9 @@ export function canCounterCompleteOrderDirectly(
 }
 
 /**
- * Builds a privacy-safe Rider push notification payload for a new assignment.
- * STRICT PRIVACY RULE: Never include customer phone number or street address before rider accepts!
+ * Builds a privacy-safe & financially-isolated Rider push notification payload for a new assignment.
+ * STRICT PRIVACY & FINANCIAL RULE: Never include customer phone, street address, payment amounts,
+ * or financial records in Rider push notifications!
  */
 export function buildSafeRiderAssignmentPushPayload(params: {
   order: Pick<OrderRecord, 'id' | 'orderNumber' | 'totalPkr' | 'orderType' | 'paymentMethod' | 'paymentStatus' | 'paymentVerificationStatus' | 'paymentState'>;
@@ -587,23 +588,18 @@ export function buildSafeRiderAssignmentPushPayload(params: {
   orderId: string;
   assignmentId: string;
   orderNumber: string;
-  paymentBadge: 'ONLINE_PAID_DO_NOT_COLLECT_CASH' | 'COD_COLLECT_CASH';
   title: string;
   body: string;
 } {
-  const onlinePaid = isVerifiedOnlinePaid(params.order);
-  const paymentBadge = onlinePaid ? 'ONLINE_PAID_DO_NOT_COLLECT_CASH' : 'COD_COLLECT_CASH';
-  const title = `New Delivery Assignment · #${params.order.orderNumber}`;
-  const body = onlinePaid
-    ? `Order #${params.order.orderNumber} ready for pickup. ONLINE PAID — DO NOT COLLECT CASH. Open Rider App to accept.`
-    : `Order #${params.order.orderNumber} ready for pickup (COD Rs ${Math.round(params.order.totalPkr || 0)}). Open Rider App to accept.`;
+  const orderNum = params.order.orderNumber || params.order.id;
+  const title = `New Delivery Assigned · #${orderNum}`;
+  const body = `Delivery order #${orderNum} is ready for pickup. Tap to open your assigned delivery.`;
   return {
     eventId: params.eventId,
     riderId: params.riderId,
     orderId: params.order.id,
     assignmentId: params.assignmentId,
-    orderNumber: params.order.orderNumber,
-    paymentBadge,
+    orderNumber: orderNum,
     title,
     body,
   };

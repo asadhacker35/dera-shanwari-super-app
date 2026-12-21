@@ -20,6 +20,7 @@ import {
   Edit3,
   ExternalLink,
   Eye,
+  History,
   Lock,
   LogIn,
   LogOut,
@@ -60,6 +61,14 @@ import {
   tableOpenOrderSupabase,
   tableTransferSupabase,
 } from '../lib/supabaseDb';
+import {PortalSyncHistoryModal} from './PortalSyncHistoryModal';
+import {
+  checkServerConnectivity,
+  patchSyncHistoryEntry,
+  recordSyncHistoryEntry,
+  syncOfflineOpsViaServerProxy,
+  type BatchSyncOperationInput,
+} from '../lib/offlineSyncEngine';
 import {
   getAvailableTransferTargets,
   validateTableTransfer,
@@ -91,6 +100,27 @@ import {
   type OrderLineItem,
   type OrderRecord,
 } from '../types';
+
+const WAITER_BUMP_QUEUE_KEY = 'dera_waiter_bump_queue_v1';
+
+function readWaiterBumpQueue(): BatchSyncOperationInput[] {
+  try {
+    const raw = localStorage.getItem(WAITER_BUMP_QUEUE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as BatchSyncOperationInput[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeWaiterBumpQueue(ops: BatchSyncOperationInput[]): void {
+  try {
+    localStorage.setItem(WAITER_BUMP_QUEUE_KEY, JSON.stringify(ops));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface WaiterAppProps {
   onBackToAdmin?: () => void;
@@ -175,6 +205,112 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40',
     };
   }, [isOnline, isSyncing, lastSyncError, pendingSyncCount, syncHealthState.state]);
+
+  const [syncHistoryOpen, setSyncHistoryOpen] = useState(false);
+  const [pendingBumpCount, setPendingBumpCount] = useState<number>(() => readWaiterBumpQueue().length);
+
+  const flushWaiterBumpQueue = React.useCallback(async () => {
+    const queue = readWaiterBumpQueue();
+    setPendingBumpCount(queue.length);
+    if (queue.length === 0 || !isOnline || !auth.currentUser) return;
+    const conn = await checkServerConnectivity();
+    if (!conn.online) return;
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      const results = await syncOfflineOpsViaServerProxy({
+        idToken,
+        deviceId: getOrCreateDeviceId(),
+        portal: 'waiter',
+        operations: queue,
+      });
+      const remaining: BatchSyncOperationInput[] = [];
+      for (const op of queue) {
+        const res = results.find((r) => r.eventId === op.eventId);
+        if (!res) {
+          remaining.push(op);
+          continue;
+        }
+        if (res.status === 'applied' || res.status === 'duplicate_skipped') {
+          await patchSyncHistoryEntry(op.orderId, {
+            bumpSyncStatus: 'synced',
+            syncStatus: 'synced_to_admin',
+            failureReason: undefined,
+          });
+        } else if (res.status === 'conflict') {
+          await patchSyncHistoryEntry(op.orderId, {
+            bumpSyncStatus: 'conflict',
+            syncStatus: 'conflict',
+            failureReason: res.error || 'Server conflict on Bump',
+          });
+        } else {
+          remaining.push(op);
+          await patchSyncHistoryEntry(op.orderId, {
+            bumpSyncStatus: 'failed',
+            syncStatus: 'sync_failed',
+            failureReason: res.error || 'Bump sync failed',
+          });
+        }
+      }
+      writeWaiterBumpQueue(remaining);
+      setPendingBumpCount(remaining.length);
+      if (remaining.length < queue.length) {
+        void refreshOrdersNow();
+      }
+    } catch {
+      // Keep queued bumps durable for next automatic retry
+    }
+  }, [isOnline, refreshOrdersNow]);
+
+  useEffect(() => {
+    if (isOnline && user && pendingBumpCount > 0) {
+      void flushWaiterBumpQueue();
+    }
+  }, [flushWaiterBumpQueue, isOnline, pendingBumpCount, user]);
+
+  const handleBumpWaiterOrder = async (ord: OrderRecord) => {
+    const nowIso = new Date().toISOString();
+    const opId = `bump_${ord.id}_${Date.now()}`;
+    const bumpOp: BatchSyncOperationInput = {
+      eventId: opId,
+      idempotencyKey: `bump_${ord.id}_${ord.orderRevision || ord.revision || 1}`,
+      operationType: 'bump_order',
+      orderId: ord.id,
+      expectedRevision: ord.revision || ord.orderRevision || 1,
+      clientUpdatedAt: nowIso,
+      payload: {
+        orderId: ord.id,
+        tableId: ord.tableId,
+        note: 'Bumped by Waiter App',
+      },
+    };
+    const nextQueue = [...readWaiterBumpQueue().filter((x) => x.orderId !== ord.id), bumpOp];
+    writeWaiterBumpQueue(nextQueue);
+    setPendingBumpCount(nextQueue.length);
+
+    await recordSyncHistoryEntry({
+      eventId: ord.id,
+      localRecordId: ord.id,
+      serverRecordId: ord.id,
+      orderNumber: ord.orderNumber,
+      portal: 'waiter',
+      operationType: 'bump_order',
+      source: 'waiter',
+      tableLabel: ord.tableLabel,
+      deviceId: getOrCreateDeviceId(),
+      syncStatus: isOnline ? 'syncing' : 'waiting_for_internet',
+      printStatus: 'not_applicable',
+      bumpSyncStatus: 'waiting',
+      retryCount: 0,
+      createdAt: nowIso,
+    });
+
+    if (!isOnline) {
+      pushToast('info', `Bump saved offline for #${ord.orderNumber} — will sync automatically when internet returns.`);
+      return;
+    }
+    await flushWaiterBumpQueue();
+    pushToast('success', `Bump synced for #${ord.orderNumber}.`);
+  };
 
   const handleReleaseOccupiedTable = async (table: DiningTable) => {
     if (!canReleaseOccupiedTables) {
@@ -644,18 +780,26 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       }
 
       void safeSetDoc('printJobs', res.job.id, res.job as unknown as Record<string, unknown>);
+      void patchSyncHistoryEntry(order.id, {
+        printStatus: res.ok ? 'printed_locally' : 'print_failed',
+        failureReason: res.ok ? undefined : res.message,
+      });
 
       if (res.ok) {
         pushToast(
           'success',
           isLocalOfflineMode
-            ? `${isBill ? 'Table Bill' : 'Kitchen Ticket'} ${res.honestStatus === 'sent_to_rawbt' ? 'sent to RawBT' : 'printed'} offline (#${order.orderNumber}) — queued for sync.`
+            ? `${isBill ? 'Table Bill' : 'Kitchen Ticket'} ${res.honestStatus === 'sent_to_rawbt' ? 'sent to RawBT' : 'printed'} offline (#${order.orderNumber}) — saved locally & queued for sync.`
             : `${isBill ? 'Table Bill' : 'Kitchen Ticket'} ${res.honestStatus === 'sent_to_rawbt' ? 'sent to RawBT' : 'printed'} (#${order.orderNumber}).`,
         );
       } else {
         pushToast('error', res.message || `${isBill ? 'Bill' : 'Kitchen'} print failed.`);
       }
     } catch (err) {
+      void patchSyncHistoryEntry(order.id, {
+        printStatus: 'print_failed',
+        failureReason: err instanceof Error ? err.message : 'Print failed',
+      });
       pushToast('error', err instanceof Error ? err.message : 'Print failed.');
     } finally {
       setBusyOrderId(null);
@@ -774,6 +918,26 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           updatedAt: nowIso,
         };
 
+        await recordSyncHistoryEntry({
+          eventId: activeRunningOrder.id,
+          localRecordId: activeRunningOrder.id,
+          serverRecordId: activeRunningOrder.id,
+          orderNumber: activeRunningOrder.orderNumber,
+          portal: 'waiter',
+          operationType: 'table_add_items',
+          source: 'waiter',
+          tableLabel,
+          deviceId: getOrCreateDeviceId(),
+          syncStatus: isLocalOfflineMode ? 'waiting_for_internet' : 'syncing',
+          printStatus: 'not_printed',
+          bumpSyncStatus: 'none',
+          retryCount: 0,
+          createdAt: nowIso,
+        });
+
+        // Trigger RawBT local print immediately after durable local save (never waits for Supabase)
+        void handleDirectPrintOrder(finalOrderDoc, false, 'kitchen_ticket');
+
         if (isLocalOfflineMode) {
           void occupyTableImmediately(activeRunningOrder.id);
           void safeSetDoc(
@@ -795,6 +959,10 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             note: localCalc.roundNote,
             actorSource: 'waiter',
           });
+          void patchSyncHistoryEntry(activeRunningOrder.id, {
+            serverRecordId: activeRunningOrder.id,
+            syncStatus: 'synced_to_admin',
+          });
           void refreshOrdersNow();
         }
 
@@ -806,8 +974,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             createdAt: nowIso,
           });
         }
-
-        void handleDirectPrintOrder(finalOrderDoc, false, 'kitchen_ticket');
 
         setOrderSentSuccess({
           orderNumber: finalOrderDoc.orderNumber,
@@ -822,34 +988,11 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         const orderNumber = `DS-${Date.now().toString().slice(-4)}-${orderId.slice(-3).toUpperCase()}`;
         let createdOrderId = orderId;
         let createdOrderNumber = orderNumber;
-        if (!isLocalOfflineMode && isOnline) {
-          if (!isSupabaseActive()) {
-            const cfgErr =
-              getOperationalBackendConfigError() ||
-              'Operational backend (Supabase) is not configured for opening a table order.';
-            recordOpsError('waiter_open_order', new Error(cfgErr));
-            throw new Error(cfgErr);
-          }
-          const rpcRes = await tableOpenOrderSupabase({
-            tableRef: targetTable.id,
-            guestCount,
-            items: cart,
-            notes: tableNote.trim() ? `[Spice: ${spiceLevel}] ${tableNote.trim()}` : `[Spice: ${spiceLevel}]`,
-            serverName: cleanWaiter,
-            channel: 'waiter_app',
-            idempotencyKey: orderId,
-          });
-          createdOrderId = rpcRes.orderId || orderId;
-          createdOrderNumber = rpcRes.orderNumber || orderNumber;
-          void refreshOrdersNow();
-        } else {
-          await occupyTableImmediately(orderId);
-        }
 
-        const newOrder: OrderRecord = {
-          id: createdOrderId,
-          firestoreDocId: createdOrderId,
-          orderNumber: createdOrderNumber,
+        const baseNewOrder: OrderRecord = {
+          id: orderId,
+          firestoreDocId: orderId,
+          orderNumber,
           idempotencyKey: orderId,
           channel: 'waiter_app',
           orderType: 'dine_in',
@@ -884,22 +1027,66 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           updatedAt: nowIso,
         };
 
-        if (isLocalOfflineMode || !isOnline) {
-          await safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
+        // 1. Save durably locally BEFORE printing so print works even offline without waiting on Supabase
+        await recordSyncHistoryEntry({
+          eventId: orderId,
+          localRecordId: orderId,
+          orderNumber,
+          portal: 'waiter',
+          operationType: 'table_open',
+          source: 'waiter',
+          tableLabel,
+          deviceId: getOrCreateDeviceId(),
+          syncStatus: isLocalOfflineMode || !isOnline ? 'waiting_for_internet' : 'syncing',
+          printStatus: 'not_printed',
+          bumpSyncStatus: 'none',
+          retryCount: 0,
+          createdAt: nowIso,
+        });
+
+        // 2. Trigger local RawBT print immediately
+        void handleDirectPrintOrder(baseNewOrder, false, 'kitchen_ticket');
+
+        if (!isLocalOfflineMode && isOnline) {
+          if (!isSupabaseActive()) {
+            const cfgErr =
+              getOperationalBackendConfigError() ||
+              'Operational backend (Supabase) is not configured for opening a table order.';
+            recordOpsError('waiter_open_order', new Error(cfgErr));
+            throw new Error(cfgErr);
+          }
+          const rpcRes = await tableOpenOrderSupabase({
+            tableRef: targetTable.id,
+            guestCount,
+            items: cart,
+            notes: tableNote.trim() ? `[Spice: ${spiceLevel}] ${tableNote.trim()}` : `[Spice: ${spiceLevel}]`,
+            serverName: cleanWaiter,
+            channel: 'waiter_app',
+            idempotencyKey: orderId,
+          });
+          createdOrderId = rpcRes.orderId || orderId;
+          createdOrderNumber = rpcRes.orderNumber || orderNumber;
+          void patchSyncHistoryEntry(orderId, {
+            serverRecordId: createdOrderId,
+            orderNumber: createdOrderNumber,
+            syncStatus: 'synced_to_admin',
+          });
+          void refreshOrdersNow();
+        } else {
+          await occupyTableImmediately(orderId);
+          await safeSetDoc('orders', orderId, baseNewOrder as unknown as Record<string, unknown>, {
             awaitCloud: false,
           });
         }
 
         if (verifiedActorEmail) {
-          void safeSetDoc(`orders/${orderId}/events`, `evt_${Date.now()}`, {
+          void safeSetDoc(`orders/${createdOrderId}/events`, `evt_${Date.now()}`, {
             action: isLocalOfflineMode ? 'waiter_order_created_offline' : 'waiter_order_created',
             note: `Order taken by ${cleanWaiter} for ${guestCount} guests at ${tableLabel}${isLocalOfflineMode ? ' (Offline)' : ''}`,
             actorEmail: verifiedActorEmail,
             createdAt: nowIso,
           });
         }
-
-        void handleDirectPrintOrder(newOrder, false, 'kitchen_ticket');
 
         setOrderSentSuccess({
           orderNumber: createdOrderNumber,
@@ -1283,18 +1470,23 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => void flushSyncQueue(true)}
+              data-testid="waiter-sync-history-btn"
+              onClick={() => setSyncHistoryOpen(true)}
               className={`h-9 px-2.5 rounded-xl border flex items-center justify-center gap-1 shrink-0 text-[11px] font-bold cursor-pointer ${waiterSyncBadge.cls}`}
-              title={lastSyncError || `${waiterSyncBadge.label} — Tap to sync`}
+              title={lastSyncError || `${waiterSyncBadge.label} — View Waiter Sync & Print History`}
             >
               {isSyncing ? (
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
               ) : isOnline ? (
-                <Wifi className="w-3.5 h-3.5" />
+                <History className="w-3.5 h-3.5" />
               ) : (
                 <WifiOff className="w-3.5 h-3.5" />
               )}
-              <span className="hidden min-[400px]:inline">{waiterSyncBadge.label}</span>
+              <span className="hidden min-[400px]:inline">
+                {pendingSyncCount + pendingBumpCount > 0
+                  ? `${waiterSyncBadge.label}`
+                  : 'Sync History'}
+              </span>
             </button>
             <button
               type="button"
@@ -1565,29 +1757,29 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                             </div>
                           </div>
                           <div className="text-right shrink-0">
-                            <div className="font-mono font-extrabold text-base text-emerald-300 tabular-nums">
-                              {formatPkr(ord.totalPkr)}
+                            <div className="font-mono font-extrabold text-sm text-cyan-300 tabular-nums">
+                              {ord.items.reduce((s, li) => s + li.quantity, 0)} items
                             </div>
                             <div className="text-[10px] text-slate-400">{ord.items.length} line(s)</div>
                           </div>
                         </div>
 
-                        {/* Items summary (read-only) */}
+                        {/* Items summary (operational only — no financial ledger totals) */}
                         <div className="rounded-xl bg-slate-900/80 border border-slate-800/80 p-2.5 space-y-1 text-xs">
                           {ord.items.map((li, idx) => (
                             <div key={`${li.lineId}_${idx}`} className="flex items-center justify-between gap-2">
                               <span className="text-slate-200 truncate">
                                 <strong className="text-cyan-300">{li.quantity}×</strong> {li.name}
                               </span>
-                              <span className="font-mono text-slate-400 shrink-0 tabular-nums">
-                                {formatPkr(li.lineTotalPkr)}
+                              <span className="text-[10px] text-slate-400 shrink-0 uppercase">
+                                {li.isAddOn ? 'Add-on' : 'Kitchen'}
                               </span>
                             </div>
                           ))}
                         </div>
 
-                        {/* Waiter Actions ONLY: Add Items + Print KOT + Read-Only Preview (NO Complete / Free Table / Edit / Discount) */}
-                        <div className="grid grid-cols-3 gap-1.5">
+                        {/* Waiter Actions ONLY: Print KOT + Bump + Preview + Add Items */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                           <button
                             type="button"
                             disabled={isBusy}
@@ -1596,6 +1788,15 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                           >
                             <Printer className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
                             <span>{isPrinted ? 'Reprint KOT' : 'Print KOT'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleBumpWaiterOrder(ord)}
+                            className="h-10 px-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>Bump</span>
                           </button>
                           <button
                             type="button"
@@ -1799,8 +2000,8 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                         {activeRunningOrder.pendingSync ? ' · Offline Queue' : ''}
                       </div>
                     </div>
-                    <div className="font-mono font-extrabold text-emerald-300 text-sm shrink-0 tabular-nums">
-                      {formatPkr(activeRunningOrder.totalPkr)}
+                    <div className="font-mono font-extrabold text-cyan-300 text-xs shrink-0 uppercase">
+                      {activeRunningOrder.items.reduce((s, li) => s + li.quantity, 0)} items
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -2649,7 +2850,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                   </h3>
                   <p className="text-[11px] text-slate-300 truncate">
                     #{activeRunningOrder.orderNumber} · Table {activeTable.number} ·{' '}
-                    {formatPkr(activeRunningOrder.totalPkr)}
+                    {activeRunningOrder.items.length} item line(s)
                   </p>
                 </div>
               </div>
@@ -2782,6 +2983,26 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           ))}
         </div>
       )}
+      {/* Waiter Sync, Print & Bump History Modal */}
+      <PortalSyncHistoryModal
+        open={syncHistoryOpen}
+        onClose={() => setSyncHistoryOpen(false)}
+        portal="waiter"
+        title="Waiter Sync, Print & Bump History"
+        onRetryPrint={(entry) => {
+          const matchedOrder = orders.find(
+            (o) =>
+              o.id === entry.localRecordId ||
+              o.id === entry.serverRecordId ||
+              o.orderNumber === entry.orderNumber,
+          );
+          if (matchedOrder) {
+            void handleDirectPrintOrder(matchedOrder, true, 'kitchen_ticket');
+          } else {
+            pushToast('warning', 'Order record is not loaded locally for reprint.');
+          }
+        }}
+      />
     </div>
   );
 };

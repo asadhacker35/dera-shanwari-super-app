@@ -1,6 +1,7 @@
 import React, {useMemo, useRef, useState} from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Bot,
   CheckCircle2,
   ClipboardPaste,
@@ -9,6 +10,7 @@ import {
   MessageCircle,
   Plus,
   Printer,
+  RotateCcw,
   Send,
   Sparkles,
   Trash2,
@@ -25,18 +27,57 @@ import {
   toWhatsAppNumber,
 } from '../lib/format';
 import {buildGoogleMapsUrl} from '../lib/locationSharing';
-import {parseWhatsAppOrderText, type ParsedWhatsAppOrder} from '../lib/whatsappOrderParser';
+import {
+  computeWhatsAppOrderFingerprint,
+  parseWhatsAppOrderText,
+  type ParsedWhatsAppOrder,
+} from '../lib/whatsappOrderParser';
+import {patchSyncHistoryEntry, recordSyncHistoryEntry} from '../lib/offlineSyncEngine';
+import {triggerNewOrderPushNotification} from '../lib/pushNotifications';
 import type {AdminTab, CustomerRecord, OrderLineItem, OrderRecord, OrderType} from '../types';
+
+const IMPORTED_FINGERPRINTS_KEY = 'dera_wa_imported_fingerprints_v1';
+
+function readImportedFingerprints(): Record<string, {orderNumber: string; importedAt: string}> {
+  try {
+    const raw = localStorage.getItem(IMPORTED_FINGERPRINTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveImportedFingerprint(fingerprint: string, orderNumber: string): void {
+  try {
+    const current = readImportedFingerprints();
+    current[fingerprint] = {orderNumber, importedAt: new Date().toISOString()};
+    const keys = Object.keys(current);
+    if (keys.length > 250) {
+      keys
+        .sort((a, b) => (current[a]?.importedAt || '').localeCompare(current[b]?.importedAt || ''))
+        .slice(0, keys.length - 250)
+        .forEach((k) => {
+          delete current[k];
+        });
+    }
+    localStorage.setItem(IMPORTED_FINGERPRINTS_KEY, JSON.stringify(current));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface BotMessageEntry {
   id: string;
   createdAt: string;
   rawText: string;
-  status: 'created' | 'draft' | 'error';
+  status: 'created' | 'draft' | 'duplicate' | 'error';
   order?: OrderRecord;
   customerAction?: 'created' | 'updated' | 'skipped';
   draft?: ParsedWhatsAppOrder;
   noteText: string;
+  duplicateOrderNumber?: string;
 }
 
 const SAMPLE_WHATSAPP_ORDER = `*DERA SHANWARI — NEW ORDER*
@@ -58,7 +99,11 @@ Delivery Fee: Rs 150
 Payment: Cash on Delivery
 Note: Spice: Medium · Make fresh`;
 
-export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => void}> = ({onNavigate}) => {
+export const WhatsAppOrderBotView: React.FC<{
+  onNavigate?: (tab: AdminTab) => void;
+  embeddedInCounter?: boolean;
+  onClose?: () => void;
+}> = ({onNavigate, embeddedInCounter = false, onClose}) => {
   const {
     user,
     customers,
@@ -66,6 +111,7 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
     tables,
     orders,
     settings,
+    isOnline,
     safeSetDoc,
     safeUpdateDoc,
     printOrderReceipts,
@@ -74,23 +120,48 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
   } = useAdminData();
 
   const [pasteInput, setPasteInput] = useState('');
-  const [autoCreateOnPaste, setAutoCreateOnPaste] = useState(true);
+  const [autoCreateOnPaste, setAutoCreateOnPaste] = useState(!embeddedInCounter);
   const [autoAcceptIntoKitchen, setAutoAcceptIntoKitchen] = useState(true);
   const [autoPrintOnBotCreate, setAutoPrintOnBotCreate] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [chatFeed, setChatFeed] = useState<BotMessageEntry[]>([]);
   const [extraItemId, setExtraItemId] = useState('');
+  const [unresolvedSelections, setUnresolvedSelections] = useState<Record<string, string>>({});
   const pasteBoxRef = useRef<HTMLTextAreaElement | null>(null);
 
   const recentWaOrders = useMemo(
-    () => orders.filter((o) => o.channel === 'whatsapp').slice(0, 8),
+    () => orders.filter((o) => o.channel === 'whatsapp' && !o.deletedAt).slice(0, 10),
     [orders],
   );
+
+  const findDuplicateOrderNumber = (fingerprint: string): string | null => {
+    const idempKey = `wa_fp_${fingerprint}`;
+    const existingOrder = orders.find(
+      (o) => !o.deletedAt && (o.idempotencyKey === idempKey || o.id === idempKey),
+    );
+    if (existingOrder) return existingOrder.orderNumber;
+    const stored = readImportedFingerprints()[fingerprint];
+    return stored?.orderNumber || null;
+  };
 
   const commitParsedOrderToSystem = async (
     parsed: ParsedWhatsAppOrder,
     rawText: string,
   ): Promise<{order: OrderRecord; customerAction: 'created' | 'updated' | 'skipped'}> => {
+    const fingerprint = parsed.messageFingerprint || computeWhatsAppOrderFingerprint(rawText);
+    const dupOrderNo = findDuplicateOrderNumber(fingerprint);
+    if (dupOrderNo) {
+      throw new Error(`Duplicate WhatsApp message already imported as Order #${dupOrderNo}.`);
+    }
+    if (parsed.unresolvedItems && parsed.unresolvedItems.length > 0) {
+      throw new Error(
+        `Please map or remove ${parsed.unresolvedItems.length} unmatched item(s) before confirming.`,
+      );
+    }
+    if (parsed.items.length === 0) {
+      throw new Error('Add at least one verified menu item before creating the order.');
+    }
+
     const nowIso = new Date().toISOString();
     const normPhone =
       parsed.customerPhone && !/^table-/i.test(parsed.customerPhone)
@@ -135,21 +206,12 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
     }
 
     const orderId = sanitizeId(`wa_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+    const idempotencyKey = `wa_fp_${fingerprint}`;
     const orderNumber = parsed.orderNumber || generateOrderNumber().replace(/^DS-/, 'WA-');
-    const items: OrderLineItem[] =
-      parsed.items.length > 0
-        ? parsed.items
-        : [
-            {
-              lineId: `wa_line_${Date.now()}`,
-              itemId: 'wa_custom_order',
-              name: 'WhatsApp Custom Order',
-              unitPricePkr: parsed.totalPkr || 0,
-              quantity: 1,
-              lineTotalPkr: parsed.totalPkr || 0,
-              addedAt: nowIso,
-            },
-          ];
+    const items: OrderLineItem[] = parsed.items.map((item) => ({
+      ...item,
+      addedAt: item.addedAt || nowIso,
+    }));
 
     const subtotalPkr = items.reduce((s, i) => s + (i.lineTotalPkr || 0), 0);
     const deliveryFeePkr = parsed.orderType === 'delivery' ? Math.max(0, parsed.deliveryFeePkr || 0) : 0;
@@ -172,7 +234,7 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
     const orderRecord: OrderRecord = {
       id: orderId,
       orderNumber,
-      idempotencyKey: orderId,
+      idempotencyKey,
       channel: 'whatsapp',
       orderType: parsed.orderType,
       status: initialStatus,
@@ -205,36 +267,84 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
       updatedAt: nowIso,
     };
 
-    await safeSetDoc('orders', orderId, orderRecord as unknown as Record<string, unknown>);
-    await safeSetDoc(`orders/${orderId}/events`, `evt_${Date.now()}`, {
-      action: 'whatsapp_bot_created',
-      toStatus: initialStatus,
-      note: `Auto-created from pasted WhatsApp order (${items.length} items)`,
-      actorEmail: user?.email || 'whatsapp-bot',
+    const syncPortal = embeddedInCounter ? 'counter' : 'admin';
+    await recordSyncHistoryEntry({
+      eventId: orderId,
+      localRecordId: orderId,
+      orderNumber,
+      portal: syncPortal,
+      operationType: 'whatsapp_import',
+      source: 'whatsapp',
+      tableLabel: orderRecord.tableLabel,
+      deviceId: 'whatsapp-bot',
+      syncStatus: isOnline ? 'syncing' : 'waiting_for_internet',
+      printStatus: 'not_printed',
+      bumpSyncStatus: 'none',
+      retryCount: 0,
       createdAt: nowIso,
     });
 
-    if (matchedTable) {
-      await safeUpdateDoc('tables', matchedTable.id, {
-        status: 'occupied',
-        activeOrderId: orderId,
+    try {
+      await safeSetDoc('orders', orderId, orderRecord as unknown as Record<string, unknown>);
+      await safeSetDoc(`orders/${orderId}/events`, `evt_${Date.now()}`, {
+        action: 'whatsapp_bot_created',
+        toStatus: initialStatus,
+        note: `Imported from WhatsApp Bot (${items.length} items)`,
+        actorEmail: user?.email || 'whatsapp-bot',
+        createdAt: nowIso,
       });
+
+      if (matchedTable) {
+        await safeUpdateDoc('tables', matchedTable.id, {
+          status: 'occupied',
+          activeOrderId: orderId,
+        });
+      }
+
+      saveImportedFingerprint(fingerprint, orderNumber);
+      await patchSyncHistoryEntry(orderId, {
+        serverRecordId: orderId,
+        syncStatus: isOnline ? 'synced_to_admin' : 'waiting_for_internet',
+        failureReason: undefined,
+      });
+      if (isOnline) {
+        void (async () => {
+          const idToken = await user?.getIdToken().catch(() => null);
+          await triggerNewOrderPushNotification({
+            orderId,
+            orderNumber,
+            orderSource: 'whatsapp',
+            orderType: orderRecord.orderType,
+            customerName: orderRecord.customerName,
+            idToken,
+          });
+        })();
+      }
+    } catch (err) {
+      await patchSyncHistoryEntry(orderId, {
+        syncStatus: isOnline ? 'sync_failed' : 'waiting_for_internet',
+        failureReason: err instanceof Error ? err.message : 'Sync failed',
+      });
+      throw err;
     }
 
     playAlertSound('new_order');
     if (autoPrintOnBotCreate) {
-      void printOrderReceipts(orderRecord, 'both');
+      const printed = await printOrderReceipts(orderRecord, 'both');
+      await patchSyncHistoryEntry(orderId, {
+        printStatus: printed ? 'printed_locally' : 'print_failed',
+      });
     }
 
     pushToast(
       'success',
-      `Order #${orderRecord.orderNumber} & Customer ${orderRecord.customerName} created automatically!`,
+      `WhatsApp Order #${orderRecord.orderNumber} created for ${orderRecord.customerName}.`,
     );
 
     return {order: orderRecord, customerAction};
   };
 
-  const processPastedText = async (textToParse: string, allowAutoCommit = true) => {
+  const processPastedText = async (textToParse: string, allowAutoCommit = false) => {
     const clean = textToParse.trim();
     if (!clean) {
       pushToast('warning', 'Paste a customer WhatsApp order message first.');
@@ -243,10 +353,33 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
     setProcessing(true);
     const parsed = parseWhatsAppOrderText(clean, menuItems, settings.defaultDeliveryFeePkr || 150);
     const entryId = `bot_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const dupOrderNo = findDuplicateOrderNumber(parsed.messageFingerprint);
 
+    if (dupOrderNo) {
+      pushToast(
+        'warning',
+        `Duplicate WhatsApp order prevented — this message was already imported as Order #${dupOrderNo}.`,
+      );
+      setChatFeed((prev) => [
+        {
+          id: entryId,
+          createdAt: new Date().toISOString(),
+          rawText: clean,
+          status: 'duplicate',
+          duplicateOrderNumber: dupOrderNo,
+          noteText: `Duplicate prevented: this exact WhatsApp message was already imported as Order #${dupOrderNo}.`,
+        },
+        ...prev,
+      ]);
+      setProcessing(false);
+      return;
+    }
+
+    const hasUnresolved = (parsed.unresolvedItems?.length || 0) > 0;
     const canAutoCreate =
       allowAutoCommit &&
       autoCreateOnPaste &&
+      !hasUnresolved &&
       parsed.items.length > 0 &&
       (parsed.orderType === 'dine_in' ||
         (Boolean(parsed.customerName.trim()) &&
@@ -263,7 +396,7 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
             status: 'created',
             order,
             customerAction,
-            noteText: `Auto-created Order #${order.orderNumber} for ${order.customerName} (${formatPkr(order.totalPkr)})`,
+            noteText: `Order #${order.orderNumber} created for ${order.customerName}`,
           },
           ...prev,
         ]);
@@ -278,8 +411,8 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
             draft: parsed,
             noteText:
               err instanceof Error
-                ? `Auto-save paused (${err.message}) — review & click Confirm below.`
-                : 'Review parsed order & click Confirm below.',
+                ? `Review required (${err.message})`
+                : 'Review parsed order & click Confirm & Create Order below.',
           },
           ...prev,
         ]);
@@ -296,14 +429,14 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
         rawText: clean,
         status: 'draft',
         draft: parsed,
-        noteText:
-          parsed.warnings.length > 0
-            ? `Parsed with ${parsed.warnings.length} item(s) to double-check — edit if needed & click Confirm.`
-            : 'Parsed preview ready — click Confirm to create Customer & Order.',
+        noteText: hasUnresolved
+          ? `${parsed.unresolvedItems.length} item(s) could not be matched to the catalog — map them below before confirming.`
+          : parsed.warnings.length > 0
+            ? `Parsed with ${parsed.warnings.length} note(s) to double-check — edit if needed & click Confirm & Create Order.`
+            : 'Order preview ready — review & click Confirm & Create Order.',
       },
       ...prev,
     ]);
-    setPasteInput('');
     setProcessing(false);
   };
 
@@ -314,11 +447,17 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
         pushToast('warning', 'Clipboard is empty — copy the customer WhatsApp order first.');
         return;
       }
-      await processPastedText(clip, true);
+      setPasteInput(clip);
+      await processPastedText(clip, autoCreateOnPaste);
     } catch {
       pasteBoxRef.current?.focus();
-      pushToast('info', 'Tap the box below and paste (Ctrl+V / Paste) — Bot will auto-run!');
+      pushToast('info', 'Tap the input box below and paste (Ctrl+V / Paste), then click Parse Order.');
     }
+  };
+
+  const handleClearInput = () => {
+    setPasteInput('');
+    pasteBoxRef.current?.focus();
   };
 
   const updateDraft = (entryId: string, updater: (prev: ParsedWhatsAppOrder) => ParsedWhatsAppOrder) => {
@@ -341,6 +480,33 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
     );
   };
 
+  const handleMapUnresolvedItem = (entryId: string, unresolvedIndex: number, menuItemId: string) => {
+    const matchedMenu = menuItems.find((m) => m.id === menuItemId);
+    if (!matchedMenu) return;
+    updateDraft(entryId, (d) => {
+      const unresolved = d.unresolvedItems[unresolvedIndex];
+      if (!unresolved) return d;
+      const qty = Math.max(1, unresolved.quantity || 1);
+      const unitPrice = matchedMenu.pricePkr;
+      return {
+        ...d,
+        items: [
+          ...d.items,
+          {
+            lineId: `${matchedMenu.id}_${Date.now()}_${unresolvedIndex}`,
+            itemId: matchedMenu.id,
+            name: matchedMenu.name,
+            unitPricePkr: unitPrice,
+            quantity: qty,
+            lineTotalPkr: unitPrice * qty,
+            addedAt: new Date().toISOString(),
+          },
+        ],
+        unresolvedItems: d.unresolvedItems.filter((_, idx) => idx !== unresolvedIndex),
+      };
+    });
+  };
+
   const handleConfirmDraft = async (entry: BotMessageEntry) => {
     if (!entry.draft) return;
     setProcessing(true);
@@ -355,11 +521,14 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
                 order,
                 customerAction,
                 draft: undefined,
-                noteText: `Confirmed & created Order #${order.orderNumber} for ${order.customerName} (${formatPkr(order.totalPkr)})`,
+                noteText: `Confirmed & created Order #${order.orderNumber} for ${order.customerName}`,
               }
             : e,
         ),
       );
+      setPasteInput('');
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Unable to create order.');
     } finally {
       setProcessing(false);
     }
@@ -388,29 +557,53 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
   };
 
   return (
-    <div className="space-y-5">
+    <div
+      data-testid="whatsapp-order-import-screen"
+      className={embeddedInCounter ? 'space-y-4 max-w-6xl mx-auto p-4 sm:p-6' : 'space-y-5'}
+    >
       {/* Top Bot Header & Automation Controls */}
       <div className="glass-panel rounded-2xl p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
-            <h2 className="text-base font-bold text-white flex items-center gap-2">
-              <Bot className="w-5 h-5 text-emerald-400" />
-              <span>WhatsApp Order Auto-Bot (Copy-Paste → Auto Customer &amp; Order)</span>
-            </h2>
+            <div className="flex items-center gap-2.5">
+              {embeddedInCounter && onClose && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 hover:border-cyan-400/50 text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back to Counter</span>
+                </button>
+              )}
+              <h2 className="text-base font-bold text-white flex items-center gap-2">
+                <Bot className="w-5 h-5 text-emerald-400" />
+                <span>WhatsApp Order Import</span>
+              </h2>
+            </div>
             <p className="text-xs text-slate-400 max-w-2xl">
-              Copy any order sent from your Customer Website on WhatsApp and paste it below. The bot automatically extracts the customer&apos;s Name, Phone, Address, GPS pin, Items &amp; Total — saving the customer profile and creating the live kitchen order in one step.
+              Paste an incoming customer WhatsApp order message below to extract customer name, phone, delivery address, GPS pin, and menu items using live catalog pricing, then confirm to create the live kitchen &amp; Admin order.
             </p>
           </div>
 
           <div className="flex flex-wrap gap-2 text-xs">
             <button
               type="button"
-              onClick={handlePasteFromClipboard}
+              onClick={() => void handlePasteFromClipboard()}
               disabled={processing}
               className="px-4 py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
             >
               <ClipboardPaste className="w-4 h-4" />
-              <span>Paste from Clipboard &amp; Run Bot</span>
+              <span>Paste Order</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleClearInput}
+              disabled={processing || !pasteInput}
+              className="px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 hover:border-rose-400/50 text-slate-200 font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Clear</span>
             </button>
             <button
               type="button"
@@ -418,7 +611,7 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
               className="px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 hover:border-cyan-400/50 text-cyan-200 font-semibold flex items-center gap-1.5 cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>Load Sample Order</span>
+              <span>Load Sample</span>
             </button>
           </div>
         </div>
@@ -426,7 +619,7 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
         {/* Automation Toggles */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
           <label className="clay-card rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer">
-            <span className="text-slate-200 font-medium">Auto-Create Immediately on Paste</span>
+            <span className="text-slate-200 font-medium">Auto-Create on Paste (when all items match)</span>
             <input
               type="checkbox"
               checked={autoCreateOnPaste}
@@ -458,7 +651,7 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
         <div className="space-y-2">
           <textarea
             ref={pasteBoxRef}
-            rows={5}
+            rows={6}
             value={pasteInput}
             onChange={(e) => setPasteInput(e.target.value)}
             onPaste={(e) => {
@@ -466,49 +659,50 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
               const pasted = e.clipboardData?.getData('text');
               if (pasted && pasted.trim()) {
                 e.preventDefault();
+                setPasteInput(pasted);
                 void processPastedText(pasted, true);
               }
             }}
-            placeholder="Paste WhatsApp order message here (Ctrl+V or long-press Paste)... With Auto-Create ON, pasting automatically creates the Customer & Order!"
+            placeholder="Paste customer WhatsApp order conversation here (Name, Phone, Address, Items, Notes)..."
             className="w-full px-4 py-3 rounded-2xl bg-slate-950 border border-slate-800 focus:border-emerald-400/60 text-xs text-white placeholder:text-slate-500 font-mono leading-relaxed focus:outline-none"
           />
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] text-slate-400">
-              Supports Website WhatsApp orders AND normal typed WhatsApp orders (e.g. Name, 03XX-XXXXXXX, Address, 2x Chicken Karahi).
+              Supports Website WhatsApp orders and typed WhatsApp chats. Unmatched items are flagged for manual catalog mapping; duplicate pastes are blocked.
             </span>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 disabled={processing || !pasteInput.trim()}
                 onClick={() => void processPastedText(pasteInput, false)}
-                className="px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50"
               >
-                Preview First
+                Parse Order
               </button>
               <button
                 type="button"
                 disabled={processing || !pasteInput.trim()}
                 onClick={() => void processPastedText(pasteInput, true)}
-                className="px-4 py-2 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>{processing ? 'Processing...' : 'Create Customer & Order'}</span>
+                <span>{processing ? 'Processing...' : 'Confirm & Create Order'}</span>
               </button>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Main Grid: Bot Conversation Stream + Recent WhatsApp Orders */}
+      {/* Main Grid: Order Preview / Feed + Recent WhatsApp Orders */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Bot Stream */}
         <div className="lg:col-span-8 space-y-4">
           {chatFeed.length === 0 ? (
             <div className="glass-panel rounded-2xl py-14 px-6 text-center space-y-2">
               <Bot className="w-10 h-10 text-emerald-400/70 mx-auto" />
-              <div className="text-sm font-bold text-white">WhatsApp Order Bot Ready</div>
+              <div className="text-sm font-bold text-white">Order Preview Ready</div>
               <p className="text-xs text-slate-400 max-w-md mx-auto">
-                Paste any WhatsApp order above (or click &ldquo;Load Sample Order&rdquo;) to watch the bot automatically create the Customer profile, GPS pin, and live Kitchen order.
+                Click &ldquo;Paste Order&rdquo; or paste a customer WhatsApp message above and click &ldquo;Parse Order&rdquo; to preview customer details, delivery address, and verified catalog items before creating the order.
               </p>
             </div>
           ) : (
@@ -522,8 +716,22 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
                   {entry.rawText}
                 </div>
 
-                {/* Bot Reply Card */}
-                {entry.status === 'created' && entry.order ? (
+                {/* Duplicate Prevented Card */}
+                {entry.status === 'duplicate' ? (
+                  <div className="rounded-2xl bg-amber-950/35 border border-amber-400/40 p-4 text-xs text-amber-200 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 font-semibold">
+                      <AlertTriangle className="w-4 h-4 shrink-0 text-amber-300" />
+                      <span>{entry.noteText}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setChatFeed((prev) => prev.filter((e) => e.id !== entry.id))}
+                      className="text-slate-400 hover:text-rose-300 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ) : entry.status === 'created' && entry.order ? (
                   <div className="rounded-2xl bg-emerald-950/35 border border-emerald-500/40 p-4 space-y-3 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 font-bold text-emerald-300 text-sm">
@@ -540,7 +748,7 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
                         {entry.customerAction === 'updated' && (
                           <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 text-[10px] font-bold inline-flex items-center gap-1">
                             <UserCheck className="w-3 h-3" />
-                            <span>Customer Profile Updated</span>
+                            <span>Customer Updated</span>
                           </span>
                         )}
                         <span className="px-2.5 py-0.5 rounded-full bg-slate-800 text-white text-[10px] font-bold uppercase">
@@ -601,7 +809,7 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
                         </div>
                       ))}
                       <div className="flex justify-between font-bold text-emerald-300 pt-1.5 border-t border-emerald-500/25 text-sm">
-                        <span>Total (incl. delivery {formatPkr(entry.order.deliveryFeePkr)})</span>
+                        <span>Order Total (incl. delivery {formatPkr(entry.order.deliveryFeePkr)})</span>
                         <span className="tabular-nums">{formatPkr(entry.order.totalPkr)}</span>
                       </div>
                     </div>
@@ -655,7 +863,7 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
                       <button
                         type="button"
                         onClick={() => setChatFeed((prev) => prev.filter((e) => e.id !== entry.id))}
-                        className="text-slate-400 hover:text-rose-300"
+                        className="text-slate-400 hover:text-rose-300 cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -667,6 +875,71 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
                           <li key={idx}>{w}</li>
                         ))}
                       </ul>
+                    )}
+
+                    {/* Unresolved Items Mapping Section */}
+                    {entry.draft.unresolvedItems && entry.draft.unresolvedItems.length > 0 && (
+                      <div className="rounded-xl bg-rose-950/40 border border-rose-500/40 p-3 space-y-2">
+                        <div className="font-bold text-rose-200">
+                          Unmatched Items Requiring Catalog Selection ({entry.draft.unresolvedItems.length})
+                        </div>
+                        {entry.draft.unresolvedItems.map((u, uIdx) => {
+                          const selKey = `${entry.id}_${uIdx}`;
+                          return (
+                            <div key={selKey} className="flex flex-wrap items-center gap-2 bg-slate-950/70 rounded-lg p-2">
+                              <div className="flex-1 min-w-[160px]">
+                                <div className="font-semibold text-white">
+                                  {u.quantity}x {u.rawName}
+                                </div>
+                                <div className="text-[10px] text-rose-300">
+                                  Not found in menu catalog ({u.rawLine})
+                                </div>
+                              </div>
+                              <select
+                                value={unresolvedSelections[selKey] || ''}
+                                onChange={(e) =>
+                                  setUnresolvedSelections((prev) => ({...prev, [selKey]: e.target.value}))
+                                }
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white text-xs"
+                              >
+                                <option value="">Select catalog item...</option>
+                                {menuItems.map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {m.name} ({formatPkr(m.pricePkr)})
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                disabled={!unresolvedSelections[selKey]}
+                                onClick={() => {
+                                  handleMapUnresolvedItem(entry.id, uIdx, unresolvedSelections[selKey]);
+                                  setUnresolvedSelections((prev) => {
+                                    const next = {...prev};
+                                    delete next[selKey];
+                                    return next;
+                                  });
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-400 text-slate-950 font-bold disabled:opacity-40 cursor-pointer"
+                              >
+                                Map
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateDraft(entry.id, (d) => ({
+                                    ...d,
+                                    unresolvedItems: d.unresolvedItems.filter((_, i) => i !== uIdx),
+                                  }))
+                                }
+                                className="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-rose-300 cursor-pointer"
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
                     )}
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -733,7 +1006,7 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
 
                     {/* Editable Items List */}
                     <div className="space-y-1.5 bg-slate-950/70 rounded-xl p-3 border border-slate-800">
-                      <div className="font-bold text-slate-300">Extracted Items</div>
+                      <div className="font-bold text-slate-300">Matched Catalog Items</div>
                       {entry.draft.items.map((li, idx) => (
                         <div key={li.lineId} className="flex items-center justify-between gap-2">
                           <span className="text-white truncate flex-1">{li.name}</span>
@@ -752,21 +1025,9 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
                             }}
                             className="w-14 px-2 py-1 rounded bg-slate-900 border border-slate-700 text-white text-center font-mono"
                           />
-                          <input
-                            type="number"
-                            min={0}
-                            value={li.unitPricePkr}
-                            onChange={(e) => {
-                              const u = Math.max(0, Number(e.target.value) || 0);
-                              updateDraft(entry.id, (d) => ({
-                                ...d,
-                                items: d.items.map((it, i) =>
-                                  i === idx ? {...it, unitPricePkr: u, lineTotalPkr: u * it.quantity} : it,
-                                ),
-                              }));
-                            }}
-                            className="w-20 px-2 py-1 rounded bg-slate-900 border border-slate-700 text-white text-right font-mono"
-                          />
+                          <span className="w-24 text-right font-mono text-slate-300 tabular-nums">
+                            {formatPkr(li.lineTotalPkr)}
+                          </span>
                           <button
                             type="button"
                             onClick={() =>
@@ -775,7 +1036,7 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
                                 items: d.items.filter((_, i) => i !== idx),
                               }))
                             }
-                            className="text-rose-400 hover:text-rose-300 p-1"
+                            className="text-rose-400 hover:text-rose-300 p-1 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -788,7 +1049,7 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
                           onChange={(e) => setExtraItemId(e.target.value)}
                           className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white"
                         >
-                          <option value="">+ Add menu item manually...</option>
+                          <option value="">+ Add menu item from catalog...</option>
                           {menuItems.map((m) => (
                             <option key={m.id} value={m.id}>
                               {m.name} ({formatPkr(m.pricePkr)})
@@ -816,7 +1077,7 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
                             }));
                             setExtraItemId('');
                           }}
-                          className="px-3 py-1.5 rounded-lg bg-cyan-400 text-slate-950 font-bold"
+                          className="px-3 py-1.5 rounded-lg bg-cyan-400 text-slate-950 font-bold cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
@@ -829,11 +1090,15 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
                       </div>
                       <button
                         type="button"
-                        disabled={processing}
+                        disabled={
+                          processing ||
+                          entry.draft.items.length === 0 ||
+                          (entry.draft.unresolvedItems?.length || 0) > 0
+                        }
                         onClick={() => void handleConfirmDraft(entry)}
-                        className="px-4 py-2 rounded-xl bg-emerald-400 text-slate-950 font-bold cursor-pointer disabled:opacity-60"
+                        className="px-4 py-2 rounded-xl bg-emerald-400 text-slate-950 font-bold cursor-pointer disabled:opacity-50"
                       >
-                        Confirm &amp; Create Customer + Order
+                        Confirm &amp; Create Order
                       </button>
                     </div>
                   </div>
@@ -848,9 +1113,9 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
               <MessageCircle className="w-4 h-4 text-emerald-400" />
-              <span>Recent WhatsApp Orders</span>
+              <span>Recent WhatsApp Imports</span>
             </h3>
-            {onNavigate && (
+            {onNavigate && !embeddedInCounter && (
               <button
                 type="button"
                 onClick={() => onNavigate('orders')}
@@ -861,14 +1126,18 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
             )}
           </div>
           {recentWaOrders.length === 0 ? (
-            <p className="text-slate-400 py-6 text-center">No WhatsApp orders recorded yet.</p>
+            <p className="text-slate-400 py-6 text-center">No WhatsApp orders imported yet.</p>
           ) : (
             <div className="space-y-2">
               {recentWaOrders.map((ord) => (
                 <div key={ord.id} className="clay-card rounded-xl p-3 space-y-1">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono font-bold text-white">#{ord.orderNumber}</span>
-                    <span className="font-mono font-bold text-emerald-300">{formatPkr(ord.totalPkr)}</span>
+                    {!embeddedInCounter ? (
+                      <span className="font-mono font-bold text-emerald-300">{formatPkr(ord.totalPkr)}</span>
+                    ) : (
+                      <span className="uppercase font-bold text-[10px] text-cyan-300">{ord.status}</span>
+                    )}
                   </div>
                   <div className="text-slate-200 font-semibold">
                     {ord.customerName || 'Customer'} · {ord.customerPhone || '—'}
@@ -889,3 +1158,4 @@ export const WhatsAppOrderBotView: React.FC<{onNavigate?: (tab: AdminTab) => voi
     </div>
   );
 };
+
