@@ -93,14 +93,12 @@ import {
   subscribeForegroundFcmMessages,
   syncPortalPushRegistration,
 } from '../lib/pushNotifications';
-import {getOperationalBackendConfigError, isSupabaseActive} from '../lib/backendMode';
 import {recordOpsError} from '../lib/opsErrorLog';
 import {
-  tableAddItemsSupabase,
-  tableOpenOrderSupabase,
-  tableSettleSupabase,
-  tableTransferSupabase,
-} from '../lib/supabaseDb';
+  StaffActionButton,
+  StaffLoadingScreen,
+} from './staff-ui/StaffDesignSystem';
+import {StaffLoginShell} from './staff-ui/StaffLoginShell';
 
 type ThemeMode = 'dark' | 'light';
 type PrintMode = 'rawbt' | 'browser';
@@ -129,7 +127,7 @@ function readInitialTheme(): ThemeMode {
   } catch {
     // ignore storage errors
   }
-  return 'dark';
+  return 'light';
 }
 
 function readInitialPrintMode(): PrintMode {
@@ -182,7 +180,8 @@ function summarizeOrderItems(order: OrderRecord): string {
 export const CounterApp: React.FC<{
   onBackToAdmin?: () => void;
   onOpenCustomerMenu?: () => void;
-}> = ({onOpenCustomerMenu}) => {
+  onExploreDemo?: () => void;
+}> = ({onOpenCustomerMenu, onExploreDemo}) => {
   const {
     authReady,
     user,
@@ -402,31 +401,31 @@ export const CounterApp: React.FC<{
     return () => window.clearInterval(interval);
   }, [isCounterAuthorized, pendingSyncCount, reportDeviceSyncHeartbeat]);
 
-  // Theme helper class map
+  // Unified Enterprise POS Theme Helper Class Map
   const isDark = themeMode === 'dark';
   const ui = useMemo(
     () => ({
-      canvas: isDark ? 'bg-[#0b0f17] text-[#f8fafc]' : 'bg-[#f1f5f9] text-[#0f172a]',
-      surface: isDark ? 'bg-[#131b29] text-[#f8fafc]' : 'bg-white text-[#0f172a]',
-      elevated: isDark ? 'bg-[#1b2538] text-[#f8fafc]' : 'bg-[#f8fafc] text-[#0f172a]',
+      canvas: isDark ? 'bg-[#0B1120] text-slate-100' : 'bg-[#F4F6F9] text-[#0F172A]',
+      surface: isDark ? 'bg-[#111827] text-slate-100' : 'bg-white text-[#0F172A]',
+      elevated: isDark ? 'bg-slate-900 text-slate-100' : 'bg-slate-50 text-[#0F172A]',
       glass: isDark
-        ? 'bg-[#131b29]/92 backdrop-blur-xl border-white/10'
-        : 'bg-white/95 backdrop-blur-xl border-slate-900/10',
-      border: isDark ? 'border-white/10' : 'border-slate-900/10',
-      muted: isDark ? 'text-[#94a3b8]' : 'text-[#64748b]',
+        ? 'bg-[#111827]/95 backdrop-blur-md border-slate-800'
+        : 'bg-white/95 backdrop-blur-md border-slate-200',
+      border: isDark ? 'border-slate-800' : 'border-slate-200',
+      muted: isDark ? 'text-slate-400' : 'text-slate-500',
       shadow3d: isDark
-        ? 'shadow-[0_10px_24px_rgba(0,0,0,0.4),inset_0_1px_0_rgba(255,255,255,0.12)]'
-        : 'shadow-[0_8px_20px_rgba(15,23,42,0.08),inset_0_1px_0_rgba(255,255,255,0.95)]',
+        ? 'shadow-[0_1px_3px_rgba(0,0,0,0.35)]'
+        : 'shadow-[0_1px_2px_rgba(15,23,42,0.05)]',
       input: isDark
-        ? 'bg-[#131b29] text-[#f8fafc] border-white/10 placeholder:text-[#64748b] focus:border-[#f97316]'
-        : 'bg-white text-[#0f172a] border-slate-900/15 placeholder:text-[#64748b] focus:border-[#f97316]',
+        ? 'bg-slate-950 text-slate-100 border-slate-700 placeholder:text-slate-500 focus:border-teal-500'
+        : 'bg-white text-[#0F172A] border-slate-300 placeholder:text-slate-400 focus:border-teal-600',
       neutralBtn: isDark
-        ? 'bg-[#1b2538] text-[#f8fafc] border border-white/10 hover:bg-[#24324b]'
-        : 'bg-[#f8fafc] text-[#0f172a] border border-slate-900/10 hover:bg-slate-200/70',
-      modalBg: isDark ? 'bg-[#0b0f17] text-[#f8fafc]' : 'bg-[#f1f5f9] text-[#0f172a]',
-      paneCard: isDark ? 'bg-[#131b29] border-white/10' : 'bg-white border-slate-900/10',
-      orderCard: isDark ? 'bg-[#0b0f17] border-white/10' : 'bg-[#f8fafc] border-slate-900/10',
-      backdrop: isDark ? 'bg-black/75' : 'bg-slate-950/60',
+        ? 'bg-slate-900 text-slate-100 border border-slate-700 hover:bg-slate-800'
+        : 'bg-white text-[#0F172A] border border-slate-300 hover:bg-slate-50',
+      modalBg: isDark ? 'bg-[#0B1120] text-slate-100' : 'bg-[#F4F6F9] text-[#0F172A]',
+      paneCard: isDark ? 'bg-[#111827] border-slate-800' : 'bg-white border-slate-200',
+      orderCard: isDark ? 'bg-[#111827] border-slate-800' : 'bg-white border-slate-200',
+      backdrop: isDark ? 'bg-slate-950/75' : 'bg-slate-950/55',
     }),
     [isDark],
   );
@@ -771,37 +770,13 @@ export const CounterApp: React.FC<{
           return {mergedItems, sub, tot, pay, rev, note};
         };
 
-        let txSucceeded = false;
-        if (isOnline && isSupabaseActive()) {
-          const rpcRes = await tableAddItemsSupabase({
-            tableRef: targetTable.id,
-            items: addOnLines,
-            note: orderNote.trim() || undefined,
-            actorSource: 'counter_app',
-            expectedVersion: targetTable.version,
-          });
-          const calc = buildAddOnPatch(existingTableOrder);
-          finalUpdatedItems = calc.mergedItems;
-          nextSubtotal = calc.sub;
-          nextTotal = rpcRes.totalPkr || calc.tot;
-          nextSummary = calc.pay;
-          nextRevision = calc.rev;
-          txSucceeded = true;
-        } else if (isOnline) {
-          const cfgErr = getOperationalBackendConfigError();
-          if (cfgErr) {
-            recordOpsError('table_add_items', new Error(cfgErr));
-            pushToast('warning', cfgErr);
-          }
-        }
-
-        if (!txSucceeded) {
-          const calc = buildAddOnPatch(existingTableOrder);
-          finalUpdatedItems = calc.mergedItems;
-          nextSubtotal = calc.sub;
-          nextTotal = calc.tot;
-          nextSummary = calc.pay;
-          nextRevision = calc.rev;
+        const calc = buildAddOnPatch(existingTableOrder);
+        finalUpdatedItems = calc.mergedItems;
+        nextSubtotal = calc.sub;
+        nextTotal = calc.tot;
+        nextSummary = calc.pay;
+        nextRevision = calc.rev;
+        if (true) {
           await safeUpdateDoc('orders', orderDocId, {
             items: calc.mergedItems,
             lastAddOnId: addOnId,
@@ -971,42 +946,7 @@ export const CounterApp: React.FC<{
         createdAt: nowIso,
       });
 
-      if (isOnline && isSupabaseActive() && targetTable) {
-        const rpcRes = await tableOpenOrderSupabase({
-          tableRef: targetTable.id,
-          items: cart,
-          guestCount: effectiveGuests,
-          serverName: operatorName,
-          notes: orderNote.trim() || undefined,
-          channel: 'counter_app',
-          idempotencyKey: orderId,
-          expectedVersion: targetTable.version,
-        });
-        const liveOrderId = rpcRes.orderId || orderId;
-        const liveOrderNumber = rpcRes.orderNumber || orderNumber;
-        newOrder.id = liveOrderId;
-        newOrder.firestoreDocId = liveOrderId;
-        newOrder.orderNumber = liveOrderNumber;
-        patchLocalTables([
-          {
-            tableId: targetTable.id,
-            patch: {
-              status: 'occupied',
-              guestCount: effectiveGuests,
-              activeOrderId: liveOrderId,
-              serverName: operatorName,
-              occupiedSince: nowIso,
-              updatedAt: nowIso,
-            },
-          },
-        ]);
-        void patchSyncHistoryEntry(orderId, {
-          serverRecordId: liveOrderId,
-          orderNumber: liveOrderNumber,
-          syncStatus: 'synced_to_admin',
-        });
-        void refreshOrdersNow();
-      } else if (!isOnline) {
+      if (!isOnline) {
         void safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
           awaitCloud: false,
         });
@@ -1411,95 +1351,55 @@ export const CounterApp: React.FC<{
 
   // Loading Screen
   if (!authReady) {
-    return (
-      <div className={`min-h-screen ${ui.canvas} flex items-center justify-center p-6`}>
-        <div className={`${ui.surface} border ${ui.border} ${ui.shadow3d} rounded-3xl px-6 py-5 flex items-center gap-3`}>
-          <RefreshCw className="w-5 h-5 text-[#f97316] animate-spin" />
-          <span className="text-sm font-extrabold">Starting Dera Shanwari Counter POS...</span>
-        </div>
-      </div>
-    );
+    return <StaffLoadingScreen label="Starting Dera Shanwari Counter POS..." />;
   }
 
-  // Strict Firebase Google RBAC Auth Gate (Command Desk Theme)
+  // Strict Firebase Google RBAC Auth Gate (Unified Enterprise POS Shell)
   if (!isCounterAuthorized) {
-    return (
-      <div className="min-h-screen bg-[#0b0f17] text-[#f8fafc] flex items-center justify-center p-4">
-        <div className="w-full max-w-[400px] rounded-[24px] bg-[#131b29] border border-white/10 shadow-[0_18px_40px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.12)] px-5 py-6 text-center space-y-4">
-          <div className="w-[54px] h-[54px] mx-auto rounded-2xl bg-gradient-to-br from-[#f97316] to-[#c2410c] text-white flex items-center justify-center shadow-lg shadow-orange-950/50">
-            <ShieldCheck className="w-7 h-7" />
+    const counterAlerts = (
+      <div className="space-y-2.5">
+        {authError && (
+          <div
+            role="alert"
+            className="rounded-lg bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-500/40 px-3.5 py-2.5 text-xs text-red-800 dark:text-red-200"
+          >
+            {authError}
           </div>
-          <div>
-            <h1 className="text-[19px] font-extrabold tracking-tight text-[#f8fafc]">
-              Dera Shanwari Counter POS
-            </h1>
-            <p className="text-xs text-[#94a3b8] mt-1">
-              Seeray, Mandi Bahauddin • Cashier &amp; Dispatch Terminal
+        )}
+        {user && !authError && (
+          <div className="rounded-lg bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-500/40 px-3.5 py-3 text-xs text-red-800 dark:text-red-200 space-y-2">
+            <div className="font-bold text-red-900 dark:text-red-100">Access Denied</div>
+            <p className="leading-relaxed">
+              Signed in as <strong>{user.email}</strong>, which is not authorized for the Counter Portal. This attempt has been logged for the Owner.
             </p>
+            <StaffActionButton variant="danger" size="sm" fullWidth onClick={() => void logout()}>
+              Sign Out ({user.email})
+            </StaffActionButton>
           </div>
-
-          {authError && (
-            <div
-              role="alert"
-              className="rounded-xl bg-[#ef4444]/15 border border-[#ef4444]/45 px-3 py-2.5 text-xs text-red-200 text-left"
-            >
-              {authError}
-            </div>
-          )}
-
-          {user && !authError && (
-            <div className="rounded-xl bg-[#ef4444]/15 border border-[#ef4444]/45 px-3 py-2.5 text-xs text-red-200 text-left space-y-1">
-              <div className="inline-block px-2.5 py-0.5 rounded-full bg-[#ef4444]/25 text-red-300 text-[11px] font-extrabold">
-                Access Denied
-              </div>
-              <p className="leading-relaxed">
-                Signed in as <strong>{user.email}</strong>, which is not authorized for the Counter Portal. This attempt has been logged for the Owner.
-              </p>
-            </div>
-          )}
-
-          {!user && (
-            <p className="text-[13px] text-[#94a3b8] leading-relaxed">
-              Sign in with your Owner-approved Counter Google account to open the Command Desk.
-            </p>
-          )}
-
-          <div className="space-y-2.5 pt-1">
-            <button
-              type="button"
-              onClick={() => void signInWithGoogle()}
-              className="w-full py-3 rounded-[13px] bg-[#f97316] hover:bg-[#fb923c] active:scale-[0.98] text-white font-extrabold text-[13px] shadow-[0_3px_0_#c2410c] transition cursor-pointer"
-            >
-              Sign in with Google
-            </button>
-            <button
-              type="button"
-              onClick={() => void signInWithGoogleRedirect()}
-              className="w-full py-2.5 rounded-[13px] bg-[#1b2538] hover:bg-[#24324b] text-[#f8fafc] border border-white/10 font-bold text-xs transition cursor-pointer"
-            >
-              Use Redirect Sign-In (Mobile / WebView)
-            </button>
-            {user && (
-              <button
-                type="button"
-                onClick={() => void logout()}
-                className="w-full py-2.5 rounded-[13px] bg-[#ef4444]/15 hover:bg-[#ef4444]/25 text-red-300 border border-[#ef4444]/40 font-bold text-xs transition cursor-pointer"
-              >
-                Sign Out ({user.email})
-              </button>
-            )}
-            {onOpenCustomerMenu && (
-              <button
-                type="button"
-                onClick={onOpenCustomerMenu}
-                className="w-full py-2 rounded-[13px] text-[#94a3b8] hover:text-white text-xs font-semibold transition cursor-pointer"
-              >
-                ← Back to Customer Menu
-              </button>
-            )}
-          </div>
-        </div>
+        )}
       </div>
+    );
+
+    return (
+      <StaffLoginShell
+        portal="counter"
+        title="Dera Shanwari Counter POS"
+        subtitle="Cashier, Kitchen Dispatch & Table Billing"
+        logoSrc="./branding/admin/admin-logo.svg"
+        logoFallbackSrc="./branding/admin/admin-icon-192.png"
+        roleSummaryTitle="Authorized Counter Staff Only"
+        roleSummaryText="Sign in with your Owner-approved Counter Google account to open the live POS terminal, or launch the interactive Counter demo."
+        signInLabel="Sign in with Google"
+        onSignIn={() => void signInWithGoogle()}
+        onRedirectSignIn={() => void signInWithGoogleRedirect()}
+        redirectLabel="Use Redirect Sign-In (Mobile / WebView)"
+        onExploreDemo={() => onExploreDemo?.()}
+        demoLabel="Explore Demo"
+        demoDescription="Test order queues, walk-in POS, table billing, COD handover, and receipt previews using isolated sample data."
+        onBackToCustomer={onOpenCustomerMenu}
+        extraAlerts={counterAlerts}
+        footerNote="Seeray, Mandi Bahauddin · Counter Operations Terminal"
+      />
     );
   }
 
@@ -1788,35 +1688,33 @@ export const CounterApp: React.FC<{
         className={`sticky top-0 z-40 h-16 px-3.5 border-b flex items-center justify-between gap-2 ${ui.glass}`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-[38px] h-[38px] rounded-xl bg-gradient-to-br from-[#f97316] to-[#c2410c] text-white flex items-center justify-center shrink-0 shadow-md shadow-orange-950/30">
-            <UtensilsCrossed className="w-[20px] h-[20px]" />
+          <div className="w-[38px] h-[38px] rounded-lg bg-[#0F172A] dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
+            <UtensilsCrossed className="w-[19px] h-[19px]" />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <h1 className="text-[15px] font-extrabold whitespace-nowrap truncate">
+              <h1 className="text-[15px] font-bold tracking-tight whitespace-nowrap truncate">
                 Dera Shanwari
               </h1>
               <span
                 title={isOnline ? (isSyncing ? 'Syncing' : 'Online') : 'Offline'}
                 className={`w-2 h-2 rounded-full shrink-0 ${
-                  isOnline
-                    ? 'bg-[#22c55e] shadow-[0_0_8px_#22c55e]'
-                    : 'bg-[#eab308]'
+                  isOnline ? 'bg-emerald-600' : 'bg-amber-500'
                 }`}
               />
             </div>
-            <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-              <span className="px-1.5 py-[1px] rounded-full bg-[#22c55e]/15 text-[#4ade80] text-[10px] font-extrabold">
+            <div className="flex items-center gap-1.5 mt-0.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+              <span className="text-teal-700 dark:text-teal-400 font-semibold">
                 {orderTypeToLabel(orderType)}
               </span>
               {orderType === 'dine_in' && selectedTableObj && (
-                <span className="px-1.5 py-[1px] rounded-full bg-[#f97316]/20 text-[#f97316] text-[10px] font-extrabold">
-                  T{selectedTableObj.number} · {activeGuestsValue}G
+                <span>
+                  · T{selectedTableObj.number} ({activeGuestsValue}g)
                 </span>
               )}
               {pendingSyncCount > 0 && (
-                <span className="px-1.5 py-[1px] rounded-full bg-[#eab308]/20 text-[#facc15] text-[10px] font-extrabold">
-                  {pendingSyncCount} Queued
+                <span className="text-amber-700 dark:text-amber-400 font-semibold">
+                  · {pendingSyncCount} Queued
                 </span>
               )}
             </div>
@@ -1829,17 +1727,17 @@ export const CounterApp: React.FC<{
             type="button"
             onClick={() => setTablesModalOpen(true)}
             title="Tables Grid & Kitchen Print"
-            className={`relative flex flex-col items-center justify-center min-w-[54px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer transition ${
+            className={`relative flex flex-col items-center justify-center min-w-[54px] h-[44px] px-2 rounded-lg border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors ${
               activeTablesCount > 0
-                ? 'bg-[#f97316] border-[#f97316] text-white'
-                : 'border-[#f97316] bg-[#f97316]/15 text-[#fb923c]'
+                ? 'bg-[#0F172A] dark:bg-teal-600 border-transparent text-white'
+                : `${ui.surface} ${ui.border} hover:bg-slate-50 dark:hover:bg-slate-800`
             }`}
           >
-            <span className="text-[15px] font-black leading-none">T</span>
+            <span className="text-[14px] font-bold leading-none">T</span>
             <span
-              className={`absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-extrabold flex items-center justify-center border ${
+              className={`absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center border tabular-nums ${
                 activeTablesCount > 0
-                  ? 'bg-[#f97316] border-white/30 text-white'
+                  ? 'bg-teal-600 border-white text-white'
                   : `${ui.elevated} ${ui.border}`
               }`}
             >
@@ -1853,10 +1751,10 @@ export const CounterApp: React.FC<{
             type="button"
             onClick={() => setOrdersModalOpen(true)}
             title="Orders Pipeline (Takeaway & Delivery)"
-            className={`relative flex flex-col items-center justify-center min-w-[52px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer ${ui.surface} ${ui.border}`}
+            className={`relative flex flex-col items-center justify-center min-w-[52px] h-[44px] px-2 rounded-lg border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors ${ui.surface} ${ui.border} hover:bg-slate-50 dark:hover:bg-slate-800`}
           >
             <FileText className="w-[17px] h-[17px]" />
-            <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#f97316] text-white text-[10px] font-extrabold flex items-center justify-center">
+            <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#0F172A] dark:bg-teal-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
               {nonTableActiveCount}
             </span>
             <span>Orders</span>
@@ -2387,54 +2285,24 @@ export const CounterApp: React.FC<{
           await triggerSlipPrint(ord, type, duplicate);
         }}
         onSettleTable={async (tbl, ord, method, discountPkr) => {
-          if (isSupabaseActive()) {
-            const effectiveTotal = Math.max(0, ord.totalPkr - (discountPkr || 0) + (ord.discountPkr || 0));
-            const due = Math.max(0, effectiveTotal - (ord.paidPkr || 0));
-            await tableSettleSupabase({
-              tableRef: tbl.id,
-              paymentMethod: method,
-              amountPkr: due,
-              idempotencyKey: `settle_${ord.id}_${Date.now()}`,
-              discountPkr: discountPkr > 0 ? discountPkr : undefined,
-              completeAndFree: true,
-              note: `Settled at Counter (${method})`,
-            });
-            patchLocalTables([
-              {
-                tableId: tbl.id,
-                patch: {
-                  status: 'free',
-                  activeOrderId: undefined,
-                  guestCount: 0,
-                  occupiedSince: undefined,
-                  serverName: undefined,
-                  updatedAt: new Date().toISOString(),
-                },
-              },
-            ]);
-            await refreshOrdersNow();
-            if (selectedTableId === tbl.id) setSelectedTableId('');
-            pushToast('success', `${tbl.label || `Table T${tbl.number}`} paid (${method}) & cleared!`);
-          } else {
-            const paySummary = computeOrderPaymentSummary(ord);
-            const due = Math.max(0, paySummary.remainingBalancePkr - Math.max(0, discountPkr - (ord.discountPkr || 0)));
-            const res = await collectOrderPayment({
-              order: ord,
-              payments: due > 0 ? [{method, amountPkr: due}] : [],
-              note: `Settled at Counter POS (${method})`,
-              completeOrderAfter: true,
-            });
-            if (!res.ok) throw new Error(res.message || 'Could not settle table bill.');
-            await safeUpdateDoc('tables', tbl.id, {
-              status: 'free',
-              guestCount: 0,
-              activeOrderId: '',
-              serverName: '',
-              updatedAt: new Date().toISOString(),
-            });
-            if (selectedTableId === tbl.id) setSelectedTableId('');
-            pushToast('success', `${tbl.label || `Table T${tbl.number}`} paid (${method}) & cleared!`);
-          }
+          const paySummary = computeOrderPaymentSummary(ord);
+          const due = Math.max(0, paySummary.remainingBalancePkr - Math.max(0, discountPkr - (ord.discountPkr || 0)));
+          const res = await collectOrderPayment({
+            order: ord,
+            payments: due > 0 ? [{method, amountPkr: due}] : [],
+            note: `Settled at Counter POS (${method})`,
+            completeOrderAfter: true,
+          });
+          if (!res.ok) throw new Error(res.message || 'Could not settle table bill.');
+          await safeUpdateDoc('tables', tbl.id, {
+            status: 'free',
+            guestCount: 0,
+            activeOrderId: '',
+            serverName: '',
+            updatedAt: new Date().toISOString(),
+          });
+          if (selectedTableId === tbl.id) setSelectedTableId('');
+          pushToast('success', `${tbl.label || `Table T${tbl.number}`} paid (${method}) & cleared!`);
         }}
         onBumpTable={(tbl, ord) => {
           setBumpTarget({tableLabel: tbl.label || `T${tbl.number}`, order: ord});
@@ -2451,31 +2319,26 @@ export const CounterApp: React.FC<{
           pushToast('success', `Marked ${tbl.label || `Table T${tbl.number}`} as served.`);
         }}
         onTransferTable={async (fromTbl, toTbl, ord) => {
-          if (isSupabaseActive()) {
-            await tableTransferSupabase(fromTbl.id, toTbl.id, `Moved by ${operatorName}`, fromTbl.version);
-            await refreshOrdersNow();
-          } else {
-            const nowIso = new Date().toISOString();
-            await safeUpdateDoc('orders', resolveOrderDocId(ord), {
-              tableId: toTbl.id,
-              tableLabel: toTbl.label || `Table ${toTbl.number}`,
-              updatedAt: nowIso,
-            });
-            await safeUpdateDoc('tables', toTbl.id, {
-              status: 'occupied',
-              activeOrderId: resolveOrderDocId(ord),
-              guestCount: fromTbl.guestCount || ord.guestCount || 2,
-              serverName: operatorName,
-              updatedAt: nowIso,
-            });
-            await safeUpdateDoc('tables', fromTbl.id, {
-              status: 'free',
-              activeOrderId: '',
-              guestCount: 0,
-              serverName: '',
-              updatedAt: nowIso,
-            });
-          }
+          const nowIso = new Date().toISOString();
+          await safeUpdateDoc('orders', resolveOrderDocId(ord), {
+            tableId: toTbl.id,
+            tableLabel: toTbl.label || `Table ${toTbl.number}`,
+            updatedAt: nowIso,
+          });
+          await safeUpdateDoc('tables', toTbl.id, {
+            status: 'occupied',
+            activeOrderId: resolveOrderDocId(ord),
+            guestCount: fromTbl.guestCount || ord.guestCount || 2,
+            serverName: operatorName,
+            updatedAt: nowIso,
+          });
+          await safeUpdateDoc('tables', fromTbl.id, {
+            status: 'free',
+            activeOrderId: '',
+            guestCount: 0,
+            serverName: '',
+            updatedAt: nowIso,
+          });
           pushToast('success', `Transferred #${ord.orderNumber} from T${fromTbl.number} to T${toTbl.number}.`);
         }}
         onLocalTableUpdate={async (tblId, patch) => {

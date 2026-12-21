@@ -41,18 +41,8 @@ import {
   type ResolvedTableState,
   type TableVisualStatus,
 } from '../lib/tableOperations';
-import {
-  repairTableOrphansSupabase,
-  tableFreeSupabase,
-  tableMergeSupabase,
-  tableMoveItemSupabase,
-  tableReserveSupabase,
-  tableSetCleaningSupabase,
-  tableSplitBillSupabase,
-  tableUpdateGuestsSupabase,
-  tableUpdateMetaSupabase,
-} from '../lib/supabaseDb';
-import {isSupabaseActive, getOperationalBackendConfigError} from '../lib/backendMode';
+import {doc, setDoc, updateDoc} from 'firebase/firestore';
+import {db} from '../firebase';
 import {recordOpsError, formatActionableOpsError} from '../lib/opsErrorLog';
 
 type BusyPaymentMethod = 'Cash' | 'EasyPaisa' | 'JazzCash';
@@ -243,34 +233,32 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
   };
 
   const handleRepairOrphans = async () => {
-    if (!isSupabaseActive()) {
-      const cfgErr = getOperationalBackendConfigError();
-      pushToast('error', cfgErr || 'Supabase is not configured — cannot run database orphan repair.');
-      return;
-    }
     await runAction('table_repair_orphans', async () => {
-      const res = await repairTableOrphansSupabase(false);
-      // Immediately clear freed orphan tables locally so cards turn green (FREE) before async refetch settles
-      if (onPatchLocalTables && orphanPlan.tablesToFree.length > 0) {
-        onPatchLocalTables(
-          orphanPlan.tablesToFree.map((t) => ({
-            tableId: t.id,
-            patch: {
-              status: 'free',
-              activeOrderId: undefined,
-              guestCount: 0,
-              occupiedSince: undefined,
-              serverName: undefined,
-              updatedAt: new Date().toISOString(),
-            },
-          })),
-        );
+      const nowIso = new Date().toISOString();
+      for (const t of orphanPlan.tablesToFree) {
+        await onLocalTableUpdate(t.id, {
+          status: 'free',
+          activeOrderId: '',
+          guestCount: 0,
+          occupiedSince: '',
+          serverName: '',
+          updatedBy: actorEmail,
+          updatedAt: nowIso,
+        });
+      }
+      for (const r of orphanPlan.tablesToRelink) {
+        await onLocalTableUpdate(r.table.id, {
+          status: 'occupied',
+          activeOrderId: r.order.id,
+          updatedBy: actorEmail,
+          updatedAt: nowIso,
+        });
       }
       await onRefreshOps();
       setShowOrphanPreview(false);
       pushToast(
         'success',
-        `Repaired table states: ${res.freedCount} orphan(s) freed, ${res.relinkedCount} table(s) relinked.`,
+        `Repaired table states: ${orphanPlan.tablesToFree.length} orphan(s) freed, ${orphanPlan.tablesToRelink.length} table(s) relinked.`,
       );
     });
   };
@@ -286,33 +274,14 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
     await runAction(
       'table_free_orphan',
       async () => {
-        if (isSupabaseActive()) {
-          await tableFreeSupabase({tableRef: tbl.id, mode: 'orphan', expectedVersion: tbl.version});
-          // Immediately update local UI state to 'free' (green)
-          onPatchLocalTables?.([
-            {
-              tableId: tbl.id,
-              patch: {
-                status: 'free',
-                activeOrderId: undefined,
-                guestCount: 0,
-                occupiedSince: undefined,
-                serverName: undefined,
-                updatedAt: new Date().toISOString(),
-              },
-            },
-          ]);
-          await onRefreshOps();
-        } else {
-          await onLocalTableUpdate(tbl.id, {
-            status: 'free',
-            activeOrderId: undefined,
-            guestCount: 0,
-            occupiedSince: undefined,
-            serverName: undefined,
-            updatedBy: actorEmail,
-          });
-        }
+        await onLocalTableUpdate(tbl.id, {
+          status: 'free',
+          activeOrderId: '',
+          guestCount: 0,
+          occupiedSince: '',
+          serverName: '',
+          updatedBy: actorEmail,
+        });
         setUndoOrphan({table: tbl, prevSnapshot, expiresAt: Date.now() + 8000});
         setActiveTableId(null);
       },
@@ -347,15 +316,33 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
     await runAction(
       'table_force_free',
       async () => {
-        if (!isSupabaseActive()) {
-          throw new Error(getOperationalBackendConfigError() || 'Supabase is required for force-free audit logging.');
+        const nowIso = new Date().toISOString();
+        if (ord) {
+          const ordDocId = ord.firestoreDocId || ord.id;
+          await updateDoc(doc(db, 'orders', ordDocId), {
+            bumpedIncomplete: true,
+            bumpReason: forceReason.trim(),
+            bumpedAt: nowIso,
+            bumpedBy: actorEmail,
+            operationalState: 'BUMPED_INCOMPLETE',
+            updatedBy: actorEmail,
+            updatedAt: nowIso,
+          });
+          await setDoc(doc(db, 'orders', ordDocId, 'events', `force_free_${Date.now()}`), {
+            action: 'table_force_free',
+            note: `Force-freed ${getTableDisplayLabel(tbl)}: ${forceReason.trim()} (unpaidAck=${Boolean(ackUnpaid)})`,
+            actorEmail,
+            createdAt: nowIso,
+          });
         }
-        await tableFreeSupabase({
-          tableRef: tbl.id,
-          mode: 'force',
-          reason: forceReason.trim(),
-          acknowledgeUnpaid: ackUnpaid,
-          expectedVersion: tbl.version,
+        await onLocalTableUpdate(tbl.id, {
+          status: 'free',
+          activeOrderId: '',
+          guestCount: 0,
+          occupiedSince: '',
+          serverName: '',
+          updatedBy: actorEmail,
+          updatedAt: nowIso,
         });
         onPatchLocalTables?.([
           {
@@ -366,7 +353,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
               guestCount: 0,
               occupiedSince: undefined,
               serverName: undefined,
-              updatedAt: new Date().toISOString(),
+              updatedAt: nowIso,
             },
           },
         ]);
@@ -759,12 +746,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                       disabled={busyAction}
                       onClick={() =>
                         void runAction('table_mark_cleaning', async () => {
-                          if (isSupabaseActive()) {
-                            await tableSetCleaningSupabase(activeState.table.id, true);
-                            await onRefreshOps();
-                          } else {
-                            await onLocalTableUpdate(activeState.table.id, {status: 'cleaning'});
-                          }
+                          await onLocalTableUpdate(activeState.table.id, {status: 'cleaning'});
                           setActiveTableId(null);
                         }, 'Marked as Needs Cleaning.')
                       }
@@ -812,12 +794,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                     disabled={busyAction}
                     onClick={() =>
                       void runAction('table_cancel_reservation', async () => {
-                        if (isSupabaseActive()) {
-                          await tableReserveSupabase(activeState.table.id, null, activeState.table.version);
-                          await onRefreshOps();
-                        } else {
-                          await onLocalTableUpdate(activeState.table.id, {status: 'free', reservedFor: undefined});
-                        }
+                        await onLocalTableUpdate(activeState.table.id, {status: 'free', reservedFor: undefined});
                         setActiveTableId(null);
                       }, 'Reservation cancelled.')
                     }
@@ -838,12 +815,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                     disabled={busyAction}
                     onClick={() =>
                       void runAction('table_mark_clean', async () => {
-                        if (isSupabaseActive()) {
-                          await tableSetCleaningSupabase(activeState.table.id, false);
-                          await onRefreshOps();
-                        } else {
-                          await onLocalTableUpdate(activeState.table.id, {status: 'free'});
-                        }
+                        await onLocalTableUpdate(activeState.table.id, {status: 'free'});
                         setActiveTableId(null);
                       }, `${getTableDisplayLabel(activeState.table)} is now FREE.`)
                     }
@@ -903,12 +875,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                         onClick={() =>
                           void runAction('table_update_guests', async () => {
                             const next = Math.max(1, (activeState.table.guestCount || activeState.activeOrder?.guestCount || 2) - 1);
-                            if (isSupabaseActive()) {
-                              await tableUpdateGuestsSupabase(activeState.table.id, next, activeState.table.version);
-                              await onRefreshOps();
-                            } else {
-                              await onLocalTableUpdate(activeState.table.id, {guestCount: next});
-                            }
+                            await onLocalTableUpdate(activeState.table.id, {guestCount: next});
                           })
                         }
                         className={`w-7 h-7 rounded-lg border flex items-center justify-center cursor-pointer ${btnNeutral}`}
@@ -924,12 +891,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                         onClick={() =>
                           void runAction('table_update_guests', async () => {
                             const next = Math.min(60, (activeState.table.guestCount || activeState.activeOrder?.guestCount || 2) + 1);
-                            if (isSupabaseActive()) {
-                              await tableUpdateGuestsSupabase(activeState.table.id, next, activeState.table.version);
-                              await onRefreshOps();
-                            } else {
-                              await onLocalTableUpdate(activeState.table.id, {guestCount: next});
-                            }
+                            await onLocalTableUpdate(activeState.table.id, {guestCount: next});
                           })
                         }
                         className={`w-7 h-7 rounded-lg border flex items-center justify-center cursor-pointer ${btnNeutral}`}
@@ -1130,12 +1092,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                             time: reserveTime.trim() || undefined,
                             partySize: Math.max(1, Number(reserveParty) || 4),
                           };
-                          if (isSupabaseActive()) {
-                            await tableReserveSupabase(activeState.table.id, payload, activeState.table.version);
-                            await onRefreshOps();
-                          } else {
-                            await onLocalTableUpdate(activeState.table.id, {status: 'reserved', reservedFor: payload});
-                          }
+                          await onLocalTableUpdate(activeState.table.id, {status: 'reserved', reservedFor: payload});
                           setActiveTableId(null);
                           setSubMode('main');
                         }, `Reserved ${getTableDisplayLabel(activeState.table)}.`)
@@ -1210,12 +1167,49 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                       disabled={busyAction || !targetTableId}
                       onClick={() =>
                         void runAction('table_merge', async () => {
-                          if (!isSupabaseActive()) throw new Error('Supabase is required for atomic table merge.');
-                          const res = await tableMergeSupabase(activeState.table.id, targetTableId);
+                          const srcOrd = activeState.activeOrder!;
+                          const destState = occupiedTargets.find((r) => r.table.id === targetTableId);
+                          const destOrd = destState?.activeOrder;
+                          if (!destState || !destOrd) {
+                            throw new Error('Selected destination table has no active order.');
+                          }
+                          const nowIso = new Date().toISOString();
+                          const mergedItems = [...(destOrd.items || []), ...(srcOrd.items || [])];
+                          const mergedSub = mergedItems.reduce((s, it) => s + (it.lineTotalPkr || 0), 0);
+                          const mergedTotal = Math.max(
+                            0,
+                            mergedSub - ((destOrd.discountPkr || 0) + (srcOrd.discountPkr || 0)) +
+                              ((destOrd.taxPkr || 0) + (srcOrd.taxPkr || 0)) +
+                              ((destOrd.extraChargesPkr || 0) + (srcOrd.extraChargesPkr || 0)),
+                          );
+                          await updateDoc(doc(db, 'orders', destOrd.firestoreDocId || destOrd.id), {
+                            items: mergedItems,
+                            subtotalPkr: mergedSub,
+                            totalPkr: mergedTotal,
+                            guestCount: (destOrd.guestCount || 1) + (srcOrd.guestCount || 1),
+                            updatedBy: actorEmail,
+                            updatedAt: nowIso,
+                          });
+                          await updateDoc(doc(db, 'orders', srcOrd.firestoreDocId || srcOrd.id), {
+                            status: 'cancelled',
+                            operationalState: 'CANCELLED',
+                            cancelReason: `Merged into #${destOrd.orderNumber}`,
+                            updatedBy: actorEmail,
+                            updatedAt: nowIso,
+                          });
+                          await onLocalTableUpdate(activeState.table.id, {
+                            status: 'free',
+                            activeOrderId: '',
+                            guestCount: 0,
+                            serverName: '',
+                            occupiedSince: '',
+                            updatedBy: actorEmail,
+                            updatedAt: nowIso,
+                          });
                           await onRefreshOps();
                           setActiveTableId(null);
                           setSubMode('main');
-                          pushToast('success', `Merged into #${res.destOrderNumber} (${formatPkr(res.mergedTotalPkr)}).`);
+                          pushToast('success', `Merged into #${destOrd.orderNumber} (${formatPkr(mergedTotal)}).`);
                         })
                       }
                       className="flex-1 py-2.5 rounded-xl bg-orange-500 text-white font-black cursor-pointer disabled:opacity-50"
@@ -1263,12 +1257,47 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                       disabled={busyAction || selectedSplitLineIds.length === 0 || splitPreview.remainingItems.length === 0}
                       onClick={() =>
                         void runAction('table_split_bill', async () => {
-                          if (!isSupabaseActive()) throw new Error('Supabase is required for atomic bill splitting.');
-                          const res = await tableSplitBillSupabase(activeState.table.id, selectedSplitLineIds);
+                          const orig = activeState.activeOrder!;
+                          const nowIso = new Date().toISOString();
+                          const splitId = `split_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+                          const splitNum = `${orig.orderNumber}-B`;
+                          await updateDoc(doc(db, 'orders', orig.firestoreDocId || orig.id), {
+                            items: splitPreview.remainingItems,
+                            subtotalPkr: splitPreview.remainingSubtotalPkr,
+                            totalPkr: splitPreview.remainingSubtotalPkr,
+                            updatedBy: actorEmail,
+                            updatedAt: nowIso,
+                          });
+                          await setDoc(doc(db, 'orders', splitId), {
+                            id: splitId,
+                            firestoreDocId: splitId,
+                            orderNumber: splitNum,
+                            channel: orig.channel || 'counter_app',
+                            orderType: orig.orderType || 'dine_in',
+                            status: orig.status,
+                            operationalState: orig.operationalState || 'PREPARING',
+                            tableId: orig.tableId,
+                            tableLabel: orig.tableLabel,
+                            items: splitPreview.splitItems,
+                            subtotalPkr: splitPreview.splitSubtotalPkr,
+                            discountPkr: 0,
+                            taxPkr: 0,
+                            deliveryFeePkr: 0,
+                            extraChargesPkr: 0,
+                            totalPkr: splitPreview.splitSubtotalPkr,
+                            paidPkr: 0,
+                            paymentMethod: orig.paymentMethod || 'Cash',
+                            paymentStatus: 'unpaid',
+                            notes: `Split from #${orig.orderNumber}`,
+                            createdBy: actorEmail,
+                            updatedBy: actorEmail,
+                            createdAt: nowIso,
+                            updatedAt: nowIso,
+                          });
                           await onRefreshOps();
                           setActiveTableId(null);
                           setSubMode('main');
-                          pushToast('success', `Split bill created: #${res.splitOrderNumber} (${formatPkr(res.splitTotalPkr)}).`);
+                          pushToast('success', `Split bill created: #${splitNum} (${formatPkr(splitPreview.splitSubtotalPkr)}).`);
                         })
                       }
                       className="flex-1 py-2.5 rounded-xl bg-orange-500 text-white font-black cursor-pointer disabled:opacity-50"
@@ -1307,8 +1336,30 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                       disabled={busyAction || !targetTableId || !moveLineId}
                       onClick={() =>
                         void runAction('table_move_item', async () => {
-                          if (!isSupabaseActive()) throw new Error('Supabase is required for atomic item moves.');
-                          await tableMoveItemSupabase(activeState.table.id, targetTableId, moveLineId);
+                          const srcOrd = activeState.activeOrder!;
+                          const destState = occupiedTargets.find((r) => r.table.id === targetTableId);
+                          const destOrd = destState?.activeOrder;
+                          const movedItem = (srcOrd.items || []).find((it) => it.lineId === moveLineId);
+                          if (!destOrd || !movedItem) throw new Error('Item or destination order not found.');
+                          const nowIso = new Date().toISOString();
+                          const nextSrcItems = (srcOrd.items || []).filter((it) => it.lineId !== moveLineId);
+                          const nextDestItems = [...(destOrd.items || []), movedItem];
+                          const srcSub = nextSrcItems.reduce((s, it) => s + (it.lineTotalPkr || 0), 0);
+                          const destSub = nextDestItems.reduce((s, it) => s + (it.lineTotalPkr || 0), 0);
+                          await updateDoc(doc(db, 'orders', srcOrd.firestoreDocId || srcOrd.id), {
+                            items: nextSrcItems,
+                            subtotalPkr: srcSub,
+                            totalPkr: Math.max(0, srcSub - (srcOrd.discountPkr || 0) + (srcOrd.taxPkr || 0)),
+                            updatedBy: actorEmail,
+                            updatedAt: nowIso,
+                          });
+                          await updateDoc(doc(db, 'orders', destOrd.firestoreDocId || destOrd.id), {
+                            items: nextDestItems,
+                            subtotalPkr: destSub,
+                            totalPkr: Math.max(0, destSub - (destOrd.discountPkr || 0) + (destOrd.taxPkr || 0)),
+                            updatedBy: actorEmail,
+                            updatedAt: nowIso,
+                          });
                           await onRefreshOps();
                           setSubMode('main');
                         }, 'Moved item to target table.')
@@ -1367,12 +1418,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                       onClick={() =>
                         void runAction('table_update_meta', async () => {
                           const patch = {label: metaLabel.trim() || `Table ${activeState.table.number}`, seats: Math.max(1, Number(metaSeats) || 4), shape: metaShape};
-                          if (isSupabaseActive()) {
-                            await tableUpdateMetaSupabase({tableRef: activeState.table.id, ...patch});
-                            await onRefreshOps();
-                          } else {
-                            await onLocalTableUpdate(activeState.table.id, patch);
-                          }
+                          await onLocalTableUpdate(activeState.table.id, patch);
                           setSubMode('main');
                         }, 'Table metadata updated.')
                       }

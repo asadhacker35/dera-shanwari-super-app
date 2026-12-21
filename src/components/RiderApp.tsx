@@ -36,8 +36,18 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  collection,
+  doc,
+  onSnapshot,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import {
   auth,
   authPersistenceReady,
+  db,
   googleProvider,
   isPrimaryOwnerEmail,
 } from '../firebase';
@@ -90,32 +100,22 @@ import {
 import type {AuthorizedStaffEmail, RiderAssignment, RiderRecord} from '../types';
 import {LiveDeliveryMap} from './LiveDeliveryMap';
 import {LocationShareControls} from './LocationShareControls';
-import {getOperationalBackendConfigError, isSupabaseActive} from '../lib/backendMode';
 import {recordOpsError} from '../lib/opsErrorLog';
-import {formatSupabaseFriendlyError} from '../lib/supabaseAuth';
-import {getSupabaseBrowserClient} from '../lib/supabaseClient';
-import {
-  mapSupabaseRowToRider,
-  mapSupabaseRowToRiderAssignment,
-} from '../lib/firebaseToSupabaseMapper';
-import {subscribePortalRealtime} from '../lib/supabaseRealtime';
-import {
-  fetchMyStaffAccessViaServerProxy,
-  fetchRiderStateViaServerProxy,
-  updateRiderAssignmentStatusSupabase,
-  updateRiderLocationSupabase,
-  updateRiderStatusViaServerProxy,
-} from '../lib/supabaseDb';
 import {
   StaffEmptyState,
   StaffFriendlyErrorBanner,
+  StaffLoadingScreen,
   StaffStatusIndicator,
   mapOrderStatusToTone,
 } from './staff-ui/StaffDesignSystem';
+import {StaffLoginShell} from './staff-ui/StaffLoginShell';
+import {ThemeToggleButton} from '../lib/theme';
 
 interface RiderAppProps {
   onBackToAdmin?: () => void;
   onOpenCustomerMenu?: () => void;
+  onBackToCustomer?: () => void;
+  onExploreDemo?: () => void;
 }
 
 type RiderTab = 'orders' | 'history';
@@ -154,7 +154,11 @@ function playRiderChime() {
   }
 }
 
-export const RiderApp: React.FC<RiderAppProps> = () => {
+export const RiderApp: React.FC<RiderAppProps> = ({
+  onExploreDemo,
+  onBackToCustomer,
+  onOpenCustomerMenu,
+}) => {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
@@ -252,14 +256,6 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
       const nowMs = Date.now();
 
       try {
-        if (!isSupabaseActive()) {
-          const cfgErr = getOperationalBackendConfigError();
-          if (cfgErr) {
-            recordOpsError('rider_outbox_flush', new Error(cfgErr));
-            firstErr = cfgErr;
-          }
-          return;
-        }
         for (const item of queued) {
           if (!forceRetry && item.nextRetryAt && Date.parse(item.nextRetryAt) > nowMs) {
             continue;
@@ -267,16 +263,36 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
           try {
             await putOutboxItem({...item, syncState: 'syncing', syncStatus: 'syncing'});
             if (item.collectionName === 'riderAssignments' && typeof item.payload.status === 'string') {
-              await updateRiderAssignmentStatusSupabase(
-                item.entityId,
-                item.payload.status as Parameters<typeof updateRiderAssignmentStatusSupabase>[1],
-                {
-                  failureReason:
-                    typeof item.payload.failureReason === 'string'
-                      ? item.payload.failureReason
-                      : undefined,
-                },
-              );
+              const nowIso = new Date().toISOString();
+                await updateDoc(doc(db, 'riderAssignments', item.entityId), {
+                  status: item.payload.status,
+                  ...(typeof item.payload.failureReason === 'string'
+                    ? {failureReason: item.payload.failureReason}
+                    : {}),
+                  updatedAt: nowIso,
+                });
+                const orderId =
+                  typeof item.payload.orderId === 'string' ? item.payload.orderId : '';
+                if (orderId) {
+                  const mappedOrderStatus =
+                    item.payload.status === 'delivered'
+                      ? 'delivered'
+                      : item.payload.status === 'picked_up' || item.payload.status === 'arrived_customer'
+                        ? 'dispatched'
+                        : undefined;
+                  if (mappedOrderStatus) {
+                    await updateDoc(doc(db, 'orders', orderId), {
+                      status: mappedOrderStatus,
+                      ...(mappedOrderStatus === 'delivered' ? {deliveredAt: nowIso} : {}),
+                      updatedAt: nowIso,
+                    }).catch(() => {});
+                    await setDoc(
+                      doc(db, 'publicOrderTracking', orderId),
+                      {status: mappedOrderStatus, updatedAt: nowIso},
+                      {merge: true},
+                    ).catch(() => {});
+                  }
+                }
             }
             await removeOutboxItem(item.operationId);
             syncedAny = true;
@@ -394,151 +410,6 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
 
   // Wait for persistent auth before listening (attach once per mount)
   useEffect(() => {
-    if (isSupabaseActive()) {
-      let cancelled = false;
-      let unsubRt: (() => void) | null = null;
-
-      const loadRiderState = async (uid: string, email: string) => {
-        const supabase = getSupabaseBrowserClient();
-        if (cancelled) return;
-        let resolvedRider: RiderRecord | null = null;
-        let resolvedAssignments: RiderAssignment[] = [];
-        let needsProxy = false;
-        let directErrMsg: string | null = null;
-
-        if (auth.currentUser) {
-          const authToken = await auth.currentUser.getIdToken().catch(() => '');
-          if (authToken) {
-            const selfAuth = await fetchMyStaffAccessViaServerProxy(authToken, 'rider').catch(() => null);
-            if (!cancelled && selfAuth?.record) {
-              setGmailAuthEntry(selfAuth.record);
-            }
-          }
-        }
-
-        if (supabase) {
-          const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(uid);
-          const qEmail = `"${email.replace(/"/g, '""')}"`;
-          const riderQuery = supabase.from('riders').select('*');
-          const {data: riderRow, error: riderErr} = isUuid
-            ? await riderQuery.or(`user_id.eq."${uid}",email.eq.${qEmail}`).maybeSingle()
-            : await riderQuery.eq('email', email).maybeSingle();
-
-          if (riderErr) {
-            needsProxy = true;
-            directErrMsg = formatSupabaseFriendlyError(riderErr);
-            console.warn('[RiderSync] Direct riders query error:', riderErr.code, riderErr.message);
-          } else if (riderRow) {
-            resolvedRider = mapSupabaseRowToRider(riderRow as Record<string, unknown>);
-            const {data: assignRows, error: assignErr} = await supabase
-              .from('rider_assignments')
-              .select('*')
-              .eq('rider_id', (riderRow as {id: string}).id)
-              .order('assigned_at', {ascending: false});
-            if (assignErr) {
-              needsProxy = true;
-              directErrMsg = formatSupabaseFriendlyError(assignErr);
-              console.warn('[RiderSync] Direct rider_assignments query error:', assignErr.code, assignErr.message);
-            } else if (Array.isArray(assignRows)) {
-              resolvedAssignments = assignRows.map((r) =>
-                mapSupabaseRowToRiderAssignment(r as Record<string, unknown>),
-              );
-            }
-          }
-        } else {
-          needsProxy = true;
-        }
-
-        if (needsProxy && auth.currentUser) {
-          try {
-            const idToken = await auth.currentUser.getIdToken();
-            const proxyData = await fetchRiderStateViaServerProxy(idToken);
-            if (cancelled) return;
-            setProfile(proxyData.rider);
-            setAssignments(proxyData.assignments);
-            setRiderLastSyncError(null);
-            setRiderHasSyncedOnce(true);
-            setProfileLoaded(true);
-            return;
-          } catch (proxyErr) {
-            if (cancelled) return;
-            const pMsg = proxyErr instanceof Error ? proxyErr.message : String(proxyErr);
-            setRiderLastSyncError(directErrMsg ? `${directErrMsg} (proxy: ${pMsg})` : pMsg);
-            setProfileLoaded(true);
-            return;
-          }
-        }
-
-        if (cancelled) return;
-        setProfile(resolvedRider);
-        setAssignments(resolvedAssignments);
-        setRiderLastSyncError(directErrMsg);
-        setRiderHasSyncedOnce(true);
-        setProfileLoaded(true);
-      };
-
-      let unsubFb: (() => void) | null = null;
-      let onOnline: (() => void) | null = null;
-      let onVis: (() => void) | null = null;
-      void getRedirectResult(auth).catch((err) => {
-        const msg = err instanceof Error ? err.message : '';
-        if (msg && !cancelled) setAuthError(msg);
-      });
-      void authPersistenceReady.finally(() => {
-        if (cancelled) return;
-        unsubFb = onAuthStateChanged(auth, (fbUser) => {
-          unsubRt?.();
-          unsubRt = null;
-          if (onOnline) {
-            window.removeEventListener('online', onOnline);
-            onOnline = null;
-          }
-          if (onVis) {
-            document.removeEventListener('visibilitychange', onVis);
-            onVis = null;
-          }
-          if (!fbUser) {
-            setUser(null);
-            setProfile(null);
-            setAssignments([]);
-            setAuthReady(true);
-            return;
-          }
-          const email = (fbUser.email || '').trim().toLowerCase();
-          setUser(fbUser);
-          setAuthReady(true);
-          if (fbUser.displayName) {
-            setRegName((prev) => prev || fbUser.displayName || '');
-          }
-          void loadRiderState(fbUser.uid, email);
-          unsubRt = subscribePortalRealtime({
-            channelName: `dera_rider_${fbUser.uid.slice(0, 8)}`,
-            tables: ['rider_assignments', 'riders', 'orders'],
-            onTableChange: () => {
-              void loadRiderState(fbUser.uid, email);
-            },
-            onReconnect: () => {
-              void loadRiderState(fbUser.uid, email);
-            },
-          });
-          onOnline = () => void loadRiderState(fbUser.uid, email);
-          onVis = () => {
-            if (document.visibilityState === 'visible') void loadRiderState(fbUser.uid, email);
-          };
-          window.addEventListener('online', onOnline);
-          document.addEventListener('visibilitychange', onVis);
-        });
-      });
-
-      return () => {
-        cancelled = true;
-        unsubFb?.();
-        unsubRt?.();
-        if (onOnline) window.removeEventListener('online', onOnline);
-        if (onVis) document.removeEventListener('visibilitychange', onVis);
-      };
-    }
-
     let unsub: (() => void) | null = null;
     let active = true;
     void getRedirectResult(auth).catch((err) => {
@@ -561,19 +432,74 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
     };
   }, []);
 
-  // Real-time Gmail RBAC authorization & instant revocation watcher (Supabase-only)
+  // Clear cached Gmail authorization when switching accounts
   useEffect(() => {
     setGmailAuthEntry(null);
   }, [user?.email]);
 
-  // Legacy Firestore listener removed — Supabase effect above handles rider profile & assignments
+  // Real-time Firestore listeners for rider profile, Gmail RBAC, and assigned deliveries
   useEffect(() => {
-    if (!isSupabaseActive() && user) {
-      const cfgErr = getOperationalBackendConfigError();
-      if (cfgErr) recordOpsError('rider_profile_load', new Error(cfgErr));
-      setProfileLoaded(true);
+    if (!user) return;
+    const emailLower = (user.email || '').trim().toLowerCase();
+    const unsubs: (() => void)[] = [];
+    if (emailLower) {
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'authorizedEmails', emailLower),
+          (snap) => {
+            if (snap.exists()) {
+              const d = snap.data() as Omit<AuthorizedStaffEmail, 'id'>;
+              setGmailAuthEntry({id: snap.id, ...d, email: d.email || emailLower});
+            } else {
+              setGmailAuthEntry(null);
+            }
+          },
+          () => {},
+        ),
+      );
     }
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'riders', user.uid),
+        (snap) => {
+          if (snap.exists()) {
+            setProfile({id: snap.id, ...(snap.data() as Omit<RiderRecord, 'id'>)});
+          } else {
+            setProfile(null);
+          }
+          setRiderHasSyncedOnce(true);
+          setRiderLastSyncError(null);
+          setProfileLoaded(true);
+        },
+        (err) => {
+          recordOpsError('rider_profile_load', err);
+          setRiderLastSyncError(err.message);
+          setProfileLoaded(true);
+        },
+      ),
+    );
+    return () => {
+      for (const u of unsubs) u();
+    };
   }, [user]);
+
+  useEffect(() => {
+    if (!user || !profile || profile.status !== 'approved') return;
+    const q = query(collection(db, 'riderAssignments'), where('riderId', '==', profile.id));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({id: d.id, ...(d.data() as Omit<RiderAssignment, 'id'>)}))
+          .sort((a, b) => compareDateDesc(a.assignedAt || a.updatedAt, b.assignedAt || b.updatedAt));
+        setAssignments(list);
+        void saveLocalCacheKv(`rider_assignments_${user.uid}`, list);
+      },
+      (err) => {
+        recordOpsError('rider_assignments_listen', err);
+      },
+    );
+  }, [user, profile?.id, profile?.status]);
 
   // Sync Web Push FCM token when approved via authenticated server registry
   const syncRiderFcmDevice = useCallback(async () => {
@@ -621,7 +547,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
     };
   }, [user, profile, notifPerm, syncRiderFcmDevice]);
 
-  // Hydrate cached rider assignments locally for offline continuity (live feed comes from Supabase realtime)
+  // Hydrate cached rider assignments locally for offline continuity (live feed comes from Firebase Firestore realtime)
   useEffect(() => {
     if (!user || !profile || profile.status !== 'approved') {
       setAssignments([]);
@@ -716,21 +642,22 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
       setLocationErrorMsg(null);
       setLocationMode(mode === 'live_tracking' ? 'live_tracking' : 'single_snapshot');
 
-      if (!isSupabaseActive()) {
-        const cfgErr = getOperationalBackendConfigError();
-        if (cfgErr) recordOpsError('rider_gps_update', new Error(cfgErr));
-        return;
-      }
-
       try {
+        await updateDoc(doc(db, 'riders', profile.id), {
+          lastLat: lat,
+          lastLng: lng,
+          lastAccuracy: roundedAccuracy,
+          lastLocationAt: nowIso,
+          updatedAt: nowIso,
+        });
         const activeOrderId = activeAssignmentsRef.current[0]?.orderId;
-        await updateRiderLocationSupabase(
-          user.email || user.uid,
-          lat,
-          lng,
-          roundedAccuracy,
-          activeOrderId,
-        );
+        if (activeOrderId) {
+          await setDoc(
+            doc(db, 'publicOrderTracking', activeOrderId),
+            {deliveryLat: lat, deliveryLng: lng, updatedAt: nowIso},
+            {merge: true},
+          ).catch(() => {});
+        }
       } catch (err) {
         recordOpsError('rider_gps_update', err);
       }
@@ -926,18 +853,8 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
       showToast('error', 'Please enter your full name and valid mobile number (e.g. 0300-1234567).');
       return;
     }
-    if (!isSupabaseActive()) {
-      const cfgErr =
-        getOperationalBackendConfigError() ||
-        'Operational backend (Supabase) is not configured for rider registration.';
-      recordOpsError('rider_register', new Error(cfgErr));
-      showToast('error', cfgErr);
-      return;
-    }
     setBusyAction('register');
     try {
-      const supabase = getSupabaseBrowserClient();
-      if (!supabase) throw new Error('Supabase client is unavailable.');
       const nowIso = new Date().toISOString();
       const isOwner = isPrimaryOwnerEmail(user.email);
       const riderEffectiveRoles = gmailAuthEntry ? resolveEffectiveRoles(gmailAuthEntry) : [];
@@ -946,22 +863,24 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
         gmailAuthEntry.status === 'active' &&
         (riderEffectiveRoles.includes('rider') || riderEffectiveRoles.includes('owner'));
       const initialStatus = (autoApproveForOwner && isOwner) || isGmailPreAuthorizedRider ? 'approved' : 'pending';
-      const {error} = await supabase.from('riders').upsert(
+      await setDoc(
+        doc(db, 'riders', user.uid),
         {
-          external_id: user.uid,
+          id: user.uid,
+          uid: user.uid,
           email: (user.email || '').trim().toLowerCase().slice(0, 200),
           name: cleanName.slice(0, 120),
           phone: cleanPhone.slice(0, 32),
-          vehicle_type: (regVehicle.trim() || 'Bike').slice(0, 60),
-          plate_number: regPlate.trim().slice(0, 40),
+          vehicleType: (regVehicle.trim() || 'Bike').slice(0, 60),
+          plateNumber: regPlate.trim().slice(0, 40),
           status: initialStatus,
-          is_online: false,
-          total_deliveries: 0,
-          updated_at: nowIso,
+          isOnline: false,
+          totalDeliveries: 0,
+          createdAt: nowIso,
+          updatedAt: nowIso,
         },
-        {onConflict: 'external_id'},
+        {merge: true},
       );
-      if (error) throw error;
       showToast(
         'success',
         initialStatus === 'approved'
@@ -970,7 +889,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
       );
     } catch (err) {
       recordOpsError('rider_register', err);
-      showToast('error', formatSupabaseFriendlyError(err));
+      showToast('error', err instanceof Error ? err.message : 'Unable to register rider.');
     } finally {
       setBusyAction(null);
     }
@@ -978,23 +897,15 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
 
   const handleToggleOnline = async () => {
     if (!user || !profile || profile.status !== 'approved') return;
-    if (!isSupabaseActive()) {
-      const cfgErr = getOperationalBackendConfigError() || 'Operational backend (Supabase) is not configured.';
-      recordOpsError('rider_toggle_online', new Error(cfgErr));
-      showToast('error', cfgErr);
-      return;
-    }
     setBusyAction('online');
     try {
-      const supabase = getSupabaseBrowserClient();
-      if (!supabase) throw new Error('Supabase client is unavailable.');
       const next = !profile.isOnline;
       const nowIso = new Date().toISOString();
-      const {error} = await supabase
-        .from('riders')
-        .update({is_online: next, last_seen_at: nowIso, updated_at: nowIso})
-        .eq('external_id', profile.id);
-      if (error) throw error;
+      await updateDoc(doc(db, 'riders', profile.id), {
+        isOnline: next,
+        lastSeenAt: nowIso,
+        updatedAt: nowIso,
+      });
       setProfile((prev) => (prev ? {...prev, isOnline: next, lastSeenAt: nowIso} : prev));
       showToast('success', next ? 'You are now ONLINE & sharing live GPS.' : 'You are now OFFLINE.');
       if (next && 'geolocation' in navigator) {
@@ -1006,7 +917,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
       }
     } catch (err) {
       recordOpsError('rider_toggle_online', err);
-      showToast('error', formatSupabaseFriendlyError(err));
+      showToast('error', err instanceof Error ? err.message : 'Unable to update rider status.');
     } finally {
       setBusyAction(null);
     }
@@ -1014,38 +925,25 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
 
   const handleAcceptAssignment = async (assignment: RiderAssignment) => {
     if (!user || !profile) return;
-    if (!isSupabaseActive()) {
-      const cfgErr = getOperationalBackendConfigError() || 'Operational backend (Supabase) is not configured.';
-      recordOpsError('rider_accept_assignment', new Error(cfgErr));
-      showToast('error', cfgErr);
-      return;
-    }
     setBusyAction(`${assignment.id}_accepted`);
     const nowIso = new Date().toISOString();
     try {
-      try {
-        await updateRiderAssignmentStatusSupabase(assignment.id, 'accepted', {
-          orderId: assignment.orderId,
-        });
-      } catch (directErr) {
-        if (auth.currentUser) {
-          const idToken = await auth.currentUser.getIdToken();
-          await updateRiderStatusViaServerProxy(idToken, {
-            assignmentId: assignment.id,
-            orderId: assignment.orderId,
-            nextStatus: 'accepted',
-          });
-        } else {
-          throw directErr;
-        }
-      }
+      await updateDoc(doc(db, 'riderAssignments', assignment.id), {
+        status: 'accepted',
+        acceptedAt: nowIso,
+        updatedAt: nowIso,
+      });
+      await updateDoc(doc(db, 'orders', assignment.orderId), {
+        riderAcceptedAt: nowIso,
+        updatedAt: nowIso,
+      }).catch(() => {});
       setAssignments((prev) =>
         prev.map((a) => (a.id === assignment.id ? {...a, status: 'accepted', acceptedAt: nowIso, updatedAt: nowIso} : a)),
       );
       showToast('success', 'Order accepted! Customer phone, address & GPS navigation unlocked.');
     } catch (err) {
       recordOpsError('rider_accept_assignment', err);
-      showToast('error', formatSupabaseFriendlyError(err));
+      showToast('error', err instanceof Error ? err.message : 'Unable to accept delivery.');
     } finally {
       setBusyAction(null);
     }
@@ -1058,18 +956,20 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
       showToast('error', 'Please enter a short decline reason (e.g. bike puncture / far location).');
       return;
     }
-    if (!isSupabaseActive()) {
-      const cfgErr = getOperationalBackendConfigError() || 'Operational backend (Supabase) is not configured.';
-      recordOpsError('rider_decline_assignment', new Error(cfgErr));
-      showToast('error', cfgErr);
-      return;
-    }
     setBusyAction(`${assignment.id}_declined`);
     const nowIso = new Date().toISOString();
     try {
-      await updateRiderAssignmentStatusSupabase(assignment.id, 'declined', {
-        failureReason: cleanReason.slice(0, 300),
+      await updateDoc(doc(db, 'riderAssignments', assignment.id), {
+        status: 'declined',
+        declineReason: cleanReason.slice(0, 300),
+        updatedAt: nowIso,
       });
+      await updateDoc(doc(db, 'orders', assignment.orderId), {
+        status: 'ready',
+        riderId: '',
+        riderName: '',
+        updatedAt: nowIso,
+      }).catch(() => {});
       setAssignments((prev) =>
         prev.map((a) => (a.id === assignment.id ? {...a, status: 'declined', declineReason: cleanReason, updatedAt: nowIso} : a)),
       );
@@ -1079,7 +979,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
       showToast('info', `Order ${assignment.orderNumber} declined and returned to Counter READY queue.`);
     } catch (err) {
       recordOpsError('rider_decline_assignment', err);
-      showToast('error', formatSupabaseFriendlyError(err));
+      showToast('error', err instanceof Error ? err.message : 'Unable to decline delivery.');
     } finally {
       setBusyAction(null);
     }
@@ -1100,67 +1000,6 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
     const eventId = `evt_rider_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
     try {
-      const currentlyOnline = typeof navigator === 'undefined' ? isOnlineNet : navigator.onLine;
-      if (isSupabaseActive()) {
-        const extraPayload = {
-          orderId: assignment.orderId,
-          failureReason: options?.failureReason,
-        };
-        if (!currentlyOnline) {
-          await putOutboxItem(
-            createOutboxRecord({
-              collectionName: 'riderAssignments',
-              entityId: assignment.id,
-              type: 'update',
-              payload: {status: nextStatus, ...extraPayload, updatedAt: nowIso},
-              sourcePortal: 'rider',
-              userId: user.uid,
-              idempotencyKey: `rider_status_${assignment.id}_${nextStatus}_${nowIso}`,
-            }),
-          );
-          setAssignments((prev) => {
-            const updated = prev.map((item) =>
-              item.id === assignment.id ? {...item, status: nextStatus, updatedAt: nowIso} : item,
-            );
-            void saveLocalCacheKv(`rider_assignments_${user.uid}`, updated);
-            return updated;
-          });
-          await refreshRiderPendingCount();
-          showToast(
-            'info',
-            `Delivery #${assignment.orderNumber} saved offline (${nextStatus.replace(/_/g, ' ')}) — will sync automatically.`,
-          );
-          setDeliveringTarget(null);
-          setFailingTarget(null);
-          setBusyAction(null);
-          return;
-        }
-        try {
-          await updateRiderAssignmentStatusSupabase(assignment.id, nextStatus, extraPayload);
-        } catch (directErr) {
-          if (auth.currentUser) {
-            const idToken = await auth.currentUser.getIdToken();
-            await updateRiderStatusViaServerProxy(idToken, {
-              assignmentId: assignment.id,
-              nextStatus,
-              ...extraPayload,
-            });
-          } else {
-            throw directErr;
-          }
-        }
-        setAssignments((prev) =>
-          prev.map((item) =>
-            item.id === assignment.id ? {...item, status: nextStatus, updatedAt: nowIso} : item,
-          ),
-        );
-        showToast('success', `Delivery #${assignment.orderNumber} updated to ${nextStatus.replace(/_/g, ' ')}.`);
-        setDeliveringTarget(null);
-        setFailingTarget(null);
-        setBusyAction(null);
-        return;
-      }
-
       // Build patches so both online writes and offline IndexedDB outbox stay identical (delivery status only)
       const assignPatch: Record<string, unknown> = {
         status: nextStatus,
@@ -1311,6 +1150,7 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
         await refreshRiderPendingCount();
       };
 
+      const currentlyOnline = typeof navigator === 'undefined' ? isOnlineNet : navigator.onLine;
       if (!currentlyOnline) {
         await queueOfflineTransition();
         showToast(
@@ -1322,16 +1162,34 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
         return;
       }
 
-      if (!isSupabaseActive()) {
-        const cfgErr = getOperationalBackendConfigError() || 'Operational backend (Supabase) is not configured.';
-        recordOpsError('rider_transition_status', new Error(cfgErr));
-        throw new Error(cfgErr);
+      const orderStatusPatch =
+        nextStatus === 'delivered'
+          ? {status: 'delivered', deliveredAt: nowIso, updatedAt: nowIso}
+          : nextStatus === 'picked_up' || nextStatus === 'arrived_customer'
+            ? {status: 'dispatched', dispatchedAt: nowIso, updatedAt: nowIso}
+            : nextStatus === 'failed'
+              ? {status: 'ready', riderFailureReason: options?.failureReason || '', updatedAt: nowIso}
+              : null;
+      await updateDoc(doc(db, 'riderAssignments', assignment.id), {
+        status: nextStatus,
+        ...(options?.failureReason ? {failureReason: options.failureReason} : {}),
+        ...(nextStatus === 'picked_up' ? {pickedUpAt: nowIso} : {}),
+        ...(nextStatus === 'delivered' ? {deliveredAt: nowIso} : {}),
+        updatedAt: nowIso,
+      });
+      if (orderStatusPatch && assignment.orderId) {
+        await updateDoc(doc(db, 'orders', assignment.orderId), orderStatusPatch).catch(() => {});
+        await setDoc(
+          doc(db, 'publicOrderTracking', assignment.orderId),
+          {status: orderStatusPatch.status, updatedAt: nowIso},
+          {merge: true},
+        ).catch(() => {});
       }
-      await queueOfflineTransition();
-      showToast('info', `Delivery status (${nextStatus.replace(/_/g, ' ')}) queued offline.`);
-      setDeliveringTarget(null);
-      setFailingTarget(null);
-      return;
+      setAssignments((prev) =>
+        prev.map((item) =>
+          item.id === assignment.id ? {...item, status: nextStatus, updatedAt: nowIso} : item,
+        ),
+      );
 
       // Stop live location sharing automatically when delivery completes or fails
       const remainingActiveCount = activeAssignmentsRef.current.filter((a) => a.id !== assignment.id).length;
@@ -1365,74 +1223,44 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
 
   // Loading state
   if (!authReady) {
-    return (
-      <div className="min-h-screen bg-[#060913] text-slate-100 flex items-center justify-center p-6">
-        <div className="rounded-2xl bg-slate-900/90 border border-slate-800 px-6 py-5 flex items-center gap-3 text-sm">
-          <span className="w-3 h-3 rounded-full bg-emerald-400 animate-pulse" />
-          <span>Connecting Dera Shanwari Rider App...</span>
-        </div>
-      </div>
-    );
+    return <StaffLoadingScreen label="Connecting Dera Shanwari Rider App..." />;
   }
 
-  // Sign-In screen
+  // Sign-In screen (Unified Enterprise POS Shell + Explore Demo)
   if (!user) {
     return (
-      <div className="min-h-screen bg-[#060913] text-slate-100 flex items-center justify-center p-4">
-        <div className="max-w-md w-full rounded-3xl bg-[#0b1222] border border-slate-800 p-6 sm:p-8 space-y-6 shadow-2xl">
-          <div className="flex items-center gap-3">
-            <img
-              src="./branding/rider/rider-icon-192.png"
-              alt="Dera Rider"
-              className="w-12 h-12 rounded-2xl object-cover border border-emerald-400/35 bg-emerald-950 shrink-0 shadow-md"
-            />
-            <div>
-              <h1 className="text-xl font-black text-white">Dera Shanwari Rider</h1>
-              <p className="text-xs text-slate-400">Assigned Deliveries · Customer GPS · Delivery Status Sync</p>
-            </div>
-          </div>
-
-          <div className="rounded-2xl bg-slate-900/80 border border-slate-800 p-4 space-y-2 text-xs text-slate-300">
-            <div className="font-bold text-emerald-300">How Rider Delivery Works:</div>
-            <p>1. Sign in with Google to receive assigned delivery notifications.</p>
-            <p>2. Open any assigned delivery to see Customer GPS pin, address, Call &amp; WhatsApp buttons.</p>
-            <p>3. Stream your live GPS to Customer &amp; update delivery completion status (auto-syncs offline).</p>
-          </div>
-
-          {authError && (
-            <div className="rounded-2xl bg-rose-500/15 border border-rose-500/40 p-3 text-xs text-rose-200">
+      <StaffLoginShell
+        portal="rider"
+        title="Dera Shanwari Rider"
+        subtitle="Assigned Deliveries · Customer GPS · COD Tracking"
+        logoSrc="./branding/rider/rider-icon-192.png"
+        roleSummaryTitle="Authorized Delivery Riders"
+        roleSummaryText="Sign in with Google to receive assigned delivery notifications, view customer GPS pins, and sync delivery & COD status (online or offline), or test the interactive Rider demo."
+        signInLabel={authBusy ? 'Signing In...' : 'Sign In with Google (Rider)'}
+        signInLoading={authBusy}
+        onSignIn={() => void handleGoogleLogin()}
+        onExploreDemo={() => onExploreDemo?.()}
+        demoLabel="Explore Demo"
+        demoDescription="Test assigned deliveries, delivery status updates, simulated customer contact, and COD cash collection with isolated sample data."
+        onBackToCustomer={onBackToCustomer || onOpenCustomerMenu}
+        extraAlerts={
+          authError ? (
+            <div
+              role="alert"
+              className="rounded-lg bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-500/40 p-3 text-xs text-red-800 dark:text-red-200"
+            >
               {authError}
             </div>
-          )}
-
-          <button
-            type="button"
-            disabled={authBusy}
-            onClick={handleGoogleLogin}
-            className="w-full py-3.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-          >
-            <ShieldCheck className="w-5 h-5" />
-            <span>{authBusy ? 'Signing In...' : 'Sign In with Google (Rider)'}</span>
-          </button>
-
-          <p className="text-[11px] text-slate-500 pt-1">
-            Dedicated Rider Delivery Portal · Authorized Riders Only
-          </p>
-        </div>
-      </div>
+          ) : undefined
+        }
+        footerNote="Dedicated Rider Delivery Portal · Authorized Riders Only"
+      />
     );
   }
 
   // Wait for profile fetch
   if (!profileLoaded) {
-    return (
-      <div className="min-h-screen bg-[#060913] text-slate-100 flex items-center justify-center p-6">
-        <div className="rounded-2xl bg-slate-900/90 border border-slate-800 px-6 py-5 flex items-center gap-3 text-sm">
-          <RefreshCw className="w-4 h-4 text-emerald-400 animate-spin" />
-          <span>Loading your Rider profile...</span>
-        </div>
-      </div>
-    );
+    return <StaffLoadingScreen label="Loading your Rider profile..." />;
   }
 
   // Registration screen (no riders/{uid} doc yet)
@@ -1568,32 +1396,29 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
     );
   }
 
-  // Approved Rider Workspace
+  // Approved Rider Workspace (Unified Enterprise POS Canvas & Header)
   return (
-    <div className="min-h-screen bg-[#060913] text-slate-100 pb-20">
+    <div className="staff-portal-root min-h-screen bg-[#F4F6F9] text-[#0F172A] dark:bg-[#0B1120] dark:text-slate-100 pb-20">
       {/* Top App Bar */}
-      <header className="sticky top-0 z-30 bg-[#080f21]/95 backdrop-blur-md border-b border-slate-800 px-3 sm:px-5 py-3">
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#111827]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 sm:px-5 py-3">
         <div className="max-w-3xl mx-auto flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <img
               src="./branding/rider/rider-icon-192.png"
               alt="Dera Rider"
-              className="w-9 h-9 rounded-2xl object-cover border border-emerald-400/35 bg-emerald-950 shrink-0"
+              className="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-[#0F172A] shrink-0"
             />
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="font-black text-sm text-white truncate">{profile.name}</span>
-                <span
-                  className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wide shrink-0 ${
-                    profile.isOnline
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
-                      : 'bg-slate-800 text-slate-400 border border-slate-700'
-                  }`}
-                >
-                  {profile.isOnline ? 'ONLINE' : 'OFFLINE'}
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                  {profile.name}
                 </span>
+                <StaffStatusIndicator
+                  label={profile.isOnline ? 'ONLINE' : 'OFFLINE'}
+                  tone={profile.isOnline ? 'success' : 'neutral'}
+                />
               </div>
-              <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                 {(() => {
                   const fresh = getLocationFreshness(liveCoords?.updatedAt ?? profile.lastSeenAt);
                   return (
@@ -1601,16 +1426,16 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
                       <span
                         className={`w-2 h-2 rounded-full ${
                           locationMode === 'error' || gpsStatus === 'error'
-                            ? 'bg-rose-400'
+                            ? 'bg-red-500'
                             : isLiveSharing
-                              ? 'bg-emerald-400 animate-pulse'
+                              ? 'bg-emerald-600'
                               : locationMode === 'single_snapshot'
-                                ? 'bg-cyan-400'
+                                ? 'bg-teal-600'
                                 : locationMode === 'stopped'
                                   ? 'bg-slate-400'
                                   : fresh.status === 'live'
-                                    ? 'bg-emerald-400'
-                                    : 'bg-slate-500'
+                                    ? 'bg-emerald-600'
+                                    : 'bg-slate-400'
                         }`}
                       />
                       <span>
@@ -1632,6 +1457,10 @@ export const RiderApp: React.FC<RiderAppProps> = () => {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <ThemeToggleButton
+              defaultMode="light"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0 transition-colors"
+            />
             <button
               type="button"
               onClick={() => void flushRiderOutbox(true)}

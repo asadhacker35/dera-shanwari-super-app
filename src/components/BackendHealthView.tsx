@@ -10,30 +10,25 @@ import {
   XCircle,
 } from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
-import {
-  EXPECTED_SUPABASE_URL,
-  getOperationalBackendConfigError,
-  getSupabaseClientEnvStatus,
-  isSupabaseConfigured,
-} from '../lib/backendMode';
+import {firebaseConfig, testConnection} from '../firebase';
 import {
   clearOpsErrors,
   getRecentOpsErrors,
   subscribeOpsErrors,
   type OpsErrorEntry,
 } from '../lib/opsErrorLog';
-import {checkSupabaseOpsHealth, repairTableOrphansSupabase} from '../lib/supabaseDb';
 import {buildOrphanRepairPlan} from '../lib/tableOperations';
 
 export const BackendHealthView: React.FC = () => {
-  const {user, isOwner, adminProfile, tables, orders, pushToast} = useAdminData();
+  const {user, isOwner, adminProfile, tables, orders, pendingSyncCount, safeUpdateDoc, pushToast} =
+    useAdminData();
   const [recentErrors, setRecentErrors] = useState<OpsErrorEntry[]>(() => getRecentOpsErrors());
   const [checking, setChecking] = useState(false);
   const [repairing, setRepairing] = useState(false);
-  const [probe, setProbe] = useState<{reachable: boolean; latencyMs: number; error?: string} | null>(null);
+  const [probe, setProbe] = useState<{reachable: boolean; latencyMs: number; error?: string} | null>(
+    null,
+  );
 
-  const envStatus = useMemo(() => getSupabaseClientEnvStatus(), []);
-  const configError = useMemo(() => getOperationalBackendConfigError(), []);
   const orphanPlan = useMemo(() => buildOrphanRepairPlan(tables, orders), [tables, orders]);
 
   useEffect(() => {
@@ -42,9 +37,18 @@ export const BackendHealthView: React.FC = () => {
 
   const runProbe = async () => {
     setChecking(true);
+    const start = performance.now();
     try {
-      const res = await checkSupabaseOpsHealth();
-      setProbe(res);
+      const res = await testConnection();
+      const latencyMs = Math.max(1, Math.round(performance.now() - start));
+      setProbe({reachable: res.ok, latencyMs, error: res.message});
+    } catch (err) {
+      const latencyMs = Math.max(1, Math.round(performance.now() - start));
+      setProbe({
+        reachable: false,
+        latencyMs,
+        error: err instanceof Error ? err.message : 'Unable to reach Firestore',
+      });
     } finally {
       setChecking(false);
     }
@@ -55,16 +59,36 @@ export const BackendHealthView: React.FC = () => {
   }, []);
 
   const handleRepair = async () => {
-    if (!isSupabaseConfigured()) {
-      pushToast('error', configError || 'Supabase env vars are not configured yet.');
+    if (orphanPlan.tablesToFree.length === 0 && orphanPlan.tablesToRelink.length === 0) {
+      pushToast('success', 'All dining tables are already cleanly synchronized.');
       return;
     }
     setRepairing(true);
     try {
-      const res = await repairTableOrphansSupabase(false);
+      const nowIso = new Date().toISOString();
+      const actor = user?.email || adminProfile?.email || 'admin';
+      for (const tbl of orphanPlan.tablesToFree) {
+        await safeUpdateDoc('tables', tbl.id, {
+          status: 'free',
+          activeOrderId: '',
+          guestCount: 0,
+          serverName: '',
+          occupiedSince: '',
+          updatedBy: actor,
+          updatedAt: nowIso,
+        });
+      }
+      for (const relink of orphanPlan.tablesToRelink) {
+        await safeUpdateDoc('tables', relink.table.id, {
+          status: 'occupied',
+          activeOrderId: relink.order.id,
+          updatedBy: actor,
+          updatedAt: nowIso,
+        });
+      }
       pushToast(
         'success',
-        `Table repair complete: ${res.freedCount} orphan(s) freed, ${res.relinkedCount} table(s) relinked.`,
+        `Table repair complete: ${orphanPlan.tablesToFree.length} orphan(s) freed, ${orphanPlan.tablesToRelink.length} table(s) relinked.`,
       );
       await runProbe();
     } catch (err) {
@@ -73,6 +97,8 @@ export const BackendHealthView: React.FC = () => {
       setRepairing(false);
     }
   };
+
+  const hasVapidKey = Boolean((import.meta.env.VITE_FIREBASE_VAPID_KEY || '').trim());
 
   return (
     <div className="space-y-4">
@@ -83,7 +109,7 @@ export const BackendHealthView: React.FC = () => {
             <span>Backend Health &amp; Table Diagnostics</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Hybrid Architecture: Firebase (Auth + Menu/Offers) · Supabase (ALL Operations)
+            Firebase-Only Architecture: Auth + Cloud Firestore + Real-Time Sync + Storage
           </p>
         </div>
         <button
@@ -97,39 +123,42 @@ export const BackendHealthView: React.FC = () => {
         </button>
       </div>
 
-      {configError && (
-        <div className="rounded-xl border border-red-300 dark:border-rose-500/50 bg-red-50 dark:bg-rose-950/60 p-3.5 text-xs text-red-900 dark:text-rose-100 flex items-start gap-2.5">
-          <XCircle className="w-4 h-4 text-red-600 dark:text-rose-400 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <div className="font-bold">Supabase Configuration Required</div>
-            <p>{configError}</p>
-            <p className="opacity-80">
-              No silent fallback to Firestore is performed for operational data. Add the missing environment variables to resume live Supabase operations.
-            </p>
-          </div>
-        </div>
-      )}
-
       {/* Status Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-3.5 space-y-1">
           <div className="text-[11px] font-semibold text-slate-500 flex items-center gap-1.5">
             <Database className="w-3.5 h-3.5" />
-            <span>Active Ops Provider</span>
+            <span>Active Database</span>
           </div>
           <div className="text-base font-black uppercase text-emerald-700 dark:text-emerald-400">
-            {envStatus.provider}
+            Firebase Firestore
           </div>
-          <div className="text-[10px] text-slate-500 truncate">{EXPECTED_SUPABASE_URL}</div>
+          <div className="text-[10px] text-slate-500 truncate" title={firebaseConfig.firestoreDatabaseId}>
+            {firebaseConfig.projectId} · {firebaseConfig.firestoreDatabaseId.slice(0, 22)}...
+          </div>
         </div>
 
         <div className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-3.5 space-y-1">
-          <div className="text-[11px] font-semibold text-slate-500">Supabase Reachable</div>
-          <div className={`text-base font-black flex items-center gap-1.5 ${probe?.reachable ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-rose-400'}`}>
-            {probe?.reachable ? <CheckCircle2 className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
-            <span>{probe ? (probe.reachable ? `OK (${probe.latencyMs}ms)` : 'Unreachable') : 'Checking...'}</span>
+          <div className="text-[11px] font-semibold text-slate-500">Firestore Reachable</div>
+          <div
+            className={`text-base font-black flex items-center gap-1.5 ${
+              probe?.reachable
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-red-600 dark:text-rose-400'
+            }`}
+          >
+            {probe?.reachable ? (
+              <CheckCircle2 className="w-4 h-4" />
+            ) : (
+              <XCircle className="w-4 h-4" />
+            )}
+            <span>
+              {probe ? (probe.reachable ? `OK (${probe.latencyMs}ms)` : 'Unreachable') : 'Checking...'}
+            </span>
           </div>
-          {probe?.error && <div className="text-[10px] text-red-600 dark:text-rose-300 truncate">{probe.error}</div>}
+          <div className="text-[10px] text-slate-500 truncate">
+            {probe?.error || `Offline Queue: ${pendingSyncCount} · Push VAPID: ${hasVapidKey ? 'Set' : 'Missing'}`}
+          </div>
         </div>
 
         <div className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-3.5 space-y-1">
@@ -141,13 +170,20 @@ export const BackendHealthView: React.FC = () => {
             {user ? 'Signed In' : 'Signed Out'}
           </div>
           <div className="text-[10px] text-slate-500 truncate">
-            {user?.email || 'No session'} · Role: <strong>{isOwner ? 'owner' : adminProfile?.role || 'guest'}</strong>
+            {user?.email || 'No session'} · Role:{' '}
+            <strong>{isOwner ? 'owner' : adminProfile?.role || 'guest'}</strong>
           </div>
         </div>
 
         <div className="rounded-xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-800 p-3.5 space-y-1">
           <div className="text-[11px] font-semibold text-slate-500">Orphan / Mismatch Tables</div>
-          <div className={`text-base font-black ${orphanPlan.issues.length > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+          <div
+            className={`text-base font-black ${
+              orphanPlan.issues.length > 0
+                ? 'text-amber-600 dark:text-amber-400'
+                : 'text-emerald-600 dark:text-emerald-400'
+            }`}
+          >
             {orphanPlan.issues.length}
           </div>
           <button
@@ -171,7 +207,9 @@ export const BackendHealthView: React.FC = () => {
           </div>
           <ul className="space-y-1 text-xs text-amber-900/90 dark:text-amber-100/90">
             {orphanPlan.issues.map((it, idx) => (
-              <li key={`${it.tableId}_${it.kind}_${idx}`}>• <strong>{it.tableLabel}</strong> ({it.kind}): {it.detail}</li>
+              <li key={`${it.tableId}_${it.kind}_${idx}`}>
+                • <strong>{it.tableLabel}</strong> ({it.kind}): {it.detail}
+              </li>
             ))}
           </ul>
         </div>
@@ -192,7 +230,9 @@ export const BackendHealthView: React.FC = () => {
           )}
         </div>
         {recentErrors.length === 0 ? (
-          <div className="text-xs text-slate-500 py-4 text-center">No failed operational requests recorded in this session.</div>
+          <div className="text-xs text-slate-500 py-4 text-center">
+            No failed operational requests recorded in this session.
+          </div>
         ) : (
           <div className="space-y-2">
             {recentErrors.map((err) => (
@@ -204,7 +244,9 @@ export const BackendHealthView: React.FC = () => {
                   <span className="font-bold text-red-800 dark:text-rose-200">
                     [{err.step}:{err.code}] {err.operation}
                   </span>
-                  <span className="text-[10px] text-slate-500">{new Date(err.timestamp).toLocaleTimeString()}</span>
+                  <span className="text-[10px] text-slate-500">
+                    {new Date(err.timestamp).toLocaleTimeString()}
+                  </span>
                 </div>
                 <p className="text-red-700/90 dark:text-rose-200/80 break-words">{err.message}</p>
               </div>

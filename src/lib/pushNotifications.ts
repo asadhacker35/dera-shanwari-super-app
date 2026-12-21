@@ -495,6 +495,6 @@ export async function triggerNewOrderPushNotification(params: {
       }),
     });
   } catch {
-    // Non-blocking: order creation already persisted in Supabase
+    // Non-blocking: order creation already persisted in Firebase Firestore
   }
 }

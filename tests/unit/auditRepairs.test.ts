@@ -215,7 +215,7 @@ test('WaiterApp, CounterApp, and AdminDataContext preserve verified auth, UID tr
 
   const counterSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CounterApp.tsx'), 'utf8');
   assert.match(counterSrc, /createdByUid:\s*user\?\.uid/);
-  assert.match(counterSrc, /tableAddItemsSupabase\(/);
+  assert.doesNotMatch(counterSrc, /tableAddItemsSupabase|isSupabaseActive/);
   assert.doesNotMatch(counterSrc, /putOutboxItem\(/);
 
   const ctxSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/context/AdminDataContext.tsx'), 'utf8');

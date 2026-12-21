@@ -394,9 +394,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   ];
 
   const renderSidebarContent = (isDrawer = false, collapsed = false) => (
-    <div className="flex flex-col h-full bg-white dark:bg-[#0B101B]">
+    <div className="flex flex-col h-full bg-white dark:bg-[#111827]">
       {/* Brand Header */}
-      <div className={`h-14 px-3 border-b border-stone-200 dark:border-slate-800/90 flex items-center ${collapsed ? 'justify-center' : 'justify-between'} gap-2 shrink-0`}>
+      <div className={`h-14 px-3 border-b border-slate-200 dark:border-slate-800 flex items-center ${collapsed ? 'justify-center' : 'justify-between'} gap-2 shrink-0`}>
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="relative shrink-0">
             <img
@@ -410,12 +410,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                   target.src = './branding/admin/admin-icon-192.png';
                 }
               }}
-              className="w-8 h-8 rounded-lg object-cover border border-amber-400/50 dark:border-amber-500/40 bg-slate-950 shadow-xs"
+              className="w-8 h-8 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-[#0F172A]"
             />
             {isOwner && (
               <span
                 title="Super Admin / Owner"
-                className="absolute -top-1 -end-1 w-3.5 h-3.5 rounded-full bg-amber-500 text-slate-950 flex items-center justify-center shadow-xs"
+                className="absolute -top-1 -end-1 w-3.5 h-3.5 rounded-full bg-teal-600 text-white flex items-center justify-center"
               >
                 <Crown className="w-2.5 h-2.5" />
               </span>
@@ -426,7 +426,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               <div className="font-bold text-[13px] leading-tight text-slate-900 dark:text-white truncate">
                 {settings.name}
               </div>
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400 truncate">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-teal-700 dark:text-teal-400 truncate">
                 {isOwner ? 'Master Control' : adminProfile?.role ? `${adminProfile.role} · Control` : 'Admin Control'}
               </div>
             </div>
@@ -490,14 +490,14 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                     onSelectTab(item.id);
                     setMobileNavOpen(false);
                   }}
-                  className={`relative w-full h-9 ${collapsed ? 'px-0 justify-center' : 'px-2.5 justify-between'} rounded-lg text-[13px] flex items-center gap-2 transition cursor-pointer ${
+                  className={`relative w-full h-9 ${collapsed ? 'px-0 justify-center' : 'px-2.5 justify-between'} rounded-lg text-[13px] flex items-center gap-2 transition-colors cursor-pointer ${
                     isActive
-                      ? 'bg-amber-50 text-amber-900 font-semibold border border-amber-200/80 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30'
-                      : 'text-slate-700 dark:text-slate-300 font-medium hover:bg-stone-100 dark:hover:bg-slate-800/75 hover:text-slate-950 dark:hover:text-white border border-transparent'
+                      ? 'bg-[#0F172A] text-white font-semibold dark:bg-teal-600 dark:text-white border border-transparent'
+                      : 'text-slate-600 dark:text-slate-300 font-medium hover:bg-slate-100 dark:hover:bg-slate-800/75 hover:text-slate-950 dark:hover:text-white border border-transparent'
                   }`}
                 >
                   <span className={`flex items-center gap-2.5 min-w-0 ${collapsed ? 'justify-center' : ''}`}>
-                    <span className={isActive ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500 dark:text-slate-400'}>
+                    <span className={isActive ? 'text-teal-300 dark:text-white' : 'text-slate-500 dark:text-slate-400'}>
                       {item.icon}
                     </span>
                     {!collapsed && <span className="truncate">{t(item.en, item.ur, language)}</span>}
@@ -508,8 +508,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                         item.urgent
                           ? 'bg-red-600 text-white'
                           : isActive
-                            ? 'bg-amber-200/80 text-amber-900 dark:bg-amber-500/30 dark:text-amber-200'
-                            : 'bg-stone-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                            ? 'bg-white/15 text-white'
+                            : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
                       }`}
                     >
                       {item.badge > 99 ? '99+' : item.badge}
@@ -643,10 +643,10 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
   return (
     <AdminNavigationContext.Provider value={onSelectTab}>
-      <div className="admin-surface min-h-screen bg-[#F7F6F3] text-slate-900 dark:bg-[#070B14] dark:text-slate-100 flex overflow-x-clip transition-colors duration-200">
+      <div className="admin-surface staff-portal-root min-h-screen bg-[#F4F6F9] text-[#0F172A] dark:bg-[#0B1120] dark:text-slate-100 flex overflow-x-clip transition-colors duration-200">
         {/* Desktop Sidebar */}
         <aside
-          className={`hidden lg:block shrink-0 border-e border-stone-200 dark:border-slate-800/90 sticky top-0 h-screen no-print transition-all duration-200 ${
+          className={`hidden lg:block shrink-0 border-e border-slate-200 dark:border-slate-800 sticky top-0 h-screen no-print transition-all duration-200 ${
             sidebarCollapsed ? 'w-16' : 'w-60'
           }`}
         >
@@ -657,7 +657,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         {mobileNavOpen && (
           <div className="fixed inset-0 z-50 lg:hidden flex no-print">
             <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-[2px]" onClick={() => setMobileNavOpen(false)} />
-            <aside className="relative w-68 max-w-[84vw] border-e border-stone-200 dark:border-slate-800 h-full z-10 shadow-2xl overflow-hidden">
+            <aside className="relative w-68 max-w-[84vw] border-e border-slate-200 dark:border-slate-800 h-full z-10 shadow-xl overflow-hidden">
               {renderSidebarContent(true, false)}
             </aside>
           </div>
@@ -666,13 +666,13 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         {/* Main Content Shell */}
         <div className="flex-1 min-w-0 flex flex-col">
           {/* Executive 3-Zone Header */}
-          <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0B101B]/95 backdrop-blur-md border-b border-stone-200 dark:border-slate-800/90 px-3 sm:px-5 h-14 flex items-center justify-between gap-2 no-print">
+          <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#111827]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 sm:px-5 h-14 flex items-center justify-between gap-2 no-print">
             {/* Left: Mobile Drawer Toggle + Page Title + Shift */}
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(true)}
-                className="lg:hidden h-8 px-2.5 rounded-lg bg-stone-50 dark:bg-slate-800 border border-stone-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-stone-100 flex items-center gap-1.5 cursor-pointer shrink-0 font-semibold text-xs"
+                className="lg:hidden h-8 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-100 flex items-center gap-1.5 cursor-pointer shrink-0 font-semibold text-xs"
                 aria-label="Open navigation menu"
               >
                 <Menu className="w-4 h-4 shrink-0" />
@@ -686,10 +686,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 <button
                   type="button"
                   onClick={() => onSelectTab('finance')}
-                  className="hidden md:inline-flex items-center gap-1.5 h-6 px-2 rounded-md bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300 text-[11px] font-semibold tabular-nums whitespace-nowrap shrink-0 cursor-pointer hover:bg-amber-100 dark:hover:bg-amber-500/25 transition"
+                  className="hidden md:inline-flex items-center gap-1.5 h-6 px-2 rounded-md bg-teal-50 dark:bg-teal-500/15 border border-teal-200 dark:border-teal-500/30 text-teal-800 dark:text-teal-300 text-[11px] font-semibold tabular-nums whitespace-nowrap shrink-0 cursor-pointer hover:bg-teal-100 dark:hover:bg-teal-500/25 transition"
                   title="Open Cash Shift & Register"
                 >
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
                   <span>Shift {shiftDurationText}</span>
                 </button>
               </div>
@@ -956,7 +955,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         {/* Fixed Mobile-First 4-Tab Bottom Navigation Bar: HOME | ORDERS | OFFERS | SETTINGS */}
         <nav
           aria-label="Mobile primary navigation"
-          className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-white/95 dark:bg-[#0B101B]/95 backdrop-blur-md border-t border-stone-200 dark:border-slate-800 grid grid-cols-4 px-1 pb-safe no-print shadow-[0_-4px_16px_rgba(0,0,0,0.06)] dark:shadow-[0_-4px_20px_rgba(0,0,0,0.45)]"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-white/95 dark:bg-[#111827]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 px-1 pb-safe no-print shadow-[0_-4px_16px_rgba(15,23,42,0.06)] dark:shadow-[0_-4px_20px_rgba(0,0,0,0.45)]"
         >
           {mobileBottomTabs.map((item) => {
             const isActive = item.id === activeTab || (activeTab === 'pos' && item.id === 'dashboard');
@@ -967,12 +966,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 onClick={() => onSelectTab(item.id)}
                 className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-bold tracking-wide cursor-pointer transition ${
                   isActive
-                    ? 'text-amber-700 dark:text-amber-400'
+                    ? 'text-teal-700 dark:text-teal-400'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
                 }`}
               >
                 {isActive && (
-                  <span className="absolute top-0 inset-x-4 h-0.5 rounded-b-full bg-amber-600 dark:bg-amber-400" />
+                  <span className="absolute top-0 inset-x-4 h-0.5 rounded-b-full bg-teal-600 dark:bg-teal-400" />
                 )}
                 <span className="relative">
                   {item.icon}
@@ -981,7 +980,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                       className={`absolute -top-1.5 -end-2.5 px-1 min-w-[16px] h-4 rounded-full text-[9px] font-bold flex items-center justify-center tabular-nums ${
                         item.urgent
                           ? 'bg-red-600 text-white'
-                          : 'bg-amber-600 dark:bg-amber-500 text-white dark:text-slate-950'
+                          : 'bg-[#0F172A] dark:bg-teal-500 text-white dark:text-slate-950'
                       }`}
                     >
                       {item.badge > 99 ? '99+' : item.badge}

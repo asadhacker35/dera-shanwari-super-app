@@ -143,7 +143,7 @@ export const ThemeToggleButton: React.FC<ThemeToggleButtonProps> = ({
     },
     isDark
       ? React.createElement(Sun, {className: 'w-4 h-4 shrink-0 text-amber-300', 'aria-hidden': true})
-      : React.createElement(Moon, {className: 'w-4 h-4 shrink-0 text-slate-700', 'aria-hidden': true}),
+      : React.createElement(Moon, {className: 'w-4 h-4 shrink-0 text-current', 'aria-hidden': true}),
     showLabel
       ? React.createElement(
           'span',

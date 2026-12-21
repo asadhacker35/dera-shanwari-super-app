@@ -374,36 +374,7 @@ describe('Server Push Registry, Deduplication, Revocation & Honest Failure Repor
   });
 });
 
-describe('Migration 009 & 010 Deduplication Audit + Service Worker Deep-Link Audit', () => {
-  it('Migration 010 avoids duplicating columns/grants from 009 and adds RLS-hardened FCM tables', () => {
-    const sql009 = fs.readFileSync(
-      path.join(ROOT, 'supabase/migrations/009_master_grants_and_central_schema.sql'),
-      'utf8',
-    );
-    const sql010 = fs.readFileSync(
-      path.join(ROOT, 'supabase/migrations/010_offline_sync_bump_and_financial_security.sql'),
-      'utf8',
-    );
-
-    assert.match(sql009, /ADD COLUMN IF NOT EXISTS deleted_at/i);
-    // 010 must NOT duplicate deleted_at / deleted_by / delete_reason or redundant revision column
-    assert.equal(/ADD COLUMN IF NOT EXISTS deleted_at/i.test(sql010), false);
-    assert.equal(/ADD COLUMN IF NOT EXISTS deleted_by/i.test(sql010), false);
-    assert.equal(/ADD COLUMN IF NOT EXISTS delete_reason/i.test(sql010), false);
-    assert.equal(/ADD COLUMN IF NOT EXISTS revision\b/i.test(sql010), false);
-    assert.match(sql010, /order_revision = COALESCE\(order_revision, 1\) \+ 1/i);
-
-    // 010 adds FCM push tables with RLS enabled & service_role-only access
-    assert.match(sql010, /CREATE TABLE IF NOT EXISTS public\.device_push_tokens/i);
-    assert.match(sql010, /CREATE TABLE IF NOT EXISTS public\.push_delivery_logs/i);
-    assert.match(sql010, /ALTER TABLE public\.device_push_tokens ENABLE ROW LEVEL SECURITY/i);
-    assert.match(sql010, /REVOKE ALL PRIVILEGES ON TABLE public\.device_push_tokens FROM (?:PUBLIC,\s*)?anon, authenticated/i);
-    assert.match(sql010, /GRANT ALL PRIVILEGES ON TABLE public\.device_push_tokens TO service_role/i);
-
-    // Must never contain destructive table drops or truncates
-    assert.equal(/\b(?:DROP TABLE|TRUNCATE TABLE)\b/i.test(sql010), false);
-  });
-
+describe('Service Worker Deep-Link Audit', () => {
   it('Service Worker preserves single-authority APP_CACHE_NAME v11 and supports multi-portal orderId deep links', () => {
     const swSrc = fs.readFileSync(path.join(ROOT, 'public/sw-notifications.js'), 'utf8');
     assert.match(swSrc, /APP_CACHE_NAME\s*=\s*'dera-offline-app-v11'/);

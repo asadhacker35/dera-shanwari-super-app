@@ -5,7 +5,7 @@
  * Ensures:
  *  - Verified Firebase Auth users (whose email is verified via Firebase Admin SDK /
  *    Identity Toolkit) are resolved against public.staff_access via server-side
- *    Supabase service_role, NEVER via blocked browser anon RLS queries.
+ *    Firebase Cloud Firestore security rules, NEVER via unauthenticated queries.
  *  - Primary Owner (derashanwariresturantfastfood@gmail.com) is always reliably
  *    authorized even when user_id is NULL and public.profiles is empty.
  *  - Role and granular permission assignments are strictly validated server-side.

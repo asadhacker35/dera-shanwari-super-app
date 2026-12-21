@@ -117,9 +117,8 @@ test('Admin App & Portal Gates: report and surface unauthorized attempts cleanly
   }
 });
 
-test('firestore.rules: denies securityAlerts (moved to Supabase) and preserves exact Master Super Admin owner', () => {
+test('firestore.rules: enforces default-deny security fallback and preserves exact Master Super Admin owner', () => {
   const rules = readRepoFile('firestore.rules');
-  assert.equal(rules.includes('match /securityAlerts/'), false);
   assert.match(rules, /allow read, write: if false;/);
   assert.match(rules, /derashanwariresturantfastfood@gmail\.com/);
   assert.equal(

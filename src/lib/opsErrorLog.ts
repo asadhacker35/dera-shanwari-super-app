@@ -41,10 +41,10 @@ export function classifyOpsError(err: unknown): {step: OpsFailureStep; code: str
       ? String((err as {code?: unknown}).code || '')
       : '';
 
-  if (/VITE_SUPABASE_URL|VITE_SUPABASE_ANON_KEY|not configured|supabase.*missing/i.test(raw)) {
+  if (/firebase.*not configured|missing.*firebase.*config/i.test(raw)) {
     return {
       step: 'config',
-      code: rawCode || 'SUPABASE_NOT_CONFIGURED',
+      code: rawCode || 'FIREBASE_NOT_CONFIGURED',
       message: sanitizeMessage(raw),
     };
   }

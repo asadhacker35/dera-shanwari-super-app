@@ -84,7 +84,7 @@ export function sortSyncEntriesByDependency<
 
 /**
  * Real server connectivity check — never trusts navigator.onLine alone.
- * Probes lightweight `/health` or `/api/supabase/health` with a short timeout.
+ * Probes lightweight `/api/health` with a short timeout.
  */
 export async function checkServerConnectivity(timeoutMs = 3500): Promise<{
   online: boolean;
@@ -98,13 +98,12 @@ export async function checkServerConnectivity(timeoutMs = 3500): Promise<{
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
-      const resp = await fetch('/api/supabase/health', {
+      const resp = await fetch('/api/health', {
         method: 'GET',
         cache: 'no-store',
         signal: controller?.signal,
       });
       if (timer) clearTimeout(timer);
-      // Any HTTP response from our server (even 503 if Supabase secret missing) confirms network reachability
       return {online: resp.status > 0 && resp.status < 600, httpStatus: resp.status};
     } catch (err) {
       if (timer) clearTimeout(timer);

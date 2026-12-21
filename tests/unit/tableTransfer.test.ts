@@ -138,23 +138,16 @@ test('buildTableTransferPayloads generates synchronized order, source table, tar
   assert.equal(payloads.eventDoc.actorEmail, 'waiter@example.com');
 });
 
-test('Security & Rules regressions: hybrid rules parity, atomic Supabase table_transfer RPC, and no hardcoded 1755 PIN', () => {
+test('Security & Rules regressions: Firebase-only rules parity, Firestore orders/tables, and no hardcoded 1755 PIN', () => {
   const rootRules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
   const dbRules = fs.readFileSync(path.resolve(process.cwd(), 'database/firestore.rules'), 'utf8');
   assert.equal(rootRules, dbRules, 'firestore.rules and database/firestore.rules must stay in sync');
-  assert.equal(rootRules.includes('match /orders/'), false);
-  assert.equal(rootRules.includes('match /tables/'), false);
+  assert.ok(rootRules.includes('match /orders/'));
+  assert.ok(rootRules.includes('match /tables/'));
 
-  const mig006 = fs.readFileSync(
-    path.resolve(process.cwd(), 'supabase/migrations/006_advanced_tables_and_identity.sql'),
-    'utf8',
-  );
-  assert.match(mig006, /CREATE OR REPLACE FUNCTION public\.table_transfer\(/);
-
-  // CustomerApp uses Supabase atomic checkout & tracking with explicit config error handling
+  // CustomerApp writes directly to Firebase Firestore without Supabase
   const customerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CustomerApp.tsx'), 'utf8');
-  assert.match(customerSrc, /createOrderAtomicSupabase/);
-  assert.match(customerSrc, /getOperationalBackendConfigError/);
+  assert.doesNotMatch(customerSrc, /createOrderAtomicSupabase|isSupabaseActive/);
 
   // No hardcoded 1755 default PIN in active source files
   for (const rel of [

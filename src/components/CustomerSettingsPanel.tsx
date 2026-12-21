@@ -40,10 +40,9 @@ import {
   signOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
-import {auth, googleProvider, isPrimaryOwnerEmail} from '../firebase';
-import {getOperationalBackendConfigError, isSupabaseActive} from '../lib/backendMode';
+import {doc, getDoc} from 'firebase/firestore';
+import {auth, db, googleProvider, isPrimaryOwnerEmail} from '../firebase';
 import {recordOpsError} from '../lib/opsErrorLog';
-import {fetchStaffAccessByEmailSupabase} from '../lib/supabaseDb';
 import {
   reverseGeocodeCoordinates,
   type LocalCustomerOrderSummary,
@@ -330,21 +329,19 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
     }
     setStaffAuthLoading(true);
     let active = true;
-    if (!isSupabaseActive()) {
-      const cfgErr = getOperationalBackendConfigError();
-      if (cfgErr) recordOpsError('staff_access_verify', new Error(cfgErr));
-      setStaffAuthRecord(null);
-      setLegacyWaiterStatus(null);
-      setLegacyRiderStatus(null);
-      setStaffAuthLoading(false);
-      return;
-    }
-    void googleUser
-      .getIdToken()
-      .then((idToken) => fetchStaffAccessByEmailSupabase(emailLower, idToken))
-      .then((rec) => {
+    void getDoc(doc(db, 'authorizedEmails', emailLower))
+      .then((snap) => {
         if (!active) return;
-        setStaffAuthRecord(rec);
+        if (snap.exists()) {
+          const data = snap.data() as Omit<AuthorizedStaffEmail, 'id'>;
+          setStaffAuthRecord({
+            id: snap.id,
+            ...data,
+            email: data.email || emailLower,
+          });
+        } else {
+          setStaffAuthRecord(null);
+        }
         setLegacyWaiterStatus(null);
         setLegacyRiderStatus(null);
       })

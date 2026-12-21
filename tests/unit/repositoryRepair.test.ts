@@ -7,33 +7,23 @@ const ROOT = process.cwd();
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 describe('Repository Repair Verification (Findings A–H)', () => {
-  it('A/C: CustomerApp routes checkout, tracking, and add-ons strictly through Supabase with explicit config errors', () => {
+  it('A/C: CustomerApp routes checkout and tracking through Firebase Firestore with zero Supabase references', () => {
     const src = read('src/components/CustomerApp.tsx');
 
-    assert.match(src, /createOrderAtomicSupabase/);
-    assert.match(src, /addCustomerOrderItemsSupabase/);
-    assert.match(src, /fetchSupabaseOrderTracking/);
-    assert.match(src, /getOperationalBackendConfigError/);
-    assert.match(src, /recordOpsError/);
-
-    // No broken Firestore runTransaction or silent Firestore order fallback
-    assert.doesNotMatch(src, /runTransaction\(/);
-    assert.doesNotMatch(src, /await setDoc\(doc\(db, 'orders'/);
-    assert.doesNotMatch(src, /network_timeout_offline_fallback/);
-
-    // Public order tracking listener gated on activeTrackOrderId/isOnline
-    assert.match(src, /if \(!activeTrackOrderId \|\| !isOnline\)/);
+    assert.doesNotMatch(src, /supabase/i);
+    assert.match(src, /await setDoc\(doc\(db, 'orders'/);
+    assert.match(src, /publicOrderTracking/);
 
     // Event actorEmail never uses raw display name or literal customer_qr
     assert.doesNotMatch(src, /actorEmail:\s*effectiveName\s*\|\|\s*'customer_qr'/);
     assert.doesNotMatch(src, /actorEmail:\s*savedAddress\?\.name\s*\|\|\s*'customer'/);
   });
 
-  it('B: firestore.rules and database/firestore.rules remain byte-identical and deny operational orders collection', () => {
+  it('B: firestore.rules and database/firestore.rules remain byte-identical and protect operational orders collection', () => {
     const rootRules = read('firestore.rules');
     const dbRules = read('database/firestore.rules');
     assert.equal(rootRules, dbRules);
-    assert.equal(rootRules.includes('match /orders/'), false);
+    assert.equal(rootRules.includes('match /orders/{orderId}'), true);
     assert.match(rootRules, /allow read, write: if false;/);
 
     // Pure arithmetic contract simulation matching isValidCustomerWebOrder
@@ -125,12 +115,11 @@ describe('Repository Repair Verification (Findings A–H)', () => {
     );
   });
 
-  it('D: firestore.rules denies authorizedEmails/admins (staff RBAC lives in Supabase staff_access)', () => {
+  it('D: firestore.rules defines authorizedEmails RBAC and stays byte-identical with database/firestore.rules', () => {
     const rootRules = read('firestore.rules');
     const mirrorRules = read('database/firestore.rules');
     assert.equal(rootRules, mirrorRules);
-    assert.equal(rootRules.includes('match /authorizedEmails/'), false);
-    assert.equal(rootRules.includes('match /admins/'), false);
+    assert.equal(rootRules.includes('match /authorizedEmails/{emailId}'), true);
     assert.match(rootRules, /allow read, write: if false;/);
   });
 

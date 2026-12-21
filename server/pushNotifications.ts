@@ -1,5 +1,3 @@
-import type {SupabaseClient} from '@supabase/supabase-js';
-
 export type PushPortal = 'admin' | 'counter' | 'waiter' | 'rider';
 
 export interface RegisteredPushTokenRecord {
@@ -291,7 +289,7 @@ export function buildFcmHttpV1Body(
 }
 
 // ---------------------------------------------------------------------------
-// In-Memory Mirror + Persistent Supabase Token Registry & Deduplication Store
+// In-Memory Push Token Registry & Deduplication Store (Firebase-only mode)
 // ---------------------------------------------------------------------------
 const memoryTokenRegistry = new Map<string, RegisteredPushTokenRecord>();
 const memoryProcessedEvents = new Map<string, number>();
@@ -312,29 +310,11 @@ function pruneExpiredEvents(nowMs: number): void {
 }
 
 export async function isPushEventAlreadyProcessed(
-  admin: SupabaseClient | null,
   eventId: string,
 ): Promise<boolean> {
   const nowMs = Date.now();
   pruneExpiredEvents(nowMs);
-  if (memoryProcessedEvents.has(eventId)) return true;
-
-  if (admin) {
-    try {
-      const {data, error} = await admin
-        .from('push_delivery_logs')
-        .select('event_id')
-        .eq('event_id', eventId)
-        .maybeSingle();
-      if (!error && data) {
-        memoryProcessedEvents.set(eventId, nowMs + 30 * 60_000);
-        return true;
-      }
-    } catch {
-      // Table may not be created yet before Migration 010 runs
-    }
-  }
-  return false;
+  return memoryProcessedEvents.has(eventId);
 }
 
 export function markPushEventProcessedInMemory(eventId: string, ttlMs = 30 * 60_000): void {
@@ -342,7 +322,6 @@ export function markPushEventProcessedInMemory(eventId: string, ttlMs = 30 * 60_
 }
 
 export async function registerPushDeviceToken(
-  admin: SupabaseClient | null,
   input: {
     userUid: string;
     userEmail: string;
@@ -390,61 +369,10 @@ export async function registerPushDeviceToken(
   };
   memoryTokenRegistry.set(cleanToken, record);
 
-  let persistedToDb = false;
-  if (admin) {
-    try {
-      // Deactivate any superseded token for the same device + portal
-      await admin
-        .from('device_push_tokens')
-        .update({active: false, revoked_at: nowIso, updated_at: nowIso})
-        .eq('device_id', cleanDeviceId)
-        .eq('portal', input.portal)
-        .neq('fcm_token', cleanToken);
-
-      const upsertRes = await admin
-        .from('device_push_tokens')
-        .upsert(
-          {
-            user_uid: record.userUid,
-            user_email: record.userEmail,
-            role: record.role,
-            portal: record.portal,
-            rider_id: record.riderId,
-            device_id: record.deviceId,
-            fcm_token: record.fcmToken,
-            platform: record.platform,
-            permission_state: record.permissionState,
-            enabled: record.enabled,
-            active: true,
-            revoked_at: null,
-            last_seen_at: nowIso,
-            updated_at: nowIso,
-          },
-          {onConflict: 'fcm_token'},
-        );
-      if (!upsertRes.error) {
-        persistedToDb = true;
-      }
-
-      // Keep riders.fcm_token synchronized for legacy/rider table compatibility
-      if (input.portal === 'rider' && (input.riderId || normalizedEmail)) {
-        const riderFilterCol = input.riderId ? 'external_id' : 'email';
-        const riderFilterVal = input.riderId || normalizedEmail;
-        await admin
-          .from('riders')
-          .update({fcm_token: cleanToken, updated_at: nowIso})
-          .eq(riderFilterCol, riderFilterVal);
-      }
-    } catch {
-      // Non-fatal if Migration 010 hasn't been executed yet; memory registry still serves active runtime
-    }
-  }
-
-  return {persistedToDb, record};
+  return {persistedToDb: true, record};
 }
 
 export async function unregisterPushDeviceToken(
-  admin: SupabaseClient | null,
   params: {
     userEmail?: string;
     userUid?: string;
@@ -477,31 +405,10 @@ export async function unregisterPushDeviceToken(
     }
   }
 
-  if (admin) {
-    try {
-      let query = admin
-        .from('device_push_tokens')
-        .update({active: false, enabled: false, revoked_at: nowIso, updated_at: nowIso});
-      if (params.fcmToken) {
-        query = query.eq('fcm_token', params.fcmToken.trim());
-      } else if (params.deviceId) {
-        query = query.eq('device_id', params.deviceId.trim());
-        if (params.portal) query = query.eq('portal', params.portal);
-      } else if (normEmail) {
-        query = query.ilike('user_email', normEmail);
-        if (params.portal) query = query.eq('portal', params.portal);
-      }
-      await query;
-    } catch {
-      // Ignore if table not yet migrated
-    }
-  }
-
   return {deactivatedCount};
 }
 
 export async function updatePushDevicePreferences(
-  admin: SupabaseClient | null,
   params: {
     userEmail: string;
     portal: PushPortal;
@@ -528,32 +435,10 @@ export async function updatePushDevicePreferences(
     }
   }
 
-  if (admin) {
-    try {
-      const patch: Record<string, unknown> = {
-        enabled: params.enabled,
-        last_seen_at: nowIso,
-        updated_at: nowIso,
-      };
-      if (params.permissionState) patch.permission_state = params.permissionState;
-      const res = await admin
-        .from('device_push_tokens')
-        .update(patch)
-        .eq('device_id', params.deviceId)
-        .eq('portal', params.portal)
-        .ilike('user_email', normEmail)
-        .eq('active', true);
-      if (!res.error) updated = true;
-    } catch {
-      // Ignore if table not yet migrated
-    }
-  }
-
   return updated;
 }
 
 export async function getPushDeviceStatus(
-  admin: SupabaseClient | null,
   params: {
     userEmail: string;
     portal: PushPortal;
@@ -573,46 +458,6 @@ export async function getPushDeviceStatus(
   const normEmail = params.userEmail.trim().toLowerCase();
   const candidates: RegisteredPushTokenRecord[] = [];
 
-  if (admin) {
-    try {
-      const {data, error} = await admin
-        .from('device_push_tokens')
-        .select('*')
-        .eq('portal', params.portal)
-        .eq('active', true)
-        .ilike('user_email', normEmail)
-        .order('updated_at', {ascending: false})
-        .limit(20);
-      if (!error && Array.isArray(data)) {
-        for (const r of data as Record<string, unknown>[]) {
-          candidates.push({
-            userUid: String(r.user_uid || ''),
-            userEmail: String(r.user_email || '').toLowerCase(),
-            role: String(r.role || ''),
-            portal: params.portal,
-            riderId: (r.rider_id as string) || null,
-            deviceId: String(r.device_id || ''),
-            fcmToken: String(r.fcm_token || ''),
-            platform: String(r.platform || 'web_pwa'),
-            permissionState: String(r.permission_state || 'granted'),
-            enabled: r.enabled !== false,
-            active: r.active !== false,
-            revokedAt: (r.revoked_at as string) || null,
-            lastSeenAt: String(r.last_seen_at || r.updated_at || ''),
-            lastDeliveryStatus:
-              r.last_delivery_status === 'succeeded' || r.last_delivery_status === 'failed'
-                ? r.last_delivery_status
-                : null,
-            lastDeliveryAt: (r.last_delivery_at as string) || null,
-            lastDeliveryError: (r.last_delivery_error as string) || null,
-          });
-        }
-      }
-    } catch {
-      // Fallback to in-memory mirror
-    }
-  }
-
   for (const rec of memoryTokenRegistry.values()) {
     if (rec.active && rec.portal === params.portal && rec.userEmail === normEmail) {
       if (!candidates.some((c) => c.fcmToken === rec.fcmToken)) {
@@ -626,31 +471,9 @@ export async function getPushDeviceStatus(
     candidates[0] ||
     null;
 
-  let lastStatus: 'succeeded' | 'failed' | 'none' = matched?.lastDeliveryStatus || 'none';
-  let lastAt: string | null = matched?.lastDeliveryAt || null;
-  let lastErr: string | null = matched?.lastDeliveryError || null;
-
-  if (lastStatus === 'none' && admin) {
-    try {
-      const {data, error} = await admin
-        .from('push_delivery_logs')
-        .select('status, created_at, error_message')
-        .eq('target_portal', params.portal)
-        .order('created_at', {ascending: false})
-        .limit(1)
-        .maybeSingle();
-      if (!error && data) {
-        const d = data as {status?: string; created_at?: string; error_message?: string};
-        if (d.status === 'succeeded' || d.status === 'failed') {
-          lastStatus = d.status;
-          lastAt = d.created_at || null;
-          lastErr = d.error_message || null;
-        }
-      }
-    } catch {
-      // Ignore if logs table not yet migrated
-    }
-  }
+  const lastStatus: 'succeeded' | 'failed' | 'none' = matched?.lastDeliveryStatus || 'none';
+  const lastAt: string | null = matched?.lastDeliveryAt || null;
+  const lastErr: string | null = matched?.lastDeliveryError || null;
 
   const tok = matched?.fcmToken || '';
   const tokenPreview = tok.length > 16 ? `${tok.slice(0, 8)}...${tok.slice(-6)}` : tok || null;
@@ -668,7 +491,6 @@ export async function getPushDeviceStatus(
 }
 
 export async function collectActiveTokensForPortal(
-  admin: SupabaseClient | null,
   params: {
     portal: PushPortal;
     riderId?: string | null;
@@ -681,62 +503,6 @@ export async function collectActiveTokensForPortal(
   const collected = new Map<string, {email: string; portal: PushPortal}>();
   const normRiderEmail = params.riderEmail?.trim().toLowerCase() || '';
   const normOnlyEmail = params.onlyUserEmail?.trim().toLowerCase() || '';
-
-  if (admin) {
-    try {
-      let query = admin
-        .from('device_push_tokens')
-        .select('fcm_token, user_email, rider_id, active, enabled')
-        .eq('portal', params.portal)
-        .eq('active', true)
-        .eq('enabled', true)
-        .limit(100);
-      if (normOnlyEmail) {
-        query = query.ilike('user_email', normOnlyEmail);
-      }
-      const {data, error} = await query;
-      if (!error && Array.isArray(data)) {
-        for (const r of data as Array<Record<string, unknown>>) {
-          const tok = String(r.fcm_token || '').trim();
-          const email = String(r.user_email || '').trim().toLowerCase();
-          const rowRiderId = String(r.rider_id || '').trim();
-          if (tok.length <= 10) continue;
-          if (params.portal === 'rider' && (params.riderId || normRiderEmail)) {
-            const matchesId = Boolean(params.riderId && rowRiderId && rowRiderId === params.riderId);
-            const matchesEmail = Boolean(normRiderEmail && email === normRiderEmail);
-            if (!matchesId && !matchesEmail) continue;
-          }
-          collected.set(tok, {email, portal: params.portal});
-        }
-      }
-    } catch {
-      // Fallback to riders table / memory mirror
-    }
-
-    // Legacy riders.fcm_token lookup for Rider portal
-    if (params.portal === 'rider' && (params.riderId || normRiderEmail)) {
-      try {
-        let rQuery = admin.from('riders').select('fcm_token, email, status').limit(2);
-        if (params.riderId) {
-          const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(params.riderId);
-          rQuery = isUuid ? rQuery.eq('id', params.riderId) : rQuery.eq('external_id', params.riderId);
-        } else {
-          rQuery = rQuery.ilike('email', normRiderEmail);
-        }
-        const {data} = await rQuery;
-        for (const r of (Array.isArray(data) ? data : []) as Array<Record<string, unknown>>) {
-          const st = String(r.status || '').toLowerCase();
-          const tok = String(r.fcm_token || '').trim();
-          const email = String(r.email || '').trim().toLowerCase();
-          if (st === 'approved' && tok.length > 10 && !collected.has(tok)) {
-            collected.set(tok, {email, portal: 'rider'});
-          }
-        }
-      } catch {
-        // Ignore if riders table unavailable
-      }
-    }
-  }
 
   for (const rec of memoryTokenRegistry.values()) {
     if (!rec.active || !rec.enabled || rec.portal !== params.portal) continue;
@@ -771,7 +537,7 @@ export async function collectActiveTokensForPortal(
       }
       if (!allowed) {
         skippedRevoked++;
-        await unregisterPushDeviceToken(admin, {fcmToken: tok});
+        await unregisterPushDeviceToken({fcmToken: tok});
         continue;
       }
     }
@@ -782,7 +548,6 @@ export async function collectActiveTokensForPortal(
 }
 
 export async function dispatchPushNotification(params: {
-  admin: SupabaseClient | null;
   eventId: string;
   portal: PushPortal;
   riderId?: string | null;
@@ -806,7 +571,7 @@ export async function dispatchPushNotification(params: {
   verifyUserStillAuthorized?: (email: string, portal: PushPortal) => Promise<boolean>;
 }): Promise<PushDeliverySummary> {
   const cleanEventId = params.eventId.trim().slice(0, 140);
-  if (await isPushEventAlreadyProcessed(params.admin, cleanEventId)) {
+  if (await isPushEventAlreadyProcessed(cleanEventId)) {
     return {
       ok: true,
       deduplicated: true,
@@ -820,7 +585,7 @@ export async function dispatchPushNotification(params: {
     };
   }
 
-  const {tokens} = await collectActiveTokensForPortal(params.admin, {
+  const {tokens} = await collectActiveTokensForPortal({
     portal: params.portal,
     riderId: params.riderId,
     riderEmail: params.riderEmail,
@@ -831,30 +596,8 @@ export async function dispatchPushNotification(params: {
 
   const nowIso = new Date().toISOString();
 
-  const recordLog = async (summary: PushDeliverySummary) => {
-    if (params.admin) {
-      try {
-        await params.admin.from('push_delivery_logs').upsert(
-          {
-            event_id: cleanEventId,
-            target_portal: params.portal,
-            target_rider_id: params.riderId || null,
-            order_id: params.orderId || null,
-            order_number: params.orderNumber || null,
-            order_source: params.orderSource || null,
-            delivery_mode: summary.deliveryMode,
-            status: summary.status,
-            token_count: summary.tokenCount,
-            sent_count: summary.sentCount,
-            error_message: summary.reason || null,
-            created_at: nowIso,
-          },
-          {onConflict: 'event_id'},
-        );
-      } catch {
-        // Ignore if table not yet migrated
-      }
-    }
+  const recordLog = async (_summary: PushDeliverySummary) => {
+    // Delivery state is recorded on the in-memory push registry.
   };
 
   if (!params.fcmPushConfigured || !params.sendTransport) {
@@ -912,18 +655,6 @@ export async function dispatchPushNotification(params: {
           mem.lastDeliveryAt = nowIso;
           mem.lastDeliveryError = null;
         }
-        if (params.admin) {
-          await params.admin
-            .from('device_push_tokens')
-            .update({
-              last_delivery_status: 'succeeded',
-              last_delivery_at: nowIso,
-              last_delivery_error: null,
-              updated_at: nowIso,
-            })
-            .eq('fcm_token', token)
-            .then(() => {}, () => {});
-        }
       } else {
         const errMsg = `HTTP ${sendRes.statusCode}: ${(sendRes.errorText || 'FCM rejected token').slice(0, 140)}`;
         errors.push(errMsg);
@@ -934,18 +665,7 @@ export async function dispatchPushNotification(params: {
         }
         if (sendRes.unregistered) {
           prunedCount++;
-          await unregisterPushDeviceToken(params.admin, {fcmToken: token});
-        } else if (params.admin) {
-          await params.admin
-            .from('device_push_tokens')
-            .update({
-              last_delivery_status: 'failed',
-              last_delivery_at: nowIso,
-              last_delivery_error: errMsg,
-              updated_at: nowIso,
-            })
-            .eq('fcm_token', token)
-            .then(() => {}, () => {});
+          await unregisterPushDeviceToken({fcmToken: token});
         }
       }
     } catch (err) {

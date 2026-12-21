@@ -267,7 +267,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
           <div className="flex items-start gap-2.5 min-w-0">
             <AlertTriangle className="w-4 h-4 text-red-700 dark:text-rose-300 shrink-0 mt-0.5" />
             <div className="text-xs text-red-950 dark:text-rose-100 leading-snug">
-              <strong className="font-bold">Supabase Sync Failed — numbers below are NOT confirmed live.</strong>
+              <strong className="font-bold">Database Sync Failed — numbers below are NOT confirmed live.</strong>
               <div className="text-[11px] text-red-800 dark:text-rose-200/90 mt-0.5 break-words">
                 {lastSyncError}
               </div>

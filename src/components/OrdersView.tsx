@@ -31,9 +31,9 @@ import {
   resolveCounterBoardStage,
   resolveOrderDisplayStatusLabel,
 } from '../lib/orderStateMachine';
-import {getOperationalBackendConfigError, isSupabaseActive} from '../lib/backendMode';
+import {collection, getDocs, limit, orderBy, query} from 'firebase/firestore';
+import {db} from '../firebase';
 import {recordOpsError} from '../lib/opsErrorLog';
-import {fetchSupabaseOrderHistory} from '../lib/supabaseDb';
 import {formatReceiptText, triggerSystemPrintWindow} from '../lib/printer';
 import {sanitizeStaffErrorMessage} from '../lib/staffErrorMessages';
 import type {
@@ -157,16 +157,22 @@ export const OrdersView: React.FC = () => {
       setOrderEvents([]);
       return;
     }
-    if (!isSupabaseActive()) {
-      const cfgErr = getOperationalBackendConfigError();
-      if (cfgErr) recordOpsError('order_history_load', new Error(cfgErr));
-      setOrderEvents([]);
-      return;
-    }
     let cancelled = false;
-    void fetchSupabaseOrderHistory(selectedOrder.id)
-      .then((list) => {
-        if (!cancelled) setOrderEvents(list);
+    const orderDocId = selectedOrder.firestoreDocId || selectedOrder.id;
+    void getDocs(
+      query(
+        collection(db, 'orders', orderDocId, 'events'),
+        orderBy('createdAt', 'desc'),
+        limit(50),
+      ),
+    )
+      .then((snap) => {
+        if (cancelled) return;
+        const list: OrderEvent[] = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<OrderEvent, 'id'>),
+        }));
+        setOrderEvents(list);
       })
       .catch((err) => {
         recordOpsError('order_history_load', err);
@@ -175,7 +181,7 @@ export const OrdersView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [selectedOrder?.id, selectedOrder?.updatedAt]);
+  }, [selectedOrder?.id, selectedOrder?.firestoreDocId, selectedOrder?.updatedAt]);
 
   const [orderToDelete, setOrderToDelete] = useState<OrderRecord | null>(null);
   const [bumpResolutionNote, setBumpResolutionNote] = useState('');
@@ -508,7 +514,7 @@ export const OrdersView: React.FC = () => {
           ) : ordersCacheStatus === 'loading_initial' ? (
             <span className="inline-flex items-center gap-1.5 font-semibold text-[#2563EB] dark:text-blue-300">
               <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              <span>Loading orders from Supabase...</span>
+              <span>Loading orders from Firebase...</span>
             </span>
           ) : ordersCacheStatus === 'syncing' || ordersCacheStatus === 'cached' ? (
             <span className="inline-flex items-center gap-1.5 font-semibold text-[#2563EB] dark:text-blue-300">

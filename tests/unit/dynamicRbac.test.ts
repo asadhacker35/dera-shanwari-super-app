@@ -101,7 +101,7 @@ test('Dynamic RBAC permissions: Counter defaults, explicit denials, UID binding,
   assert.equal(hasStaffPermission(null, 'viewReports', true), true);
 });
 
-test('Firestore Rules enforce minimal hybrid menu-only surface with byte parity', () => {
+test('Firestore Rules enforce strict Firebase-only read-only public allowlist with byte parity', () => {
   const rules = readText('firestore.rules');
   const dbRules = readText('database/firestore.rules');
   assert.equal(rules, dbRules, 'database/firestore.rules drifted from root');
@@ -112,7 +112,7 @@ test('Firestore Rules enforce minimal hybrid menu-only surface with byte parity'
   );
   assert.deepEqual(hardcodedEmails, [SUPER_ADMIN_EMAIL]);
 
-  // No open write rules and ONLY explicitly allowlisted public catalog/settings reads
+  // No open write rules and ONLY explicitly allowlisted read-only public catalog/tracking/review reads
   assert.equal(/allow\s+(write|create|update|delete)\s*:\s*if\s+true\b/.test(rules), false);
   const publicTrueMatches: string[] = [];
   const ruleLines = rules.split('\n');
@@ -130,9 +130,13 @@ test('Firestore Rules enforce minimal hybrid menu-only surface with byte parity'
     'menuCategories/{categoryId} :: allow get, list: if true;',
     'menuItems/{itemId} :: allow get, list: if true;',
     'dailyOffers/{offerId} :: allow get, list: if true;',
+    'floors/{floorId} :: allow get, list: if true;',
+    'tables/{tableId} :: allow get, list: if true;',
+    'publicOrderTracking/{orderId} :: allow get: if true;',
+    'orderReviews/{reviewId} :: allow get, list: if true;',
   ]);
-  assert.equal(rules.includes('match /orders/'), false);
-  assert.equal(rules.includes('match /authorizedEmails/'), false);
+  assert.equal(rules.includes('match /orders/{orderId}'), true);
+  assert.equal(rules.includes('match /authorizedEmails/{emailId}'), true);
 });
 
 
@@ -255,9 +259,9 @@ test('POST /api/admin/staff/resolve-uid enforces Super Admin lock and resolves A
   }
 });
 
-test('Counter online-order accept fixes: Supabase ops, React context/UI, standalone publicOrderTracking, and README', () => {
+test('Counter online-order accept fixes: Firebase-only rules, React context/UI, standalone publicOrderTracking, and README', () => {
   const rules = readText('firestore.rules');
-  assert.equal(rules.includes('match /orders/'), false);
+  assert.equal(rules.includes('match /orders/{orderId}'), true);
   assert.match(rules, /allow read, write: if false;/);
 
   // 4. Standalone Counter JS files write valid publicOrderTracking payloads (id, paymentMethod, paymentStatus, totalPkr; never orderId)

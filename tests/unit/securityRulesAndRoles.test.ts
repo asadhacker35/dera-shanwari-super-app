@@ -277,18 +277,16 @@ test('firestore.rules & app code: strictly enforce exact Primary Owner Gmail (de
   assert.ok(rules.includes('allow read, write: if false;'));
   assert.ok(rules.includes('function isOwner()'));
 
-  // Minimal hybrid menu/public settings rules only (all ops moved to Supabase)
+  // Full Firebase-only rules covering menu, public settings, orders, tables, customers, and RBAC
   assert.ok(rules.includes('match /publicSettings/{docId}'));
   assert.ok(rules.includes('match /menuCategories/{categoryId}'));
   assert.ok(rules.includes('match /menuItems/{itemId}'));
   assert.ok(rules.includes('match /dailyOffers/{offerId}'));
-  assert.equal(rules.includes('match /restaurantSettings/{settingId}'), false);
-  assert.equal(rules.includes('match /orders/{orderId}'), false);
-  assert.equal(rules.includes('match /permissionAuditLogs/'), false);
-  assert.equal(rules.includes('match /printJobs/'), false);
-  assert.equal(rules.includes('match /tables/'), false);
-  assert.equal(rules.includes('match /customers/'), false);
-  assert.equal(rules.includes('match /authorizedEmails/'), false);
+  assert.ok(rules.includes('match /orders/{orderId}'));
+  assert.ok(rules.includes('match /permissionAuditLogs/'));
+  assert.ok(rules.includes('match /tables/'));
+  assert.ok(rules.includes('match /customers/'));
+  assert.ok(rules.includes('match /authorizedEmails/'));
   assert.ok(rules.includes('match /menuManagers/'));
 });
 

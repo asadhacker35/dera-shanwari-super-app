@@ -43,10 +43,13 @@ import {
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
   query,
+  setDoc,
+  updateDoc,
 } from 'firebase/firestore';
 import {onAuthStateChanged, signInAnonymously} from 'firebase/auth';
 import {auth, authPersistenceReady, db} from '../firebase';
@@ -135,24 +138,7 @@ import {
   type PublicOrderTracking,
   type RestaurantSettings,
 } from '../types';
-import {getOperationalBackendConfigError, isSupabaseActive} from '../lib/backendMode';
 import {recordOpsError} from '../lib/opsErrorLog';
-import {
-  addCustomerOrderItemsSupabase,
-  cancelCustomerOrderSupabase,
-  createOrderAtomicSupabase,
-  fetchCustomerOrdersViaServerProxy,
-  fetchPublicReviewsSupabase,
-  fetchPublicTableSupabase,
-  fetchSupabaseOrderTracking,
-  fetchSupabasePublicCatalog,
-  resubmitPaymentProofSupabase,
-  submitReviewSupabase,
-  trackCustomerOrdersBatchViaProxy,
-  upsertCustomerProfileSupabase,
-} from '../lib/supabaseDb';
-import {subscribePortalRealtime} from '../lib/supabaseRealtime';
-import {formatSupabaseFriendlyError} from '../lib/supabaseAuth';
 import {triggerNewOrderPushNotification} from '../lib/pushNotifications';
 
 const PENDING_TRACKING_QUEUE_KEY = 'dera_pending_tracking_v1';
@@ -350,11 +336,10 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
   const [resubmitProofUrl, setResubmitProofUrl] = useState('');
   const [resubmittingProof, setResubmittingProof] = useState(false);
   const [cancellingOrder, setCancellingOrder] = useState(false);
-  const [customerUid, setCustomerUid] = useState<string>(() => (isSupabaseActive() ? '' : auth.currentUser?.uid || ''));
+  const [customerUid, setCustomerUid] = useState<string>(() => auth.currentUser?.uid || '');
   const submitLockRef = useRef(false);
 
   useEffect(() => {
-    if (isSupabaseActive()) return;
     const unsub = onAuthStateChanged(auth, (fbUser) => {
       setCustomerUid(fbUser?.uid || '');
     });
@@ -538,107 +523,8 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     };
   }, []);
 
-  // Subscribe to real-time published Daily Offers & Supabase Public Catalog when Supabase is active
+  // Subscribe to real-time published Daily Offers from Firebase Firestore
   useEffect(() => {
-    if (isSupabaseActive()) {
-      let cancelled = false;
-      let debounceTimer: number | null = null;
-      const loadSupaCatalog = async () => {
-        try {
-          const [catalog, reviews] = await Promise.all([
-            fetchSupabasePublicCatalog(),
-            fetchPublicReviewsSupabase(150).catch(() => null),
-          ]);
-          if (cancelled) return;
-          const nowIso = new Date().toISOString();
-          const currentSnap = {
-            key: 'primary' as const,
-            categories: catalogStateRef.current.categories,
-            menuItems: catalogStateRef.current.menuItems,
-            dailyOffers: [],
-            settings: catalogStateRef.current.settings,
-            updatedAt: nowIso,
-          };
-          const incomingFresh =
-            catalog.categories.length > 0 && catalog.menuItems.length > 0
-              ? {
-                  categories: catalog.categories,
-                  menuItems: catalog.menuItems,
-                  dailyOffers: catalog.dailyOffers,
-                  settings: catalog.settings
-                    ? {...catalogStateRef.current.settings, ...catalog.settings}
-                    : catalogStateRef.current.settings,
-                }
-              : null;
-          const selection = selectCatalogAfterRefresh({
-            cached: currentSnap,
-            fresh: incomingFresh,
-            refreshFailed: !incomingFresh,
-          });
-          const resolvedCatalog = selection.catalog;
-          if (catalog.settings) {
-            setSettings((prev) => ({...prev, ...catalog.settings}));
-          }
-          if (resolvedCatalog && resolvedCatalog.categories.length > 0) {
-            setCategories(resolvedCatalog.categories);
-          }
-          if (resolvedCatalog && resolvedCatalog.menuItems.length > 0) {
-            setMenuItems(resolvedCatalog.menuItems);
-          }
-          if (catalog.dailyOffers.length > 0 || selection.updated) {
-            setLiveOffers(catalog.dailyOffers);
-            setOfferSnapshots((prev) => {
-              const next = {...prev};
-              for (const o of catalog.dailyOffers) next[o.id] = o;
-              return next;
-            });
-          }
-          if (selection.updated && resolvedCatalog) {
-            setCatalogSyncedAt(nowIso);
-            writePublicCatalogCache({
-              categories: resolvedCatalog.categories,
-              menuItems: resolvedCatalog.menuItems,
-              settings: (resolvedCatalog.settings || catalogStateRef.current.settings) as RestaurantSettings,
-              cachedAt: nowIso,
-            });
-            void saveCustomerCatalogToIdb({
-              categories: resolvedCatalog.categories,
-              menuItems: resolvedCatalog.menuItems,
-              dailyOffers: catalog.dailyOffers,
-              settings: resolvedCatalog.settings || catalogStateRef.current.settings,
-            });
-            void prewarmMenuImagesCache(resolvedCatalog.menuItems);
-          }
-          if (reviews) {
-            setPublicReviews(reviews);
-            writePublicReviewsCache(reviews);
-          }
-        } catch {
-          // Never delete or wipe usable cached menu when refresh fails
-        }
-      };
-      void loadSupaCatalog();
-      const unsubRt = subscribePortalRealtime({
-        channelName: 'dera_customer_public',
-        tables: ['menu_items', 'menu_categories', 'daily_offers', 'restaurant_settings'],
-        onTableChange: () => {
-          if (cancelled || typeof window === 'undefined') return;
-          if (debounceTimer !== null) window.clearTimeout(debounceTimer);
-          debounceTimer = window.setTimeout(() => {
-            debounceTimer = null;
-            void loadSupaCatalog();
-          }, 300);
-        },
-      });
-      return () => {
-        cancelled = true;
-        if (debounceTimer !== null && typeof window !== 'undefined') {
-          window.clearTimeout(debounceTimer);
-        }
-        unsubRt();
-      };
-    }
-
     const unsub = subscribePublicDailyOffers((offers, meta) => {
       setLiveOffers(offers);
       setOffersMeta(meta);
@@ -778,31 +664,30 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
           : profile.mapUrl
         : undefined;
 
-      if (!isSupabaseActive()) {
-        const cfgErr = getOperationalBackendConfigError();
-        if (cfgErr) recordOpsError('sync_customer_profile', new Error(cfgErr));
-        return;
-      }
-
       try {
-        await upsertCustomerProfileSupabase({
-          externalId: `cust_${sanitizeId(normalizedPhone)}`,
-          phone: normalizedPhone.slice(0, 32),
-          name: cleanName.slice(0, 120),
-          address: profile.address.trim() ? profile.address.trim().slice(0, 400) : undefined,
-          deliveryInstructions: profile.instructions.trim()
-            ? profile.instructions.trim().slice(0, 300)
-            : undefined,
-          addressLabel: profile.label,
-          lastLat: validCoords ? profile.lat : undefined,
-          lastLng: validCoords ? profile.lng : undefined,
-          locationMapUrl: resolvedMapUrl,
-          locationUpdatedAt: validCoords ? nowIso : undefined,
-          websiteLoggedIn: Boolean(options?.loggedIn || profile.loggedIn),
-          loggedInAt: options?.loggedIn || profile.loggedIn ? nowIso : undefined,
-          lastOrderAt: options?.lastOrderAt,
-          clearGps: Boolean(options?.clearGps),
-        });
+        const customerDocId = `cust_${sanitizeId(normalizedPhone)}`;
+        await setDoc(
+          doc(db, 'customers', customerDocId),
+          {
+            id: customerDocId,
+            phone: normalizedPhone.slice(0, 32),
+            name: cleanName.slice(0, 120),
+            ...(profile.address.trim() ? {address: profile.address.trim().slice(0, 400)} : {}),
+            ...(profile.instructions.trim()
+              ? {deliveryInstructions: profile.instructions.trim().slice(0, 300)}
+              : {}),
+            addressLabel: profile.label,
+            ...(validCoords ? {lastLat: profile.lat, lastLng: profile.lng} : {}),
+            ...(resolvedMapUrl ? {locationMapUrl: resolvedMapUrl} : {}),
+            ...(validCoords ? {locationUpdatedAt: nowIso} : {}),
+            websiteLoggedIn: Boolean(options?.loggedIn || profile.loggedIn),
+            ...(options?.loggedIn || profile.loggedIn ? {loggedInAt: nowIso} : {}),
+            ...(options?.lastOrderAt ? {lastOrderAt: options.lastOrderAt} : {}),
+            ...(options?.clearGps ? {lastLat: null, lastLng: null, locationMapUrl: null} : {}),
+            updatedAt: nowIso,
+          },
+          {merge: true},
+        );
       } catch (err) {
         recordOpsError('sync_customer_profile', err);
       }
@@ -899,12 +784,6 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
 
     let cancelled = false;
     const flush = async () => {
-      if (!isSupabaseActive()) {
-        const cfgErr = getOperationalBackendConfigError();
-        if (cfgErr) recordOpsError('flush_customer_orders', new Error(cfgErr));
-        return;
-      }
-
       // Verify real server reachability before flushing queued customer orders
       const conn = await checkServerConnectivity();
       if (!conn.online || cancelled) return;
@@ -920,20 +799,19 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
           continue;
         }
         try {
-          const res = await createOrderAtomicSupabase({
-            ...orderDoc,
-            idempotencyKey: orderDoc.idempotencyKey || orderId,
-            items: Array.isArray(orderDoc.items) ? orderDoc.items : [],
-          });
-          setOrderHistory(updateLocalOrderStatus(res.orderId || orderId, 'pending'));
+          await setDoc(doc(db, 'orders', orderId), next.orderDoc, {merge: true});
+          if (next.trackingDoc) {
+            await setDoc(doc(db, 'publicOrderTracking', orderId), next.trackingDoc, {merge: true}).catch(() => {});
+          }
+          setOrderHistory(updateLocalOrderStatus(orderId, 'pending'));
           void patchSyncHistoryEntry(orderId, {
-            serverRecordId: res.orderId || orderId,
+            serverRecordId: orderId,
             syncStatus: 'synced_to_admin',
             failureReason: undefined,
           });
           void triggerNewOrderPushNotification({
-            orderId: res.orderId || orderId,
-            orderNumber: res.orderNumber || String(orderDoc.orderNumber || orderId),
+            orderId,
+            orderNumber: String(orderDoc.orderNumber || orderId),
             orderSource: 'customer_web',
             orderType: String(orderDoc.orderType || 'delivery'),
             customerName: String(orderDoc.customerName || ''),
@@ -947,7 +825,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
             failureReason: err instanceof Error ? err.message : 'Sync failed',
           });
           if (!isOfflineLikeCheckoutError(err)) {
-            showToast(`Could not sync queued order: ${formatSupabaseFriendlyError(err)}`);
+            showToast(`Could not sync queued order: ${err instanceof Error ? err.message : 'Sync failed'}`);
           }
           break;
         }
@@ -971,18 +849,11 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       return;
     }
 
-    if (!isSupabaseActive()) {
-      setLiveTracking(null);
-      const cfgErr = getOperationalBackendConfigError();
-      if (cfgErr) recordOpsError('order_tracking_subscribe', new Error(cfgErr));
-      return;
-    }
-
-    let cancelled = false;
-    const loadSupaTracking = async () => {
-      try {
-        const data = await fetchSupabaseOrderTracking(activeTrackOrderId);
-        if (cancelled || !data) return;
+    const unsub = onSnapshot(
+      doc(db, 'publicOrderTracking', activeTrackOrderId),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as PublicOrderTracking;
         setLiveTracking(data);
         setOrderHistory(
           updateLocalOrderStatus(activeTrackOrderId, data.status, {
@@ -990,146 +861,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
             riderName: data.riderName,
           }),
         );
-      } catch (err) {
+      },
+      (err) => {
         recordOpsError('order_tracking_fetch', err);
-      }
-    };
-    void loadSupaTracking();
-    const unsubRt = subscribePortalRealtime({
-      channelName: `dera_track_${sanitizeId(activeTrackOrderId).slice(0, 24)}`,
-      tables: ['public_order_tracking', 'orders'],
-      onTableChange: () => {
-        void loadSupaTracking();
       },
-      onReconnect: () => {
-        void loadSupaTracking();
-      },
-    });
-    return () => {
-      cancelled = true;
-      unsubRt();
-    };
+    );
+    return () => unsub();
   }, [activeTrackOrderId, isOnline]);
-
-  // Hydrate & live-sync Customer Order History from Supabase (authenticated account + device refs)
-  useEffect(() => {
-    if (!isOnline || !isSupabaseActive()) return;
-    let cancelled = false;
-
-    const syncHistoryFromServer = async () => {
-      try {
-        // 1. If signed in with Firebase, fetch account's persisted orders strictly scoped to that customer
-        if (auth.currentUser) {
-          const idToken = await auth.currentUser.getIdToken().catch(() => '');
-          if (idToken) {
-            const remoteOrders = await fetchCustomerOrdersViaServerProxy(idToken, 50);
-            if (!cancelled && remoteOrders.length > 0) {
-              setOrderHistory((prev) => {
-                const byKey = new Map<string, LocalCustomerOrderSummary>();
-                for (const item of prev) byKey.set(item.orderNumber || item.id, item);
-                for (const r of remoteOrders) {
-                  const key = r.orderNumber || r.id;
-                  const existing = byKey.get(key);
-                  const merged: LocalCustomerOrderSummary = {
-                    ...(existing || {
-                      id: r.id,
-                      orderNumber: r.orderNumber,
-                      orderType: (r.orderType || 'delivery') as OrderRecord['orderType'],
-                      paymentMethod: r.paymentMethod || 'Cash',
-                      totalPkr: r.totalPkr || 0,
-                      status: r.status || 'pending',
-                      items: Array.isArray(r.items) ? r.items : [],
-                      createdAt: r.createdAt || new Date().toISOString(),
-                    }),
-                    id: r.id || existing?.id || key,
-                    orderNumber: r.orderNumber || existing?.orderNumber || key,
-                    status: r.status || existing?.status || 'pending',
-                    totalPkr: r.totalPkr || existing?.totalPkr || 0,
-                    riderId: r.riderId || existing?.riderId,
-                    riderName: r.riderName || existing?.riderName,
-                    items: Array.isArray(r.items) && r.items.length > 0 ? r.items : existing?.items || [],
-                  };
-                  byKey.set(key, merged);
-                }
-                const nextList = Array.from(byKey.values()).sort(
-                  (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-                );
-                // Keep localStorage fallback cache aligned with latest server state
-                for (const entry of nextList.slice().reverse()) {
-                  saveCustomerOrderToHistory(entry);
-                }
-                return nextList;
-              });
-            }
-          }
-        }
-
-        // 2. Refresh status & rider details for all device-tracked orders (supports guest checkout too)
-        const currentRefs = readCustomerOrderHistory()
-          .flatMap((o) => [o.id, o.orderNumber])
-          .filter(Boolean);
-        if (currentRefs.length > 0) {
-          const updates = await trackCustomerOrdersBatchViaProxy(currentRefs);
-          if (!cancelled && updates.length > 0) {
-            setOrderHistory((prev) => {
-              let changed = false;
-              const next = prev.map((o) => {
-                const match = updates.find((u) => u.id === o.id || u.orderNumber === o.orderNumber);
-                if (!match) return o;
-                const nextStatus = (match.status || o.status) as OrderRecord['status'];
-                if (
-                  nextStatus !== o.status ||
-                  (match.riderName && match.riderName !== o.riderName) ||
-                  (match.riderId && match.riderId !== o.riderId)
-                ) {
-                  changed = true;
-                  const updated = {
-                    ...o,
-                    status: nextStatus,
-                    riderId: match.riderId || o.riderId,
-                    riderName: match.riderName || o.riderName,
-                  };
-                  updateLocalOrderStatus(o.id, nextStatus, {
-                    riderId: updated.riderId,
-                    riderName: updated.riderName,
-                  });
-                  return updated;
-                }
-                return o;
-              });
-              return changed ? next : prev;
-            });
-          }
-        }
-      } catch {
-        // Keep existing local history fallback silently if proxy is unavailable
-      }
-    };
-
-    void syncHistoryFromServer();
-    const unsubHistRt = subscribePortalRealtime({
-      channelName: 'dera_customer_history_sync',
-      tables: ['orders', 'public_order_tracking'],
-      onTableChange: () => {
-        void syncHistoryFromServer();
-      },
-      onReconnect: () => {
-        void syncHistoryFromServer();
-      },
-    });
-    const onOnline = () => void syncHistoryFromServer();
-    const onVis = () => {
-      if (document.visibilityState === 'visible') void syncHistoryFromServer();
-    };
-    window.addEventListener('online', onOnline);
-    document.addEventListener('visibilitychange', onVis);
-    return () => {
-      cancelled = true;
-      unsubHistRt();
-      window.removeEventListener('online', onOnline);
-      document.removeEventListener('visibilitychange', onVis);
-    };
-  }, [isOnline]);
 
   const toggleFavorite = (itemId: string) => {
     setFavorites((prev) => {
@@ -1563,43 +1301,51 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     setQrTableError(null);
 
     const resolveTable = async () => {
-      if (!isSupabaseActive()) {
-        const cfgErr = getOperationalBackendConfigError();
-        if (cfgErr) recordOpsError('qr_table_lookup', new Error(cfgErr));
-        if (!cancelled) setQrTableLookupState('valid');
-        return;
-      }
-
       try {
-        const resolved = await fetchPublicTableSupabase(candidates);
-        if (cancelled) return;
-        if (!resolved) {
-          setQrTableLookupState('invalid');
-          setVerifiedQrTable(null);
-          setQrTableError(
-            `Invalid or unknown QR table (${qrRequestedTableId || qrDetectedTable}). Please scan an official table QR code or ask a waiter.`,
-          );
-          return;
+        for (const candidate of candidates) {
+          const snap = await getDoc(doc(db, 'tables', candidate));
+          if (cancelled) return;
+          if (snap.exists()) {
+            const raw = snap.data() as Record<string, unknown>;
+            const numStr = String(raw.number ?? dineInTable);
+            const resolved: DiningTable = {
+              id: snap.id,
+              floorId: String(raw.floorId || 'main'),
+              number: numStr,
+              label: String(raw.label || `Table ${numStr}`),
+              shape: raw.shape === 'round' ? 'round' : 'square',
+              seats: Math.max(1, Number(raw.seats ?? 4) || 4),
+              status: (raw.status as DiningTable['status']) || 'free',
+              guestCount: typeof raw.guestCount === 'number' ? raw.guestCount : undefined,
+              activeOrderId: typeof raw.activeOrderId === 'string' && raw.activeOrderId ? raw.activeOrderId : undefined,
+            };
+            setVerifiedQrTable(resolved);
+            setDineInTable(numStr || dineInTable);
+            if (typeof resolved.guestCount === 'number' && resolved.guestCount >= 1) {
+              setDineInGuests(resolved.guestCount);
+            }
+            setOrderType('dine_in');
+            setQrTableLookupState('valid');
+            setQrTableError(null);
+            unsubTable = onSnapshot(doc(db, 'tables', resolved.id), (liveSnap) => {
+              if (!liveSnap.exists() || cancelled) return;
+              const lr = liveSnap.data() as Record<string, unknown>;
+              setVerifiedQrTable({
+                id: liveSnap.id,
+                floorId: String(lr.floorId || resolved.floorId),
+                number: String(lr.number ?? resolved.number),
+                label: String(lr.label || resolved.label),
+                shape: lr.shape === 'round' ? 'round' : resolved.shape,
+                seats: Math.max(1, Number(lr.seats ?? resolved.seats) || resolved.seats),
+                status: (lr.status as DiningTable['status']) || 'free',
+                guestCount: typeof lr.guestCount === 'number' ? lr.guestCount : undefined,
+                activeOrderId: typeof lr.activeOrderId === 'string' && lr.activeOrderId ? lr.activeOrderId : undefined,
+              });
+            });
+            return;
+          }
         }
-        setVerifiedQrTable(resolved);
-        setDineInTable(resolved.number || dineInTable);
-        if (typeof resolved.guestCount === 'number' && resolved.guestCount >= 1) {
-          setDineInGuests(resolved.guestCount);
-        }
-        setOrderType('dine_in');
         setQrTableLookupState('valid');
-        setQrTableError(null);
-        unsubTable = subscribePortalRealtime({
-          channelName: `dera_qr_table_${sanitizeId(resolved.id).slice(0, 20)}`,
-          tables: ['restaurant_tables', 'dining_tables'],
-          onTableChange: () => {
-            void fetchPublicTableSupabase([resolved.id])
-              .then((next) => {
-                if (!cancelled && next) setVerifiedQrTable(next);
-              })
-              .catch(() => {});
-          },
-        });
       } catch (err) {
         recordOpsError('qr_table_lookup', err);
         if (!cancelled) setQrTableLookupState('valid');
@@ -1817,67 +1563,58 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     let savedOffline = !isOnline;
 
     if (isOnline) {
-      if (isSupabaseActive()) {
-        try {
-          const ownActiveTableOrder =
-            orderType === 'dine_in' &&
-            verifiedQrTable?.status === 'occupied' &&
-            verifiedQrTable.activeOrderId
-              ? orderHistory.find(
-                  (o) =>
-                    o.id === verifiedQrTable.activeOrderId &&
-                    !['completed', 'cancelled'].includes(o.status),
-                )
-              : undefined;
+      try {
+        const ownActiveTableOrder =
+          orderType === 'dine_in' &&
+          verifiedQrTable?.status === 'occupied' &&
+          verifiedQrTable.activeOrderId
+            ? orderHistory.find(
+                (o) =>
+                  o.id === verifiedQrTable.activeOrderId &&
+                  !['completed', 'cancelled'].includes(o.status),
+              )
+            : undefined;
 
-          if (ownActiveTableOrder) {
-            const addRes = await addCustomerOrderItemsSupabase({
-              orderIdOrExternalId: ownActiveTableOrder.id,
-              items: taggedItems,
-              guestCount: safeGuests,
-              note: combinedNote,
-            });
-            mergedIntoExistingBill = true;
-            finalOrderId = addRes.orderId || ownActiveTableOrder.id;
-            finalOrderNumber = addRes.orderNumber || ownActiveTableOrder.orderNumber;
-            finalTotalPkr = addRes.totalPkr || ownActiveTableOrder.totalPkr + grandTotalPkr;
-            finalItems = [...ownActiveTableOrder.items, ...taggedItems];
-          } else {
-            const res = await createOrderAtomicSupabase({
-              ...(cleanOrderDoc as unknown as Partial<OrderRecord>),
-              items: taggedItems,
-            });
-            finalOrderId = res.orderId || orderId;
-            finalOrderNumber = res.orderNumber || orderNumber;
-            finalTotalPkr = res.totalPkr || grandTotalPkr;
-            void triggerNewOrderPushNotification({
-              orderId: finalOrderId,
-              orderNumber: finalOrderNumber,
-              orderSource: 'customer_web',
-              orderType,
-              customerName: savedProfile.name,
-            });
-          }
-          savedOffline = false;
-        } catch (supaErr) {
-          if (isOfflineLikeCheckoutError(supaErr)) {
-            savedOffline = true;
-          } else {
-            submitLockRef.current = false;
-            setSubmitting(false);
-            setCheckoutError(formatSupabaseFriendlyError(supaErr));
-            return;
-          }
+        if (ownActiveTableOrder) {
+          const mergedItems = [...ownActiveTableOrder.items, ...taggedItems];
+          const mergedTotal = ownActiveTableOrder.totalPkr + grandTotalPkr;
+          await updateDoc(doc(db, 'orders', ownActiveTableOrder.id), {
+            items: mergedItems,
+            totalPkr: mergedTotal,
+            subtotalPkr: mergedTotal,
+            guestCount: safeGuests,
+            ...(combinedNote ? {notes: combinedNote} : {}),
+            updatedAt: nowIso,
+          });
+          mergedIntoExistingBill = true;
+          finalOrderId = ownActiveTableOrder.id;
+          finalOrderNumber = ownActiveTableOrder.orderNumber;
+          finalTotalPkr = mergedTotal;
+          finalItems = mergedItems;
+        } else {
+          await setDoc(doc(db, 'orders', orderId), cleanOrderDoc, {merge: true});
+          await setDoc(doc(db, 'publicOrderTracking', orderId), trackingDoc, {merge: true}).catch(() => {});
+          void triggerNewOrderPushNotification({
+            orderId,
+            orderNumber,
+            orderSource: 'customer_web',
+            orderType,
+            customerName: savedProfile.name,
+          });
         }
-      } else {
-        const cfgErr =
-          getOperationalBackendConfigError() ||
-          'Ordering backend (Supabase) is not configured yet. Please contact the restaurant or use WhatsApp Order below.';
-        recordOpsError('customer_place_order', new Error(cfgErr));
-        submitLockRef.current = false;
-        setSubmitting(false);
-        setCheckoutError(cfgErr);
-        return;
+        savedOffline = false;
+      } catch (fbErr) {
+        if (isOfflineLikeCheckoutError(fbErr)) {
+          savedOffline = true;
+        } else {
+          recordOpsError('customer_place_order', fbErr);
+          submitLockRef.current = false;
+          setSubmitting(false);
+          setCheckoutError(
+            fbErr instanceof Error ? fbErr.message : 'Could not place order right now. Please try again.',
+          );
+          return;
+        }
       }
     }
 
@@ -1949,36 +1686,46 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     }
     setResubmittingProof(true);
     try {
-      if (!isSupabaseActive()) {
-        const cfgErr =
-          getOperationalBackendConfigError() ||
-          'Ordering backend (Supabase) is not configured yet.';
-        recordOpsError('resubmit_payment_proof', new Error(cfgErr));
-        showToast(cfgErr);
-        return;
-      }
-      await resubmitPaymentProofSupabase(orderId, resubmitTid.trim(), resubmitProofUrl || undefined);
+      const nowIso = new Date().toISOString();
+      await updateDoc(doc(db, 'orders', orderId), {
+        transactionId: resubmitTid.trim() || undefined,
+        paymentProofUrl: resubmitProofUrl || undefined,
+        paymentVerificationStatus: 'PENDING_VERIFICATION',
+        paymentStatus: 'verification_pending',
+        updatedAt: nowIso,
+      });
       setResubmitTid('');
       setResubmitProofUrl('');
       showToast('New payment proof submitted — awaiting Admin verification.');
     } catch (err) {
       recordOpsError('resubmit_payment_proof', err);
-      showToast(formatSupabaseFriendlyError(err));
+      showToast(err instanceof Error ? err.message : 'Could not submit payment proof.');
     } finally {
       setResubmittingProof(false);
     }
   };
 
   const handleCustomerCancelOrder = async (orderId: string) => {
-    if (!isSupabaseActive()) return;
     setCancellingOrder(true);
     try {
-      await cancelCustomerOrderSupabase(orderId, 'Cancelled by customer within 5-minute window');
+      const nowIso = new Date().toISOString();
+      await updateDoc(doc(db, 'orders', orderId), {
+        status: 'cancelled',
+        operationalState: 'CANCELLED',
+        cancelReason: 'Cancelled by customer within 5-minute window',
+        cancelledAt: nowIso,
+        updatedAt: nowIso,
+      });
+      await setDoc(
+        doc(db, 'publicOrderTracking', orderId),
+        {status: 'cancelled', updatedAt: nowIso},
+        {merge: true},
+      ).catch(() => {});
       setOrderHistory(updateLocalOrderStatus(orderId, 'cancelled'));
       setLiveTracking((prev) => (prev ? {...prev, status: 'cancelled'} : prev));
       showToast('Order cancelled within 5-minute window.');
     } catch (err) {
-      showToast(formatSupabaseFriendlyError(err));
+      showToast(err instanceof Error ? err.message : 'Unable to cancel order.');
     } finally {
       setCancellingOrder(false);
     }
@@ -2343,15 +2090,10 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     setMySubmittedReviews(savedLocal);
 
     if (isOnline) {
-      if (isSupabaseActive()) {
-        try {
-          await submitReviewSupabase(payload);
-        } catch (err) {
-          recordOpsError('submit_review', err);
-        }
-      } else {
-        const cfgErr = getOperationalBackendConfigError();
-        if (cfgErr) recordOpsError('submit_review', new Error(cfgErr));
+      try {
+        await setDoc(doc(db, 'orderReviews', payload.id), payload, {merge: true});
+      } catch (err) {
+        recordOpsError('submit_review', err);
       }
     }
 
@@ -3859,7 +3601,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                     </div>
                   )}
 
-                  {isSupabaseActive() && (() => {
+                  {(() => {
                     const cancelCheck = canCustomerCancelOrder(trackedStatus, activeOrderSummary.createdAt);
                     if (!cancelCheck.allowed) return null;
                     const mins = Math.floor(cancelCheck.remainingSeconds / 60);

@@ -86,75 +86,10 @@ const INLINE_SVG_FAVICON =
       '</svg>',
   );
 
-function isForbiddenPublicSupabaseKey(value: string): boolean {
-  const trimmed = value.trim();
-  if (!trimmed) return false;
-  if (trimmed.startsWith('sb_secret_')) return true;
-  if (trimmed.split('.').length === 3) {
-    try {
-      const payload = Buffer.from(
-        trimmed.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'),
-        'base64',
-      ).toString('utf8');
-      if (/"role"\s*:\s*"service_role"/i.test(payload)) return true;
-    } catch {
-      // non-JWT publishable key
-    }
-  }
-  return false;
-}
-
-function normalizePublicSupabaseUrl(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/, '');
-  if (!trimmed) return '';
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
-    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
-  } catch {
-    return '';
-  }
-}
-
 export default defineConfig(({mode}) => {
-  const loadedEnv = loadEnv(mode, process.cwd(), '');
-  const pickPublicEnv = (...names: string[]): string => {
-    for (const name of names) {
-      const fromFile = (loadedEnv[name] || '').trim();
-      if (fromFile) return fromFile;
-      const fromProcess = (process.env[name] || '').trim();
-      if (fromProcess) return fromProcess;
-    }
-    return '';
-  };
-
-  const rawSupabaseUrl = pickPublicEnv(
-    'VITE_SUPABASE_URL',
-    'SUPABASE_URL',
-    'NEXT_PUBLIC_SUPABASE_URL',
-  );
-  const rawSupabaseAnonKey = pickPublicEnv(
-    'VITE_SUPABASE_ANON_KEY',
-    'SUPABASE_ANON_KEY',
-    'NEXT_PUBLIC_SUPABASE_ANON_KEY',
-    'SUPABASE_PUBLISHABLE_KEY',
-    'VITE_SUPABASE_PUBLISHABLE_KEY',
-  );
-
-  const resolvedSupabaseUrl = normalizePublicSupabaseUrl(rawSupabaseUrl);
-  const isForbiddenAnon = isForbiddenPublicSupabaseKey(rawSupabaseAnonKey);
-  if (isForbiddenAnon) {
-    console.warn(
-      '[vite.config] Blocked privileged secret/service_role key from browser build. Use only the public Publishable/Anon key.',
-    );
-  }
-  const resolvedSupabaseAnonKey = isForbiddenAnon ? '' : rawSupabaseAnonKey;
+  loadEnv(mode, process.cwd(), '');
 
   return {
-    define: {
-      'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(resolvedSupabaseUrl),
-      'import.meta.env.VITE_SUPABASE_ANON_KEY': JSON.stringify(resolvedSupabaseAnonKey),
-    },
     base: process.env.VITE_BASE_PATH || './',
     publicDir: IS_SINGLE_FILE ? false : 'public',
     plugins: [

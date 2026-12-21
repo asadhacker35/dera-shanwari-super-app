@@ -46,7 +46,6 @@ import {deleteUser} from 'firebase/auth';
 import {useAdminData} from '../context/AdminDataContext';
 import {auth, firebaseConfig} from '../firebase';
 import {usePWAInstall} from '../hooks/usePWA';
-import {getOperationalBackendConfigError, isSupabaseActive} from '../lib/backendMode';
 import {resolveDishDisplayImage, resolveDishFallbackImage} from '../lib/dishAssets';
 import {formatKarachiTime, formatPkr} from '../lib/format';
 import {generateIdempotentOrderId} from '../lib/offlineOutbox';
@@ -55,19 +54,16 @@ import {resolveOrderDocId} from '../lib/orderDocumentRef';
 import {getOrCreateDeviceId} from '../lib/orderStateMachine';
 import {computeOrderPaymentSummary} from '../lib/paymentLedger';
 import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
-import {formatSupabaseFriendlyError} from '../lib/supabaseAuth';
-import {
-  tableAddItemsSupabase,
-  tableOpenOrderSupabase,
-  tableTransferSupabase,
-} from '../lib/supabaseDb';
 import {PortalSyncHistoryModal} from './PortalSyncHistoryModal';
 import {
   StaffActionButton,
   StaffEmptyState,
+  StaffLoadingScreen,
   StaffStatusIndicator,
   mapOrderStatusToTone,
 } from './staff-ui/StaffDesignSystem';
+import {StaffLoginShell} from './staff-ui/StaffLoginShell';
+import {ThemeToggleButton} from '../lib/theme';
 import {
   checkServerConnectivity,
   patchSyncHistoryEntry,
@@ -128,14 +124,20 @@ function writeWaiterBumpQueue(ops: BatchSyncOperationInput[]): void {
   }
 }
 
+
 interface WaiterAppProps {
   onBackToAdmin?: () => void;
   onOpenCustomerMenu?: () => void;
+  onBackToCustomer?: () => void;
+  onExploreDemo?: () => void;
   embedded?: boolean;
 }
 
 export const WaiterApp: React.FC<WaiterAppProps> = ({
   embedded = false,
+  onOpenCustomerMenu,
+  onBackToCustomer,
+  onExploreDemo,
 }) => {
   const {
     authReady,
@@ -600,23 +602,32 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       return;
     }
 
-    if (!isSupabaseActive()) {
-      const cfgErr =
-        getOperationalBackendConfigError() ||
-        'Operational backend (Supabase) is not configured for table transfer.';
-      recordOpsError('waiter_table_transfer', new Error(cfgErr));
-      pushToast('error', cfgErr);
-      return;
-    }
-
     setTransferringTable(true);
     try {
       const orderDocId = resolveOrderDocId(activeRunningOrder);
-      await tableTransferSupabase(
-        activeTable.id,
-        targetTable.id,
-        transferNote || undefined,
-      );
+      const nowIso = new Date().toISOString();
+      await safeUpdateDoc('orders', orderDocId, {
+        tableId: targetTable.id,
+        tableLabel: targetTable.label || `Table ${targetTable.number}`,
+        updatedBy: (user?.email || '').trim().toLowerCase() || waiterName,
+        updatedAt: nowIso,
+      });
+      await safeUpdateDoc('tables', targetTable.id, {
+        status: 'occupied',
+        activeOrderId: orderDocId,
+        guestCount: activeTable.guestCount || activeRunningOrder.guestCount || guestCount || 2,
+        serverName: waiterName,
+        occupiedSince: activeTable.occupiedSince || nowIso,
+        updatedAt: nowIso,
+      });
+      await safeUpdateDoc('tables', activeTable.id, {
+        status: 'free',
+        activeOrderId: '',
+        guestCount: 0,
+        serverName: '',
+        occupiedSince: '',
+        updatedAt: nowIso,
+      });
 
       const fromLabel = activeTable.label || `Table ${activeTable.number}`;
       const toLabel = targetTable.label || `Table ${targetTable.number}`;
@@ -630,7 +641,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       );
     } catch (err) {
       recordOpsError('waiter_table_transfer', err);
-      pushToast('error', formatSupabaseFriendlyError(err));
+      pushToast('error', err instanceof Error ? err.message : 'Unable to transfer table.');
     } finally {
       setTransferringTable(false);
     }
@@ -941,35 +952,21 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           createdAt: nowIso,
         });
 
-        // Trigger RawBT local print immediately after durable local save (never waits for Supabase)
+        // Trigger RawBT local print immediately after durable local save
         void handleDirectPrintOrder(finalOrderDoc, false, 'kitchen_ticket');
 
-        if (isLocalOfflineMode) {
-          void occupyTableImmediately(activeRunningOrder.id);
-          void safeSetDoc(
-            'orders',
-            activeRunningOrder.id,
-            finalOrderDoc as unknown as Record<string, unknown>,
-          );
-        } else {
-          if (!isSupabaseActive()) {
-            const cfgErr =
-              getOperationalBackendConfigError() ||
-              'Operational backend (Supabase) is not configured for adding table items.';
-            recordOpsError('waiter_add_items', new Error(cfgErr));
-            throw new Error(cfgErr);
-          }
-          await tableAddItemsSupabase({
-            tableRef: targetTable.id,
-            items: roundItems,
-            note: localCalc.roundNote,
-            actorSource: 'waiter',
-          });
+        void occupyTableImmediately(activeRunningOrder.id);
+        await safeSetDoc(
+          'orders',
+          activeRunningOrder.id,
+          finalOrderDoc as unknown as Record<string, unknown>,
+          {awaitCloud: !isLocalOfflineMode},
+        );
+        if (!isLocalOfflineMode) {
           void patchSyncHistoryEntry(activeRunningOrder.id, {
             serverRecordId: activeRunningOrder.id,
             syncStatus: 'synced_to_admin',
           });
-          void refreshOrdersNow();
         }
 
         if (verifiedActorEmail) {
@@ -1033,7 +1030,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           updatedAt: nowIso,
         };
 
-        // 1. Save durably locally BEFORE printing so print works even offline without waiting on Supabase
+        // 1. Save durably locally BEFORE printing so print works even offline
         await recordSyncHistoryEntry({
           eventId: orderId,
           localRecordId: orderId,
@@ -1053,35 +1050,15 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         // 2. Trigger local RawBT print immediately
         void handleDirectPrintOrder(baseNewOrder, false, 'kitchen_ticket');
 
+        await occupyTableImmediately(orderId);
+        await safeSetDoc('orders', orderId, baseNewOrder as unknown as Record<string, unknown>, {
+          awaitCloud: !isLocalOfflineMode && isOnline,
+        });
         if (!isLocalOfflineMode && isOnline) {
-          if (!isSupabaseActive()) {
-            const cfgErr =
-              getOperationalBackendConfigError() ||
-              'Operational backend (Supabase) is not configured for opening a table order.';
-            recordOpsError('waiter_open_order', new Error(cfgErr));
-            throw new Error(cfgErr);
-          }
-          const rpcRes = await tableOpenOrderSupabase({
-            tableRef: targetTable.id,
-            guestCount,
-            items: cart,
-            notes: tableNote.trim() ? `[Spice: ${spiceLevel}] ${tableNote.trim()}` : `[Spice: ${spiceLevel}]`,
-            serverName: cleanWaiter,
-            channel: 'waiter_app',
-            idempotencyKey: orderId,
-          });
-          createdOrderId = rpcRes.orderId || orderId;
-          createdOrderNumber = rpcRes.orderNumber || orderNumber;
           void patchSyncHistoryEntry(orderId, {
-            serverRecordId: createdOrderId,
-            orderNumber: createdOrderNumber,
+            serverRecordId: orderId,
+            orderNumber,
             syncStatus: 'synced_to_admin',
-          });
-          void refreshOrdersNow();
-        } else {
-          await occupyTableImmediately(orderId);
-          await safeSetDoc('orders', orderId, baseNewOrder as unknown as Record<string, unknown>, {
-            awaitCloud: false,
           });
         }
 
@@ -1142,34 +1119,13 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
   if (!embedded && !hasWaiterAccess) {
     // 1. Brief auth initialization check (skipped instantly for cached approved waiters)
     if (!authReady) {
-      return (
-        <div className="min-h-screen bg-[#070b14] text-slate-200 flex items-center justify-center p-5">
-          <div className="w-full max-w-sm rounded-3xl bg-[#0e172a] border border-cyan-500/25 p-6 text-center space-y-3">
-            <div className="w-12 h-12 rounded-2xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 flex items-center justify-center mx-auto">
-              <RefreshCw className="w-5 h-5 animate-spin" />
-            </div>
-            <div className="text-sm font-bold text-white">Opening Dera Shanwari Waiter Portal...</div>
-          </div>
-        </div>
-      );
+      return <StaffLoadingScreen label="Checking Waiter access..." />;
     }
 
     // 2. Signed in with Google — check Pending vs Suspended vs Loading
     if (user && user.emailVerified) {
       if (!waiterProfileLoaded) {
-        return (
-          <div className="min-h-screen bg-[#070b14] text-slate-200 flex items-center justify-center p-5">
-            <div className="w-full max-w-sm rounded-3xl bg-[#0e172a] border border-cyan-500/25 p-6 text-center space-y-3">
-              <div className="w-12 h-12 rounded-2xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-300 flex items-center justify-center mx-auto">
-                <RefreshCw className="w-5 h-5 animate-spin" />
-              </div>
-              <div className="text-base font-extrabold text-white">Verifying Admin Approval...</div>
-              <p className="text-xs text-slate-400">
-                Checking your waiter access status with Dera Shanwari Admin.
-              </p>
-            </div>
-          </div>
-        );
+        return <StaffLoadingScreen label="Verifying Waiter approval..." />;
       }
 
       const isSuspended = waiterProfile?.status === 'suspended';
@@ -1291,140 +1247,108 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       );
     }
 
-    // 3. Not Signed In — Strict Google Sign-In Gate
-    return (
-      <div className="min-h-screen bg-[#070b14] text-slate-100 flex items-center justify-center p-4">
-        <div className="w-full max-w-md rounded-3xl bg-[#0d1629] border border-cyan-500/25 shadow-2xl p-6 space-y-5">
-          <div className="text-center space-y-2.5">
-            <img
-              src="./branding/waiter/waiter-logo.svg"
-              alt="Dera Waiter"
-              onError={(e) => {
-                const target = e.currentTarget;
-                if (!target.dataset.fallbackUsed) {
-                  target.dataset.fallbackUsed = '1';
-                  target.src = './branding/waiter/waiter-icon-192.png';
-                }
-              }}
-              className="w-16 h-16 rounded-2xl object-cover border border-red-500/40 bg-zinc-950 mx-auto shadow-lg"
-            />
-            <div>
-              <h1 className="text-xl font-extrabold text-white tracking-tight">
-                {settings.name || 'Dera Shanwari'}
-              </h1>
-              <div className="text-xs font-bold text-cyan-300 mt-0.5">
-                Waiter Ordering Terminal · Staff Access Only
+    // 3. Not Signed In — Unified Enterprise Sign-In Shell + Explore Demo
+    const waiterExtraAlerts = (
+      <div className="space-y-2.5">
+        {!isOnline && (
+          <div className="rounded-lg bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-500/40 p-3 text-xs text-amber-900 dark:text-amber-100 flex items-center gap-2">
+            <WifiOff className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0" />
+            <span>Connect to internet once to sign in and receive Admin approval.</span>
+          </div>
+        )}
+
+        {authError && (
+          <div className="rounded-lg bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-500/40 p-3.5 text-xs text-red-800 dark:text-red-100 space-y-2.5">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-300 shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1 leading-relaxed break-words">
+                <div className="font-semibold text-red-900 dark:text-red-200 mb-0.5">
+                  Sign-In Attention Required
+                </div>
+                <div>{authError}</div>
               </div>
             </div>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Sign in with Google to send your approval request to Admin. Once approved, you can take
-              table orders both <strong className="text-slate-200">Online &amp; Offline</strong> with
-              instant auto-sync.
-            </p>
-          </div>
-
-          <div className="space-y-2.5">
-            <button
-              type="button"
-              disabled={isSigningIn || !isOnline}
-              onClick={() => void handleWaiterSignIn()}
-              className="w-full h-12 rounded-2xl bg-white hover:bg-slate-100 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2.5 shadow-md cursor-pointer disabled:opacity-50 transition"
-            >
-              {isSigningIn ? (
-                <RefreshCw className="w-4 h-4 animate-spin" />
-              ) : (
-                <LogIn className="w-4 h-4 text-cyan-700" />
-              )}
-              <span>{isSigningIn ? 'Signing in...' : 'Sign in with Google'}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={isSigningIn || !isOnline}
-              onClick={() => void signInWithGoogleRedirect()}
-              className="w-full h-10 rounded-xl bg-slate-800/90 hover:bg-slate-800 border border-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-            >
-              <ExternalLink className="w-3.5 h-3.5 text-cyan-300" />
-              <span>Try Redirect Login (Mobile Backup)</span>
-            </button>
-
-            {!isInstalled && (isInstallable || isIOS) && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (isInstallable) {
-                    void install();
-                  } else {
-                    setShowIOSInstall(true);
-                  }
-                }}
-                className="w-full h-10 rounded-xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Install Waiter App on Phone</span>
-              </button>
+            {currentHostname && (
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyHost()}
+                  className="h-8 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-white font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                  <span>{domainCopied ? 'Copied!' : `Copy "${currentHostname}"`}</span>
+                </button>
+                <a
+                  href={firebaseAuthSettingsUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="h-8 px-3 rounded-lg bg-red-600 text-white font-semibold flex items-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Firebase Authorized Domains</span>
+                </a>
+              </div>
             )}
           </div>
-
-          {!isOnline && (
-            <div className="rounded-2xl bg-amber-500/12 border border-amber-400/40 p-3 text-xs text-amber-100 flex items-center gap-2">
-              <WifiOff className="w-4 h-4 text-amber-300 shrink-0" />
-              <span>Connect to internet once to sign in and receive Admin approval.</span>
-            </div>
-          )}
-
-          {authError && (
-            <div className="rounded-2xl bg-rose-500/12 border border-rose-500/40 p-3.5 text-xs text-rose-100 space-y-2.5">
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
-                <div className="min-w-0 flex-1 leading-relaxed break-words">
-                  <div className="font-bold text-rose-200 mb-0.5">Sign-In Attention Required</div>
-                  <div>{authError}</div>
-                </div>
-              </div>
-              {currentHostname && (
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyHost()}
-                    className="h-8 px-3 rounded-xl bg-slate-800 border border-slate-700 text-white font-bold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Copy className="w-3.5 h-3.5 text-cyan-300" />
-                    <span>{domainCopied ? 'Copied!' : `Copy "${currentHostname}"`}</span>
-                  </button>
-                  <a
-                    href={firebaseAuthSettingsUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="h-8 px-3 rounded-xl bg-rose-500/20 border border-rose-400/40 text-rose-100 font-bold flex items-center gap-1.5"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Firebase Authorized Domains</span>
-                  </a>
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="pt-2 border-t border-slate-800/90 flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span>Protected by Dera Shanwari Admin Approval</span>
-          </div>
-        </div>
+        )}
       </div>
+    );
+
+    const waiterSecondaryActions =
+      !isInstalled && (isInstallable || isIOS) ? (
+        <StaffActionButton
+          variant="secondary"
+          size="sm"
+          fullWidth
+          onClick={() => {
+            if (isInstallable) {
+              void install();
+            } else {
+              setShowIOSInstall(true);
+            }
+          }}
+        >
+          <Download className="w-3.5 h-3.5" />
+          <span>Install Waiter App on Phone</span>
+        </StaffActionButton>
+      ) : undefined;
+
+    return (
+      <StaffLoginShell
+        portal="waiter"
+        title={settings.name || 'Dera Shanwari'}
+        subtitle="Waiter Ordering Terminal · Staff Access Only"
+        logoSrc="./branding/waiter/waiter-logo.svg"
+        logoFallbackSrc="./branding/waiter/waiter-icon-192.png"
+        roleSummaryTitle="Protected by Admin Approval"
+        roleSummaryText="Sign in with Google to send your approval request to Admin. Once approved, take table orders Online & Offline with automatic sync, or try the interactive Waiter demo."
+        signInLabel={isSigningIn ? 'Signing in...' : 'Sign in with Google'}
+        signInDisabled={!isOnline}
+        signInLoading={isSigningIn}
+        onSignIn={() => void handleWaiterSignIn()}
+        onRedirectSignIn={() => void signInWithGoogleRedirect()}
+        redirectLabel="Try Redirect Login (Mobile Backup)"
+        onExploreDemo={() => onExploreDemo?.()}
+        demoLabel="Explore Demo"
+        demoDescription="Test table selection, menu ordering, order notes, and offline queue sync with isolated sample data."
+        onBackToCustomer={onBackToCustomer || onOpenCustomerMenu}
+        extraAlerts={waiterExtraAlerts}
+        secondaryActions={waiterSecondaryActions}
+        footerNote="Dera Shanwari Floor Service Terminal"
+      />
     );
   }
 
   return (
     <div
-      className={`w-full max-w-full min-w-0 overflow-x-clip flex flex-col font-sans text-slate-100 ${
-        embedded ? 'pb-28' : 'min-h-screen bg-[#070b14] pb-28'
+      className={`staff-portal-root w-full max-w-full min-w-0 overflow-x-clip flex flex-col font-sans text-[#0F172A] dark:text-slate-100 ${
+        embedded ? 'pb-28' : 'min-h-screen bg-[#F4F6F9] dark:bg-[#0B1120] pb-28'
       }`}
     >
       {/* Standalone Compact Top Bar (Hidden when embedded inside AdminLayout to avoid double sticky headers) */}
       {!embedded && (
-        <header className="sticky top-0 z-30 w-full bg-[#0c1427]/95 backdrop-blur-md border-b border-cyan-500/25 px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+        <header className="sticky top-0 z-30 w-full bg-white/95 dark:bg-[#111827]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
             <img
               src="./branding/waiter/waiter-logo.svg"
               alt="Dera Waiter"
@@ -1435,19 +1359,23 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                   target.src = './branding/waiter/waiter-icon-192.png';
                 }
               }}
-              className="w-9 h-9 rounded-xl object-cover border border-red-500/40 bg-zinc-950 shrink-0"
+              className="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-[#0F172A] shrink-0"
             />
             <div className="min-w-0">
-              <div className="font-extrabold text-sm text-white truncate leading-tight">
+              <div className="font-bold text-sm text-slate-900 dark:text-white truncate leading-tight">
                 {settings.name || 'Dera Shanwari'}
               </div>
-              <div className="text-[11px] text-cyan-300 font-semibold truncate leading-tight">
+              <div className="text-[11px] text-teal-700 dark:text-teal-400 font-semibold truncate leading-tight">
                 {waiterName} · T{selectedTableNumber} ({guestCount}g)
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <ThemeToggleButton
+              defaultMode="light"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0 transition-colors"
+            />
             {!isInstalled && (isInstallable || isIOS) && (
               <button
                 type="button"

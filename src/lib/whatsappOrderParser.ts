@@ -37,7 +37,7 @@ export interface ParsedWhatsAppOrder {
 
 /**
  * Produces a deterministic fingerprint for a pasted WhatsApp message so repeated pastes
- * or accidental double confirmations do not create duplicate Supabase orders.
+ * or accidental double confirmations do not create duplicate Firebase Firestore orders.
  */
 export function computeWhatsAppOrderFingerprint(rawText: string): string {
   const normalized = rawText

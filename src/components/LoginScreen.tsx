@@ -1,26 +1,27 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {
   AlertTriangle,
-  ArrowLeft,
   Check,
   Copy,
   ExternalLink,
   Globe,
-  LogIn,
   LogOut,
-  RefreshCw,
   ShieldAlert,
-  ShieldCheck,
 } from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
 import {firebaseConfig, SUPER_ADMIN_EMAIL} from '../firebase';
 import {safeExternalUrl} from '../lib/format';
 import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
+import {StaffActionButton} from './staff-ui/StaffDesignSystem';
+import {StaffLoginShell} from './staff-ui/StaffLoginShell';
 
 const LIVE_ADMIN_URL = 'https://gen-lang-client-0720723059-d0609.web.app/?mode=admin';
 const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
 
-export const LoginScreen: React.FC<{onBackToCustomer?: () => void}> = ({onBackToCustomer}) => {
+export const LoginScreen: React.FC<{
+  onBackToCustomer?: () => void;
+  onExploreDemo?: () => void;
+}> = ({onBackToCustomer, onExploreDemo}) => {
   const {
     signInWithGoogle,
     signInWithGoogleRedirect,
@@ -106,214 +107,138 @@ export const LoginScreen: React.FC<{onBackToCustomer?: () => void}> = ({onBackTo
 
   const showUnauthorizedCard = !envInfo.isFile && domainAuthorized === false;
 
-  return (
-    <div className="min-h-screen bg-[#F5F7FA] dark:bg-[#0B1120] text-[#172033] dark:text-slate-100 flex items-center justify-center p-4">
-      <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-sm max-w-md w-full p-6 space-y-5">
-        <div className="flex items-center gap-3.5">
-          <img
-            src={logoSrc || './branding/admin/admin-logo.svg'}
-            alt="Dera Shanwari Admin"
-            referrerPolicy="no-referrer"
-            onError={(e) => {
-              const target = e.currentTarget;
-              if (!target.dataset.fallbackUsed) {
-                target.dataset.fallbackUsed = '1';
-                target.src = './branding/admin/admin-icon-192.png';
-              }
-            }}
-            className="w-12 h-12 rounded-xl object-cover border border-[#E5E7EB] dark:border-slate-700 bg-slate-950 shrink-0"
-          />
-          <div className="min-w-0">
-            <h1 className="text-lg font-bold tracking-tight text-[#172033] dark:text-white truncate">
-              Dera Shanwari Admin
-            </h1>
-            <p className="text-xs text-[#667085] dark:text-slate-400 truncate">
-              Restaurant Management ERP · دیره شنوار
-            </p>
-          </div>
-        </div>
-
-        <div className="rounded-lg bg-[#F8FAFC] dark:bg-slate-800/60 border border-[#E5E7EB] dark:border-slate-700/80 p-3.5 space-y-1.5 text-xs">
-          <div className="flex items-center gap-2 text-[#2563EB] dark:text-blue-400 font-semibold">
-            <ShieldCheck className="w-4 h-4 shrink-0" />
-            <span>Master Super Admin Lock Active</span>
-          </div>
-          <p className="text-[#667085] dark:text-slate-300 leading-relaxed">
-            Dera Shanwari Admin Portal is exclusively locked to the authorized Super Admin account ({SUPER_ADMIN_EMAIL}). Sign in with Google to verify identity and permissions.
-          </p>
-        </div>
-
-        {envInfo.isFile && (
-          <div className="rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/10 p-3.5 text-xs text-amber-900 dark:text-amber-100 space-y-2.5">
-            <div className="flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0 mt-0.5" />
-              <div className="space-y-1 leading-relaxed">
-                <p className="font-semibold">Local file preview detected (file://)</p>
-                <p>
-                  Google Sign-In cannot run from a local folder path. Open the live hosted Admin website or deploy this folder to GitHub Pages.
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <a
-                href={LIVE_ADMIN_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 transition"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Open Live Admin</span>
-              </a>
-              <button
-                type="button"
-                onClick={() => void copyValue(LIVE_ADMIN_URL, 'live-url')}
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-200 font-medium hover:bg-amber-100 dark:hover:bg-amber-500/15 transition cursor-pointer"
-              >
-                {copiedText === 'live-url' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedText === 'live-url' ? 'Copied' : 'Copy Live URL'}</span>
-              </button>
+  const extraAlerts = (
+    <div className="space-y-2.5">
+      {envInfo.isFile && (
+        <div className="rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/10 p-3.5 text-xs text-amber-900 dark:text-amber-100 space-y-2.5">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0 mt-0.5" />
+            <div className="space-y-1 leading-relaxed">
+              <p className="font-semibold">Local file preview detected (file://)</p>
+              <p>
+                Google Sign-In cannot run from a local folder path. Open the live hosted Admin
+                website or try Explore Demo below.
+              </p>
             </div>
           </div>
-        )}
-
-        {showUnauthorizedCard && (
-          <div className="rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/10 p-3.5 text-xs text-amber-900 dark:text-amber-100 space-y-2.5">
-            <div className="flex items-start gap-2">
-              <Globe className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0 mt-0.5" />
-              <div className="space-y-1 leading-relaxed">
-                <p className="font-semibold">Domain not yet authorized in Firebase</p>
-                <p>
-                  Add{' '}
-                  <code className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-amber-200 dark:border-slate-700 text-[#172033] dark:text-blue-200 font-mono">
-                    {envInfo.hostname}
-                  </code>{' '}
-                  in Firebase Console → Authentication → Settings → Authorized domains.
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => void copyValue(envInfo.hostname, 'domain')}
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 transition cursor-pointer"
-              >
-                {copiedText === 'domain' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedText === 'domain' ? 'Domain Copied' : `Copy ${envInfo.hostname}`}</span>
-              </button>
-              <a
-                href={FIREBASE_AUTH_SETTINGS_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-white dark:bg-slate-900 text-amber-900 dark:text-amber-100 font-medium hover:bg-amber-100 transition"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Firebase Auth Settings</span>
-              </a>
-              <a
-                href={LIVE_ADMIN_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-blue-200 dark:border-blue-500/40 bg-blue-50 dark:bg-blue-500/10 text-[#2563EB] dark:text-blue-300 font-medium hover:bg-blue-100 transition"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Open Authorized Live App</span>
-              </a>
-            </div>
-          </div>
-        )}
-
-        {user && !isOwner && (
-          <div
-            data-testid="admin-access-denied"
-            className="rounded-lg border border-red-300 dark:border-rose-500/45 bg-red-50 dark:bg-rose-500/15 p-4 text-xs text-red-900 dark:text-rose-100 space-y-3"
-          >
-            <div className="flex items-start gap-2.5">
-              <ShieldAlert className="w-5 h-5 text-[#DC2626] dark:text-rose-400 shrink-0 mt-0.5" />
-              <div className="space-y-1 min-w-0">
-                <p className="font-bold text-sm text-[#B91C1C] dark:text-rose-200">
-                  Access Denied — Super Admin Only
-                </p>
-                <p className="leading-relaxed">
-                  Signed in as{' '}
-                  <span className="font-mono font-semibold break-all">{user.email || 'Unknown account'}</span>.
-                  Only the Master Super Admin (<span className="font-mono font-semibold">{SUPER_ADMIN_EMAIL}</span>) can access the Admin Portal.
-                </p>
-                {authError && (
-                  <p className="leading-relaxed text-red-800 dark:text-rose-200/90 font-medium pt-0.5">
-                    {authError}
-                  </p>
-                )}
-              </div>
-            </div>
+          <div className="flex flex-wrap gap-2">
+            <a
+              href={LIVE_ADMIN_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 transition"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Open Live Admin</span>
+            </a>
             <button
               type="button"
-              onClick={logout}
-              className="w-full h-9 rounded-lg bg-[#DC2626] hover:bg-red-700 text-white font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition"
+              onClick={() => void copyValue(LIVE_ADMIN_URL, 'live-url')}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-200 font-medium hover:bg-amber-100 dark:hover:bg-amber-500/15 transition cursor-pointer"
             >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Sign Out &amp; Switch Google Account</span>
+              {copiedText === 'live-url' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedText === 'live-url' ? 'Copied' : 'Copy Live URL'}</span>
             </button>
           </div>
-        )}
+        </div>
+      )}
 
-        {!user && authError && (
-          <div className="rounded-lg border border-red-200 dark:border-rose-500/35 bg-red-50 dark:bg-rose-500/10 p-3.5 text-xs text-red-800 dark:text-rose-200 flex items-start gap-2.5">
-            <AlertTriangle className="w-4 h-4 text-[#DC2626] dark:text-rose-400 shrink-0 mt-0.5" />
-            <div className="space-y-1.5">
-              <p className="leading-relaxed font-medium">{authError}</p>
+      {showUnauthorizedCard && (
+        <div className="rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/10 p-3.5 text-xs text-amber-900 dark:text-amber-100 space-y-2.5">
+          <div className="flex items-start gap-2">
+            <Globe className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0 mt-0.5" />
+            <div className="space-y-1 leading-relaxed">
+              <p className="font-semibold">Domain not yet authorized in Firebase</p>
+              <p>
+                Add{' '}
+                <code className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-amber-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono">
+                  {envInfo.hostname}
+                </code>{' '}
+                in Firebase Console → Authentication → Settings → Authorized domains.
+              </p>
             </div>
           </div>
-        )}
-
-        <div className="space-y-2">
-          <button
-            type="button"
-            onClick={signInWithGoogle}
-            disabled={envInfo.isFile}
-            className="w-full h-10 rounded-lg bg-[#2563EB] hover:bg-blue-700 disabled:opacity-45 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer transition shadow-xs"
-          >
-            <LogIn className="w-4 h-4" />
-            <span>{user && !isOwner ? 'Sign in with Super Admin Google Account' : 'Sign in with Google'}</span>
-          </button>
-
-          {!envInfo.isFile && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={signInWithGoogleRedirect}
-                className="w-full h-9 rounded-lg border border-[#E5E7EB] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/80 text-[#172033] dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Redirect Login</span>
-              </button>
-              <a
-                href={envInfo.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full h-9 rounded-lg border border-[#E5E7EB] dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/80 text-[#172033] dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>{envInfo.isEmbedded ? 'Open in Chrome' : 'Open Full Tab'}</span>
-              </a>
-            </div>
-          )}
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => void copyValue(envInfo.hostname, 'domain')}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 transition cursor-pointer"
+            >
+              {copiedText === 'domain' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedText === 'domain' ? 'Domain Copied' : `Copy ${envInfo.hostname}`}</span>
+            </button>
+            <a
+              href={FIREBASE_AUTH_SETTINGS_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-white dark:bg-slate-900 text-amber-900 dark:text-amber-100 font-medium hover:bg-amber-100 transition"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Firebase Auth Settings</span>
+            </a>
+          </div>
         </div>
+      )}
 
-        {onBackToCustomer && (
-          <button
-            type="button"
-            onClick={onBackToCustomer}
-            className="w-full h-9 rounded-lg border border-[#E5E7EB] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#172033] dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Go to Customer Ordering Website</span>
-          </button>
-        )}
+      {user && !isOwner && (
+        <div
+          data-testid="admin-access-denied"
+          className="rounded-lg border border-red-300 dark:border-red-500/45 bg-red-50 dark:bg-red-950/35 p-4 text-xs text-red-900 dark:text-red-100 space-y-3"
+        >
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+            <div className="space-y-1 min-w-0">
+              <p className="font-bold text-sm text-red-800 dark:text-red-200">
+                Access Denied — Super Admin Only
+              </p>
+              <p className="leading-relaxed">
+                Signed in as{' '}
+                <span className="font-mono font-semibold break-all">{user.email || 'Unknown account'}</span>.
+                Only the Master Super Admin (<span className="font-mono font-semibold">{SUPER_ADMIN_EMAIL}</span>) can access the Admin Portal.
+              </p>
+              {authError && (
+                <p className="leading-relaxed text-red-800 dark:text-red-200/90 font-medium pt-0.5">
+                  {authError}
+                </p>
+              )}
+            </div>
+          </div>
+          <StaffActionButton variant="danger" size="sm" fullWidth onClick={logout}>
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Sign Out &amp; Switch Google Account</span>
+          </StaffActionButton>
+        </div>
+      )}
 
-        <p className="text-[11px] text-[#667085] dark:text-slate-500 text-center">
-          Firebase Project: <span className="font-mono">{firebaseConfig.projectId}</span>
-        </p>
-      </div>
+      {!user && authError && (
+        <div className="rounded-lg border border-red-200 dark:border-red-500/35 bg-red-50 dark:bg-red-950/30 p-3.5 text-xs text-red-800 dark:text-red-200 flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+          <p className="leading-relaxed font-medium">{authError}</p>
+        </div>
+      )}
     </div>
+  );
+
+  return (
+    <StaffLoginShell
+      portal="admin"
+      title="Dera Shanwari Admin"
+      subtitle="Restaurant Management ERP · دیره شنوار"
+      logoSrc={logoSrc || './branding/admin/admin-logo.svg'}
+      logoFallbackSrc="./branding/admin/admin-icon-192.png"
+      roleSummaryTitle="Master Super Admin Access"
+      roleSummaryText={`Locked exclusively to the authorized Super Admin account (${SUPER_ADMIN_EMAIL}). Sign in with Google to manage operations, or explore the isolated Admin demo.`}
+      signInLabel={user && !isOwner ? 'Sign in with Super Admin Google Account' : 'Sign in with Google'}
+      signInDisabled={envInfo.isFile}
+      onSignIn={() => void signInWithGoogle()}
+      onRedirectSignIn={!envInfo.isFile ? () => void signInWithGoogleRedirect() : undefined}
+      redirectLabel="Redirect Login (Mobile / WebView Backup)"
+      onExploreDemo={() => onExploreDemo?.()}
+      demoLabel="Explore Demo"
+      demoDescription="Preview Admin order monitoring, tables, riders, staff permissions, and reports with isolated sample data."
+      onBackToCustomer={onBackToCustomer}
+      extraAlerts={extraAlerts}
+      footerNote={`Firebase Project: ${firebaseConfig.projectId}`}
+    />
   );
 };

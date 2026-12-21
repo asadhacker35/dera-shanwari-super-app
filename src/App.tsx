@@ -28,6 +28,12 @@ import {WaiterApp} from './components/WaiterApp';
 import {WaitersView} from './components/WaitersView';
 import {BackendHealthView} from './components/BackendHealthView';
 import {WhatsAppOrderBotView} from './components/WhatsAppOrderBotView';
+import {DemoAdminWorkspace} from './components/demo/DemoAdminWorkspace';
+import {DemoCounterWorkspace} from './components/demo/DemoCounterWorkspace';
+import {DemoWaiterWorkspace} from './components/demo/DemoWaiterWorkspace';
+import {DemoRiderWorkspace} from './components/demo/DemoRiderWorkspace';
+import type {InternalStaffPortal} from './components/staff-ui/StaffLoginShell';
+import {StaffLoadingScreen} from './components/staff-ui/StaffDesignSystem';
 import {AdminDataProvider, useAdminData} from './context/AdminDataContext';
 import type {AdminTab, PortalKey} from './types';
 
@@ -94,14 +100,29 @@ function detectInitialMode(): AppMode {
   return 'customer';
 }
 
+function detectInitialDemoPortal(initialMode: AppMode): InternalStaffPortal | null {
+  if (initialMode === 'customer') return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('demo') === '1' || params.get('demo') === 'true') {
+      return initialMode;
+    }
+  } catch {
+    // ignore URL parsing errors
+  }
+  return null;
+}
+
 function AdminAppShell({
   onOpenCustomerStorefront,
   onOpenRiderApp,
   onOpenCounterApp,
+  onExploreDemo,
 }: {
   onOpenCustomerStorefront?: () => void;
   onOpenRiderApp?: () => void;
   onOpenCounterApp?: () => void;
+  onExploreDemo?: () => void;
 }) {
   const {authReady, isAuthorizedAdmin} = useAdminData();
   const [activeTab, setActiveTab] = useState<AdminTab>(() => {
@@ -126,18 +147,16 @@ function AdminAppShell({
   }, []);
 
   if (!authReady) {
-    return (
-      <div className="min-h-screen bg-[#F5F7FA] dark:bg-[#0B1120] text-[#172033] dark:text-slate-100 flex items-center justify-center p-5">
-        <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs px-5 py-4 text-sm font-medium flex items-center gap-3">
-          <span className="w-4 h-4 rounded-full border-2 border-[#2563EB] border-t-transparent animate-spin shrink-0" />
-          <span>Connecting to Dera Shanwari Admin...</span>
-        </div>
-      </div>
-    );
+    return <StaffLoadingScreen label="Connecting to Dera Shanwari Admin..." />;
   }
 
   if (!isAuthorizedAdmin) {
-    return <LoginScreen onBackToCustomer={onOpenCustomerStorefront} />;
+    return (
+      <LoginScreen
+        onBackToCustomer={onOpenCustomerStorefront}
+        onExploreDemo={onExploreDemo}
+      />
+    );
   }
 
   const renderTab = () => {
@@ -205,6 +224,9 @@ function AdminAppShell({
 
 export default function App() {
   const [appMode, setAppMode] = useState<AppMode>(() => detectInitialMode());
+  const [demoPortal, setDemoPortal] = useState<InternalStaffPortal | null>(() =>
+    detectInitialDemoPortal(detectInitialMode()),
+  );
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
 
   useEffect(() => {
@@ -219,6 +241,7 @@ export default function App() {
       const data = event.data as {type?: string; orderId?: string; mode?: AppMode} | undefined;
       if (data?.type === 'NOTIFICATION_ORDER_CLICK') {
         if (ENV_APP_MODE === 'dual' && data.mode && ['admin', 'rider', 'customer'].includes(data.mode)) {
+          setDemoPortal(null);
           setAppMode(data.mode);
         }
         window.setTimeout(() => {
@@ -235,48 +258,81 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const activeDisplayMode = demoPortal || appMode;
+    const suffix = demoPortal ? ' (Demo Mode)' : '';
     document.title =
-      appMode === 'customer'
+      activeDisplayMode === 'customer'
         ? 'Dera Shanwari — Order Online'
-        : appMode === 'counter'
-          ? 'Dera Shanwari — Counter Operations App'
-          : appMode === 'waiter'
-            ? 'Dera Shanwari — Waiter Ordering App'
-            : appMode === 'rider'
-              ? 'Dera Shanwari — Rider Delivery App'
-              : 'Dera Shanwari Admin';
-    if (appMode === 'customer') {
+        : activeDisplayMode === 'counter'
+          ? `Dera Shanwari — Counter Operations App${suffix}`
+          : activeDisplayMode === 'waiter'
+            ? `Dera Shanwari — Waiter Ordering App${suffix}`
+            : activeDisplayMode === 'rider'
+              ? `Dera Shanwari — Rider Delivery App${suffix}`
+              : `Dera Shanwari Admin${suffix}`;
+    if (activeDisplayMode === 'customer') {
       document.documentElement.dir = 'ltr';
       document.documentElement.lang = 'en';
     }
-  }, [appMode]);
+  }, [appMode, demoPortal]);
 
   useEffect(() => {
     const onPopState = () => {
-      setAppMode(detectInitialMode());
+      const nextMode = detectInitialMode();
+      setAppMode(nextMode);
+      setDemoPortal(detectInitialDemoPortal(nextMode));
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const switchMode = (nextMode: AppMode) => {
-    if (ENV_APP_MODE !== 'dual') return;
-    setAppMode(nextMode);
+  const syncBrowserUrl = (nextMode: AppMode, isDemo: boolean) => {
     try {
       const url = new URL(window.location.href);
-      // Preserve subdirectory base path (e.g. /dera-shanwari-super-app/) while stripping legacy portal suffixes
-      const cleanedPath = url.pathname.replace(/\/(?:admin|counter|waiter|rider|delivery|table|order|customer|menu)\/?$/i, '/');
+      const cleanedPath = url.pathname.replace(
+        /\/(?:admin|counter|waiter|rider|delivery|table|order|customer|menu)\/?$/i,
+        '/',
+      );
       url.pathname = cleanedPath.endsWith('/') ? cleanedPath : `${cleanedPath}/`;
       if (nextMode === 'customer') {
         url.searchParams.delete('mode');
         url.searchParams.delete('app');
+        url.searchParams.delete('demo');
       } else {
         url.searchParams.set('mode', nextMode);
         url.searchParams.delete('app');
+        if (isDemo) {
+          url.searchParams.set('demo', '1');
+        } else {
+          url.searchParams.delete('demo');
+        }
       }
-      window.history.pushState({mode: nextMode}, '', url.pathname + url.search);
+      window.history.pushState({mode: nextMode, demo: isDemo}, '', url.pathname + url.search);
     } catch {
       // ignore history errors
+    }
+  };
+
+  const switchMode = (nextMode: AppMode) => {
+    if (ENV_APP_MODE !== 'dual') return;
+    setDemoPortal(null);
+    setAppMode(nextMode);
+    syncBrowserUrl(nextMode, false);
+  };
+
+  const enterDemoPortal = (portal: InternalStaffPortal) => {
+    setDemoPortal(portal);
+    if (ENV_APP_MODE === 'dual') {
+      setAppMode(portal);
+      syncBrowserUrl(portal, true);
+    }
+  };
+
+  const exitDemoPortal = () => {
+    const targetMode: AppMode = demoPortal || appMode;
+    setDemoPortal(null);
+    if (ENV_APP_MODE === 'dual') {
+      syncBrowserUrl(targetMode, false);
     }
   };
 
@@ -306,11 +362,56 @@ export default function App() {
     </div>
   ) : null;
 
+  // Isolated Demo Mode workspaces — strictly separated from production Firebase providers
+  if (demoPortal === 'admin') {
+    return (
+      <ErrorBoundary>
+        <DemoAdminWorkspace
+          onSwitchPortal={enterDemoPortal}
+          onExitDemo={exitDemoPortal}
+        />
+      </ErrorBoundary>
+    );
+  }
+  if (demoPortal === 'counter') {
+    return (
+      <ErrorBoundary>
+        <DemoCounterWorkspace
+          onSwitchPortal={enterDemoPortal}
+          onExitDemo={exitDemoPortal}
+        />
+      </ErrorBoundary>
+    );
+  }
+  if (demoPortal === 'waiter') {
+    return (
+      <ErrorBoundary>
+        <DemoWaiterWorkspace
+          onSwitchPortal={enterDemoPortal}
+          onExitDemo={exitDemoPortal}
+        />
+      </ErrorBoundary>
+    );
+  }
+  if (demoPortal === 'rider') {
+    return (
+      <ErrorBoundary>
+        <DemoRiderWorkspace
+          onSwitchPortal={enterDemoPortal}
+          onExitDemo={exitDemoPortal}
+        />
+      </ErrorBoundary>
+    );
+  }
+
   if (appMode === 'rider') {
     return (
       <ErrorBoundary>
         {quotaBanner}
-        <RiderApp />
+        <RiderApp
+          onExploreDemo={() => enterDemoPortal('rider')}
+          onBackToCustomer={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
+        />
       </ErrorBoundary>
     );
   }
@@ -320,7 +421,10 @@ export default function App() {
       <ErrorBoundary>
         {quotaBanner}
         <AdminDataProvider disableAutoPrint>
-          <CounterApp />
+          <CounterApp
+            onExploreDemo={() => enterDemoPortal('counter')}
+            onOpenCustomerMenu={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
+          />
         </AdminDataProvider>
       </ErrorBoundary>
     );
@@ -331,7 +435,10 @@ export default function App() {
       <ErrorBoundary>
         {quotaBanner}
         <AdminDataProvider disableAutoPrint>
-          <WaiterApp />
+          <WaiterApp
+            onExploreDemo={() => enterDemoPortal('waiter')}
+            onBackToCustomer={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
+          />
         </AdminDataProvider>
       </ErrorBoundary>
     );
@@ -357,6 +464,7 @@ export default function App() {
           onOpenCustomerStorefront={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
           onOpenRiderApp={ENV_APP_MODE === 'dual' ? () => switchMode('rider') : undefined}
           onOpenCounterApp={ENV_APP_MODE === 'dual' ? () => switchMode('counter') : undefined}
+          onExploreDemo={() => enterDemoPortal('admin')}
         />
       </AdminDataProvider>
     </ErrorBoundary>
