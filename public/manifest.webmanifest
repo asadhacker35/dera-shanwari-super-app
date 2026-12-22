@@ -1,0 +1,33 @@
+{
+  "id": "./?app=super",
+  "name": "Dera Shanwari Super App",
+  "short_name": "Dera Shanwari",
+  "description": "Unified Dera Shanwari Super App — Customer Ordering, Counter POS, Waiter Terminal, Rider Delivery & Admin Control Center.",
+  "theme_color": "#0A0A0B",
+  "background_color": "#F7F7F8",
+  "display": "standalone",
+  "orientation": "any",
+  "start_url": "./",
+  "scope": "./",
+  "categories": ["food", "business", "productivity"],
+  "icons": [
+    {
+      "src": "./pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

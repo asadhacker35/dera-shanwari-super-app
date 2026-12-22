@@ -6,8 +6,24 @@ export interface SafeApiResult<T> {
   statusCode?: number;
 }
 
+export function getApiBaseUrl(): string {
+  const raw =
+    typeof import.meta !== 'undefined' && import.meta.env
+      ? String((import.meta.env as Record<string, unknown>).VITE_API_BASE_URL || '')
+      : '';
+  return raw.trim().replace(/\/+$/, '');
+}
+
+export function apiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  const base = getApiBaseUrl();
+  return base ? `${base}${cleanPath}` : cleanPath;
+}
+
 export function isStaticHostEnvironment(): boolean {
   if (typeof window === 'undefined') return false;
+  if (getApiBaseUrl()) return false;
   const host = (window.location.hostname || '').toLowerCase();
   return (
     window.location.protocol === 'file:' ||
@@ -23,7 +39,7 @@ export async function safeApiJsonFetch<T>(
   options?: RequestInit,
 ): Promise<SafeApiResult<T>> {
   try {
-    const resp = await fetch(url, options);
+    const resp = await fetch(apiUrl(url), options);
     const contentType = (resp.headers.get('content-type') || '').toLowerCase();
 
     if (!contentType.includes('application/json')) {

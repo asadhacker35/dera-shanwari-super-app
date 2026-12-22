@@ -2,42 +2,54 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import {useEffect, useState} from 'react';
-import {AdminLayout} from './components/AdminLayout';
-import {CounterApp} from './components/CounterApp';
-import {CustomerApp} from './components/CustomerApp';
-import {CustomersView} from './components/CustomersView';
-import {DailyReportsView} from './components/DailyReportsView';
-import {DashboardView} from './components/DashboardView';
-import {DepartmentSalesView} from './components/DepartmentSalesView';
+import React, {Suspense, lazy, useEffect, useState} from 'react';
 import {ErrorBoundary} from './components/ErrorBoundary';
-import {FinanceView} from './components/FinanceView';
-import {InventoryView} from './components/InventoryView';
-import {KdsAndPrintView} from './components/KdsAndPrintView';
-import {LoginScreen} from './components/LoginScreen';
-import {MenuAndMigrationView} from './components/MenuAndMigrationView';
-import {OffersManagerView} from './components/OffersManagerView';
-import {OperationsMonitoringView} from './components/OperationsMonitoringView';
-import {OrdersView} from './components/OrdersView';
-import {AiManagerView, ReportsView} from './components/ReportsAndAiView';
-import {RiderApp} from './components/RiderApp';
-import {SettingsView} from './components/SettingsView';
-import {StaffAccessView} from './components/StaffAccessView';
-import {RidersView, StaffView} from './components/StaffAndRidersView';
-import {WaiterApp} from './components/WaiterApp';
-import {WaitersView} from './components/WaitersView';
-import {BackendHealthView} from './components/BackendHealthView';
-import {WhatsAppOrderBotView} from './components/WhatsAppOrderBotView';
-import {DemoAdminWorkspace} from './components/demo/DemoAdminWorkspace';
-import {DemoCounterWorkspace} from './components/demo/DemoCounterWorkspace';
-import {DemoWaiterWorkspace} from './components/demo/DemoWaiterWorkspace';
-import {DemoRiderWorkspace} from './components/demo/DemoRiderWorkspace';
+import {OfflineBanner, Skeleton} from './design';
+import {isDemoEnabled} from './lib/orderFlowHardening';
+import {applyRoleManifest, type ManifestRole} from './lib/roleManifest';
+import {prefetchPortalOnIdle} from './lib/portalPrefetch';
+import {readLastUsedPortal, saveLastUsedPortal} from './lib/fastAuthSession';
 import type {InternalStaffPortal} from './components/staff-ui/StaffLoginShell';
-import {StaffLoadingScreen} from './components/staff-ui/StaffDesignSystem';
-import {AdminDataProvider, useAdminData} from './context/AdminDataContext';
 import type {AdminTab, PortalKey} from './types';
 
-type AppMode = PortalKey;
+// Lazy-loaded portals for fast initial load & isolated chunks (< 500 kB entry)
+const CustomerApp = lazy(() =>
+  import('./components/CustomerApp').then((m) => ({default: m.CustomerApp})),
+);
+const CounterApp = lazy(() =>
+  import('./components/CounterApp').then((m) => ({default: m.CounterApp})),
+);
+const WaiterApp = lazy(() =>
+  import('./components/WaiterApp').then((m) => ({default: m.WaiterApp})),
+);
+const RiderApp = lazy(() =>
+  import('./components/RiderApp').then((m) => ({default: m.RiderApp})),
+);
+const KitchenDisplayView = lazy(() =>
+  import('./components/KitchenDisplayView').then((m) => ({default: m.KitchenDisplayView})),
+);
+const AdminDataProvider = lazy(() =>
+  import('./context/AdminDataContext').then((m) => ({default: m.AdminDataProvider})),
+);
+const AdminAppShell = lazy(() => import('./components/AdminPortalShell'));
+
+// Isolated Demo Mode workspaces (loaded only in dev or VITE_ENABLE_DEMO=true)
+const DemoAdminWorkspace = lazy(() =>
+  import('./components/demo/DemoAdminWorkspace').then((m) => ({default: m.DemoAdminWorkspace})),
+);
+const DemoCounterWorkspace = lazy(() =>
+  import('./components/demo/DemoCounterWorkspace').then((m) => ({default: m.DemoCounterWorkspace})),
+);
+const DemoWaiterWorkspace = lazy(() =>
+  import('./components/demo/DemoWaiterWorkspace').then((m) => ({default: m.DemoWaiterWorkspace})),
+);
+const DemoRiderWorkspace = lazy(() =>
+  import('./components/demo/DemoRiderWorkspace').then((m) => ({default: m.DemoRiderWorkspace})),
+);
+
+const DEMO_ALLOWED = isDemoEnabled();
+
+type AppMode = PortalKey | 'kitchen';
 type EnvAppMode = AppMode | 'dual';
 const ENV_APP_MODE: EnvAppMode =
   import.meta.env.VITE_APP_MODE === 'customer'
@@ -50,7 +62,9 @@ const ENV_APP_MODE: EnvAppMode =
           ? 'waiter'
           : import.meta.env.VITE_APP_MODE === 'rider'
             ? 'rider'
-            : 'dual';
+            : import.meta.env.VITE_APP_MODE === 'kitchen'
+              ? 'kitchen'
+              : 'dual';
 
 function detectInitialMode(): AppMode {
   if (ENV_APP_MODE !== 'dual') return ENV_APP_MODE;
@@ -58,6 +72,9 @@ function detectInitialMode(): AppMode {
     const params = new URLSearchParams(window.location.search);
     const modeParam = (params.get('mode') || params.get('app') || '').toLowerCase();
     const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    if (modeParam === 'kitchen' || path === '/kitchen' || path.endsWith('/kitchen')) {
+      return 'kitchen';
+    }
     if (modeParam === 'counter' || path === '/counter' || path.endsWith('/counter')) {
       return 'counter';
     }
@@ -96,12 +113,11 @@ function detectInitialMode(): AppMode {
   } catch {
     // ignore URL parsing errors
   }
-  // Root URL always opens the public Customer App
   return 'customer';
 }
 
 function detectInitialDemoPortal(initialMode: AppMode): InternalStaffPortal | null {
-  if (initialMode === 'customer') return null;
+  if (!DEMO_ALLOWED || initialMode === 'customer' || initialMode === 'kitchen') return null;
   try {
     const params = new URLSearchParams(window.location.search);
     if (params.get('demo') === '1' || params.get('demo') === 'true') {
@@ -113,114 +129,23 @@ function detectInitialDemoPortal(initialMode: AppMode): InternalStaffPortal | nu
   return null;
 }
 
-function AdminAppShell({
-  onOpenCustomerStorefront,
-  onOpenRiderApp,
-  onOpenCounterApp,
-  onExploreDemo,
-}: {
-  onOpenCustomerStorefront?: () => void;
-  onOpenRiderApp?: () => void;
-  onOpenCounterApp?: () => void;
-  onExploreDemo?: () => void;
-}) {
-  const {authReady, isAuthorizedAdmin} = useAdminData();
-  const [activeTab, setActiveTab] = useState<AdminTab>(() => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('orderId')) return 'orders';
-    } catch {
-      // ignore
-    }
-    return 'dashboard';
-  });
+const PortalLoadingFallback: React.FC<{label?: string}> = ({label = 'Loading Dera Shanwari...'}) => (
+  <div className="min-h-screen bg-[var(--ds-bg)] text-[var(--ds-text)] flex flex-col items-center justify-center p-6">
+    <div className="w-full max-w-sm space-y-4">
+      <div className="text-center space-y-1">
+        <p className="text-xs font-medium text-[var(--ds-accent-text)]">Dera Shanwari</p>
+        <p className="text-sm font-medium text-[var(--ds-text-muted)]">{label}</p>
+      </div>
+      <div className="rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] p-5 space-y-3">
+        <Skeleton className="h-5 w-2/3" />
+        <Skeleton className="h-4 w-full" />
+        <Skeleton className="h-11 w-full rounded-lg" />
+      </div>
+    </div>
+  </div>
+);
 
-  useEffect(() => {
-    const onNotifOrderClick = (evt: Event) => {
-      const detail = (evt as CustomEvent<{orderId?: string; mode?: string}>).detail;
-      if (detail?.orderId && (!detail.mode || detail.mode === 'admin')) {
-        setActiveTab('orders');
-      }
-    };
-    window.addEventListener('dera-notification-order-click', onNotifOrderClick);
-    return () => window.removeEventListener('dera-notification-order-click', onNotifOrderClick);
-  }, []);
-
-  if (!authReady) {
-    return <StaffLoadingScreen label="Connecting to Dera Shanwari Admin..." />;
-  }
-
-  if (!isAuthorizedAdmin) {
-    return (
-      <LoginScreen
-        onBackToCustomer={onOpenCustomerStorefront}
-        onExploreDemo={onExploreDemo}
-      />
-    );
-  }
-
-  const renderTab = () => {
-    switch (activeTab) {
-      case 'dashboard':
-      case 'pos':
-        return <DashboardView onNavigate={setActiveTab} />;
-      case 'counter_monitor':
-        return <OperationsMonitoringView onNavigate={setActiveTab} />;
-      case 'access_control':
-        return <StaffAccessView />;
-      case 'departments':
-        return <DepartmentSalesView />;
-      case 'orders':
-        return <OrdersView />;
-      case 'offers':
-        return <OffersManagerView />;
-      case 'waiter':
-        return <OperationsMonitoringView initialSection="waiter" onNavigate={setActiveTab} />;
-      case 'whatsapp_bot':
-        return <WhatsAppOrderBotView onNavigate={setActiveTab} />;
-      case 'kds':
-        return <KdsAndPrintView />;
-      case 'menu':
-        return <MenuAndMigrationView />;
-      case 'inventory':
-        return <InventoryView />;
-      case 'finance':
-        return <FinanceView />;
-      case 'staff':
-        return <StaffView />;
-      case 'waiters':
-        return <WaitersView onNavigate={setActiveTab} />;
-      case 'riders':
-        return <RidersView onOpenRiderApp={onOpenRiderApp} />;
-      case 'customers':
-        return <CustomersView />;
-      case 'reports':
-        return <ReportsView />;
-      case 'daily_reports':
-        return <DailyReportsView onNavigate={setActiveTab} />;
-      case 'ai_manager':
-        return <AiManagerView />;
-      case 'backend_health':
-        return <BackendHealthView />;
-      case 'settings':
-        return <SettingsView />;
-      default:
-        return <DashboardView onNavigate={setActiveTab} />;
-    }
-  };
-
-  return (
-    <AdminLayout
-      activeTab={activeTab}
-      onSelectTab={setActiveTab}
-      onOpenCustomerStorefront={onOpenCustomerStorefront}
-      onOpenRiderApp={onOpenRiderApp}
-      onOpenCounterApp={onOpenCounterApp}
-    >
-      {renderTab()}
-    </AdminLayout>
-  );
-}
+export type {AdminTab};
 
 export default function App() {
   const [appMode, setAppMode] = useState<AppMode>(() => detectInitialMode());
@@ -240,7 +165,7 @@ export default function App() {
     const onSwMessage = (event: MessageEvent) => {
       const data = event.data as {type?: string; orderId?: string; mode?: AppMode} | undefined;
       if (data?.type === 'NOTIFICATION_ORDER_CLICK') {
-        if (ENV_APP_MODE === 'dual' && data.mode && ['admin', 'rider', 'customer'].includes(data.mode)) {
+        if (ENV_APP_MODE === 'dual' && data.mode && ['admin', 'counter', 'waiter', 'rider', 'kitchen', 'customer'].includes(data.mode)) {
           setDemoPortal(null);
           setAppMode(data.mode);
         }
@@ -258,23 +183,23 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const activeDisplayMode = demoPortal || appMode;
-    const suffix = demoPortal ? ' (Demo Mode)' : '';
-    document.title =
-      activeDisplayMode === 'customer'
-        ? 'Dera Shanwari — Order Online'
-        : activeDisplayMode === 'counter'
-          ? `Dera Shanwari — Counter Operations App${suffix}`
-          : activeDisplayMode === 'waiter'
-            ? `Dera Shanwari — Waiter Ordering App${suffix}`
-            : activeDisplayMode === 'rider'
-              ? `Dera Shanwari — Rider Delivery App${suffix}`
-              : `Dera Shanwari Admin${suffix}`;
+    const activeDisplayMode = (demoPortal || appMode) as ManifestRole;
+    const suffix = demoPortal ? ' (Demo)' : '';
+    applyRoleManifest(activeDisplayMode, suffix);
     if (activeDisplayMode === 'customer') {
       document.documentElement.dir = 'ltr';
       document.documentElement.lang = 'en';
+    } else {
+      saveLastUsedPortal(activeDisplayMode);
     }
   }, [appMode, demoPortal]);
+
+  useEffect(() => {
+    const last = readLastUsedPortal();
+    if (last && last !== 'customer') {
+      prefetchPortalOnIdle(last);
+    }
+  }, []);
 
   useEffect(() => {
     const onPopState = () => {
@@ -290,7 +215,7 @@ export default function App() {
     try {
       const url = new URL(window.location.href);
       const cleanedPath = url.pathname.replace(
-        /\/(?:admin|counter|waiter|rider|delivery|table|order|customer|menu)\/?$/i,
+        /\/(?:admin|counter|waiter|rider|kitchen|delivery|table|order|customer|menu)\/?$/i,
         '/',
       );
       url.pathname = cleanedPath.endsWith('/') ? cleanedPath : `${cleanedPath}/`;
@@ -301,11 +226,8 @@ export default function App() {
       } else {
         url.searchParams.set('mode', nextMode);
         url.searchParams.delete('app');
-        if (isDemo) {
-          url.searchParams.set('demo', '1');
-        } else {
-          url.searchParams.delete('demo');
-        }
+        if (isDemo && DEMO_ALLOWED) url.searchParams.set('demo', '1');
+        else url.searchParams.delete('demo');
       }
       window.history.pushState({mode: nextMode, demo: isDemo}, '', url.pathname + url.search);
     } catch {
@@ -321,6 +243,7 @@ export default function App() {
   };
 
   const enterDemoPortal = (portal: InternalStaffPortal) => {
+    if (!DEMO_ALLOWED) return;
     setDemoPortal(portal);
     if (ENV_APP_MODE === 'dual') {
       setAppMode(portal);
@@ -339,67 +262,55 @@ export default function App() {
   const quotaBanner = gmpQuotaExceeded ? (
     <div
       role="alert"
-      className="sticky top-0 z-50 bg-amber-100 border-b border-amber-300 text-amber-950 px-3 py-2 text-xs font-medium flex flex-wrap items-center justify-between gap-2"
+      className="sticky top-0 z-50 bg-[var(--ds-warning-bg)] border-b border-[var(--ds-border)] text-[var(--ds-warning)] px-3 py-2 text-xs font-medium flex flex-wrap items-center justify-between gap-2"
     >
       <span>
-        This preview&apos;s Google Maps key has reached its usage limit. To keep running it, switch to your own Google Maps API key in Settings.{' '}
-        <a
-          href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="underline font-bold text-amber-900"
-        >
-          Learn how to fix quota exceeded errors
-        </a>
+        Google Maps usage limit reached. Direct Google Maps navigation links remain active.
       </span>
       <button
         type="button"
         onClick={() => setGmpQuotaExceeded(false)}
-        className="px-2 py-0.5 rounded-lg bg-amber-200 hover:bg-amber-300 text-amber-950 font-bold cursor-pointer"
+        className="min-h-[32px] px-2.5 rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] text-[var(--ds-text)] font-medium cursor-pointer"
       >
         Dismiss
       </button>
     </div>
   ) : null;
 
-  // Isolated Demo Mode workspaces — strictly separated from production Firebase providers
-  if (demoPortal === 'admin') {
+  // Isolated Demo Mode workspaces (strictly gated behind DEV / VITE_ENABLE_DEMO=true)
+  if (DEMO_ALLOWED && demoPortal) {
     return (
       <ErrorBoundary>
-        <DemoAdminWorkspace
-          onSwitchPortal={enterDemoPortal}
-          onExitDemo={exitDemoPortal}
-        />
+        <OfflineBanner />
+        <Suspense fallback={<PortalLoadingFallback label="Opening demo workspace..." />}>
+          {demoPortal === 'admin' && (
+            <DemoAdminWorkspace onSwitchPortal={enterDemoPortal} onExitDemo={exitDemoPortal} />
+          )}
+          {demoPortal === 'counter' && (
+            <DemoCounterWorkspace onSwitchPortal={enterDemoPortal} onExitDemo={exitDemoPortal} />
+          )}
+          {demoPortal === 'waiter' && (
+            <DemoWaiterWorkspace onSwitchPortal={enterDemoPortal} onExitDemo={exitDemoPortal} />
+          )}
+          {demoPortal === 'rider' && (
+            <DemoRiderWorkspace onSwitchPortal={enterDemoPortal} onExitDemo={exitDemoPortal} />
+          )}
+        </Suspense>
       </ErrorBoundary>
     );
   }
-  if (demoPortal === 'counter') {
+
+  if (appMode === 'kitchen') {
     return (
       <ErrorBoundary>
-        <DemoCounterWorkspace
-          onSwitchPortal={enterDemoPortal}
-          onExitDemo={exitDemoPortal}
-        />
-      </ErrorBoundary>
-    );
-  }
-  if (demoPortal === 'waiter') {
-    return (
-      <ErrorBoundary>
-        <DemoWaiterWorkspace
-          onSwitchPortal={enterDemoPortal}
-          onExitDemo={exitDemoPortal}
-        />
-      </ErrorBoundary>
-    );
-  }
-  if (demoPortal === 'rider') {
-    return (
-      <ErrorBoundary>
-        <DemoRiderWorkspace
-          onSwitchPortal={enterDemoPortal}
-          onExitDemo={exitDemoPortal}
-        />
+        <OfflineBanner />
+        <Suspense fallback={<PortalLoadingFallback label="Opening kitchen screen..." />}>
+          <AdminDataProvider disableAutoPrint>
+            <KitchenDisplayView
+              onBackToCustomer={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
+            />
+          </AdminDataProvider>
+        </Suspense>
       </ErrorBoundary>
     );
   }
@@ -407,11 +318,14 @@ export default function App() {
   if (appMode === 'rider') {
     return (
       <ErrorBoundary>
+        <OfflineBanner />
         {quotaBanner}
-        <RiderApp
-          onExploreDemo={() => enterDemoPortal('rider')}
-          onBackToCustomer={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
-        />
+        <Suspense fallback={<PortalLoadingFallback label="Opening Rider app..." />}>
+          <RiderApp
+            onExploreDemo={() => enterDemoPortal('rider')}
+            onBackToCustomer={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
+          />
+        </Suspense>
       </ErrorBoundary>
     );
   }
@@ -419,13 +333,16 @@ export default function App() {
   if (appMode === 'counter') {
     return (
       <ErrorBoundary>
+        <OfflineBanner />
         {quotaBanner}
-        <AdminDataProvider disableAutoPrint>
-          <CounterApp
-            onExploreDemo={() => enterDemoPortal('counter')}
-            onOpenCustomerMenu={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
-          />
-        </AdminDataProvider>
+        <Suspense fallback={<PortalLoadingFallback label="Opening Counter POS..." />}>
+          <AdminDataProvider disableAutoPrint>
+            <CounterApp
+              onExploreDemo={() => enterDemoPortal('counter')}
+              onOpenCustomerMenu={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
+            />
+          </AdminDataProvider>
+        </Suspense>
       </ErrorBoundary>
     );
   }
@@ -433,13 +350,16 @@ export default function App() {
   if (appMode === 'waiter') {
     return (
       <ErrorBoundary>
+        <OfflineBanner />
         {quotaBanner}
-        <AdminDataProvider disableAutoPrint>
-          <WaiterApp
-            onExploreDemo={() => enterDemoPortal('waiter')}
-            onBackToCustomer={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
-          />
-        </AdminDataProvider>
+        <Suspense fallback={<PortalLoadingFallback label="Opening Waiter terminal..." />}>
+          <AdminDataProvider disableAutoPrint>
+            <WaiterApp
+              onExploreDemo={() => enterDemoPortal('waiter')}
+              onBackToCustomer={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
+            />
+          </AdminDataProvider>
+        </Suspense>
       </ErrorBoundary>
     );
   }
@@ -447,26 +367,32 @@ export default function App() {
   if (appMode === 'customer') {
     return (
       <ErrorBoundary>
+        <OfflineBanner />
         {quotaBanner}
-        <CustomerApp
-          onOpenAdminPortal={ENV_APP_MODE === 'dual' ? () => switchMode('admin') : undefined}
-          onOpenPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
-        />
+        <Suspense fallback={<PortalLoadingFallback label="Loading menu..." />}>
+          <CustomerApp
+            onOpenAdminPortal={ENV_APP_MODE === 'dual' ? () => switchMode('admin') : undefined}
+            onOpenPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
+          />
+        </Suspense>
       </ErrorBoundary>
     );
   }
 
   return (
     <ErrorBoundary>
+      <OfflineBanner />
       {quotaBanner}
-      <AdminDataProvider disableAutoPrint>
-        <AdminAppShell
-          onOpenCustomerStorefront={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
-          onOpenRiderApp={ENV_APP_MODE === 'dual' ? () => switchMode('rider') : undefined}
-          onOpenCounterApp={ENV_APP_MODE === 'dual' ? () => switchMode('counter') : undefined}
-          onExploreDemo={() => enterDemoPortal('admin')}
-        />
-      </AdminDataProvider>
+      <Suspense fallback={<PortalLoadingFallback label="Opening Admin Center..." />}>
+        <AdminDataProvider disableAutoPrint>
+          <AdminAppShell
+            onOpenCustomerStorefront={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
+            onOpenRiderApp={ENV_APP_MODE === 'dual' ? () => switchMode('rider') : undefined}
+            onOpenCounterApp={ENV_APP_MODE === 'dual' ? () => switchMode('counter') : undefined}
+            onExploreDemo={() => enterDemoPortal('admin')}
+          />
+        </AdminDataProvider>
+      </Suspense>
     </ErrorBoundary>
   );
 }

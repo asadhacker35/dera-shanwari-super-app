@@ -19,7 +19,7 @@ import {
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(obj)) {
+  for (const [k, v] of Object.entries(obj ?? {})) {
     if (v !== undefined && k !== 'pendingSync') {
       out[k] = v;
     }

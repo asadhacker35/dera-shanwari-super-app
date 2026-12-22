@@ -138,10 +138,8 @@ test('buildTableTransferPayloads generates synchronized order, source table, tar
   assert.equal(payloads.eventDoc.actorEmail, 'waiter@example.com');
 });
 
-test('Security & Rules regressions: Firebase-only rules parity, Firestore orders/tables, and no hardcoded 1755 PIN', () => {
+test('Security & Rules regressions: single root firestore.rules, Firestore orders/tables, and no hardcoded 1755 PIN', () => {
   const rootRules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
-  const dbRules = fs.readFileSync(path.resolve(process.cwd(), 'database/firestore.rules'), 'utf8');
-  assert.equal(rootRules, dbRules, 'firestore.rules and database/firestore.rules must stay in sync');
   assert.ok(rootRules.includes('match /orders/'));
   assert.ok(rootRules.includes('match /tables/'));
 

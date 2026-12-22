@@ -253,7 +253,6 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
     settings,
     safeSetDoc,
     safeUpdateDoc,
-    confirmRiderCashAtCounter,
     deleteRiderProfile,
     pushToast,
   } = useAdminData();
@@ -262,13 +261,10 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
   const [rPlate, setRPlate] = useState('');
   const [rEmail, setREmail] = useState('');
   const [expandedRiderReviewsId, setExpandedRiderReviewsId] = useState<string | null>(null);
-  const [confirmingCashId, setConfirmingCashId] = useState<string | null>(null);
   const [ledgerFilter, setLedgerFilter] = useState<
     'all' | 'with_rider' | 'submitted_by_rider' | 'received_at_counter' | 'disputed'
   >('all');
   const [ledgerSearch, setLedgerSearch] = useState('');
-  const [countedInputs, setCountedInputs] = useState<Record<string, string>>({});
-  const [noteInputs, setNoteInputs] = useState<Record<string, string>>({});
   const [deletingRider, setDeletingRider] = useState<RiderRecord | null>(null);
   const [deleteRiderReason, setDeleteRiderReason] = useState('');
   const [isDeletingRider, setIsDeletingRider] = useState(false);
@@ -567,18 +563,19 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
                   <th className="py-2 px-3">Customer</th>
                   <th className="py-2 px-3 text-right">Expected COD</th>
                   <th className="py-2 px-3">Handover State</th>
-                  <th className="py-2 px-3 text-right">Counted PKR &amp; Confirm</th>
+                  <th className="py-2 px-3 text-right">Counted / Shortage</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E5E7EB] dark:divide-slate-800">
+              <tbody className="divide-y divide-[var(--ds-border)]">
                 {cashLedger.filteredList.slice(0, 40).map((a) => {
                   const st = resolveHandoverStatus(a);
                   const expected = Math.round(
                     typeof a.collectedCashPkr === 'number' ? a.collectedCashPkr : a.totalPkr || 0,
                   );
-                  const rawCounted = countedInputs[a.id] ?? String(expected);
-                  const parsedCounted = Math.max(0, Math.round(Number(rawCounted) || 0));
-                  const isShortDraft = parsedCounted < expected;
+                  const confirmedAmt =
+                    typeof a.cashConfirmedPkr === 'number' ? Math.round(a.cashConfirmedPkr) : null;
+                  const shortageAmt =
+                    confirmedAmt !== null && confirmedAmt < expected ? expected - confirmedAmt : 0;
 
                   return (
                     <tr key={a.id} className="align-top hover:bg-[#F8FAFC] dark:hover:bg-slate-800/40">
@@ -626,67 +623,34 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
                         )}
                       </td>
                       <td className="py-2.5 px-3 text-right">
-                        {st === 'received_at_counter' ? (
-                          <div className="text-[11px] text-[#16A34A] dark:text-emerald-300 font-mono">
-                            <div>Counted: {formatPkr(a.cashConfirmedPkr ?? expected)}</div>
-                            <div className="text-[10px] text-[#667085] dark:text-slate-400">
-                              {a.cashReceivedAtCounterAt ? formatKarachiTime(a.cashReceivedAtCounterAt) : 'Verified'}
+                        <div className="flex flex-col items-end gap-1.5">
+                          <div className="text-[11px] font-mono tabular-nums space-y-0.5">
+                            <div className="text-[var(--ds-text)]">
+                              Counted:{' '}
+                              <span className="font-semibold">
+                                {confirmedAmt !== null ? formatPkr(confirmedAmt) : '—'}
+                              </span>
                             </div>
+                            {shortageAmt > 0 && (
+                              <div className="text-[var(--ds-danger)] font-semibold">
+                                Shortage: -{formatPkr(shortageAmt)}
+                              </div>
+                            )}
+                            {a.cashReceivedAtCounterAt && (
+                              <div className="text-[10px] text-[var(--ds-text-muted)]">
+                                {formatKarachiTime(a.cashReceivedAtCounterAt)}
+                              </div>
+                            )}
                           </div>
-                        ) : a.status === 'delivered' ? (
-                          <div className="flex flex-col items-end gap-1.5">
-                            <div className="flex items-center justify-end gap-1.5">
-                              <input
-                                type="number"
-                                min={0}
-                                value={rawCounted}
-                                onChange={(e) =>
-                                  setCountedInputs((prev) => ({...prev, [a.id]: e.target.value}))
-                                }
-                                title="Actual counted cash in PKR"
-                                className="w-24 h-8 px-2 rounded-lg bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-right font-mono font-bold text-[#172033] dark:text-white"
-                              />
-                              <button
-                                type="button"
-                                disabled={confirmingCashId === a.id}
-                                onClick={async () => {
-                                  setConfirmingCashId(a.id);
-                                  try {
-                                    await confirmRiderCashAtCounter(a, {
-                                      confirmedAmountPkr: parsedCounted,
-                                      note: noteInputs[a.id] || '',
-                                      markDisputed: isShortDraft,
-                                    });
-                                  } finally {
-                                    setConfirmingCashId(null);
-                                  }
-                                }}
-                                className={`h-8 px-2.5 rounded-lg font-semibold text-[11px] text-white cursor-pointer disabled:opacity-50 transition ${
-                                  isShortDraft
-                                    ? 'bg-[#DC2626] hover:bg-red-700'
-                                    : 'bg-[#16A34A] hover:bg-emerald-700'
-                                }`}
-                              >
-                                {confirmingCashId === a.id
-                                  ? 'Saving...'
-                                  : isShortDraft
-                                    ? `Log Short (-${formatPkr(expected - parsedCounted)})`
-                                    : 'Confirm Cash'}
-                              </button>
-                            </div>
-                            <input
-                              type="text"
-                              value={noteInputs[a.id] || ''}
-                              onChange={(e) =>
-                                setNoteInputs((prev) => ({...prev, [a.id]: e.target.value}))
-                              }
-                              placeholder="Optional note / shortage reason..."
-                              className="w-56 h-7 px-2 rounded-lg bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-800 text-[11px] text-[#344054] dark:text-slate-200"
-                            />
-                          </div>
-                        ) : (
-                          <span className="text-[11px] text-[#667085] dark:text-slate-500">Awaiting delivery</span>
-                        )}
+                          {st !== 'received_at_counter' && (
+                            <a
+                              href={`/?mode=counter&orderId=${encodeURIComponent(a.orderId || a.orderNumber || '')}`}
+                              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface-2)] text-[var(--ds-text)] hover:opacity-85 text-[11px] font-semibold"
+                            >
+                              Open in Counter
+                            </a>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );

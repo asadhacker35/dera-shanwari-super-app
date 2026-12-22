@@ -51,9 +51,9 @@ function readImportedFingerprints(): Record<string, {orderNumber: string; import
 
 function saveImportedFingerprint(fingerprint: string, orderNumber: string): void {
   try {
-    const current = readImportedFingerprints();
+    const current = readImportedFingerprints() ?? {};
     current[fingerprint] = {orderNumber, importedAt: new Date().toISOString()};
-    const keys = Object.keys(current);
+    const keys = Object.keys(current ?? {});
     if (keys.length > 250) {
       keys
         .sort((a, b) => (current[a]?.importedAt || '').localeCompare(current[b]?.importedAt || ''))
@@ -114,7 +114,6 @@ export const WhatsAppOrderBotView: React.FC<{
     isOnline,
     safeSetDoc,
     safeUpdateDoc,
-    printOrderReceipts,
     playAlertSound,
     pushToast,
   } = useAdminData();
@@ -122,7 +121,6 @@ export const WhatsAppOrderBotView: React.FC<{
   const [pasteInput, setPasteInput] = useState('');
   const [autoCreateOnPaste, setAutoCreateOnPaste] = useState(!embeddedInCounter);
   const [autoAcceptIntoKitchen, setAutoAcceptIntoKitchen] = useState(true);
-  const [autoPrintOnBotCreate, setAutoPrintOnBotCreate] = useState(false);
   const [processing, setProcessing] = useState(false);
   const [chatFeed, setChatFeed] = useState<BotMessageEntry[]>([]);
   const [extraItemId, setExtraItemId] = useState('');
@@ -329,12 +327,6 @@ export const WhatsAppOrderBotView: React.FC<{
     }
 
     playAlertSound('new_order');
-    if (autoPrintOnBotCreate) {
-      const printed = await printOrderReceipts(orderRecord, 'both');
-      await patchSyncHistoryEntry(orderId, {
-        printStatus: printed ? 'printed_locally' : 'print_failed',
-      });
-    }
 
     pushToast(
       'success',
@@ -636,15 +628,6 @@ export const WhatsAppOrderBotView: React.FC<{
               className="w-4 h-4 accent-cyan-400"
             />
           </label>
-          <label className="clay-card rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer">
-            <span className="text-slate-200 font-medium">Auto-Print Receipt &amp; KOT</span>
-            <input
-              type="checkbox"
-              checked={autoPrintOnBotCreate}
-              onChange={(e) => setAutoPrintOnBotCreate(e.target.checked)}
-              className="w-4 h-4 accent-amber-400"
-            />
-          </label>
         </div>
 
         {/* Paste Box */}
@@ -815,14 +798,13 @@ export const WhatsAppOrderBotView: React.FC<{
                     </div>
 
                     <div className="flex flex-wrap gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => void printOrderReceipts(entry.order!, 'both')}
-                        className="px-3 py-2 rounded-xl bg-cyan-400 text-slate-950 font-bold flex items-center gap-1.5 cursor-pointer"
+                      <a
+                        href={`/?mode=counter&orderId=${encodeURIComponent(entry.order!.id)}`}
+                        className="px-3 py-2 rounded-xl bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] font-bold flex items-center gap-1.5"
                       >
                         <Printer className="w-3.5 h-3.5" />
-                        <span>Print Receipt &amp; KOT</span>
-                      </button>
+                        <span>Open in Counter to Print</span>
+                      </a>
                       {entry.order.customerPhone && (
                         <button
                           type="button"

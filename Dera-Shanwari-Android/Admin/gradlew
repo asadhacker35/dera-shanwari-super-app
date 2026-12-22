@@ -1,3 +1,0 @@
-#!/usr/bin/env sh
-# Gradle startup script for Unix (run via Android Studio or installed Gradle 8.9+)
-exec gradle "$@"

@@ -34,6 +34,7 @@ const PORTAL_DESCRIPTIONS: Record<ClientPushPortal, string> = {
   counter: 'Counter devices receive real FCM alerts when new Customer, WhatsApp, or Waiter orders arrive.',
   waiter: 'Waiter devices receive real FCM alerts for assigned floor and table updates.',
   rider: 'Rider devices receive real FCM alerts when a delivery is assigned (without payment or financial data).',
+  customer: 'Customer devices receive real FCM alerts when your order is accepted, prepared, and out for delivery.',
 };
 
 export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps> = ({
@@ -112,7 +113,7 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
           type: res.fcmPushConfigured ? 'success' : 'info',
           message: res.fcmPushConfigured
             ? 'Device FCM token registered and ready for background push notifications.'
-            : 'Device FCM token registered, but backend FIREBASE_SERVICE_ACCOUNT_JSON is not yet configured.',
+            : 'Device FCM token registered, waiting for push notification server credentials to be configured.',
         });
       } else {
         setFeedback({
@@ -406,19 +407,21 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
               : 'Enable & Register Device'}
         </button>
 
-        <button
-          type="button"
-          disabled={busyAction !== null || !status?.tokenRegistered}
-          onClick={() => void handleSendTestPush()}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border font-extrabold text-xs cursor-pointer transition disabled:opacity-45 disabled:cursor-not-allowed ${
-            isDark
-              ? 'border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-100'
-              : 'border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-stone-50 dark:hover:bg-slate-700'
-          }`}
-        >
-          <Send className="w-3.5 h-3.5" />
-          {busyAction === 'test' ? 'Sending Test...' : 'Send Real Test Push'}
-        </button>
+        {portal === 'admin' && (
+          <button
+            type="button"
+            disabled={busyAction !== null || !status?.tokenRegistered}
+            onClick={() => void handleSendTestPush()}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border font-extrabold text-xs cursor-pointer transition disabled:opacity-45 disabled:cursor-not-allowed ${
+              isDark
+                ? 'border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-100'
+                : 'border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-stone-50 dark:hover:bg-slate-700'
+            }`}
+          >
+            <Send className="w-3.5 h-3.5" />
+            {busyAction === 'test' ? 'Sending Test...' : 'Send Real Test Push'}
+          </button>
+        )}
       </div>
     </div>
   );

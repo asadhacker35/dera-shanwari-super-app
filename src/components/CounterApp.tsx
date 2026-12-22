@@ -25,6 +25,13 @@ import {deleteUser} from 'firebase/auth';
 import {useAdminData} from '../context/AdminDataContext';
 import {auth} from '../firebase';
 import {
+  clearFastSessionMarker,
+  readValidFastSessionMarker,
+  saveFastSessionMarker,
+} from '../lib/fastAuthSession';
+import {PushSetupChecklist} from './staff-ui/PushSetupChecklist';
+import {Skeleton} from '../design';
+import {
   compareDateDesc,
   formatPkr,
   formatTimeOnly,
@@ -67,6 +74,7 @@ import {
   type RawBtAvailabilityStatus,
   type RawBtTransportMode,
 } from '../lib/rawbtPrint';
+import {resolveBestAvailableRider} from '../lib/orderFlowHardening';
 import {isValidLatLng, normalizeGoogleMapsUrl} from '../lib/locationSharing';
 import {
   getSelectableDishOptions,
@@ -219,6 +227,9 @@ export const CounterApp: React.FC<{
     pushToast,
     toasts,
     dismissToast,
+    audioUnlocked,
+    unlockAudio,
+    enableSystemNotifications,
   } = useAdminData();
 
   // Theme & Printer preferences
@@ -231,6 +242,45 @@ export const CounterApp: React.FC<{
   const [operatorName, setOperatorName] = useState<string>(readInitialCashierName);
   const [operatorDraft, setOperatorDraft] = useState<string>(readInitialCashierName);
   const [browserPrintText, setBrowserPrintText] = useState<string>('');
+  const [shiftStarted, setShiftStarted] = useState<boolean>(false);
+  const [fastCounterOk] = useState<boolean>(() =>
+    Boolean(auth.currentUser && readValidFastSessionMarker('counter', auth.currentUser.uid)),
+  );
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (isCounterAuthorized && user?.email) {
+      saveFastSessionMarker({
+        uid: user.uid,
+        email: user.email,
+        role: adminProfile?.role || 'counter',
+        portal: 'counter',
+      });
+    } else {
+      clearFastSessionMarker('counter');
+    }
+  }, [authReady, isCounterAuthorized, user?.uid, user?.email, adminProfile?.role]);
+
+  const handleStartShift = async () => {
+    unlockAudio();
+    try {
+      await enableSystemNotifications();
+    } catch {
+      // Ignore permission denials; sound unlock still applies.
+    }
+    try {
+      const nav = navigator as Navigator & {
+        wakeLock?: {request: (type: 'screen') => Promise<unknown>};
+      };
+      if (nav.wakeLock?.request) {
+        await nav.wakeLock.request('screen');
+      }
+    } catch {
+      // Wake Lock not supported or denied on this device.
+    }
+    setShiftStarted(true);
+    pushToast('success', 'Shift started: alerts and sound unlocked.');
+  };
 
   // Menu & Cart POS State
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -405,27 +455,23 @@ export const CounterApp: React.FC<{
   const isDark = themeMode === 'dark';
   const ui = useMemo(
     () => ({
-      canvas: isDark ? 'bg-[#0B1120] text-slate-100' : 'bg-[#F4F6F9] text-[#0F172A]',
-      surface: isDark ? 'bg-[#111827] text-slate-100' : 'bg-white text-[#0F172A]',
-      elevated: isDark ? 'bg-slate-900 text-slate-100' : 'bg-slate-50 text-[#0F172A]',
-      glass: isDark
-        ? 'bg-[#111827]/95 backdrop-blur-md border-slate-800'
-        : 'bg-white/95 backdrop-blur-md border-slate-200',
-      border: isDark ? 'border-slate-800' : 'border-slate-200',
-      muted: isDark ? 'text-slate-400' : 'text-slate-500',
+      canvas: 'bg-[var(--ds-bg)] text-[var(--ds-text)]',
+      surface: 'bg-[var(--ds-surface)] text-[var(--ds-text)]',
+      elevated: 'bg-[var(--ds-surface-2)] text-[var(--ds-text)]',
+      glass: 'bg-[var(--ds-surface)]/95 backdrop-blur-md border-[var(--ds-border)]',
+      border: 'border-[var(--ds-border)]',
+      muted: 'text-[var(--ds-text-muted)]',
       shadow3d: isDark
-        ? 'shadow-[0_1px_3px_rgba(0,0,0,0.35)]'
-        : 'shadow-[0_1px_2px_rgba(15,23,42,0.05)]',
-      input: isDark
-        ? 'bg-slate-950 text-slate-100 border-slate-700 placeholder:text-slate-500 focus:border-teal-500'
-        : 'bg-white text-[#0F172A] border-slate-300 placeholder:text-slate-400 focus:border-teal-600',
-      neutralBtn: isDark
-        ? 'bg-slate-900 text-slate-100 border border-slate-700 hover:bg-slate-800'
-        : 'bg-white text-[#0F172A] border border-slate-300 hover:bg-slate-50',
-      modalBg: isDark ? 'bg-[#0B1120] text-slate-100' : 'bg-[#F4F6F9] text-[#0F172A]',
-      paneCard: isDark ? 'bg-[#111827] border-slate-800' : 'bg-white border-slate-200',
-      orderCard: isDark ? 'bg-[#111827] border-slate-800' : 'bg-white border-slate-200',
-      backdrop: isDark ? 'bg-slate-950/75' : 'bg-slate-950/55',
+        ? 'shadow-[0_1px_3px_rgba(0,0,0,0.45)]'
+        : 'shadow-[0_1px_2px_rgba(10,10,11,0.06)]',
+      input:
+        'bg-[var(--ds-surface)] text-[var(--ds-text)] border-[var(--ds-border)] placeholder:text-[var(--ds-text-muted)] focus:border-[var(--ds-accent)]',
+      neutralBtn:
+        'bg-[var(--ds-surface)] text-[var(--ds-text)] border border-[var(--ds-border)] hover:bg-[var(--ds-surface-2)]',
+      modalBg: 'bg-[var(--ds-bg)] text-[var(--ds-text)]',
+      paneCard: 'bg-[var(--ds-surface)] border-[var(--ds-border)]',
+      orderCard: 'bg-[var(--ds-surface)] border-[var(--ds-border)]',
+      backdrop: isDark ? 'bg-black/80' : 'bg-black/55',
     }),
     [isDark],
   );
@@ -1349,7 +1395,20 @@ export const CounterApp: React.FC<{
     }
   };
 
-  // Loading Screen
+  // Instant layout shell for returning Counter staff while role re-verifies in background
+  if (!authReady && fastCounterOk) {
+    return (
+      <div className={`min-h-screen ${ui.canvas} p-4 space-y-4`}>
+        <Skeleton className="h-14 w-full rounded-xl" />
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <Skeleton className="h-48 w-full rounded-xl md:col-span-2" />
+          <Skeleton className="h-48 w-full rounded-xl" />
+        </div>
+      </div>
+    );
+  }
+
+  // Loading Screen (first login only)
   if (!authReady) {
     return <StaffLoadingScreen label="Starting Dera Shanwari Counter POS..." />;
   }
@@ -1383,22 +1442,16 @@ export const CounterApp: React.FC<{
     return (
       <StaffLoginShell
         portal="counter"
-        title="Dera Shanwari Counter POS"
-        subtitle="Cashier, Kitchen Dispatch & Table Billing"
-        logoSrc="./branding/admin/admin-logo.svg"
-        logoFallbackSrc="./branding/admin/admin-icon-192.png"
-        roleSummaryTitle="Authorized Counter Staff Only"
-        roleSummaryText="Sign in with your Owner-approved Counter Google account to open the live POS terminal, or launch the interactive Counter demo."
+        title="Dera Shanwari Counter"
+        logoSrc="./branding/counter/counter-logo.svg"
+        logoFallbackSrc="./branding/counter/counter-icon-192.png"
         signInLabel="Sign in with Google"
         onSignIn={() => void signInWithGoogle()}
         onRedirectSignIn={() => void signInWithGoogleRedirect()}
-        redirectLabel="Use Redirect Sign-In (Mobile / WebView)"
-        onExploreDemo={() => onExploreDemo?.()}
-        demoLabel="Explore Demo"
-        demoDescription="Test order queues, walk-in POS, table billing, COD handover, and receipt previews using isolated sample data."
+        onExploreDemo={onExploreDemo}
+        demoLabel="Try demo"
         onBackToCustomer={onOpenCustomerMenu}
         extraAlerts={counterAlerts}
-        footerNote="Seeray, Mandi Bahauddin · Counter Operations Terminal"
       />
     );
   }
@@ -1418,7 +1471,7 @@ export const CounterApp: React.FC<{
         key={order.id}
         className={`rounded-2xl border p-3 mb-2.5 ${
           isCodCard
-            ? 'border-[#eab308]/75 bg-[#eab308]/10'
+            ? 'border-[var(--ds-warning)]/75 bg-[var(--ds-warning)]/10'
             : ui.orderCard
         }`}
       >
@@ -1432,12 +1485,12 @@ export const CounterApp: React.FC<{
             </div>
           </div>
           <div className="text-right">
-            <div className="text-sm font-black text-[#f97316]">{formatPkr(order.totalPkr)}</div>
+            <div className="text-sm font-black text-[var(--ds-accent-text)]">{formatPkr(order.totalPkr)}</div>
             <span
               className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
                 order.paymentStatus === 'paid'
-                  ? 'bg-[#22c55e]/20 text-[#4ade80]'
-                  : 'bg-[#eab308]/20 text-[#facc15]'
+                  ? 'bg-[var(--ds-success)]/20 text-[var(--ds-success)]'
+                  : 'bg-[var(--ds-warning)]/20 text-[var(--ds-warning)]'
               }`}
             >
               {order.paymentStatus === 'paid' ? 'PAID' : 'UNPAID'}
@@ -1456,12 +1509,12 @@ export const CounterApp: React.FC<{
           )}
           {order.deliveryAddress && <div className="truncate">{order.deliveryAddress}</div>}
           {order.riderName && (
-            <div className="text-[#0ea5e9] font-bold">
+            <div className="text-[var(--ds-accent-text)] font-bold">
               Rider: {order.riderName}
             </div>
           )}
           {order.notes && (
-            <div className="text-[#facc15] font-semibold">Note: {order.notes}</div>
+            <div className="text-[var(--ds-warning)] font-semibold">Note: {order.notes}</div>
           )}
         </div>
 
@@ -1474,7 +1527,7 @@ export const CounterApp: React.FC<{
             <button
               type="button"
               onClick={() => setRiderGpsOrder(order)}
-              className="w-full py-1.5 rounded-xl bg-[#0ea5e9]/15 border border-[#0ea5e9]/40 text-[#38bdf8] text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+              className="w-full py-1.5 rounded-xl bg-[var(--ds-accent)]/15 border border-[var(--ds-accent)]/40 text-[var(--ds-accent-text)] text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <MapPin className="w-3.5 h-3.5" />
               <span>{hasRiderPin ? 'Track Live Rider GPS' : 'View Delivery Location'}</span>
@@ -1485,44 +1538,26 @@ export const CounterApp: React.FC<{
         <div className="grid grid-cols-2 gap-2">
           {stage === 'new' && (
             <>
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => void handlePipelineTransition(order, 'PREPARING', true)}
-                className="col-span-2 min-h-[44px] sm:min-h-[38px] px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 active:scale-[0.98] disabled:opacity-60 cursor-pointer"
-              >
-                {isBusy ? 'Updating...' : 'Accept & Kitchen Print'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void triggerSlipPrint(order, 'kitchen', true)}
-                className="min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/50 active:scale-[0.98] cursor-pointer"
-              >
-                Kitchen Print
-              </button>
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => void handlePipelineTransition(order, 'READY')}
-                className="min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 active:scale-[0.98] disabled:opacity-60 cursor-pointer"
-              >
-                Ready
-              </button>
-              {order.orderType === 'delivery' && (
+              {!settings.kitchenModeEnabled ? (
                 <button
                   type="button"
-                  onClick={() => setAssignRiderOrder(order)}
-                  className="col-span-2 min-h-[42px] sm:min-h-[36px] px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white font-semibold text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 active:scale-[0.98] cursor-pointer"
+                  disabled={isBusy}
+                  onClick={() => void handlePipelineTransition(order, 'PREPARING', true)}
+                  className="col-span-2 min-h-[48px] px-3 py-2 rounded-[var(--ds-radius-control)] bg-[var(--ds-primary)] text-[var(--ds-primary-text)] font-semibold text-sm transition-opacity active:opacity-90 disabled:opacity-60 cursor-pointer"
                 >
-                  Assign Rider
+                  {isBusy ? 'Updating...' : 'Start preparing'}
                 </button>
+              ) : (
+                <div className="col-span-2 min-h-[40px] px-3 rounded-[var(--ds-radius-control)] border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] text-xs text-[var(--ds-text-muted)] flex items-center justify-center">
+                  Managed on Kitchen screen
+                </div>
               )}
               <button
                 type="button"
-                onClick={() => void triggerSlipPrint(order, 'bill', true)}
-                className={`min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 rounded-lg font-semibold text-xs transition-colors duration-150 cursor-pointer ${ui.neutralBtn}`}
+                onClick={() => void triggerSlipPrint(order, 'kitchen', true)}
+                className={`min-h-[44px] px-2.5 py-1.5 rounded-[var(--ds-radius-control)] font-medium text-xs cursor-pointer ${ui.neutralBtn}`}
               >
-                Print Bill
+                Print ticket
               </button>
               <button
                 type="button"
@@ -1530,7 +1565,7 @@ export const CounterApp: React.FC<{
                   setRejectingOrder(order);
                   setRejectReason('Item out of stock');
                 }}
-                className="min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/50 active:scale-[0.98] cursor-pointer"
+                className="min-h-[44px] px-2.5 py-1.5 rounded-[var(--ds-radius-control)] border border-[var(--ds-danger)]/35 bg-[var(--ds-danger-bg)] text-[var(--ds-danger)] font-medium text-xs cursor-pointer"
               >
                 Reject
               </button>
@@ -1539,20 +1574,26 @@ export const CounterApp: React.FC<{
 
           {stage === 'preparing' && (
             <>
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => void handlePipelineTransition(order, 'READY')}
-                className="col-span-2 min-h-[44px] sm:min-h-[38px] px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 active:scale-[0.98] disabled:opacity-60 cursor-pointer"
-              >
-                {isBusy ? 'Updating...' : 'Mark Ready'}
-              </button>
+              {!settings.kitchenModeEnabled ? (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void handlePipelineTransition(order, 'READY')}
+                  className="col-span-2 min-h-[48px] px-3 py-2 rounded-[var(--ds-radius-control)] bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] font-semibold text-sm transition-opacity active:opacity-90 disabled:opacity-60 cursor-pointer"
+                >
+                  {isBusy ? 'Updating...' : 'Ready'}
+                </button>
+              ) : (
+                <div className="col-span-2 min-h-[40px] px-3 rounded-[var(--ds-radius-control)] border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] text-xs text-[var(--ds-text-muted)] flex items-center justify-center">
+                  Preparing on Kitchen screen
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => void triggerSlipPrint(order, 'kitchen', true)}
-                className="min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs transition-colors duration-150 cursor-pointer"
+                className={`min-h-[44px] px-2.5 py-1.5 rounded-[var(--ds-radius-control)] font-medium text-xs cursor-pointer ${ui.neutralBtn}`}
               >
-                Kitchen Print
+                Reprint ticket
               </button>
               <button
                 type="button"
@@ -1579,7 +1620,7 @@ export const CounterApp: React.FC<{
                   type="button"
                   disabled={isBusy}
                   onClick={() => void handleCompleteTakeawayOrder(order)}
-                  className="col-span-2 py-2 rounded-[11px] bg-[#22c55e] text-white font-extrabold text-[11px] shadow-[0_3px_0_#15803d] active:scale-[0.97] disabled:opacity-60 cursor-pointer"
+                  className="col-span-2 py-2 rounded-[11px] bg-[var(--ds-success)] text-white font-extrabold text-[11px] shadow-[0_3px_0_var(--ds-success)] active:scale-[0.97] disabled:opacity-60 cursor-pointer"
                 >
                   {order.paymentStatus === 'paid' ? 'Handover & Complete' : 'Collect Cash & Complete'}
                 </button>
@@ -1594,7 +1635,7 @@ export const CounterApp: React.FC<{
               <button
                 type="button"
                 onClick={() => void triggerSlipPrint(order, 'kitchen', true)}
-                className="py-1.5 rounded-[11px] bg-[#eab308] text-slate-950 font-extrabold text-[11px] shadow-[0_2px_0_#a16207] cursor-pointer"
+                className="py-1.5 rounded-[11px] bg-[var(--ds-warning)] text-slate-950 font-extrabold text-[11px] shadow-[0_2px_0_var(--ds-warning)] cursor-pointer"
               >
                 Kitchen Print
               </button>
@@ -1607,14 +1648,14 @@ export const CounterApp: React.FC<{
                 type="button"
                 disabled={isBusy}
                 onClick={() => void handleMarkOrderDelivered(order)}
-                className="col-span-2 py-2 rounded-[11px] bg-[#22c55e] text-white font-extrabold text-[11px] shadow-[0_3px_0_#15803d] active:scale-[0.97] disabled:opacity-60 cursor-pointer"
+                className="col-span-2 py-2 rounded-[11px] bg-[var(--ds-success)] text-white font-extrabold text-[11px] shadow-[0_3px_0_var(--ds-success)] active:scale-[0.97] disabled:opacity-60 cursor-pointer"
               >
                 {order.paymentStatus === 'paid' ? 'Mark Delivered & Done' : 'Delivered (COD)'}
               </button>
               <button
                 type="button"
                 onClick={() => setRiderGpsOrder(order)}
-                className="py-1.5 rounded-[11px] bg-[#0ea5e9] text-white font-extrabold text-[11px] cursor-pointer"
+                className="py-1.5 rounded-[11px] bg-[var(--ds-accent)] text-white font-extrabold text-[11px] cursor-pointer"
               >
                 Track GPS
               </button>
@@ -1633,7 +1674,7 @@ export const CounterApp: React.FC<{
               <button
                 type="button"
                 onClick={() => openCodHandover(order)}
-                className="col-span-2 py-2 rounded-[11px] bg-[#22c55e] text-white font-extrabold text-[11px] shadow-[0_3px_0_#15803d] active:scale-[0.97] cursor-pointer"
+                className="col-span-2 py-2 rounded-[11px] bg-[var(--ds-success)] text-white font-extrabold text-[11px] shadow-[0_3px_0_var(--ds-success)] active:scale-[0.97] cursor-pointer"
               >
                 Cash Received &amp; Complete
               </button>
@@ -1665,7 +1706,7 @@ export const CounterApp: React.FC<{
           setBumpReason('customer_walked_out');
           setBumpNotes('');
         }}
-        className="shrink-0 inline-flex items-center gap-1.5 h-[34px] px-2.5 rounded-[10px] border border-[#ef4444]/55 bg-[#ef4444]/15 text-[11px] font-extrabold whitespace-nowrap cursor-pointer active:scale-95 transition"
+        className="shrink-0 inline-flex items-center gap-1.5 h-[34px] px-2.5 rounded-[10px] border border-[var(--ds-danger)]/55 bg-[var(--ds-danger)]/15 text-[11px] font-extrabold whitespace-nowrap cursor-pointer active:scale-95 transition"
       >
         <span>{entry.tableLabel}</span>
         <strong className="text-red-400">{formatPkr(entry.totalPkr)}</strong>
@@ -1688,7 +1729,7 @@ export const CounterApp: React.FC<{
         className={`sticky top-0 z-40 h-16 px-3.5 border-b flex items-center justify-between gap-2 ${ui.glass}`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-[38px] h-[38px] rounded-lg bg-[#0F172A] dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
+          <div className="w-[38px] h-[38px] rounded-lg bg-[var(--ds-surface)] dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
             <UtensilsCrossed className="w-[19px] h-[19px]" />
           </div>
           <div className="min-w-0">
@@ -1729,7 +1770,7 @@ export const CounterApp: React.FC<{
             title="Tables Grid & Kitchen Print"
             className={`relative flex flex-col items-center justify-center min-w-[54px] h-[44px] px-2 rounded-lg border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors ${
               activeTablesCount > 0
-                ? 'bg-[#0F172A] dark:bg-teal-600 border-transparent text-white'
+                ? 'bg-[var(--ds-surface)] dark:bg-teal-600 border-transparent text-white'
                 : `${ui.surface} ${ui.border} hover:bg-slate-50 dark:hover:bg-slate-800`
             }`}
           >
@@ -1754,7 +1795,7 @@ export const CounterApp: React.FC<{
             className={`relative flex flex-col items-center justify-center min-w-[52px] h-[44px] px-2 rounded-lg border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors ${ui.surface} ${ui.border} hover:bg-slate-50 dark:hover:bg-slate-800`}
           >
             <FileText className="w-[17px] h-[17px]" />
-            <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#0F172A] dark:bg-teal-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+            <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--ds-surface)] dark:bg-teal-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
               {nonTableActiveCount}
             </span>
             <span>Orders</span>
@@ -1793,16 +1834,32 @@ export const CounterApp: React.FC<{
             <span>Sync</span>
           </button>
 
-          {/* Push Notifications Settings Button */}
+          {/* Start Shift / Push Alerts Status Button */}
           <button
             type="button"
             data-testid="counter-notifications-btn"
-            onClick={() => setNotificationsModalOpen(true)}
-            title="Push Notification Settings (FCM)"
-            className={`relative flex flex-col items-center justify-center min-w-[52px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer ${ui.surface} ${ui.border}`}
+            onClick={() => {
+              if (!audioUnlocked && !shiftStarted) {
+                void handleStartShift();
+              } else {
+                setNotificationsModalOpen(true);
+              }
+            }}
+            title={
+              audioUnlocked
+                ? 'Alerts: OK — click for notification settings'
+                : 'Sound blocked — click to Start shift and unlock alerts'
+            }
+            className={`relative flex flex-col items-center justify-center min-w-[68px] h-[44px] px-2 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer transition ${
+              audioUnlocked
+                ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                : 'border-amber-500/55 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+            }`}
           >
             <Bell className="w-[17px] h-[17px]" />
-            <span>Alerts</span>
+            <span className="whitespace-nowrap">
+              {audioUnlocked ? 'Alerts: OK' : shiftStarted ? 'Sound blocked' : 'Start shift'}
+            </span>
           </button>
 
           {/* Profile & Printer Button */}
@@ -1818,12 +1875,22 @@ export const CounterApp: React.FC<{
         </div>
       </header>
 
+      {/* One-time background alerts setup checklist (Counter device) */}
+      <div className="px-3 pt-3 empty:hidden">
+        <PushSetupChecklist
+          portal="counter"
+          onEnablePush={async () => {
+            await handleStartShift();
+          }}
+        />
+      </div>
+
       {/* FULL-WIDTH 50PX HORIZONTAL BUMP STRIP (NO "Bump All") */}
       <div
         aria-label="Active table bump strip"
         className={`sticky top-16 z-30 w-full h-[50px] px-3 border-b flex items-center gap-2 ${ui.surface} ${ui.border}`}
       >
-        <div className="shrink-0 px-2 py-1 rounded-lg bg-[#ef4444]/15 border border-[#ef4444]/50 text-[#f87171] text-[10px] font-black tracking-wider">
+        <div className="shrink-0 px-2 py-1 rounded-lg bg-[var(--ds-danger)]/15 border border-[var(--ds-danger)]/50 text-[var(--ds-danger)] text-[10px] font-black tracking-wider">
           BUMP
         </div>
         <div className="flex items-center gap-2 overflow-x-auto flex-1 h-full no-scrollbar">
@@ -1864,7 +1931,7 @@ export const CounterApp: React.FC<{
           <button
             type="button"
             onClick={() => setOrdersModalOpen(true)}
-            className="px-3.5 py-2.5 rounded-[15px] border border-[#f97316]/50 bg-[#f97316]/15 text-[#fb923c] text-xs font-extrabold whitespace-nowrap cursor-pointer"
+            className="px-3.5 py-2.5 rounded-[15px] border border-[var(--ds-accent)]/50 bg-[var(--ds-accent)]/15 text-[var(--ds-accent-text)] text-xs font-extrabold whitespace-nowrap cursor-pointer"
           >
             Orders ({nonTableActiveCount})
           </button>
@@ -1881,7 +1948,7 @@ export const CounterApp: React.FC<{
                 onClick={() => setOrderType(mode)}
                 className={`py-2.5 px-2 rounded-[13px] border text-xs font-extrabold cursor-pointer transition ${
                   active
-                    ? 'bg-[#f97316] border-[#f97316] text-white shadow-[0_4px_12px_rgba(249,115,22,0.28)]'
+                    ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white shadow-[0_4px_12px_rgba(249,115,22,0.28)]'
                     : `${ui.surface} ${ui.border}`
                 }`}
               >
@@ -1933,7 +2000,7 @@ export const CounterApp: React.FC<{
                 onClick={() => setSelectedCategory(cat)}
                 className={`shrink-0 px-3.5 py-[7px] rounded-full border text-xs font-bold whitespace-nowrap cursor-pointer transition ${
                   active
-                    ? 'bg-[#f97316] border-[#f97316] text-white'
+                    ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
                     : `${ui.surface} ${ui.border}`
                 }`}
               >
@@ -1963,7 +2030,7 @@ export const CounterApp: React.FC<{
                 <div
                   key={item.id}
                   className={`flex flex-col rounded-[18px] border overflow-hidden ${ui.surface} ${ui.shadow3d} ${
-                    qty > 0 ? 'border-[#f97316]' : ui.border
+                    qty > 0 ? 'border-[var(--ds-accent)]' : ui.border
                   }`}
                 >
                   <button
@@ -1985,12 +2052,12 @@ export const CounterApp: React.FC<{
                       className="w-full h-full object-cover"
                     />
                     {qty > 0 && (
-                      <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-[#f97316] text-white text-[11px] font-extrabold">
+                      <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-[var(--ds-accent)] text-white text-[11px] font-extrabold">
                         {qty}x
                       </span>
                     )}
                     {hasVariants && (
-                      <span className="absolute bottom-1.5 left-2 px-1.5 py-0.5 rounded-md bg-[#0b0f17]/80 text-[#f8fafc] text-[10px] font-bold">
+                      <span className="absolute bottom-1.5 left-2 px-1.5 py-0.5 rounded-md bg-[var(--ds-surface)]/80 text-[var(--ds-surface-2)] text-[10px] font-bold">
                         {options.length} options
                       </span>
                     )}
@@ -2005,7 +2072,7 @@ export const CounterApp: React.FC<{
                     </div>
 
                     <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-[13px] font-extrabold text-[#f97316]">
+                      <span className="text-[13px] font-extrabold text-[var(--ds-accent-text)]">
                         {formatPkr(item.pricePkr)}
                       </span>
 
@@ -2017,7 +2084,7 @@ export const CounterApp: React.FC<{
                             type="button"
                             aria-label={`Decrease ${item.name}`}
                             onClick={() => updateCartSimpleItemQty(item, -1)}
-                            className="w-[26px] h-[26px] rounded-lg bg-[#f97316] text-white font-extrabold flex items-center justify-center cursor-pointer"
+                            className="w-[26px] h-[26px] rounded-lg bg-[var(--ds-accent)] text-white font-extrabold flex items-center justify-center cursor-pointer"
                           >
                             <Minus className="w-3.5 h-3.5" />
                           </button>
@@ -2028,7 +2095,7 @@ export const CounterApp: React.FC<{
                             type="button"
                             aria-label={`Increase ${item.name}`}
                             onClick={() => updateCartSimpleItemQty(item, 1)}
-                            className="w-[26px] h-[26px] rounded-lg bg-[#f97316] text-white font-extrabold flex items-center justify-center cursor-pointer"
+                            className="w-[26px] h-[26px] rounded-lg bg-[var(--ds-accent)] text-white font-extrabold flex items-center justify-center cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5" />
                           </button>
@@ -2038,7 +2105,7 @@ export const CounterApp: React.FC<{
                           type="button"
                           aria-label={`Add ${item.name}`}
                           onClick={() => handleTapDish(item)}
-                          className="w-[34px] h-[34px] rounded-[11px] bg-[#f97316] text-white text-lg font-extrabold flex items-center justify-center shadow-[0_2px_0_#c2410c] active:scale-95 cursor-pointer"
+                          className="w-[34px] h-[34px] rounded-[11px] bg-[var(--ds-accent)] text-white text-lg font-extrabold flex items-center justify-center shadow-[0_2px_0_var(--ds-accent-text)] active:scale-95 cursor-pointer"
                         >
                           <Plus className="w-4 h-4" />
                         </button>
@@ -2055,10 +2122,10 @@ export const CounterApp: React.FC<{
       {/* FLOATING BOTTOM CART BAR */}
       {cartItemCount > 0 && (
         <div
-          className={`fixed bottom-3 left-1/2 -translate-x-1/2 w-[calc(100%-20px)] max-w-[620px] z-40 flex items-center justify-between gap-2 px-3 py-2.5 rounded-[18px] border border-[#f97316] shadow-[0_14px_32px_rgba(0,0,0,0.55)] ${ui.surface}`}
+          className={`fixed bottom-3 left-1/2 -translate-x-1/2 w-[calc(100%-20px)] max-w-[620px] z-40 flex items-center justify-between gap-2 px-3 py-2.5 rounded-[18px] border border-[var(--ds-accent)] shadow-[0_14px_32px_rgba(0,0,0,0.55)] ${ui.surface}`}
         >
           <div className="flex items-center gap-2">
-            <span className="px-2.5 py-1 rounded-full bg-[#f97316]/20 text-[#f97316] text-[11px] font-extrabold">
+            <span className="px-2.5 py-1 rounded-full bg-[var(--ds-accent)]/20 text-[var(--ds-accent-text)] text-[11px] font-extrabold">
               {cartItemCount} {cartItemCount === 1 ? 'Item' : 'Items'}
             </span>
             <strong className="text-sm font-extrabold">{formatPkr(cartTotal)}</strong>
@@ -2068,14 +2135,14 @@ export const CounterApp: React.FC<{
               type="button"
               disabled={submittingOrder}
               onClick={() => void submitCounterOrder('kitchen')}
-              className="px-3 py-2 rounded-[12px] bg-[#eab308] text-slate-950 font-extrabold text-[11px] shadow-[0_3px_0_#a16207] active:scale-95 disabled:opacity-60 cursor-pointer"
+              className="px-3 py-2 rounded-[12px] bg-[var(--ds-warning)] text-slate-950 font-extrabold text-[11px] shadow-[0_3px_0_var(--ds-warning)] active:scale-95 disabled:opacity-60 cursor-pointer"
             >
               Kitchen Print
             </button>
             <button
               type="button"
               onClick={() => setViewOrderModalOpen(true)}
-              className="px-3 py-2 rounded-[12px] bg-[#f97316] text-white font-extrabold text-[11px] shadow-[0_3px_0_#c2410c] active:scale-95 cursor-pointer"
+              className="px-3 py-2 rounded-[12px] bg-[var(--ds-accent)] text-white font-extrabold text-[11px] shadow-[0_3px_0_var(--ds-accent-text)] active:scale-95 cursor-pointer"
             >
               Checkout
             </button>
@@ -2122,7 +2189,7 @@ export const CounterApp: React.FC<{
 
           {/* 50PX Per-Table Bump Bar inside Orders Pipeline (NO "Bump All") */}
           <div className={`w-full h-[50px] px-3 border-b flex items-center gap-2 shrink-0 ${ui.surface} ${ui.border}`}>
-            <span className="shrink-0 px-2 py-1 rounded-lg bg-[#ef4444]/15 border border-[#ef4444]/50 text-[#f87171] text-[10px] font-black tracking-wider">
+            <span className="shrink-0 px-2 py-1 rounded-lg bg-[var(--ds-danger)]/15 border border-[var(--ds-danger)]/50 text-[var(--ds-danger)] text-[10px] font-black tracking-wider">
               TABLES
             </span>
             <div className="flex items-center gap-2 overflow-x-auto flex-1 h-full no-scrollbar">
@@ -2142,7 +2209,7 @@ export const CounterApp: React.FC<{
                   onClick={() => scrollToStagePane(tab.id)}
                   className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-extrabold whitespace-nowrap cursor-pointer ${
                     active
-                      ? 'bg-[#f97316] border-[#f97316] text-white'
+                      ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
                       : `${ui.surface} ${ui.border}`
                   }`}
                 >
@@ -2168,11 +2235,11 @@ export const CounterApp: React.FC<{
           >
             {(
               [
-                {id: 'new' as const, title: 'New Orders', badgeCls: 'bg-[#eab308]/20 text-[#facc15]'},
-                {id: 'preparing' as const, title: 'Preparing (Kitchen)', badgeCls: 'bg-[#f97316]/20 text-[#f97316]'},
-                {id: 'ready' as const, title: 'Ready for Dispatch', badgeCls: 'bg-[#22c55e]/20 text-[#4ade80]'},
-                {id: 'on_way' as const, title: 'On Way (With Rider)', badgeCls: 'bg-[#0ea5e9]/20 text-[#38bdf8]'},
-                {id: 'cod_unpaid' as const, title: 'COD Cash Pending', badgeCls: 'bg-[#eab308]/20 text-[#facc15]'},
+                {id: 'new' as const, title: 'New Orders', badgeCls: 'bg-[var(--ds-warning)]/20 text-[var(--ds-warning)]'},
+                {id: 'preparing' as const, title: 'Preparing (Kitchen)', badgeCls: 'bg-[var(--ds-accent)]/20 text-[var(--ds-accent-text)]'},
+                {id: 'ready' as const, title: 'Ready for Dispatch', badgeCls: 'bg-[var(--ds-success)]/20 text-[var(--ds-success)]'},
+                {id: 'on_way' as const, title: 'On Way (With Rider)', badgeCls: 'bg-[var(--ds-accent)]/20 text-[var(--ds-accent-text)]'},
+                {id: 'cod_unpaid' as const, title: 'COD Cash Pending', badgeCls: 'bg-[var(--ds-warning)]/20 text-[var(--ds-warning)]'},
               ] as const
             ).map((pane) => {
               const list = stageBuckets[pane.id];
@@ -2208,7 +2275,7 @@ export const CounterApp: React.FC<{
             >
               <div className={`flex items-center justify-between px-3.5 py-3 border-b text-[13px] font-extrabold ${ui.elevated} ${ui.border}`}>
                 <strong>Today&apos;s Item Counts</strong>
-                <span className="px-2.5 py-0.5 rounded-full bg-[#f97316]/20 text-[#f97316] text-[11px] font-extrabold">
+                <span className="px-2.5 py-0.5 rounded-full bg-[var(--ds-accent)]/20 text-[var(--ds-accent-text)] text-[11px] font-extrabold">
                   {dailyItemCounts.reduce((s, x) => s + x.qty, 0)} sold
                 </span>
               </div>
@@ -2230,7 +2297,7 @@ export const CounterApp: React.FC<{
                         )}
                       </div>
                       <div className="text-right shrink-0">
-                        <div className="text-sm font-black text-[#f97316]">{row.qty}x</div>
+                        <div className="text-sm font-black text-[var(--ds-accent-text)]">{row.qty}x</div>
                         <div className={`text-[10px] font-semibold ${ui.muted}`}>items</div>
                       </div>
                     </div>
@@ -2395,7 +2462,7 @@ export const CounterApp: React.FC<{
                       }}
                       className={`py-2 px-2.5 rounded-xl border text-xs font-extrabold cursor-pointer ${
                         bumpNotes === preset.note
-                          ? 'bg-[#f97316] border-[#f97316] text-white'
+                          ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
                           : `${ui.surface} ${ui.border}`
                       }`}
                     >
@@ -2431,7 +2498,7 @@ export const CounterApp: React.FC<{
                 type="button"
                 disabled={bumpingSubmitting}
                 onClick={() => void handleConfirmBump()}
-                className="py-2.5 rounded-[13px] bg-[#ef4444] text-white font-extrabold text-xs shadow-[0_3px_0_#b91c1c] disabled:opacity-60 cursor-pointer"
+                className="py-2.5 rounded-[13px] bg-[var(--ds-danger)] text-white font-extrabold text-xs shadow-[0_3px_0_var(--ds-danger)] disabled:opacity-60 cursor-pointer"
               >
                 {bumpingSubmitting ? 'Bumping...' : 'Confirm Bump'}
               </button>
@@ -2472,10 +2539,10 @@ export const CounterApp: React.FC<{
                     addItemToCart(variantPickerItem, opt.variant || undefined);
                     setVariantPickerItem(null);
                   }}
-                  className={`w-full flex items-center justify-between px-3.5 py-3 rounded-[14px] border text-[13px] font-extrabold cursor-pointer ${ui.surface} ${ui.border} hover:border-[#f97316]`}
+                  className={`w-full flex items-center justify-between px-3.5 py-3 rounded-[14px] border text-[13px] font-extrabold cursor-pointer ${ui.surface} ${ui.border} hover:border-[var(--ds-accent)]`}
                 >
                   <span>{opt.label}</span>
-                  <span className="text-[#f97316]">
+                  <span className="text-[var(--ds-accent-text)]">
                     {formatPkr(opt.pricePkr)}
                   </span>
                 </button>
@@ -2506,7 +2573,7 @@ export const CounterApp: React.FC<{
                 <button
                   type="button"
                   onClick={() => setCart([])}
-                  className="px-2.5 py-1.5 rounded-[10px] bg-[#ef4444] text-white text-[11px] font-extrabold shadow-[0_2px_0_#b91c1c] cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-[10px] bg-[var(--ds-danger)] text-white text-[11px] font-extrabold shadow-[0_2px_0_var(--ds-danger)] cursor-pointer"
                 >
                   Clear
                 </button>
@@ -2535,7 +2602,7 @@ export const CounterApp: React.FC<{
                         <div className="text-[13px] font-extrabold truncate">{line.name}</div>
                         <div className={`text-[11px] ${ui.muted}`}>
                           {formatPkr(line.unitPricePkr)} each ·{' '}
-                          <span className="text-[#f97316] font-bold">
+                          <span className="text-[var(--ds-accent-text)] font-bold">
                             {formatPkr(line.lineTotalPkr)}
                           </span>
                         </div>
@@ -2544,7 +2611,7 @@ export const CounterApp: React.FC<{
                         <button
                           type="button"
                           onClick={() => updateCartLineQty(line.lineId, -1)}
-                          className="w-[26px] h-[26px] rounded-lg bg-[#f97316] text-white flex items-center justify-center cursor-pointer"
+                          className="w-[26px] h-[26px] rounded-lg bg-[var(--ds-accent)] text-white flex items-center justify-center cursor-pointer"
                         >
                           <Minus className="w-3.5 h-3.5" />
                         </button>
@@ -2554,7 +2621,7 @@ export const CounterApp: React.FC<{
                         <button
                           type="button"
                           onClick={() => updateCartLineQty(line.lineId, 1)}
-                          className="w-[26px] h-[26px] rounded-lg bg-[#f97316] text-white flex items-center justify-center cursor-pointer"
+                          className="w-[26px] h-[26px] rounded-lg bg-[var(--ds-accent)] text-white flex items-center justify-center cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" />
                         </button>
@@ -2575,7 +2642,7 @@ export const CounterApp: React.FC<{
                       onClick={() => setOrderType(mode)}
                       className={`py-2 rounded-xl border text-xs font-extrabold cursor-pointer ${
                         orderType === mode
-                          ? 'bg-[#f97316] border-[#f97316] text-white'
+                          ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
                           : `${ui.surface} ${ui.border}`
                       }`}
                     >
@@ -2604,10 +2671,10 @@ export const CounterApp: React.FC<{
                             onClick={() => setSelectedTableId(tbl.id)}
                             className={`flex flex-col items-center py-2 px-1 rounded-xl border text-xs font-extrabold cursor-pointer ${
                               selected
-                                ? 'bg-[#f97316] border-[#f97316] text-white'
+                                ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
                                 : occupied
-                                  ? 'border-[#ef4444]/50 bg-[#ef4444]/15'
-                                  : 'border-[#22c55e]/50 bg-[#22c55e]/12'
+                                  ? 'border-[var(--ds-danger)]/50 bg-[var(--ds-danger)]/15'
+                                  : 'border-[var(--ds-success)]/50 bg-[var(--ds-success)]/12'
                             }`}
                           >
                             <span>T{tbl.number}</span>
@@ -2617,7 +2684,7 @@ export const CounterApp: React.FC<{
                                   ? 'text-white'
                                   : occupied
                                     ? 'text-red-400'
-                                    : 'text-[#4ade80]'
+                                    : 'text-[var(--ds-success)]'
                               }`}
                             >
                               {occupied ? 'Busy' : 'Free'}
@@ -2631,7 +2698,7 @@ export const CounterApp: React.FC<{
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
                       <span className={`text-[11px] font-bold ${ui.muted}`}>Guests</span>
-                      <span className="px-2 py-0.5 rounded-full bg-[#f97316]/20 text-[#f97316] text-[11px] font-extrabold">
+                      <span className="px-2 py-0.5 rounded-full bg-[var(--ds-accent)]/20 text-[var(--ds-accent-text)] text-[11px] font-extrabold">
                         {activeGuestsValue} Guests
                       </span>
                     </div>
@@ -2646,7 +2713,7 @@ export const CounterApp: React.FC<{
                           }}
                           className={`py-2 rounded-xl border text-xs font-extrabold cursor-pointer ${
                             !customGuestMode && guestCount === n
-                              ? 'bg-[#f97316] border-[#f97316] text-white'
+                              ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
                               : `${ui.surface} ${ui.border}`
                           }`}
                         >
@@ -2658,7 +2725,7 @@ export const CounterApp: React.FC<{
                         onClick={() => setCustomGuestMode(true)}
                         className={`py-2 rounded-xl border text-xs font-extrabold cursor-pointer ${
                           customGuestMode
-                            ? 'bg-[#f97316] border-[#f97316] text-white'
+                            ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
                             : `${ui.surface} ${ui.border}`
                         }`}
                       >
@@ -2714,7 +2781,7 @@ export const CounterApp: React.FC<{
                       onClick={() => setPosPayStatus('unpaid')}
                       className={`py-2 rounded-xl border text-xs font-extrabold cursor-pointer ${
                         posPayStatus === 'unpaid'
-                          ? 'bg-[#f97316] border-[#f97316] text-white'
+                          ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
                           : `${ui.surface} ${ui.border}`
                       }`}
                     >
@@ -2725,7 +2792,7 @@ export const CounterApp: React.FC<{
                       onClick={() => setPosPayStatus('paid')}
                       className={`py-2 rounded-xl border text-xs font-extrabold cursor-pointer ${
                         posPayStatus === 'paid'
-                          ? 'bg-[#22c55e] border-[#22c55e] text-white'
+                          ? 'bg-[var(--ds-success)] border-[var(--ds-success)] text-white'
                           : `${ui.surface} ${ui.border}`
                       }`}
                     >
@@ -2748,9 +2815,9 @@ export const CounterApp: React.FC<{
               </div>
 
               {/* Grand Total Banner */}
-              <div className={`px-3.5 py-3 rounded-[14px] border border-[#f97316] flex items-center justify-between ${ui.surface}`}>
+              <div className={`px-3.5 py-3 rounded-[14px] border border-[var(--ds-accent)] flex items-center justify-between ${ui.surface}`}>
                 <span className="text-[15px] font-extrabold">Grand Total</span>
-                <strong className="text-lg font-black text-[#f97316]">
+                <strong className="text-lg font-black text-[var(--ds-accent-text)]">
                   {formatPkr(cartTotal)}
                 </strong>
               </div>
@@ -2761,7 +2828,7 @@ export const CounterApp: React.FC<{
                 type="button"
                 disabled={submittingOrder || cart.length === 0}
                 onClick={() => void submitCounterOrder('kitchen')}
-                className="py-2.5 rounded-[13px] bg-[#eab308] text-slate-950 font-extrabold text-xs shadow-[0_3px_0_#a16207] disabled:opacity-60 cursor-pointer"
+                className="py-2.5 rounded-[13px] bg-[var(--ds-warning)] text-slate-950 font-extrabold text-xs shadow-[0_3px_0_var(--ds-warning)] disabled:opacity-60 cursor-pointer"
               >
                 {submittingOrder ? 'Saving...' : 'Kitchen Print'}
               </button>
@@ -2769,7 +2836,7 @@ export const CounterApp: React.FC<{
                 type="button"
                 disabled={submittingOrder || cart.length === 0}
                 onClick={() => void submitCounterOrder('bill')}
-                className="py-2.5 rounded-[13px] bg-[#f97316] text-white font-extrabold text-xs shadow-[0_3px_0_#c2410c] disabled:opacity-60 cursor-pointer"
+                className="py-2.5 rounded-[13px] bg-[var(--ds-accent)] text-white font-extrabold text-xs shadow-[0_3px_0_var(--ds-accent-text)] disabled:opacity-60 cursor-pointer"
               >
                 {submittingOrder ? 'Saving...' : 'Print Bill'}
               </button>
@@ -2809,23 +2876,42 @@ export const CounterApp: React.FC<{
                   No delivery riders registered yet.
                 </div>
               ) : (
-                riders.map((rider: RiderRecord) => {
+                (() => {
+                const activeByRider: Record<string, number> = {};
+                for (const a of riderAssignments) {
+                  if (a.riderId && !['delivered', 'completed', 'cancelled', 'failed'].includes(String(a.status || '').toLowerCase())) {
+                    activeByRider[a.riderId] = (activeByRider[a.riderId] || 0) + 1;
+                  }
+                }
+                const recommended = resolveBestAvailableRider(riders, activeByRider);
+                const ordered = recommended
+                  ? [recommended, ...riders.filter((r) => r.id !== recommended.id)]
+                  : riders;
+                return ordered.map((rider: RiderRecord) => {
                   const isRiderOnline = Boolean(rider.isOnline);
+                  const isBest = recommended?.id === rider.id;
+                  const activeCount = activeByRider[rider.id] || 0;
                   return (
                     <div
                       key={rider.id}
-                      className={`flex items-center justify-between gap-2 p-3 rounded-2xl border ${ui.surface} ${ui.border}`}
+                      className={`flex items-center justify-between gap-2 p-3 rounded-[var(--ds-radius-card)] border ${
+                        isBest
+                          ? 'border-[var(--ds-accent)] bg-[var(--ds-accent-soft)]'
+                          : `${ui.surface} ${ui.border}`
+                      }`}
                     >
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-sm font-extrabold">
-                          <Bike className="w-4 h-4 text-[#f97316]" />
+                        <div className="flex items-center gap-1.5 text-sm font-semibold">
+                          <Bike className="w-4 h-4 text-[var(--ds-accent-text)]" />
                           <span className="truncate">{rider.name}</span>
+                          {isBest && (
+                            <span className="text-[11px] font-medium text-[var(--ds-accent-text)]">
+                              · Best match
+                            </span>
+                          )}
                         </div>
-                        <div className={`text-[11px] ${ui.muted}`}>
-                          {rider.phone} ·{' '}
-                          <span className={isRiderOnline ? 'text-[#4ade80]' : 'text-[#eab308]'}>
-                            {isRiderOnline ? 'online' : 'offline'}
-                          </span>
+                        <div className={`text-xs ${ui.muted}`}>
+                          {rider.phone} · {isRiderOnline ? 'Online' : 'Offline'} · {activeCount} active
                         </div>
                       </div>
                       <button
@@ -2834,13 +2920,14 @@ export const CounterApp: React.FC<{
                           await assignRiderToOrder(assignRiderOrder, rider, {allowReassign: true});
                           setAssignRiderOrder(null);
                         }}
-                        className="px-3 py-2 rounded-[11px] bg-[#f97316] text-white text-xs font-extrabold shadow-[0_2px_0_#c2410c] shrink-0 cursor-pointer"
+                        className="min-h-[44px] px-4 rounded-[var(--ds-radius-control)] bg-[var(--ds-primary)] text-[var(--ds-primary-text)] text-xs font-semibold shrink-0 cursor-pointer"
                       >
                         Assign
                       </button>
                     </div>
                   );
-                })
+                });
+              })()
               )}
             </div>
           </div>
@@ -2965,13 +3052,13 @@ export const CounterApp: React.FC<{
               <div className="grid grid-cols-2 gap-2.5">
                 <div className={`p-3 rounded-[14px] border text-center ${ui.surface} ${ui.border}`}>
                   <span className={`text-[11px] block ${ui.muted}`}>Today&apos;s Orders</span>
-                  <strong className="text-xl font-black text-[#f97316] block mt-0.5">
+                  <strong className="text-xl font-black text-[var(--ds-accent-text)] block mt-0.5">
                     {todayOrderCount}
                   </strong>
                 </div>
                 <div className={`p-3 rounded-[14px] border text-center ${ui.surface} ${ui.border}`}>
                   <span className={`text-[11px] block ${ui.muted}`}>Queued Sync</span>
-                  <strong className="text-xl font-black text-[#f97316] block mt-0.5">
+                  <strong className="text-xl font-black text-[var(--ds-accent-text)] block mt-0.5">
                     {pendingSyncCount}
                   </strong>
                 </div>
@@ -2980,7 +3067,7 @@ export const CounterApp: React.FC<{
               <button
                 type="button"
                 onClick={() => void flushSyncQueue(true).then(() => refreshOrdersNow())}
-                className="w-full py-2.5 rounded-[13px] bg-[#22c55e] text-white font-extrabold text-xs shadow-[0_3px_0_#15803d] flex items-center justify-center gap-1.5 cursor-pointer"
+                className="w-full py-2.5 rounded-[13px] bg-[var(--ds-success)] text-white font-extrabold text-xs shadow-[0_3px_0_var(--ds-success)] flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>Sync Queue to Admin Now</span>
@@ -3002,7 +3089,7 @@ export const CounterApp: React.FC<{
                   <button
                     type="button"
                     onClick={handleSaveOperatorName}
-                    className="px-4 py-2 rounded-[12px] bg-[#f97316] text-white font-extrabold text-xs shadow-[0_2px_0_#c2410c] cursor-pointer"
+                    className="px-4 py-2 rounded-[12px] bg-[var(--ds-accent)] text-white font-extrabold text-xs shadow-[0_2px_0_var(--ds-accent-text)] cursor-pointer"
                   >
                     Save
                   </button>
@@ -3020,7 +3107,7 @@ export const CounterApp: React.FC<{
                     onClick={() => handleSetPrintMode('rawbt')}
                     className={`py-2 rounded-xl border text-xs font-extrabold cursor-pointer ${
                       printMode === 'rawbt'
-                        ? 'bg-[#f97316] border-[#f97316] text-white'
+                        ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
                         : `${ui.surface} ${ui.border}`
                     }`}
                   >
@@ -3031,7 +3118,7 @@ export const CounterApp: React.FC<{
                     onClick={() => handleSetPrintMode('browser')}
                     className={`py-2 rounded-xl border text-xs font-extrabold cursor-pointer ${
                       printMode === 'browser'
-                        ? 'bg-[#f97316] border-[#f97316] text-white'
+                        ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
                         : `${ui.surface} ${ui.border}`
                     }`}
                   >
@@ -3039,7 +3126,7 @@ export const CounterApp: React.FC<{
                   </button>
                 </div>
                 {rawbtStatus && (
-                  <p className={`text-[10px] mt-1.5 ${rawbtStatus.rawbtInstalled ? 'text-[#4ade80]' : 'text-[#eab308]'}`}>
+                  <p className={`text-[10px] mt-1.5 ${rawbtStatus.rawbtInstalled ? 'text-[var(--ds-success)]' : 'text-[var(--ds-warning)]'}`}>
                     {rawbtStatus.summary}
                   </p>
                 )}
@@ -3058,7 +3145,7 @@ export const CounterApp: React.FC<{
                       onClick={() => handleSetTransport(mode)}
                       className={`py-2 rounded-xl border text-xs font-extrabold capitalize cursor-pointer ${
                         rawbtTransport === mode
-                          ? 'bg-[#f97316] border-[#f97316] text-white'
+                          ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
                           : `${ui.surface} ${ui.border}`
                       }`}
                     >
@@ -3081,7 +3168,7 @@ export const CounterApp: React.FC<{
                       onClick={() => handleSetPaperWidth(w)}
                       className={`py-2 rounded-xl border text-xs font-extrabold cursor-pointer ${
                         paperWidth === w
-                          ? 'bg-[#f97316] border-[#f97316] text-white'
+                          ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
                           : `${ui.surface} ${ui.border}`
                       }`}
                     >
@@ -3102,7 +3189,7 @@ export const CounterApp: React.FC<{
                     onClick={() => setThemeMode('dark')}
                     className={`py-2 rounded-xl border text-xs font-extrabold cursor-pointer ${
                       themeMode === 'dark'
-                        ? 'bg-[#f97316] border-[#f97316] text-white'
+                        ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
                         : `${ui.surface} ${ui.border}`
                     }`}
                   >
@@ -3113,7 +3200,7 @@ export const CounterApp: React.FC<{
                     onClick={() => setThemeMode('light')}
                     className={`py-2 rounded-xl border text-xs font-extrabold cursor-pointer ${
                       themeMode === 'light'
-                        ? 'bg-[#f97316] border-[#f97316] text-white'
+                        ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
                         : `${ui.surface} ${ui.border}`
                     }`}
                   >
@@ -3132,7 +3219,7 @@ export const CounterApp: React.FC<{
                   }}
                   className={`w-full py-2.5 rounded-[13px] font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer ${ui.neutralBtn}`}
                 >
-                  <Tag className="w-3.5 h-3.5 text-[#f97316]" />
+                  <Tag className="w-3.5 h-3.5 text-[var(--ds-accent-text)]" />
                   <span>{canManageOffers ? 'Manage Daily Offers' : 'View Daily Offers'}</span>
                 </button>
 
@@ -3140,7 +3227,7 @@ export const CounterApp: React.FC<{
                   type="button"
                   disabled={testingPrint}
                   onClick={() => void handleRunTestPrint()}
-                  className="w-full py-2.5 rounded-[13px] bg-[#eab308] text-slate-950 font-extrabold text-xs shadow-[0_3px_0_#a16207] disabled:opacity-60 cursor-pointer"
+                  className="w-full py-2.5 rounded-[13px] bg-[var(--ds-warning)] text-slate-950 font-extrabold text-xs shadow-[0_3px_0_var(--ds-warning)] disabled:opacity-60 cursor-pointer"
                 >
                   {testingPrint ? 'Printing Test Slip...' : 'Test RawBT Printer'}
                 </button>
@@ -3158,20 +3245,20 @@ export const CounterApp: React.FC<{
                 </button>
 
                 {isAuthorizedAdmin && adminProfile?.role !== 'counter' ? (
-                  <div className="p-2.5 rounded-xl bg-[#eab308]/10 border border-[#eab308]/35 text-[11px] text-[#facc15]">
+                  <div className="p-2.5 rounded-xl bg-[var(--ds-warning)]/10 border border-[var(--ds-warning)]/35 text-[11px] text-[var(--ds-warning)]">
                     Admin / Owner accounts are protected and cannot be deleted from Counter POS.
                   </div>
                 ) : !confirmDeleteAccount ? (
                   <button
                     type="button"
                     onClick={() => setConfirmDeleteAccount(true)}
-                    className="w-full py-2.5 rounded-[13px] bg-[#ef4444] text-white font-extrabold text-xs shadow-[0_3px_0_#b91c1c] flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="w-full py-2.5 rounded-[13px] bg-[var(--ds-danger)] text-white font-extrabold text-xs shadow-[0_3px_0_var(--ds-danger)] flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>Delete Counter Account</span>
                   </button>
                 ) : (
-                  <div className="p-3 rounded-xl bg-[#ef4444]/15 border border-[#ef4444]/45 space-y-2 text-xs">
+                  <div className="p-3 rounded-xl bg-[var(--ds-danger)]/15 border border-[var(--ds-danger)]/45 space-y-2 text-xs">
                     <div className="font-extrabold text-red-300">Confirm permanent deletion?</div>
                     <p className={`text-[11px] ${ui.muted}`}>
                       This removes your Counter staff access and signs you out on this device.
@@ -3188,7 +3275,7 @@ export const CounterApp: React.FC<{
                         type="button"
                         disabled={deletingAccount}
                         onClick={() => void handleDeleteAccount()}
-                        className="py-2 rounded-lg bg-[#ef4444] text-white font-extrabold text-xs cursor-pointer disabled:opacity-60"
+                        className="py-2 rounded-lg bg-[var(--ds-danger)] text-white font-extrabold text-xs cursor-pointer disabled:opacity-60"
                       >
                         {deletingAccount ? 'Deleting...' : 'Confirm Delete'}
                       </button>
@@ -3244,7 +3331,7 @@ export const CounterApp: React.FC<{
                 type="button"
                 disabled={rejectSubmitting}
                 onClick={() => void handleConfirmRejectOrder()}
-                className="py-2.5 rounded-[13px] bg-[#ef4444] text-white font-extrabold text-xs shadow-[0_3px_0_#b91c1c] cursor-pointer disabled:opacity-60"
+                className="py-2.5 rounded-[13px] bg-[var(--ds-danger)] text-white font-extrabold text-xs shadow-[0_3px_0_var(--ds-danger)] cursor-pointer disabled:opacity-60"
               >
                 {rejectSubmitting ? 'Rejecting...' : 'Confirm Reject'}
               </button>
@@ -3315,7 +3402,7 @@ export const CounterApp: React.FC<{
                 type="button"
                 disabled={confirmingHandover}
                 onClick={() => void handleConfirmCodHandover()}
-                className="py-2.5 rounded-[13px] bg-[#22c55e] text-white font-extrabold text-xs shadow-[0_3px_0_#15803d] cursor-pointer disabled:opacity-60"
+                className="py-2.5 rounded-[13px] bg-[var(--ds-success)] text-white font-extrabold text-xs shadow-[0_3px_0_var(--ds-success)] cursor-pointer disabled:opacity-60"
               >
                 {confirmingHandover ? 'Saving...' : 'Confirm Cash'}
               </button>
@@ -3326,7 +3413,7 @@ export const CounterApp: React.FC<{
 
       {/* FULL-SCREEN WHATSAPP BOT ORDER IMPORT SCREEN */}
       {whatsappBotOpen && (
-        <div className="fixed inset-0 z-50 bg-[#070b14] text-white overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-[var(--ds-surface)] text-white overflow-y-auto">
           <WhatsAppOrderBotView
             embeddedInCounter
             onClose={() => setWhatsappBotOpen(false)}
@@ -3369,7 +3456,7 @@ export const CounterApp: React.FC<{
           >
             <div className={`flex items-center justify-between px-4 py-3.5 border-b ${ui.glass}`}>
               <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-[#f97316]" />
+                <Sparkles className="w-4 h-4 text-[var(--ds-accent-text)]" />
                 <h3 className="text-base font-extrabold">Daily Offers</h3>
               </div>
               <button
@@ -3399,7 +3486,7 @@ export const CounterApp: React.FC<{
           >
             <div className={`flex items-center justify-between px-4 py-3.5 border-b ${ui.glass}`}>
               <div className="flex items-center gap-2">
-                <Bell className="w-4 h-4 text-[#f97316]" />
+                <Bell className="w-4 h-4 text-[var(--ds-accent-text)]" />
                 <h3 className="text-base font-extrabold">Counter Notification Settings</h3>
               </div>
               <button
@@ -3427,13 +3514,13 @@ export const CounterApp: React.FC<{
               onClick={() => dismissToast(toast.id)}
               className={`px-4 py-2 rounded-full border text-xs font-extrabold shadow-xl flex items-center gap-1.5 cursor-pointer ${
                 toast.type === 'error'
-                  ? 'bg-[#7f1d1d] border-[#ef4444] text-white'
+                  ? 'bg-[var(--ds-danger-bg)] border-[var(--ds-danger)] text-white'
                   : toast.type === 'warning'
-                    ? 'bg-[#422006] border-[#eab308] text-yellow-200'
-                    : 'bg-[#0f172a] border-[#f97316] text-white'
+                    ? 'bg-[var(--ds-warning-bg)] border-[var(--ds-warning)] text-yellow-200'
+                    : 'bg-[var(--ds-surface)] border-[var(--ds-accent)] text-white'
               }`}
             >
-              {toast.type === 'success' && <CheckCircle2 className="w-3.5 h-3.5 text-[#4ade80]" />}
+              {toast.type === 'success' && <CheckCircle2 className="w-3.5 h-3.5 text-[var(--ds-success)]" />}
               <span>{toast.text}</span>
             </button>
           ))}

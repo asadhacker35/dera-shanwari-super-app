@@ -46,18 +46,10 @@ test('All apps share identical Firebase projectId and named Firestore database I
     'ai-studio-android-derashan-98dceec4-93fc-4e01-84ca-3f9b56493693',
   );
 
-  for (const portal of ['customer', 'admin', 'counter', 'waiter', 'rider']) {
-    const firebaseJs = readText(`Dera-Shanwari/${portal}/js/firebase.js`);
-    assert.match(firebaseJs, new RegExp(rootConfig.projectId), `${portal} projectId mismatch`);
-    assert.match(
-      firebaseJs,
-      new RegExp(rootConfig.firestoreDatabaseId),
-      `${portal} firestoreDatabaseId mismatch`,
-    );
-  }
-
-  const functionsCode = readText('functions/src/index.ts');
-  assert.match(functionsCode, new RegExp(rootConfig.firestoreDatabaseId));
+  const firebaseTs = readText('src/firebase.ts');
+  assert.match(firebaseTs, /firebase-applet-config\.json/);
+  assert.equal(fs.existsSync(path.resolve('Dera-Shanwari')), false);
+  assert.equal(fs.existsSync(path.resolve('functions')), false);
 });
 
 test('Dynamic RBAC permissions: Counter defaults, explicit denials, UID binding, and instant revocation', () => {
@@ -101,10 +93,9 @@ test('Dynamic RBAC permissions: Counter defaults, explicit denials, UID binding,
   assert.equal(hasStaffPermission(null, 'viewReports', true), true);
 });
 
-test('Firestore Rules enforce strict Firebase-only read-only public allowlist with byte parity', () => {
+test('Firestore Rules enforce strict Firebase-only read-only public allowlist', () => {
   const rules = readText('firestore.rules');
-  const dbRules = readText('database/firestore.rules');
-  assert.equal(rules, dbRules, 'database/firestore.rules drifted from root');
+  assert.equal(fs.existsSync(path.resolve('database/firestore.rules')), false);
 
   // Only the single Super Admin owner email is hardcoded in rules
   const hardcodedEmails = Array.from(
@@ -140,20 +131,12 @@ test('Firestore Rules enforce strict Firebase-only read-only public allowlist wi
 });
 
 
-test('Standalone apps enforce schema compliance (createdBy), UID check, and live revocation listeners', () => {
-  const adminStaffJs = readText('Dera-Shanwari/admin/js/staff.js');
-  assert.match(adminStaffJs, /createdBy:/);
-  assert.doesNotMatch(adminStaffJs, /grantedBy:/);
-  assert.match(adminStaffJs, /permissions:/);
-
-  for (const portal of ['counter', 'waiter', 'rider']) {
-    const authJs = readText(`Dera-Shanwari/${portal}/js/auth.js`);
-    const appJs = readText(`Dera-Shanwari/${portal}/js/app.js`);
-    assert.match(authJs, /data\.status !== 'active'/, `${portal} must check status === active`);
-    assert.match(authJs, /data\.uid !== user\.uid/, `${portal} must enforce UID match`);
-    assert.match(authJs, /onSnapshot\(/, `${portal} must subscribe live for revocation`);
-    assert.match(appJs, /permUnsub =/, `${portal} app must manage live permission watcher`);
-  }
+test('Active web app enforces schema compliance, UID checks, and live revocation listeners', () => {
+  const staffView = readText('src/components/StaffAccessView.tsx');
+  assert.match(staffView, /permissions/);
+  const ctx = readText('src/context/AdminDataContext.tsx');
+  assert.match(ctx, /onSnapshot\(/);
+  assert.match(ctx, /hasStaffPermission\(/);
 });
 
 test('POST /api/admin/staff/resolve-uid enforces Super Admin lock and resolves Auth UID gracefully', async () => {
@@ -259,35 +242,24 @@ test('POST /api/admin/staff/resolve-uid enforces Super Admin lock and resolves A
   }
 });
 
-test('Counter online-order accept fixes: Firebase-only rules, React context/UI, standalone publicOrderTracking, and README', () => {
+test('Counter online-order accept fixes: Firebase-only rules, React context/UI, and concise README', () => {
   const rules = readText('firestore.rules');
   assert.equal(rules.includes('match /orders/{orderId}'), true);
   assert.match(rules, /allow read, write: if false;/);
 
-  // 4. Standalone Counter JS files write valid publicOrderTracking payloads (id, paymentMethod, paymentStatus, totalPkr; never orderId)
-  for (const file of ['orders.js', 'pos.js', 'tables.js', 'riders.js']) {
-    const src = readText(`Dera-Shanwari/counter/js/${file}`);
-    assert.match(src, /publicOrderTracking/, `${file} should sync publicOrderTracking`);
-    assert.doesNotMatch(src, /orderId\s*:/, `${file} must not write forbidden orderId field to publicOrderTracking`);
-    assert.match(src, /paymentMethod\s*[:,]/, `${file} must include paymentMethod in publicOrderTracking`);
-    assert.match(src, /paymentStatus\s*:/, `${file} must include paymentStatus in publicOrderTracking`);
-    assert.match(src, /totalPkr\s*:/, `${file} must include totalPkr in publicOrderTracking`);
-  }
-
-  // 5. React AdminDataContext requires emailVerified, clears workspace cache on logout/revocation, syncs permissions to admins/{uid}
+  // React AdminDataContext requires emailVerified, clears workspace cache on logout/revocation, syncs permissions
   const ctx = readText('src/context/AdminDataContext.tsx');
   assert.match(ctx, /clearWorkspaceSnapshot\(\)/);
   assert.match(ctx, /user\s*&&\s*user\.emailVerified\s*&&\s*\(\(currentAuthRecord && hasPortalAccess\(currentAuthRecord, 'counter', false\)\)/);
   assert.match(ctx, /hasStaffPermission\(/);
 
-  // 6. StaffAccessView recomputes granularPerms on role toggle (both add and remove)
+  // StaffAccessView recomputes granularPerms on role toggle (both add and remove)
   const staffView = readText('src/components/StaffAccessView.tsx');
   assert.match(staffView, /const next = prev\.filter\([\s\S]*?setGranularPerms\(\s*buildDefaultPermissionsForRoles\(next/);
 
-  // 7. Comprehensive README exists in root and Dera-Shanwari/documentation and stays identical
-  const rootReadme = readText('DERA_SHANWARI_ACCESS_AND_WORKFLOW_README.md');
-  const docsReadme = readText('Dera-Shanwari/documentation/ACCESS_AND_WORKFLOW_README.md');
-  assert.equal(rootReadme, docsReadme, 'README copies must remain identical');
-  assert.ok(rootReadme.length > 5000, 'README should contain full access matrix and workflows');
+  // Concise root README exists and documents setup & deploy
+  const rootReadme = readText('README.md');
+  assert.match(rootReadme, /Firebase/i);
+  assert.match(rootReadme, /npm run build/);
 });
 

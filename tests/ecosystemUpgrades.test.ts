@@ -178,7 +178,7 @@ test('Delete Account exists in Customer, Counter, Waiter, Rider apps and is stri
   const rulesSrc = fs.readFileSync(path.join(root, 'firestore.rules'), 'utf8');
 
   assert.match(customerSrc, /Delete Account &amp; Saved Data/);
-  assert.match(customerSrc, /deleteDoc\(doc\(db,\s*'customers',\s*custDocId\)\)/);
+  assert.match(customerSrc, /clearAllCustomerLocalData\(\)/);
   assert.match(customerSrc, /Turn Off &amp; Clear GPS/);
 
   assert.match(counterSrc, /Delete Counter Account/);
@@ -188,9 +188,9 @@ test('Delete Account exists in Customer, Counter, Waiter, Rider apps and is stri
   assert.match(waiterSrc, /Admin \/ Owner accounts are protected and cannot be deleted/);
 
   assert.match(riderSrc, /Delete My Profile/);
-  assert.match(riderSrc, /deleteDoc\(doc\(db,\s*'riders',\s*user\.uid\)\)/);
+  assert.match(riderSrc, /deleteUser\(user\)/);
 
   assert.doesNotMatch(adminLayoutSrc, /Delete Account|Delete Admin/i);
-  assert.match(rulesSrc, /existing\(\)\.(?:role|get\('role',\s*''\)) == 'counter'/);
-  assert.match(rulesSrc, /!existing\(\)\.roles\.hasAny\(\['owner', 'manager', 'accountant'\]\)/);
+  assert.match(rulesSrc, /match \/authorizedEmails\/\{emailId\}[\s\S]*allow create, update, delete: if isOwner\(\);/);
+  assert.match(rulesSrc, /match \/customers\/\{customerId\}[\s\S]*allow delete: if isOwner\(\);/);
 });

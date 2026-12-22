@@ -1,4 +1,5 @@
 import {app, registerWebPushFcmToken} from '../firebase';
+import {apiUrl} from './apiClient';
 import {
   getNotificationPermissionState,
   registerNotificationServiceWorker,
@@ -7,7 +8,7 @@ import {
   type SystemNotificationPermission,
 } from './notifications';
 
-export type ClientPushPortal = 'admin' | 'counter' | 'waiter' | 'rider';
+export type ClientPushPortal = 'admin' | 'counter' | 'waiter' | 'rider' | 'customer';
 
 export interface PortalPushStatus {
   portal: ClientPushPortal;
@@ -152,7 +153,7 @@ export async function syncPortalPushRegistration(params: {
     typeof params.enabled === 'boolean' ? params.enabled : getLocalPushEnabledPreference(params.portal);
 
   try {
-    const resp = await fetch('/api/push/register', {
+    const resp = await fetch(apiUrl('/api/push/register'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -220,7 +221,7 @@ export async function unregisterPortalPush(params: {
   setCachedTokenForPortal(params.portal, null);
   if (!params.idToken) return;
   try {
-    await fetch('/api/push/unregister', {
+    await fetch(apiUrl('/api/push/unregister'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -245,7 +246,7 @@ export async function setPortalPushEnabled(params: {
   const deviceId = getOrCreatePushDeviceId();
   setLocalPushEnabledPreference(params.portal, params.enabled);
   try {
-    const resp = await fetch('/api/push/preferences', {
+    const resp = await fetch(apiUrl('/api/push/preferences'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -282,7 +283,9 @@ export async function fetchPortalPushStatus(params: {
 
   try {
     const resp = await fetch(
-      `/api/push/status?portal=${encodeURIComponent(params.portal)}&deviceId=${encodeURIComponent(deviceId)}`,
+      apiUrl(
+        `/api/push/status?portal=${encodeURIComponent(params.portal)}&deviceId=${encodeURIComponent(deviceId)}`,
+      ),
       {
         headers: {Authorization: `Bearer ${params.idToken}`},
       },
@@ -325,7 +328,7 @@ export async function fetchPortalPushStatus(params: {
     } else if (!data.tokenRegistered) {
       reason = 'This device does not have an active FCM token registered yet.';
     } else if (!data.fcmPushConfigured) {
-      reason = 'Backend FIREBASE_SERVICE_ACCOUNT_JSON is not configured for FCM HTTP v1 delivery.';
+      reason = 'Push notification server credentials are not configured yet for FCM HTTP v1 delivery.';
     }
 
     return {
@@ -371,7 +374,7 @@ export async function sendPortalTestPush(params: {
   reason?: string;
 }> {
   try {
-    const resp = await fetch('/api/push/test', {
+    const resp = await fetch(apiUrl('/api/push/test'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -482,7 +485,7 @@ export async function triggerNewOrderPushNotification(params: {
     if (params.idToken) {
       headers.Authorization = `Bearer ${params.idToken}`;
     }
-    await fetch('/api/push/notify-new-order', {
+    await fetch(apiUrl('/api/push/notify-new-order'), {
       method: 'POST',
       headers,
       body: JSON.stringify({

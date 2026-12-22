@@ -1,4 +1,0 @@
--keep class com.derashanwari.waiter.models.** { *; }
--keepattributes Signature
--keepattributes *Annotation*
--dontwarn com.google.firebase.**

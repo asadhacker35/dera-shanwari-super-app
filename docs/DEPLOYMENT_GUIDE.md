@@ -1,150 +1,93 @@
-# Deployment, Build & Rollback Guide
+# Deployment Guide
 
-This guide covers local installation, production builds, rollback-ready Firebase Hosting deployment for **Dera Shanwari Super App** (`derashanwariss.cc.cd`), and Owner-approved deployment of Firestore/Storage rules and Cloud Functions.
+Deployment guide for **Dera Shanwari Super App** (React 19 + Vite + Express `server.ts` + Firebase Auth + Cloud Firestore).
+
+> **Note:** Changes to security rules, indexes, Hosting, and server configuration are staged locally. The owner should review and run deployment commands manually.
 
 ---
 
-## 1. Production Environment Identifiers
+## 1. Environment Identifiers
 
 - **Firebase Project ID**: `gen-lang-client-0720723059`
-- **Firestore Enterprise Database ID**: `ai-studio-android-derashan-98dceec4-93fc-4e01-84ca-3f9b56493693` (`asia-south1`)
-- **Firebase Storage Bucket**: `gen-lang-client-0720723059.firebasestorage.app`
-- **Production Custom Domain**: `derashanwariss.cc.cd` (must be preserved — do **not** delete or detach custom domain mappings)
-- **Bootstrapped Owner Account**: `derashanwariresturantfastfood@gmail.com`
+- **Firestore Database ID**: `ai-studio-android-derashan-98dceec4-93fc-4e01-84ca-3f9b56493693`
+- **Owner Account**: `derashanwariresturantfastfood@gmail.com`
+- **Single Service Worker**: `public/sw-notifications.js`
+- **Role Manifests**: `public/manifests/{customer,counter,waiter,rider,admin}.webmanifest`
 
 ---
 
-## 2. Installation & Local Build
+## 2. Environment Variables
 
-### Prerequisites
-- Node.js `22+` and `npm`
-- Firebase CLI (`npm install -g firebase-tools`) signed in with Owner credentials (`derashanwariresturantfastfood@gmail.com`)
+Configure these in `.env` (or Cloud Run / hosting secrets — never commit secrets):
 
-### Step-by-Step Build & Pre-Flight Verification
+| Variable | Scope | Purpose |
+| --- | --- | --- |
+| `PORT` | Server | HTTP port (default `3000`) |
+| `APP_URL` | Server | Public app origin allowed by CORS & push links |
+| `CORS_ORIGINS` | Server | Comma-separated extra allowed origins |
+| `GEMINI_API_KEY` | Server | Optional AI helper endpoints (`/api/ai/*`) |
+| `REQUIRE_APP_CHECK` | Server | Set `true` to require `X-Firebase-AppCheck` on `POST /api/orders/create` |
+| `VITE_GOOGLE_MAPS_API_KEY` | Client | Optional embedded map (falls back to external Google Maps links) |
+| `VITE_ENABLE_DEMO` | Client | Keep unset/`false` in production; `true` enables demo portal button |
+| `VITE_USE_SERVER_ORDER_CREATE` | Client | Opt-in flag to route customer checkout through `POST /api/orders/create` (requires IAM `roles/datastore.user` on server) |
+
+---
+
+## 3. Build & Pre-Flight Checks
+
 ```bash
-# 1. Install dependencies
 npm install
-
-# 2. Static TypeScript verification (must exit 0)
 npm run lint
-
-# 3. Run full automated unit & integration suite (89 tests)
-npx tsx --test tests/*.test.ts tests/**/*.test.ts
-
-# 4. Lint Firestore security rules (must exit 0)
-npx eslint firestore.rules
-
-# 5. Build production PWA bundle (outputs dist/ with sw.js & manifest.webmanifest)
+DERA_SERVER_IMPORT_ONLY=1 npx --yes tsx --test tests/unit/*.test.ts
 npm run build
 ```
 
-Verify that `dist/` contains:
-- `index.html`
-- `manifest.webmanifest`
-- `sw.js` (Workbox service worker)
-- `assets/*` (hashed immutable chunks)
+Verify `dist/` contains `index.html`, `sw-notifications.js`, `version.json`, `manifests/*.webmanifest`, and hashed `assets/*`.
 
 ---
 
-## 3. Firebase Hosting Deployment (Rollback-Ready)
+## 4. Hosting Deployment (Firebase Hosting)
 
-`firebase.json` configures SPA rewrites (`** -> /index.html`) so all 5 portals (`/`, `/admin`, `/counter`, `/waiter`, `/rider`) resolve cleanly while preserving `Cache-Control: no-cache, no-store, must-revalidate` on `/sw.js`, `/manifest.webmanifest`, and `/index.html`, and immutable 1-year caching on `/assets/**`.
-
-### Step 1: Preview on a Temporary Hosting Channel (Zero Production Risk)
-Before touching `derashanwariss.cc.cd`, deploy to a preview channel and smoke-test all 5 routes:
 ```bash
-firebase hosting:channel:deploy preflight-check \
-  --project gen-lang-client-0720723059 \
-  --expires 7d
-```
+# Preview channel first
+firebase hosting:channel:deploy preflight-check --project gen-lang-client-0720723059 --expires 7d
 
-### Step 2: Deploy Hosting to Production (`derashanwariss.cc.cd`)
-Once preflight checks pass, deploy Hosting **only** (leaving rules and functions untouched until explicitly approved):
-```bash
+# Production release (only after smoke check passes)
 firebase deploy --only hosting --project gen-lang-client-0720723059
 ```
-> **Domain Preservation Note**: `firebase deploy --only hosting` updates the active release served on `derashanwariss.cc.cd` without modifying DNS records, SSL certificates, or custom domain bindings.
 
-### Step 3: Instant Rollback Procedure
-If an issue is discovered after release, roll back immediately from the Firebase Console or CLI:
-1. **Firebase Console**: Open **Hosting -> Release history** for `gen-lang-client-0720723059`, click the three-dot menu on the previous known-good release, and select **Rollback**.
-2. **CLI**:
-   ```bash
-   firebase hosting:clone \
-     gen-lang-client-0720723059:<PREVIOUS_VERSION_ID> \
-     gen-lang-client-0720723059:live
-   ```
-Because `/sw.js` and `/index.html` are served with `no-cache, no-store, must-revalidate`, client PWAs pick up the rolled-back release on next reload.
+All portals resolve via SPA rewrite to `index.html`:
+- Customer: `/`
+- Admin: `/admin` or `/?mode=admin`
+- Counter: `/counter` or `/?mode=counter`
+- Waiter: `/waiter` or `/?mode=waiter`
+- Rider: `/rider` or `/?mode=rider`
+- Kitchen Display: `/?mode=kitchen` (enable **Kitchen display mode** in Admin → Settings)
 
 ---
 
-## 4. Security Rules Deployment (Owner Approval Required)
+## 5. Express Server Deployment (Cloud Run or Local Restaurant PC)
 
-> **WARNING — Owner Approval Gate**: Updated `firestore.rules` and `storage.rules` are staged locally in the repository and **must NOT be released to production without explicit Owner review and approval**.
+The Express server (`server.ts`) serves API endpoints (`/api/orders/create`, `/api/push/*`, `/api/print/tcp`, `/api/ai/*`) and the built frontend:
 
-Before releasing:
-1. Review diffs in `firestore.rules` and `storage.rules`.
-2. Validate syntax locally:
-   ```bash
-   npx eslint firestore.rules
-   ```
-3. Once approved by the Owner, deploy rules and indexes:
-   ```bash
-   firebase deploy --only firestore:rules,firestore:indexes,storage \
-     --project gen-lang-client-0720723059
-   ```
-
----
-
-## 5. Cloud Functions Deployment (Blaze Billing & API Prerequisites)
-
-> **WARNING — Billing & API Enablement Required**: Deploying `functions/` (`setStaffAccess` callable and `onOrderStatusChangeAudit` Firestore trigger, Node.js 22 runtime, `us-east1`) requires:
-> 1. **Blaze (pay-as-you-go) billing** attached to project `gen-lang-client-0720723059`.
-> 2. **Owner-approved API enablement** for the following Google Cloud APIs:
->    - `cloudfunctions.googleapis.com`
->    - `cloudbuild.googleapis.com`
->    - `run.googleapis.com`
->    - `artifactregistry.googleapis.com`
-
-### Build & Deploy Steps (After Owner Approves Billing & APIs)
-```bash
-# 1. Install and compile Functions TypeScript source
-npm --prefix functions install
-npm --prefix functions run build
-
-# 2. Enable required APIs (Owner-approved)
-gcloud services enable \
-  cloudfunctions.googleapis.com \
-  cloudbuild.googleapis.com \
-  run.googleapis.com \
-  artifactregistry.googleapis.com \
-  --project=gen-lang-client-0720723059
-
-# 3. Deploy Cloud Functions
-firebase deploy --only functions --project gen-lang-client-0720723059
-```
-
----
-
-## 6. Express Server & Wi-Fi/LAN TCP Print Bridge (Optional On-Premise Host)
-
-When running on a local restaurant PC/server to support LAN TCP thermal printers (`POST /api/print/tcp`, port 9100):
 ```bash
 npm run build
-npm start
+npm start   # runs node server.ts on PORT (default 3000)
 ```
-Ensure `.env` defines the required server variables (`PORT`, Firebase Admin credentials if applicable). `/api/print/tcp` verifies Firebase ID tokens via `verifyFirebaseIdToken` and restricts targets strictly to private LAN IPv4 addresses (`10.x.x.x`, `172.16-31.x.x`, `192.168.x.x`).
+
+For server-side `POST /api/orders/create` and Admin SDK Firestore access on your own Firebase project, grant the runtime service account **Cloud Datastore User (`roles/datastore.user`)** before setting `VITE_USE_SERVER_ORDER_CREATE=true`.
 
 ---
 
-## 7. Android APK Packaging (Local Android Studio / Gradle)
+## 6. Firestore Security Rules (Owner Review Required)
 
-Capacitor wrappers for Counter (`counter-app/`) and Waiter (`waiter-app/`) and the native Rider project (`rider-android/`) are built locally on a developer workstation with JDK 17+ and Android SDK 34+:
+Active rules are in `/firestore.rules`. A tightened proposal is staged separately in **`/firestore.rules.proposed`** so nothing breaks unexpectedly.
+
+Before deploying:
+1. Diff `firestore.rules` vs `firestore.rules.proposed`.
+2. Test rules against your real roles (Owner, Admin, Counter, Waiter, Rider, Customer) in the Firebase Emulator or Staging.
+3. Deploy manually when approved:
+
 ```bash
-# Counter App APK
-cd counter-app && npm install && npx cap sync android && cd android && ./gradlew assembleDebug
-
-# Waiter App APK
-cd waiter-app && npm install && npx cap sync android && cd android && ./gradlew assembleDebug
+firebase deploy --only firestore:rules,firestore:indexes --project gen-lang-client-0720723059
 ```
-For `rider-android/`, place `google-services.json` (from `gen-lang-client-0720723059`) into `rider-android/app/` and run `./gradlew assembleDebug` in Android Studio.

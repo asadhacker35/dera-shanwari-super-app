@@ -1,9 +1,0 @@
-@media (max-width: 900px) {
-  .order-layout { grid-template-columns: 1fr; }
-  .ticket-panel { position: static; }
-}
-@media (max-width: 540px) {
-  .tables-grid { grid-template-columns: repeat(2, 1fr); }
-  .menu-grid { grid-template-columns: repeat(2, 1fr); }
-  .input.narrow { max-width: 100%; }
-}

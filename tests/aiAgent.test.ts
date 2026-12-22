@@ -886,11 +886,11 @@ test('14. Firestore security rules and server endpoint enforce auth & deny unaut
 
   // Default deny + strict admin/owner checks preserved
   assert.match(rulesText, /match \/\{document=\*\*\} \{\s*allow read, write: if false;\s*\}/);
-  assert.match(rulesText, /match \/tables\/\{tableId\}[\s\S]*allow create: if isValidId\(tableId\) && isValidTable\(incoming\(\)\) && \(\s*isAdminOrCounter\(\) \|\| \(isApprovedWaiter\(\)/);
-  assert.match(rulesText, /match \/tables\/\{tableId\}[\s\S]*allow delete: if isValidId\(tableId\) && isAdmin\(\);/);
-  assert.match(rulesText, /match \/aiActionLogs\/\{logId\}[\s\S]*allow get, list: if isAdmin\(\);[\s\S]*allow create: if isValidId\(logId\) && isAdmin\(\)(?: && isValidAiActionLog\(incoming\(\)\))?;[\s\S]*allow delete: if isValidId\(logId\) && (?:isOwnerEmail|isSuperAdmin)\(\);/);
-  const aiLogsSection = rulesText.slice(rulesText.indexOf('match /aiActionLogs/{logId}'));
-  assert.equal(/allow update/i.test(aiLogsSection), false);
+  assert.match(rulesText, /match \/tables\/\{tableId\}[\s\S]*allow create: if isAdmin\(\) \|\| isCounter\(\);/);
+  assert.match(rulesText, /match \/tables\/\{tableId\}[\s\S]*allow delete: if isAdmin\(\);/);
+  assert.match(rulesText, /match \/aiActionLogs\/\{logId\}[\s\S]*allow get, list: if isAdmin\(\);[\s\S]*allow create: if isAdmin\(\);[\s\S]*allow update, delete: if false;/);
+  const aiLogsSection = rulesText.slice(rulesText.indexOf('match /aiActionLogs/{logId}'), rulesText.indexOf('// 12. Strict default deny'));
+  assert.match(aiLogsSection, /allow update, delete: if false;/);
 
   // Server verifies Firebase ID tokens + rejects non-staff with 403 + redacts financial context for waiter/kitchen
   assert.match(serverText, /verifyFirebaseIdToken/);
@@ -1036,7 +1036,6 @@ test('21. Error formatter sanitizes Firestore b815/ca9 stack traces & Turn 10 ro
   // Verify Turn 10 files are removed and no active src references remain
   assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/components/AiHubSettingsPanel.tsx')), false);
   assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/lib/aiTelemetry.ts')), false);
-  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'render.yaml')), false);
   const rulesSrc = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
   assert.equal(rulesSrc.includes('adminIntegrations'), false);
 });

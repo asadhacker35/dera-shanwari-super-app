@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <dimen name="card_radius">14dp</dimen>
-    <dimen name="button_radius">13dp</dimen>
-    <dimen name="search_radius">15dp</dimen>
-    <dimen name="pill_radius">999dp</dimen>
-</resources>

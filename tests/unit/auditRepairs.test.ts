@@ -194,15 +194,11 @@ test('RawBT auto mode prefers native plugin first and blocks concurrent double-t
   }
 });
 
-test('Android RawBtPrintPlugin guards intent launch when RawBT package is not installed', () => {
-  for (const rel of [
-    'counter-app/android/app/src/main/java/com/derashanwari/counter/RawBtPrintPlugin.java',
-    'waiter-app/android/app/src/main/java/com/derashanwari/waiter/RawBtPrintPlugin.java',
-  ]) {
-    const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
-    assert.match(src, /resolveActivity\(getContext\(\)\.getPackageManager\(\)\) == null/);
-    assert.match(src, /ru\.a402d\.rawbtprinter.*not installed/i);
-  }
+test('Legacy Android wrapper directories are removed from web-only repo', () => {
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'counter-app')), false);
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'waiter-app')), false);
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'rider-android')), false);
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'Dera-Shanwari-Android')), false);
 });
 
 test('WaiterApp, CounterApp, and AdminDataContext preserve verified auth, UID tracking, concurrency, and index diagnostics', () => {

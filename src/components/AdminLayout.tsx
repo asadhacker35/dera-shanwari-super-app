@@ -49,8 +49,15 @@ import {usePWAInstall} from '../hooks/usePWA';
 import {getKarachiDateKey, safeExternalUrl, t, toSafeDate} from '../lib/format';
 import {getOfferStatusLabel} from '../lib/offers';
 import {isIncomingNewOrderStatus} from '../lib/orderStateMachine';
+import {ThemeSegmentedControl} from '../design/theme';
 import {ThemeToggleButton} from '../lib/theme';
-import type {AdminTab, OrderRecord} from '../types';
+import {
+  ADMIN_SECTIONS,
+  getAdminSectionDef,
+  resolveAdminSection,
+  type AdminSectionId,
+} from '../lib/adminRoutes';
+import type {AdminTab} from '../types';
 
 const AdminNavigationContext = createContext<((tab: AdminTab) => void) | null>(null);
 
@@ -123,7 +130,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     dailyOffers,
     pendingPrintPreview,
     closePrintPreview,
-    printOrderReceipts,
     executeDirectPrint,
     closeCurrentBusinessDay,
     pushToast,
@@ -254,149 +260,78 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     };
   })();
 
+  const sectionIcons: Record<AdminSectionId, React.ReactNode> = {
+    home: <Home className="w-4 h-4 shrink-0" />,
+    orders: <ClipboardList className="w-4 h-4 shrink-0" />,
+    menu: <Utensils className="w-4 h-4 shrink-0" />,
+    staff: <Users className="w-4 h-4 shrink-0" />,
+    money: <Wallet className="w-4 h-4 shrink-0" />,
+    settings: <Settings className="w-4 h-4 shrink-0" />,
+  };
+
+  const sectionBadges: Partial<Record<AdminSectionId, {count: number; urgent?: boolean}>> = {
+    orders: {
+      count: activeOrdersCount + activeAlarms.length,
+      urgent: pendingWaiterOrders.length > 0 || activeAlarms.length > 0,
+    },
+    menu: {count: activeOffersCount},
+    staff: {
+      count: openSosCount + pendingWaiterApprovalsCount,
+      urgent: openSosCount > 0 || pendingWaiterApprovalsCount > 0,
+    },
+  };
+
+  const activeSectionId = resolveAdminSection(activeTab);
+  const activeSectionDef = getAdminSectionDef(activeSectionId);
+
   const navGroups: NavGroup[] = [
     {
-      labelEn: 'Master Control',
-      labelUr: 'ماسٹر کنٹرول',
-      items: [
-        {id: 'dashboard', en: 'Executive Home', ur: 'ڈیش بورڈ ہوم', icon: <LayoutDashboard className="w-4 h-4 shrink-0" />},
-        {
-          id: 'counter_monitor',
-          en: 'Operations Monitor',
-          ur: 'آپریشنز مانیٹر',
-          icon: <Monitor className="w-4 h-4 shrink-0" />,
-          badge: pendingWaiterOrders.length || undefined,
-          urgent: pendingWaiterOrders.length > 0,
-        },
-        {
-          id: 'orders',
-          en: 'Orders Inspector',
-          ur: 'آرڈرز مانیٹر',
-          icon: <ClipboardList className="w-4 h-4 shrink-0" />,
-          badge: activeOrdersCount || undefined,
-        },
-        {
-          id: 'offers',
-          en: 'Daily Offers',
-          ur: 'روزانہ آفرز',
-          icon: <Tag className="w-4 h-4 shrink-0" />,
-          badge: activeOffersCount || undefined,
-        },
-        {
-          id: 'kds',
-          en: 'KDS & Print Logs',
-          ur: 'کچن و پرنٹ لاگز',
-          icon: <ChefHat className="w-4 h-4 shrink-0" />,
-          badge: activeAlarms.length || undefined,
-          urgent: activeAlarms.length > 0,
-        },
-        {
-          id: 'whatsapp_bot',
-          en: 'WhatsApp Bot',
-          ur: 'واٹس ایپ آرڈرز',
-          icon: <MessageSquarePlus className="w-4 h-4 shrink-0" />,
-        },
-      ],
-    },
-    {
-      labelEn: 'Delivery & Fleet',
-      labelUr: 'ڈیلیوری',
-      items: [
-        {
-          id: 'riders',
-          en: 'Riders & COD',
-          ur: 'رائیڈرز و ڈیلیوری',
-          icon: <Truck className="w-4 h-4 shrink-0" />,
-          badge: openSosCount || undefined,
-          urgent: openSosCount > 0,
-        },
-      ],
-    },
-    {
-      labelEn: 'Access & Operations',
-      labelUr: 'انتظام و اجازت',
-      items: [
-        {
-          id: 'access_control',
-          en: 'Staff Access Control',
-          ur: 'اسٹاف جی میل اجازت',
-          icon: <KeyRound className="w-4 h-4 shrink-0" />,
-        },
-        {
-          id: 'customers',
-          en: 'Customers',
-          ur: 'کسٹمرز',
-          icon: <UserCheck className="w-4 h-4 shrink-0" />,
-          badge: customers.length || undefined,
-        },
-        {id: 'menu', en: 'Menu & Categories', ur: 'مینو اور کیٹیگریز', icon: <Utensils className="w-4 h-4 shrink-0" />},
-        {id: 'inventory', en: 'Inventory', ur: 'انوینٹری', icon: <Package className="w-4 h-4 shrink-0" />},
-        {id: 'finance', en: 'Finance & Cash', ur: 'مالیات و کیش', icon: <Wallet className="w-4 h-4 shrink-0" />},
-        {
-          id: 'staff',
-          en: 'Staff & Attendance',
-          ur: 'اسٹاف اور حاضری',
-          icon: <Users className="w-4 h-4 shrink-0" />,
-          badge: staffPresentToday || undefined,
-        },
-        {
-          id: 'waiters',
-          en: 'Waiters',
-          ur: 'ویٹر اسٹاف',
-          icon: <ChefHat className="w-4 h-4 shrink-0" />,
-          badge: pendingWaiterApprovalsCount || undefined,
-          urgent: pendingWaiterApprovalsCount > 0,
-        },
-      ],
-    },
-    {
-      labelEn: 'Reports & Intelligence',
-      labelUr: 'کاروباری رپورٹس',
-      items: [
-        {id: 'reports', en: 'Reports & Profit', ur: 'سیلز اور منافع', icon: <BarChart3 className="w-4 h-4 shrink-0" />},
-        {id: 'departments', en: '4-Dept Sales', ur: '4 سیکشن حساب', icon: <PieChart className="w-4 h-4 shrink-0" />},
-        {id: 'daily_reports', en: 'Daily Reports', ur: 'روزانہ رپورٹس', icon: <Archive className="w-4 h-4 shrink-0" />},
-        {id: 'ai_manager', en: 'AI Manager', ur: 'اے آئی ایجنٹ', icon: <Bot className="w-4 h-4 shrink-0" />},
-      ],
-    },
-    {
-      labelEn: 'System',
-      labelUr: 'سسٹم',
-      items: [
-        {id: 'backend_health', en: 'Backend Health', ur: 'بیک اینڈ صحت', icon: <Activity className="w-4 h-4 shrink-0" />},
-        {id: 'settings', en: 'Settings', ur: 'ترتیبات', icon: <Settings className="w-4 h-4 shrink-0" />},
-      ],
+      labelEn: 'Admin',
+      labelUr: 'ایڈمن',
+      items: ADMIN_SECTIONS.map((sec) => {
+        const badgeInfo = sectionBadges[sec.id];
+        return {
+          id: sec.defaultTab,
+          en: sec.label,
+          ur: sec.label,
+          icon: sectionIcons[sec.id],
+          badge: badgeInfo && badgeInfo.count > 0 ? badgeInfo.count : undefined,
+          urgent: badgeInfo?.urgent,
+        };
+      }),
     },
   ];
 
   const allNavItems = navGroups.flatMap((g) => g.items);
-  const currentNav = allNavItems.find((n) => n.id === activeTab) || allNavItems[0];
+  const currentNav =
+    allNavItems.find((n) => resolveAdminSection(n.id) === activeSectionId) || allNavItems[0];
 
-  // Mobile-first 4-tab bottom navigation: HOME | ORDERS | OFFERS | SETTINGS
+  // Clean 5-tab mobile bottom nav: Home | Orders | Menu | Money | Settings
   const mobileBottomTabs: {id: AdminTab; en: string; ur: string; icon: React.ReactNode; badge?: number; urgent?: boolean}[] = [
-    {id: 'dashboard', en: 'HOME', ur: 'ہوم', icon: <Home className="w-5 h-5" />},
+    {id: 'dashboard', en: 'Home', ur: 'ہوم', icon: <Home className="w-5 h-5" />},
     {
       id: 'orders',
-      en: 'ORDERS',
+      en: 'Orders',
       ur: 'آرڈرز',
       icon: <ClipboardList className="w-5 h-5" />,
       badge: activeOrdersCount || undefined,
       urgent: pendingWaiterOrders.length > 0 || activeOnlineOrderAlerts.length > 0,
     },
     {
-      id: 'offers',
-      en: 'OFFERS',
-      ur: 'آفرز',
-      icon: <Tag className="w-5 h-5" />,
+      id: 'menu',
+      en: 'Menu',
+      ur: 'مینو',
+      icon: <Utensils className="w-5 h-5" />,
       badge: activeOffersCount || undefined,
     },
-    {id: 'settings', en: 'SETTINGS', ur: 'ترتیبات', icon: <Settings className="w-5 h-5" />},
+    {id: 'finance', en: 'Money', ur: 'حساب', icon: <Wallet className="w-5 h-5" />},
+    {id: 'settings', en: 'Settings', ur: 'ترتیبات', icon: <Settings className="w-5 h-5" />},
   ];
 
   const renderSidebarContent = (isDrawer = false, collapsed = false) => (
-    <div className="flex flex-col h-full bg-white dark:bg-[#111827]">
+    <div className="flex flex-col h-full bg-[var(--ds-surface)]">
       {/* Brand Header */}
-      <div className={`h-14 px-3 border-b border-slate-200 dark:border-slate-800 flex items-center ${collapsed ? 'justify-center' : 'justify-between'} gap-2 shrink-0`}>
+      <div className={`h-14 px-3 border-b border-[var(--ds-border)] flex items-center ${collapsed ? 'justify-center' : 'justify-between'} gap-2 shrink-0`}>
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="relative shrink-0">
             <img
@@ -410,12 +345,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                   target.src = './branding/admin/admin-icon-192.png';
                 }
               }}
-              className="w-8 h-8 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-[#0F172A]"
+              className="w-8 h-8 rounded-lg object-cover border border-[var(--ds-border)] bg-[var(--ds-primary)]"
             />
             {isOwner && (
               <span
                 title="Super Admin / Owner"
-                className="absolute -top-1 -end-1 w-3.5 h-3.5 rounded-full bg-teal-600 text-white flex items-center justify-center"
+                className="absolute -top-1 -end-1 w-3.5 h-3.5 rounded-full bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] flex items-center justify-center"
               >
                 <Crown className="w-2.5 h-2.5" />
               </span>
@@ -423,11 +358,11 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           </div>
           {!collapsed && (
             <div className="min-w-0">
-              <div className="font-bold text-[13px] leading-tight text-slate-900 dark:text-white truncate">
+              <div className="font-bold text-[13px] leading-tight text-[var(--ds-text)] truncate">
                 {settings.name}
               </div>
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-teal-700 dark:text-teal-400 truncate">
-                {isOwner ? 'Master Control' : adminProfile?.role ? `${adminProfile.role} · Control` : 'Admin Control'}
+              <div className="text-xs text-[var(--ds-accent-text)] truncate">
+                {isOwner ? 'Admin' : adminProfile?.role || 'Staff'}
               </div>
             </div>
           )}
@@ -480,7 +415,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               </div>
             )}
             {group.items.map((item) => {
-              const isActive = item.id === activeTab || (activeTab === 'pos' && item.id === 'dashboard');
+              const isActive = resolveAdminSection(item.id) === activeSectionId;
               return (
                 <button
                   key={item.id}
@@ -492,12 +427,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                   }}
                   className={`relative w-full h-9 ${collapsed ? 'px-0 justify-center' : 'px-2.5 justify-between'} rounded-lg text-[13px] flex items-center gap-2 transition-colors cursor-pointer ${
                     isActive
-                      ? 'bg-[#0F172A] text-white font-semibold dark:bg-teal-600 dark:text-white border border-transparent'
-                      : 'text-slate-600 dark:text-slate-300 font-medium hover:bg-slate-100 dark:hover:bg-slate-800/75 hover:text-slate-950 dark:hover:text-white border border-transparent'
+                      ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)] font-semibold border border-transparent'
+                      : 'text-[var(--ds-text-muted)] font-medium hover:bg-[var(--ds-surface-2)] hover:text-[var(--ds-text)] border border-transparent'
                   }`}
                 >
                   <span className={`flex items-center gap-2.5 min-w-0 ${collapsed ? 'justify-center' : ''}`}>
-                    <span className={isActive ? 'text-teal-300 dark:text-white' : 'text-slate-500 dark:text-slate-400'}>
+                    <span className={isActive ? 'text-[var(--ds-accent-text)]' : 'text-[var(--ds-text-muted)]'}>
                       {item.icon}
                     </span>
                     {!collapsed && <span className="truncate">{t(item.en, item.ur, language)}</span>}
@@ -506,17 +441,17 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                     <span
                       className={`px-1.5 py-0.5 text-[11px] leading-none font-semibold rounded-md tabular-nums shrink-0 ${
                         item.urgent
-                          ? 'bg-red-600 text-white'
+                          ? 'bg-[var(--ds-danger)] text-white'
                           : isActive
-                            ? 'bg-white/15 text-white'
-                            : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                            ? 'bg-[var(--ds-accent)] text-[var(--ds-accent-ink)]'
+                            : 'bg-[var(--ds-surface-2)] text-[var(--ds-text-muted)]'
                       }`}
                     >
                       {item.badge > 99 ? '99+' : item.badge}
                     </span>
                   ) : null}
                   {collapsed && item.badge && item.urgent ? (
-                    <span className="absolute top-1.5 end-1.5 w-2 h-2 rounded-full bg-red-600" />
+                    <span className="absolute top-1.5 end-1.5 w-2 h-2 rounded-full bg-[var(--ds-danger)]" />
                   ) : null}
                 </button>
               );
@@ -526,9 +461,10 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       </nav>
 
       {/* Compact Footer Utilities */}
-      <div className="p-2.5 border-t border-stone-200 dark:border-slate-800 space-y-1.5 bg-stone-50 dark:bg-[#0E1525] shrink-0">
+      <div className="p-2.5 border-t border-[var(--ds-border)] space-y-2 bg-[var(--ds-surface-2)] shrink-0">
         {!collapsed ? (
           <>
+            <ThemeSegmentedControl className="w-full" />
             <button
               type="button"
               disabled={closingDayBusy}
@@ -643,10 +579,10 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
   return (
     <AdminNavigationContext.Provider value={onSelectTab}>
-      <div className="admin-surface staff-portal-root min-h-screen bg-[#F4F6F9] text-[#0F172A] dark:bg-[#0B1120] dark:text-slate-100 flex overflow-x-clip transition-colors duration-200">
+      <div className="admin-surface staff-portal-root min-h-screen bg-[var(--ds-bg)] text-[var(--ds-text)] flex overflow-x-clip transition-colors duration-200">
         {/* Desktop Sidebar */}
         <aside
-          className={`hidden lg:block shrink-0 border-e border-slate-200 dark:border-slate-800 sticky top-0 h-screen no-print transition-all duration-200 ${
+          className={`hidden lg:block shrink-0 border-e border-[var(--ds-border)] sticky top-0 h-screen no-print transition-all duration-200 ${
             sidebarCollapsed ? 'w-16' : 'w-60'
           }`}
         >
@@ -666,13 +602,13 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         {/* Main Content Shell */}
         <div className="flex-1 min-w-0 flex flex-col">
           {/* Executive 3-Zone Header */}
-          <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#111827]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 sm:px-5 h-14 flex items-center justify-between gap-2 no-print">
+          <header className="sticky top-0 z-30 bg-[var(--ds-surface)]/95 backdrop-blur-md border-b border-[var(--ds-border)] px-3 sm:px-5 h-14 flex items-center justify-between gap-2 no-print">
             {/* Left: Mobile Drawer Toggle + Page Title + Shift */}
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(true)}
-                className="lg:hidden h-8 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-100 flex items-center gap-1.5 cursor-pointer shrink-0 font-semibold text-xs"
+                className="lg:hidden h-9 px-2.5 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-[var(--ds-text)] hover:opacity-90 flex items-center gap-1.5 cursor-pointer shrink-0 font-semibold text-xs"
                 aria-label="Open navigation menu"
               >
                 <Menu className="w-4 h-4 shrink-0" />
@@ -680,13 +616,13 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               </button>
 
               <div className="min-w-0 flex items-center gap-2.5">
-                <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                <h1 className="text-sm sm:text-base font-bold text-[var(--ds-text)] truncate">
                   {currentNav ? t(currentNav.en, currentNav.ur, language) : 'Admin'}
                 </h1>
                 <button
                   type="button"
                   onClick={() => onSelectTab('finance')}
-                  className="hidden md:inline-flex items-center gap-1.5 h-6 px-2 rounded-md bg-teal-50 dark:bg-teal-500/15 border border-teal-200 dark:border-teal-500/30 text-teal-800 dark:text-teal-300 text-[11px] font-semibold tabular-nums whitespace-nowrap shrink-0 cursor-pointer hover:bg-teal-100 dark:hover:bg-teal-500/25 transition"
+                  className="hidden md:inline-flex items-center gap-1.5 h-6 px-2 rounded-md bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-[var(--ds-text-muted)] text-[11px] font-semibold tabular-nums whitespace-nowrap shrink-0 cursor-pointer hover:text-[var(--ds-text)] transition"
                   title="Open Cash Shift & Register"
                 >
                   <span>Shift {shiftDurationText}</span>
@@ -948,30 +884,58 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
           {/* Main Workspace Canvas */}
           <main className="flex-1 min-w-0 overflow-x-clip px-3 pt-3.5 pb-24 sm:px-5 sm:pt-4 lg:p-5 max-w-[1600px] w-full mx-auto space-y-4">
+            {activeSectionDef.subTabs.length > 1 && (
+              <div
+                role="tablist"
+                aria-label={`${activeSectionDef.label} views`}
+                className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 border-b border-[var(--ds-border)]"
+              >
+                {activeSectionDef.subTabs.map((sub) => {
+                  const subActive =
+                    activeTab === sub.id || (activeTab === 'pos' && sub.id === 'dashboard');
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={subActive}
+                      onClick={() => onSelectTab(sub.id)}
+                      className={`min-h-[38px] px-3 rounded-[var(--ds-radius-control)] text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition ${
+                        subActive
+                          ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)]'
+                          : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] hover:bg-[var(--ds-surface-elevated)]'
+                      }`}
+                    >
+                      {sub.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             {children}
           </main>
         </div>
 
-        {/* Fixed Mobile-First 4-Tab Bottom Navigation Bar: HOME | ORDERS | OFFERS | SETTINGS */}
+        {/* Fixed Mobile-First 5-Tab Bottom Navigation Bar: Home | Orders | Menu | Money | Settings */}
         <nav
           aria-label="Mobile primary navigation"
-          className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-white/95 dark:bg-[#111827]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-4 px-1 pb-safe no-print shadow-[0_-4px_16px_rgba(15,23,42,0.06)] dark:shadow-[0_-4px_20px_rgba(0,0,0,0.45)]"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-[var(--ds-surface)]/95 backdrop-blur-md border-t border-[var(--ds-border)] grid grid-cols-5 px-1 pb-safe no-print"
         >
           {mobileBottomTabs.map((item) => {
-            const isActive = item.id === activeTab || (activeTab === 'pos' && item.id === 'dashboard');
+            const isActive = resolveAdminSection(item.id) === activeSectionId;
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => onSelectTab(item.id)}
-                className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-bold tracking-wide cursor-pointer transition ${
+                className={`relative flex flex-col items-center justify-center gap-1 text-[11px] font-medium cursor-pointer transition ${
                   isActive
-                    ? 'text-teal-700 dark:text-teal-400'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    ? 'text-[var(--ds-accent-text)] dark:text-[var(--ds-accent-text)]'
+                    : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)]'
                 }`}
               >
                 {isActive && (
-                  <span className="absolute top-0 inset-x-4 h-0.5 rounded-b-full bg-teal-600 dark:bg-teal-400" />
+                  <span className="absolute top-0 inset-x-5 h-0.5 rounded-b-full bg-[var(--ds-accent)]" />
                 )}
                 <span className="relative">
                   {item.icon}
@@ -979,8 +943,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                     <span
                       className={`absolute -top-1.5 -end-2.5 px-1 min-w-[16px] h-4 rounded-full text-[9px] font-bold flex items-center justify-center tabular-nums ${
                         item.urgent
-                          ? 'bg-red-600 text-white'
-                          : 'bg-[#0F172A] dark:bg-teal-500 text-white dark:text-slate-950'
+                          ? 'bg-[var(--ds-danger)] text-white'
+                          : 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)]'
                       }`}
                     >
                       {item.badge > 99 ? '99+' : item.badge}
@@ -1047,7 +1011,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           onClose={() => setScanReceiptModalOpen(false)}
           orders={orders}
           settings={settings}
-          onPrintReceipt={(ord: OrderRecord) => void printOrderReceipts(ord, 'customer')}
         />
 
         <ReceiptPrintPreviewModal

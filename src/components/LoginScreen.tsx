@@ -223,22 +223,16 @@ export const LoginScreen: React.FC<{
     <StaffLoginShell
       portal="admin"
       title="Dera Shanwari Admin"
-      subtitle="Restaurant Management ERP · دیره شنوار"
       logoSrc={logoSrc || './branding/admin/admin-logo.svg'}
       logoFallbackSrc="./branding/admin/admin-icon-192.png"
-      roleSummaryTitle="Master Super Admin Access"
-      roleSummaryText={`Locked exclusively to the authorized Super Admin account (${SUPER_ADMIN_EMAIL}). Sign in with Google to manage operations, or explore the isolated Admin demo.`}
-      signInLabel={user && !isOwner ? 'Sign in with Super Admin Google Account' : 'Sign in with Google'}
+      signInLabel="Sign in with Google"
       signInDisabled={envInfo.isFile}
       onSignIn={() => void signInWithGoogle()}
       onRedirectSignIn={!envInfo.isFile ? () => void signInWithGoogleRedirect() : undefined}
-      redirectLabel="Redirect Login (Mobile / WebView Backup)"
-      onExploreDemo={() => onExploreDemo?.()}
-      demoLabel="Explore Demo"
-      demoDescription="Preview Admin order monitoring, tables, riders, staff permissions, and reports with isolated sample data."
+      onExploreDemo={onExploreDemo}
+      demoLabel="Try demo"
       onBackToCustomer={onBackToCustomer}
       extraAlerts={extraAlerts}
-      footerNote={`Firebase Project: ${firebaseConfig.projectId}`}
     />
   );
 };

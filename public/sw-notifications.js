@@ -1,6 +1,8 @@
-/* Dera Shanwari Offline-First PWA & Background Notification Service Worker */
-const APP_CACHE_NAME = 'dera-offline-app-v11';
-const MEDIA_CACHE_NAME = 'dera-media-cache-v5';
+/* Dera Shanwari Offline-First PWA & Background Notification Service Worker (SINGLE SW) */
+const APP_CACHE_NAME = 'dera-offline-app-v12';
+const ASSET_CACHE_NAME = 'dera-hashed-assets-v1';
+const MEDIA_CACHE_NAME = 'dera-media-cache-v6';
+const KEEP_CACHES = new Set([APP_CACHE_NAME, ASSET_CACHE_NAME, MEDIA_CACHE_NAME]);
 
 function getScopeUrl(relativePath) {
   try {
@@ -13,28 +15,28 @@ function getScopeUrl(relativePath) {
 const PRECACHE_PATHS = [
   './',
   './index.html',
-  './app.js',
-  './style.css',
   './manifest.webmanifest',
+  './manifests/customer.webmanifest',
+  './manifests/counter.webmanifest',
+  './manifests/waiter.webmanifest',
+  './manifests/rider.webmanifest',
+  './manifests/admin.webmanifest',
   './pwa-192x192.png',
   './pwa-512x512.png',
   './apple-touch-icon.png',
-  './branding/customer/customer-logo-original.png',
-  './branding/counter/counter-icon-192.png',
-  './branding/waiter/waiter-icon-192.png',
-  './branding/admin/admin-icon-192.png',
-  './branding/rider/rider-icon-192.png',
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(APP_CACHE_NAME).then(async (cache) => {
+    (async () => {
+      if (typeof caches === 'undefined' || !caches.open) return;
+      const cache = await caches.open(APP_CACHE_NAME);
       await Promise.all(
         PRECACHE_PATHS.map(async (rel) => {
           try {
             const url = getScopeUrl(rel);
             const resp = await fetch(url, {cache: 'no-cache'});
-            if (resp && (resp.ok || resp.type === 'opaque')) {
+            if (resp && resp.ok) {
               await cache.put(url, resp.clone());
               if (rel === './' || rel === './index.html') {
                 await cache.put(getScopeUrl('./'), resp.clone());
@@ -42,41 +44,45 @@ self.addEventListener('install', (event) => {
               }
             }
           } catch {
-            // Optional assets (like icons) may not be present on all deployments
+            // Optional assets may be absent in some environments
           }
         }),
       );
-    }),
+    })(),
   );
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            .filter((k) => k !== APP_CACHE_NAME && k !== MEDIA_CACHE_NAME)
-            .map((k) => caches.delete(k)),
-        ),
-      )
-      .then(() => self.clients.claim()),
+    (async () => {
+      try {
+        if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+          const keys = await caches.keys();
+          await Promise.all(
+            (keys || [])
+              .filter((k) => !KEEP_CACHES.has(k))
+              .map((k) => caches.delete(k)),
+          );
+        }
+      } catch {
+        // Ignore cache cleanup errors
+      }
+      await self.clients.claim();
+    })(),
   );
 });
 
 function shouldBypassNetworkOnly(urlObj) {
   const host = urlObj.hostname.toLowerCase();
   const path = urlObj.pathname.toLowerCase();
-  // Never cache Firebase Auth, Firestore, Supabase API, Identity Toolkit, OAuth, Vite dev modules, or backend API routes
+  // Never cache Firebase Auth, Firestore, Identity Toolkit, OAuth, version.json, Vite dev modules, or backend API routes
   if (
     host.includes('firestore.googleapis.com') ||
     host.includes('identitytoolkit.googleapis.com') ||
     host.includes('securetoken.googleapis.com') ||
     host.includes('firebaseio.com') ||
     host.includes('firebaseapp.com') ||
-    host.includes('supabase.co') ||
     host.includes('accounts.google.com') ||
     host.includes('oauth2.googleapis.com') ||
     (host.includes('googleapis.com') && !host.includes('fonts.googleapis.com')) ||
@@ -86,8 +92,9 @@ function shouldBypassNetworkOnly(urlObj) {
     path.startsWith('/@fs/') ||
     path.startsWith('/@react-refresh') ||
     path.startsWith('/src/') ||
-    path.startsWith('/database/') ||
     path.startsWith('/node_modules/') ||
+    path.endsWith('/version.json') ||
+    path === '/version.json' ||
     path.endsWith('.ts') ||
     path.endsWith('.tsx') ||
     urlObj.searchParams.has('import') ||
@@ -98,19 +105,27 @@ function shouldBypassNetworkOnly(urlObj) {
   return false;
 }
 
-function isNetworkFirstCodeAsset(req, urlObj) {
-  const pathname = urlObj.pathname.toLowerCase();
-  const dest = req.destination;
+function isHashedAsset(urlObj) {
+  const p = urlObj.pathname;
   return (
-    dest === 'script' ||
-    dest === 'style' ||
-    dest === 'manifest' ||
-    pathname.endsWith('.js') ||
-    pathname.endsWith('.mjs') ||
-    pathname.endsWith('.css') ||
-    pathname.endsWith('.html') ||
-    pathname.endsWith('manifest.webmanifest')
+    p.includes('/assets/') &&
+    (p.endsWith('.js') || p.endsWith('.css') || p.endsWith('.woff2') || p.endsWith('.woff') || p.endsWith('.png') || p.endsWith('.jpg') || p.endsWith('.svg'))
   );
+}
+
+// 1x1 transparent PNG so unreachable external dish images fall back cleanly without 504 console spam
+const TRANSPARENT_PNG_B64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
+function emptyImageFallback() {
+  try {
+    const bin = atob(TRANSPARENT_PNG_B64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return new Response(bytes, {status: 200, headers: {'Content-Type': 'image/png'}});
+  } catch {
+    return new Response('', {status: 204});
+  }
 }
 
 self.addEventListener('fetch', (event) => {
@@ -129,42 +144,45 @@ self.addEventListener('fetch', (event) => {
 
   const isSameOrigin = urlObj.origin === self.location.origin;
 
-  // Always bypass cache for service worker scripts so updates propagate immediately
+  // Never intercept service worker scripts or manifest
   if (
     isSameOrigin &&
     (urlObj.pathname.endsWith('sw-notifications.js') ||
       urlObj.pathname.endsWith('sw.js') ||
-      urlObj.pathname.endsWith('firebase-messaging-sw.js'))
+      urlObj.pathname.endsWith('manifest.webmanifest'))
   ) {
     return;
   }
 
-  // 1. Network-First (with offline cache fallback) for HTML navigation so fresh deploys activate immediately
+  // 1. Network-First (with offline cache fallback) for navigation requests
   if (req.mode === 'navigate') {
     event.respondWith(
       (async () => {
-        const cache = await caches.open(APP_CACHE_NAME);
+        const cache = typeof caches !== 'undefined' ? await caches.open(APP_CACHE_NAME) : null;
         const scopeUrl = getScopeUrl('./');
         const indexUrl = getScopeUrl('./index.html');
 
         try {
           const fresh = await fetch(req, {cache: 'no-cache'});
-          if (fresh && fresh.ok && fresh.type === 'basic') {
+          if (fresh && fresh.ok && fresh.type === 'basic' && cache) {
             await cache.put(scopeUrl, fresh.clone());
             await cache.put(indexUrl, fresh.clone());
             return fresh;
           }
+          if (fresh && fresh.ok) return fresh;
         } catch {
-          // Offline or unreachable — fall back to cached app shell
+          // Offline — fall back to cached app shell
         }
 
-        const cached =
-          (await cache.match(req, {ignoreSearch: true})) ||
-          (await cache.match(indexUrl)) ||
-          (await cache.match(scopeUrl));
-        if (cached) return cached;
+        if (cache) {
+          const cached =
+            (await cache.match(req, {ignoreSearch: true})) ||
+            (await cache.match(indexUrl)) ||
+            (await cache.match(scopeUrl));
+          if (cached) return cached;
+        }
 
-        return new Response('Offline — please open once while connected to internet.', {
+        return new Response('Offline — please reconnect to load Dera Shanwari.', {
           status: 503,
           headers: {'Content-Type': 'text/plain; charset=utf-8'},
         });
@@ -173,55 +191,68 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. Network-First (with offline cache fallback) for same-origin JS, CSS, and Web App Manifest
-  // Prevents stale bundles after deployment while keeping instant offline relaunch working.
-  if (isSameOrigin && isNetworkFirstCodeAsset(req, urlObj)) {
+  // 2. Cache-First for immutable hashed assets under /assets/
+  if (isSameOrigin && isHashedAsset(urlObj)) {
     event.respondWith(
       (async () => {
-        const cache = await caches.open(APP_CACHE_NAME);
+        if (typeof caches === 'undefined') return fetch(req);
         try {
-          const fresh = await fetch(req, {cache: 'no-cache'});
+          const cache = await caches.open(ASSET_CACHE_NAME);
+          const cached = await cache.match(req);
+          if (cached) return cached;
+          const fresh = await fetch(req);
           if (fresh && fresh.ok) {
-            await cache.put(req, fresh.clone());
-            return fresh;
+            try {
+              await cache.put(req, fresh.clone());
+            } catch {
+              // ignore cache storage quota/type errors — still return fresh response
+            }
           }
+          return fresh;
         } catch {
-          // Offline or network stall — serve last known good bundle
+          return fetch(req).catch(() => new Response('', {status: 504}));
         }
-        const cached = (await cache.match(req)) || (await cache.match(req, {ignoreSearch: true}));
-        return cached || new Response('', {status: 504});
       })(),
     );
     return;
   }
 
-  // 3. Cache-First with background refresh for same-origin static icons & branding assets
+  // 3. Stale-while-revalidate for same-origin static icons & branding (never swallow valid response on cache error)
   if (isSameOrigin) {
     event.respondWith(
       (async () => {
-        const cache = await caches.open(APP_CACHE_NAME);
-        const cached = await cache.match(req);
+        let cache = null;
+        try {
+          if (typeof caches !== 'undefined') cache = await caches.open(APP_CACHE_NAME);
+        } catch {
+          cache = null;
+        }
+        const cached = cache ? await cache.match(req).catch(() => null) : null;
         const netPromise = fetch(req)
           .then(async (resp) => {
-            if (resp && resp.ok) {
-              await cache.put(req, resp.clone());
+            if (resp && resp.ok && cache) {
+              try {
+                await cache.put(req, resp.clone());
+              } catch {
+                // never reject network promise on cache write failure
+              }
             }
             return resp;
           })
           .catch(() => null);
-
         if (cached) {
           event.waitUntil(netPromise);
           return cached;
         }
-        const fresh = await netPromise;
-        return fresh || new Response('', {status: 504});
+        const networkResp = await netPromise;
+        if (networkResp) return networkResp;
+        return new Response('', {status: 504});
       })(),
     );
     return;
   }
 
-  // 4. Cache-First for Dish Images & Google Fonts (so menu photos & fonts load offline)
+  // 4. Cache-First for external fonts & dish images (never return 504 on missing external images)
   const isCacheableMedia =
     req.destination === 'image' ||
     req.destination === 'font' ||
@@ -233,17 +264,28 @@ self.addEventListener('fetch', (event) => {
   if (isCacheableMedia) {
     event.respondWith(
       (async () => {
-        const cache = await caches.open(MEDIA_CACHE_NAME);
-        const cached = await cache.match(req);
+        let cache = null;
+        try {
+          if (typeof caches !== 'undefined') cache = await caches.open(MEDIA_CACHE_NAME);
+        } catch {
+          cache = null;
+        }
+        const cached = cache ? await cache.match(req).catch(() => null) : null;
         if (cached) return cached;
         try {
           const resp = await fetch(req);
-          if (resp && (resp.ok || resp.type === 'opaque')) {
-            await cache.put(req, resp.clone());
+          if (resp && (resp.ok || resp.type === 'opaque') && cache) {
+            try {
+              await cache.put(req, resp.clone());
+            } catch {
+              // ignore cache storage errors
+            }
           }
-          return resp;
+          return resp && resp.ok ? resp : req.destination === 'image' ? emptyImageFallback() : resp;
         } catch {
-          return new Response('', {status: 504});
+          return req.destination === 'image'
+            ? emptyImageFallback()
+            : new Response('', {status: 200, headers: {'Content-Type': 'text/css'}});
         }
       })(),
     );
@@ -254,7 +296,7 @@ const seenPushEventIds = new Set();
 
 function getPortalIcon(mode) {
   if (mode === 'rider') return './branding/rider/rider-icon-192.png';
-  if (mode === 'counter') return './branding/counter/counter-icon-192.png';
+  if (mode === 'counter' || mode === 'kitchen') return './branding/counter/counter-icon-192.png';
   if (mode === 'waiter') return './branding/waiter/waiter-icon-192.png';
   if (mode === 'admin') return './branding/admin/admin-icon-192.png';
   return './pwa-192x192.png';
@@ -274,13 +316,11 @@ self.addEventListener('notificationclick', (event) => {
 
   event.waitUntil(
     self.clients.matchAll({type: 'window', includeUncontrolled: true}).then((clientList) => {
-      // Prefer an already-open window on the matching portal mode
       let matchedClient = null;
       for (const client of clientList) {
         try {
           const cUrl = new URL(client.url);
-          const cMode = cUrl.searchParams.get('mode') || '';
-          if (cMode === mode) {
+          if ((cUrl.searchParams.get('mode') || '') === mode) {
             matchedClient = client;
             break;
           }
@@ -291,11 +331,7 @@ self.addEventListener('notificationclick', (event) => {
       if (matchedClient && 'focus' in matchedClient) {
         return matchedClient.focus().then(() => {
           if (orderId) {
-            matchedClient.postMessage({
-              type: 'NOTIFICATION_ORDER_CLICK',
-              orderId,
-              mode,
-            });
+            matchedClient.postMessage({type: 'NOTIFICATION_ORDER_CLICK', orderId, mode});
           }
         });
       }
@@ -306,11 +342,7 @@ self.addEventListener('notificationclick', (event) => {
       if (fallbackClient && 'focus' in fallbackClient) {
         return fallbackClient.focus().then(() => {
           if (orderId) {
-            fallbackClient.postMessage({
-              type: 'NOTIFICATION_ORDER_CLICK',
-              orderId,
-              mode,
-            });
+            fallbackClient.postMessage({type: 'NOTIFICATION_ORDER_CLICK', orderId, mode});
           }
         });
       }

@@ -1272,26 +1272,13 @@ export const AiAgentView: React.FC = () => {
 
                       <div className="flex flex-wrap gap-2 pt-1">
                         {m.executed.order && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => void printOrderReceipts(m.executed!.order!, 'kitchen')}
-                              className="h-8 px-2.5 rounded-lg bg-blue-50 dark:bg-blue-500/15 hover:bg-blue-100 border border-blue-200 dark:border-blue-500/35 text-[#2563EB] dark:text-blue-200 font-semibold text-[11px] inline-flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <ChefHat className="w-3.5 h-3.5 shrink-0" />
-                              <span>Kitchen Parchi</span>
-                            </button>
-                            {roleCaps.canPrintCustomerBill && (
-                              <button
-                                type="button"
-                                onClick={() => void printOrderReceipts(m.executed!.order!, 'customer')}
-                                className="h-8 px-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100 border border-emerald-200 dark:border-emerald-500/35 text-[#16A34A] dark:text-emerald-200 font-semibold text-[11px] inline-flex items-center gap-1.5 cursor-pointer"
-                              >
-                                <Printer className="w-3.5 h-3.5 shrink-0" />
-                                <span>Customer Bill</span>
-                              </button>
-                            )}
-                          </>
+                          <a
+                            href={`/?mode=counter&orderId=${encodeURIComponent(m.executed.order.id)}`}
+                            className="h-8 px-2.5 rounded-lg bg-[var(--ds-surface-2)] hover:opacity-85 border border-[var(--ds-border)] text-[var(--ds-text)] font-semibold text-[11px] inline-flex items-center gap-1.5"
+                          >
+                            <Printer className="w-3.5 h-3.5 shrink-0" />
+                            <span>Open in Counter to Print</span>
+                          </a>
                         )}
 
                         {m.executed.undo && !m.undone && !m.executed.duplicatePrevented && (

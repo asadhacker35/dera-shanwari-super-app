@@ -39,6 +39,7 @@ import {
   OperationType,
 } from '../firebase';
 import {useOnlineStatus} from '../hooks/usePWA';
+import {apiUrl} from '../lib/apiClient';
 import {
   buildDailyReportRecord,
   getBusinessCycleBounds,
@@ -71,6 +72,7 @@ import {
   syncPortalPushRegistration,
   unregisterPortalPush,
 } from '../lib/pushNotifications';
+import {clearAllFastSessionMarkers} from '../lib/fastAuthSession';
 import {
   enqueueOfflineOp,
   getOfflineOps,
@@ -511,7 +513,7 @@ const AdminDataContext = createContext<AdminDataContextValue | null>(null);
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(obj)) {
+  for (const [k, v] of Object.entries(obj ?? {})) {
     if (v !== undefined && k !== 'pendingSync' && k !== 'firestoreDocId') out[k] = v;
   }
   return out;
@@ -553,6 +555,13 @@ const OPERATIONAL_SETTINGS_KEYS = [
   'autoPrintOnAccept',
   'localBridgeUrl',
   'receiptTemplate',
+  'pauseOnlineOrders',
+  'pauseOnlineOrdersMessage',
+  'autoAcceptSeconds',
+  'kitchenModeEnabled',
+  'autoAssignRiderWhenReady',
+  'minDeliveryOrderPkr',
+  'blockedPhones',
   'updatedAt',
 ] as const;
 
@@ -602,6 +611,21 @@ function toOperationalSettingsDoc(
   }
   if (out.prepTargetMinutes !== undefined) {
     out.prepTargetMinutes = Math.min(180, Math.max(1, Number(out.prepTargetMinutes) || 20));
+  }
+  if (typeof out.pauseOnlineOrdersMessage === 'string') {
+    out.pauseOnlineOrdersMessage = out.pauseOnlineOrdersMessage.slice(0, 240);
+  }
+  if (out.autoAcceptSeconds !== undefined) {
+    out.autoAcceptSeconds = Math.min(300, Math.max(0, Math.round(Number(out.autoAcceptSeconds) || 0)));
+  }
+  if (out.minDeliveryOrderPkr !== undefined) {
+    out.minDeliveryOrderPkr = Math.min(50000, Math.max(0, Math.round(Number(out.minDeliveryOrderPkr) || 0)));
+  }
+  if (Array.isArray(out.blockedPhones)) {
+    out.blockedPhones = out.blockedPhones
+      .map((p) => String(p || '').trim())
+      .filter(Boolean)
+      .slice(0, 200);
   }
   return out;
 }
@@ -662,6 +686,13 @@ function toPublicSettingsDoc(raw: Partial<RestaurantSettings> & Record<string, u
         ? Math.min(180, Math.max(1, Number(raw.prepTargetMinutes) || 20))
         : undefined,
     customerWebUrl: safeStr(raw.customerWebUrl, 500) || DEFAULT_SETTINGS.customerWebUrl,
+    pauseOnlineOrders: typeof raw.pauseOnlineOrders === 'boolean' ? raw.pauseOnlineOrders : undefined,
+    pauseOnlineOrdersMessage: safeStr(raw.pauseOnlineOrdersMessage, 240),
+    kitchenModeEnabled: typeof raw.kitchenModeEnabled === 'boolean' ? raw.kitchenModeEnabled : undefined,
+    minDeliveryOrderPkr:
+      raw.minDeliveryOrderPkr !== undefined
+        ? Math.min(50000, Math.max(0, Math.round(Number(raw.minDeliveryOrderPkr) || 0)))
+        : undefined,
     updatedAt: safeStr(raw.updatedAt, 64) || new Date().toISOString(),
   });
 }
@@ -1731,6 +1762,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     setRiderAssignments([]);
     writeCachedAdminSession(null);
     writeCachedWaiterSession(null);
+    clearAllFastSessionMarkers();
     clearWorkspaceSnapshot();
     activeAdminCacheUidRef.current = null;
     setOrdersCacheLoadedFromIdb(false);
@@ -2638,68 +2670,102 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const deleteOrderWithCleanup = useCallback(
     async (order: OrderRecord, reason?: string) => {
       if (!isOwner || !isAuthorizedAdmin) {
-        throw new Error('Only the verified Super Admin may archive/delete orders.');
+        throw new Error('Only the verified Super Admin may delete orders.');
       }
-      if (!order?.id) {
-        throw new Error('Cannot archive order: missing order ID.');
+      const orderDocId = resolveOrderDocId(order);
+      if (!orderDocId) {
+        throw new Error('Cannot delete order: missing order ID.');
       }
-      const cleanReason = (reason || 'Admin archived/soft-deleted order').trim().slice(0, 400);
-      if (cleanReason.length < 3) {
-        throw new Error('Please enter a valid deletion/archive reason (at least 3 characters).');
-      }
-      const statusLower = String(order.status || '').toLowerCase();
-      const payLower = String(order.paymentStatus || '').toLowerCase();
-      if (payLower === 'paid' || statusLower === 'completed' || Number(order.paidPkr || 0) > 0) {
-        throw new Error(
-          'Financial record protection: paid or completed orders cannot be deleted. Use audited cancel/refund override to preserve accounting history.',
-        );
-      }
-      if (deletingOrderIdsRef.current.has(order.id)) {
+      const cleanReason = (reason || 'Deleted by Admin').trim().slice(0, 400) || 'Deleted by Admin';
+      if (deletingOrderIdsRef.current.has(orderDocId)) {
         return;
       }
-      deletingOrderIdsRef.current.add(order.id);
+      deletingOrderIdsRef.current.add(orderDocId);
       try {
         const nowIso = new Date().toISOString();
         const actor = user?.email || adminProfile?.email || 'admin';
 
-        const auditId = `audit_softdel_ord_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        await safeSetDoc('auditLogs', auditId, {
-          id: auditId,
-          action: 'order_soft_deleted',
-          entityType: 'order',
-          entityId: order.id,
-          summary: `Soft-deleted order #${order.orderNumber}`,
-          details: `Status before delete: ${order.status}, reason: ${cleanReason}`,
-          actorEmail: actor,
-          actorUid: user?.uid || '',
-          createdAt: nowIso,
-        });
-        await safeUpdateDoc('orders', order.id, {
-          deletedAt: nowIso,
-          deletedBy: actor,
-          deleteReason: cleanReason,
-          notes: [order.notes, `[SOFT_DELETED ${nowIso} by ${actor}: ${cleanReason}]`].filter(Boolean).join(' | '),
-          updatedBy: actor,
-          updatedAt: nowIso,
-        });
-        if (order.tableId) {
-          const linkedTable = tables.find((t) => t.id === order.tableId);
-          if (linkedTable && linkedTable.activeOrderId === order.id) {
-            await safeUpdateDoc('tables', order.tableId, {
-              status: 'free',
-              guestCount: 0,
-              activeOrderId: '',
-              serverName: '',
-              updatedAt: nowIso,
-            });
+        // Permanently delete order document from Firestore
+        await safeDeleteDoc('orders', orderDocId);
+        if (order.id && order.id !== orderDocId) {
+          applyOptimisticMutation('orders', order.id, 'delete');
+        }
+        setOrdersTotalCount((prev) => (typeof prev === 'number' && prev > 0 ? prev - 1 : prev));
+
+        // Best-effort cleanup of linked records (never block order deletion)
+        const cleanupTasks: Promise<unknown>[] = [
+          safeDeleteDoc('publicOrderTracking', orderDocId).catch(() => {}),
+          safeDeleteDoc('riderAssignments', `assign_${orderDocId}`).catch(() => {}),
+        ];
+
+        for (const a of riderAssignments) {
+          if (a.orderId === orderDocId || a.orderId === order.id) {
+            cleanupTasks.push(safeDeleteDoc('riderAssignments', a.id).catch(() => {}));
           }
         }
-        pushToast('success', `Order #${order.orderNumber} safely archived (soft-deleted) with audit trail.`);
+
+        if (order.tableId) {
+          const linkedTable = tables.find((t) => t.id === order.tableId);
+          if (linkedTable && (linkedTable.activeOrderId === orderDocId || linkedTable.activeOrderId === order.id)) {
+            cleanupTasks.push(
+              safeUpdateDoc('tables', order.tableId, {
+                status: 'free',
+                guestCount: 0,
+                activeOrderId: '',
+                serverName: '',
+                updatedAt: nowIso,
+              }).catch(() => {}),
+            );
+          }
+        }
+
+        if (order.riderId) {
+          const linkedRider = riders.find((r) => r.id === order.riderId);
+          if (linkedRider && (linkedRider.activeOrderId === orderDocId || linkedRider.activeOrderId === order.id)) {
+            cleanupTasks.push(
+              safeUpdateDoc('riders', order.riderId, {
+                activeOrderId: '',
+                updatedAt: nowIso,
+              }).catch(() => {}),
+            );
+          }
+        }
+
+        const auditId = `audit_del_ord_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        cleanupTasks.push(
+          safeSetDoc('auditLogs', auditId, {
+            id: auditId,
+            action: 'order_deleted',
+            entityType: 'order',
+            entityId: orderDocId,
+            summary: `Deleted order #${order.orderNumber}`,
+            details: `Status: ${order.status}, Payment: ${order.paymentStatus}, Total: Rs ${order.totalPkr}, Reason: ${cleanReason}`,
+            actorEmail: actor,
+            actorUid: user?.uid || '',
+            createdAt: nowIso,
+          }).catch(() => {}),
+        );
+
+        await Promise.allSettled(cleanupTasks);
+        pushToast('success', `Order #${order.orderNumber} permanently deleted.`);
       } finally {
-        deletingOrderIdsRef.current.delete(order.id);
+        deletingOrderIdsRef.current.delete(orderDocId);
       }
     },
-    [isOwner, isAuthorizedAdmin, user, adminProfile, safeSetDoc, safeUpdateDoc, tables, pushToast, hasMoreOrders, ordersTotalCount],
+    [
+      isOwner,
+      isAuthorizedAdmin,
+      user,
+      adminProfile,
+      safeDeleteDoc,
+      safeSetDoc,
+      safeUpdateDoc,
+      applyOptimisticMutation,
+      tables,
+      riders,
+      riderAssignments,
+      pushToast,
+    ],
   );
 
   const deleteRiderProfile = useCallback(
@@ -3944,6 +4010,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       let nextStatus: OrderRecord['status'] =
         order.status === 'dispatched' || order.status === 'delivered' ? order.status : 'ready';
       let liveOrderForPush = {...order, id: orderDocId};
+      let previousRiderId = order.riderId && order.riderId !== rider.id ? order.riderId : '';
+      let previousRiderEmail = '';
 
       try {
         if (isOnline && canSyncCloud) {
@@ -4025,8 +4093,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               updatedAt: nowIso,
             };
 
+            let prevRiderId = '';
+            let prevRiderEmail = '';
             if (prevRiderRef && prevRiderSnap && prevRiderSnap.exists()) {
               const prevData = prevRiderSnap.data() as RiderRecord;
+              prevRiderId = liveOrder.riderId || '';
+              prevRiderEmail = prevData.email || '';
               if (prevData.activeOrderId === orderDocId) {
                 tx.update(prevRiderRef, {activeOrderId: '', updatedAt: nowIso});
               }
@@ -4060,12 +4132,16 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               computedRevision,
               computedStatus,
               liveOrder,
+              prevRiderId,
+              prevRiderEmail,
             };
           });
 
           nextRevision = txResult.computedRevision;
           nextStatus = txResult.computedStatus;
           liveOrderForPush = txResult.liveOrder;
+          previousRiderId = txResult.prevRiderId;
+          previousRiderEmail = txResult.prevRiderEmail;
 
           // Non-fatal publicOrderTracking sync outside the atomic assignment transaction
           void setDoc(
@@ -4177,7 +4253,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       if (isOnline && user) {
         try {
           const idToken = await user.getIdToken();
-          const resp = await fetch('/api/notifications/rider-push', {
+          const resp = await fetch(apiUrl('/api/notifications/rider-push'), {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -4190,6 +4266,20 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               orderNumber: liveOrderForPush.orderNumber,
               riderId: rider.id,
               riderEmail: rider.email || '',
+              previousRiderId: previousRiderId || undefined,
+              previousRiderEmail: previousRiderEmail || undefined,
+              customerName: liveOrderForPush.customerName || '',
+              deliveryAddress: liveOrderForPush.deliveryAddress || '',
+              parcelSummary: Array.isArray(liveOrderForPush.items)
+                ? liveOrderForPush.items
+                    .slice(0, 4)
+                    .map((it) => `${Math.max(1, Number(it.quantity) || 1)}x ${String(it.name || 'Item').slice(0, 24)}`)
+                    .join(', ')
+                : '',
+              paymentLine:
+                String(liveOrderForPush.paymentStatus || '').toLowerCase() === 'paid'
+                  ? 'ONLINE PAID — do not collect cash'
+                  : `COD Rs ${Math.max(0, Math.round(Number(liveOrderForPush.totalPkr) || 0)).toLocaleString('en-PK')}`,
               title: safePush.title,
               body: safePush.body,
             }),
@@ -4765,7 +4855,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       if (!resolvedUid && user && isOnline) {
         try {
           const idToken = await user.getIdToken();
-          const resp = await fetch('/api/admin/staff/resolve-uid', {
+          const resp = await fetch(apiUrl('/api/admin/staff/resolve-uid'), {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -5576,6 +5666,22 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         updatedAt: nowIso,
       });
       void setDoc(doc(db, 'publicOrderTracking', verifiedDocId), trackDoc, {merge: true}).catch(() => {});
+
+      if (user && isOnline && built.nextLegacyStatus !== 'pending') {
+        void user
+          .getIdToken()
+          .then((idToken) =>
+            fetch(apiUrl('/api/push/ack-order'), {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({orderId: verifiedDocId, status: built.nextLegacyStatus}),
+            }),
+          )
+          .catch(() => {});
+      }
 
       const eventAction =
         targetStage === 'CONFIRMED'

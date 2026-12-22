@@ -514,6 +514,13 @@ export interface RestaurantSettings {
   customerWebUrl?: string; // Deployed Customer Website base URL for table QR codes
   riderCanAcceptDecline?: boolean; // Whether rider app shows Accept/Decline step before pickup
   riderCommissionText?: string; // Admin-configured rider payout/commission note (if applicable)
+  pauseOnlineOrders?: boolean; // Temporarily pause incoming customer web orders
+  pauseOnlineOrdersMessage?: string; // Custom message shown when online orders are paused
+  autoAcceptSeconds?: number; // 0 = off; >0 auto-moves new orders to preparing after N seconds
+  kitchenModeEnabled?: boolean; // When true, only Kitchen view shows Preparing -> Ready buttons
+  autoAssignRiderWhenReady?: boolean; // Default false; auto-assigns best available rider when order hits Ready
+  minDeliveryOrderPkr?: number; // Minimum delivery subtotal (PKR)
+  blockedPhones?: string[]; // Phone numbers blocked from placing online orders
   updatedAt?: string;
 }
 

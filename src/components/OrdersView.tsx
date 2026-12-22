@@ -60,7 +60,7 @@ function getStatusBadgeClass(status: OrderStatus): string {
     case 'accepted':
       return 'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/40';
     case 'preparing':
-      return 'bg-blue-50 text-[#2563EB] border-blue-200 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/40';
+      return 'bg-blue-50 text-[var(--ds-accent-text)] border-blue-200 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/40';
     case 'ready':
       return 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/40';
     case 'dispatched':
@@ -69,7 +69,7 @@ function getStatusBadgeClass(status: OrderStatus): string {
     case 'completed':
       return 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-500/40';
     case 'cancelled':
-      return 'bg-red-50 text-[#DC2626] border-red-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/40';
+      return 'bg-red-50 text-[var(--ds-danger)] border-red-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/40';
     default:
       return 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
   }
@@ -495,7 +495,7 @@ export const OrdersView: React.FC = () => {
             ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-500/40 text-amber-950 dark:text-amber-100'
             : ordersCacheStatus === 'sync_failed'
               ? 'bg-red-50 dark:bg-rose-950/50 border-red-300 dark:border-rose-500/40 text-red-950 dark:text-rose-100'
-              : 'bg-slate-50 dark:bg-slate-900/80 border-[#E5E7EB] dark:border-slate-800 text-[#172033] dark:text-slate-200'
+              : 'bg-slate-50 dark:bg-slate-900/80 border-[var(--ds-border)] dark:border-slate-800 text-[var(--ds-text)] dark:text-slate-200'
         }`}
       >
         <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -512,12 +512,12 @@ export const OrdersView: React.FC = () => {
               </span>
             </span>
           ) : ordersCacheStatus === 'loading_initial' ? (
-            <span className="inline-flex items-center gap-1.5 font-semibold text-[#2563EB] dark:text-blue-300">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ds-accent-text)] dark:text-blue-300">
               <RefreshCw className="w-3.5 h-3.5 animate-spin" />
               <span>Loading orders from Firebase...</span>
             </span>
           ) : ordersCacheStatus === 'syncing' || ordersCacheStatus === 'cached' ? (
-            <span className="inline-flex items-center gap-1.5 font-semibold text-[#2563EB] dark:text-blue-300">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ds-accent-text)] dark:text-blue-300">
               <RefreshCw className="w-3.5 h-3.5 animate-spin" />
               <span>
                 {ordersCacheLoadedFromIdb
@@ -541,7 +541,7 @@ export const OrdersView: React.FC = () => {
         <button
           type="button"
           onClick={() => void refreshOrdersNow()}
-          className="h-7 px-2.5 rounded-lg bg-white dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+          className="h-7 px-2.5 rounded-lg bg-white dark:bg-slate-800 border border-[var(--ds-border)] dark:border-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
         >
           <RefreshCw className={`w-3 h-3 ${ordersCacheStatus === 'syncing' ? 'animate-spin' : ''}`} />
           <span>Refresh</span>
@@ -565,7 +565,7 @@ export const OrdersView: React.FC = () => {
               setMigratingLegacy(false);
             }
           }}
-          className="h-7 px-3 rounded-lg bg-white dark:bg-slate-900 border border-blue-300 dark:border-blue-500/40 text-[#2563EB] dark:text-blue-200 text-[11px] font-bold hover:bg-blue-100/50 cursor-pointer disabled:opacity-50 shrink-0"
+          className="h-7 px-3 rounded-lg bg-white dark:bg-slate-900 border border-blue-300 dark:border-blue-500/40 text-[var(--ds-accent-text)] dark:text-blue-200 text-[11px] font-bold hover:bg-blue-100/50 cursor-pointer disabled:opacity-50 shrink-0"
         >
           {migratingLegacy ? 'Normalizing Legacy Orders...' : 'Normalize Legacy Orders'}
         </button>
@@ -596,8 +596,8 @@ export const OrdersView: React.FC = () => {
                 active
                   ? scope.id === 'archived'
                     ? 'bg-slate-800 text-white border-slate-800 dark:bg-rose-600 dark:border-rose-600'
-                    : 'bg-[#172033] text-white border-[#172033] dark:bg-blue-600 dark:border-blue-600'
-                  : 'bg-white dark:bg-slate-900 border-[#E5E7EB] dark:border-slate-700 text-[#344054] dark:text-slate-300'
+                    : 'bg-[var(--ds-text)] text-white border-[var(--ds-text)] dark:bg-blue-600 dark:border-blue-600'
+                  : 'bg-white dark:bg-slate-900 border-[var(--ds-border)] dark:border-slate-700 text-[var(--ds-text-muted)] dark:text-slate-300'
               }`}
             >
               {scope.id === 'archived' && <Archive className="w-3.5 h-3.5" />}
@@ -611,7 +611,7 @@ export const OrdersView: React.FC = () => {
       </div>
 
       {/* Unified Source Tabs + Search + Type Filter */}
-      <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-3.5 shadow-xs space-y-3">
+      <div className="bg-white dark:bg-slate-900 border border-[var(--ds-border)] dark:border-slate-800 rounded-xl p-3.5 shadow-xs space-y-3">
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
           {(
             [
@@ -636,14 +636,14 @@ export const OrdersView: React.FC = () => {
                 }}
                 className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
                   active
-                    ? 'bg-[#2563EB] text-white'
-                    : 'bg-[#F5F7FA] dark:bg-slate-800 text-[#344054] dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                    ? 'bg-[var(--ds-accent)] text-white'
+                    : 'bg-[var(--ds-surface-2)] dark:bg-slate-800 text-[var(--ds-text-muted)] dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
                 }`}
               >
                 <span>{tab.label}</span>
                 <span
                   className={`px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums ${
-                    active ? 'bg-white/20 text-white' : 'bg-white dark:bg-slate-900 text-[#667085] dark:text-slate-400'
+                    active ? 'bg-white/20 text-white' : 'bg-white dark:bg-slate-900 text-[var(--ds-text-muted)] dark:text-slate-400'
                   }`}
                 >
                   {channelCounts[tab.id] || 0}
@@ -659,15 +659,15 @@ export const OrdersView: React.FC = () => {
             }}
             className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
               onlyBumped
-                ? 'bg-[#DC2626] text-white'
+                ? 'bg-[var(--ds-danger)] text-white'
                 : bumpedCount > 0
-                  ? 'bg-red-50 dark:bg-rose-500/20 border border-red-200 dark:border-rose-500/40 text-[#DC2626] dark:text-rose-200'
-                  : 'bg-[#F5F7FA] dark:bg-slate-800 text-[#667085] dark:text-slate-400'
+                  ? 'bg-red-50 dark:bg-rose-500/20 border border-red-200 dark:border-rose-500/40 text-[var(--ds-danger)] dark:text-rose-200'
+                  : 'bg-[var(--ds-surface-2)] dark:bg-slate-800 text-[var(--ds-text-muted)] dark:text-slate-400'
             }`}
           >
             <AlertTriangle className="w-3.5 h-3.5" />
             <span>BUMP / Incomplete</span>
-            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums bg-white/80 dark:bg-slate-900 text-[#DC2626]">
+            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums bg-white/80 dark:bg-slate-900 text-[var(--ds-danger)]">
               {bumpedCount}
             </span>
           </button>
@@ -679,15 +679,15 @@ export const OrdersView: React.FC = () => {
             }}
             className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
               onlyNeedsReview
-                ? 'bg-[#D97706] text-white'
+                ? 'bg-[var(--ds-warning)] text-white'
                 : needsReviewCount > 0
-                  ? 'bg-amber-50 dark:bg-amber-500/20 border border-amber-200 dark:border-amber-500/40 text-[#B45309] dark:text-amber-200'
-                  : 'bg-[#F5F7FA] dark:bg-slate-800 text-[#667085] dark:text-slate-400'
+                  ? 'bg-amber-50 dark:bg-amber-500/20 border border-amber-200 dark:border-amber-500/40 text-[var(--ds-warning)] dark:text-amber-200'
+                  : 'bg-[var(--ds-surface-2)] dark:bg-slate-800 text-[var(--ds-text-muted)] dark:text-slate-400'
             }`}
           >
             <ShieldAlert className="w-3.5 h-3.5" />
             <span>Admin Review Queue</span>
-            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums bg-white/80 dark:bg-slate-900 text-[#B45309]">
+            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums bg-white/80 dark:bg-slate-900 text-[var(--ds-warning)]">
               {needsReviewCount}
             </span>
           </button>
@@ -695,19 +695,19 @@ export const OrdersView: React.FC = () => {
 
         <div className="flex flex-col sm:flex-row gap-2">
           <div className="relative flex-1 min-w-0">
-            <Search className="w-4 h-4 text-[#667085] absolute start-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-[var(--ds-text-muted)] absolute start-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="Search order #, customer, phone, table, waiter, rider, or dish..."
-              className="w-full h-9 ps-9 pe-3 rounded-lg bg-white dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-xs text-[#172033] dark:text-white placeholder-[#667085]"
+              className="w-full h-9 ps-9 pe-3 rounded-lg bg-white dark:bg-slate-950 border border-[var(--ds-border)] dark:border-slate-700 text-xs text-[var(--ds-text)] dark:text-white placeholder:text-[var(--ds-text-muted)]"
             />
           </div>
           <select
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value as 'all' | OrderType)}
-            className="h-9 px-3 rounded-lg bg-white dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-xs font-medium text-[#172033] dark:text-slate-200 shrink-0"
+            className="h-9 px-3 rounded-lg bg-white dark:bg-slate-950 border border-[var(--ds-border)] dark:border-slate-700 text-xs font-medium text-[var(--ds-text)] dark:text-slate-200 shrink-0"
           >
             <option value="all">All Order Types</option>
             <option value="dine_in">Dine-In</option>
@@ -717,7 +717,7 @@ export const OrdersView: React.FC = () => {
           <select
             value={dateFilter}
             onChange={(e) => setDateFilter(e.target.value as 'all' | 'today' | 'yesterday' | 'last7' | 'custom')}
-            className="h-9 px-3 rounded-lg bg-white dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-xs font-medium text-[#172033] dark:text-slate-200 shrink-0"
+            className="h-9 px-3 rounded-lg bg-white dark:bg-slate-950 border border-[var(--ds-border)] dark:border-slate-700 text-xs font-medium text-[var(--ds-text)] dark:text-slate-200 shrink-0"
           >
             <option value="all">All Dates</option>
             <option value="today">Today (PKT)</option>
@@ -730,7 +730,7 @@ export const OrdersView: React.FC = () => {
               type="date"
               value={customDateKey}
               onChange={(e) => setCustomDateKey(e.target.value)}
-              className="h-9 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-xs text-[#172033] dark:text-slate-200 shrink-0"
+              className="h-9 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-[var(--ds-border)] dark:border-slate-700 text-xs text-[var(--ds-text)] dark:text-slate-200 shrink-0"
             />
           )}
         </div>
@@ -756,8 +756,8 @@ export const OrdersView: React.FC = () => {
                 onClick={() => setStageFilter(st.id)}
                 className={`h-7 px-2.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 border transition cursor-pointer ${
                   active
-                    ? 'bg-[#172033] text-white border-[#172033] dark:bg-blue-600 dark:border-blue-600'
-                    : 'bg-white dark:bg-slate-800/60 border-[#E5E7EB] dark:border-slate-700 text-[#667085] dark:text-slate-300 hover:bg-slate-50'
+                    ? 'bg-[var(--ds-text)] text-white border-[var(--ds-text)] dark:bg-blue-600 dark:border-blue-600'
+                    : 'bg-white dark:bg-slate-800/60 border-[var(--ds-border)] dark:border-slate-700 text-[var(--ds-text-muted)] dark:text-slate-300 hover:bg-slate-50'
                 }`}
               >
                 <span>{st.label}</span>
@@ -769,7 +769,7 @@ export const OrdersView: React.FC = () => {
       </div>
 
       {/* Orders Table & Mobile List */}
-      <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 border border-[var(--ds-border)] dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
         {ordersCacheStatus === 'loading_initial' && orders.length === 0 ? (
           <div data-testid="admin-orders-loading-skeleton">
             <StaffSkeletonRows rows={5} />
@@ -790,7 +790,7 @@ export const OrdersView: React.FC = () => {
           />
         ) : (
           <>
-            <div className="md:hidden divide-y divide-[#E5E7EB] dark:divide-slate-800">
+            <div className="md:hidden divide-y divide-[var(--ds-border)] dark:divide-slate-800">
               {filtered.map((o) => (
                 <div
                   key={o.id}
@@ -802,32 +802,32 @@ export const OrdersView: React.FC = () => {
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="font-mono text-xs font-bold text-[#172033] dark:text-white flex flex-wrap items-center gap-1.5">
+                      <div className="font-mono text-xs font-bold text-[var(--ds-text)] dark:text-white flex flex-wrap items-center gap-1.5">
                         <span>{o.orderNumber}</span>
                         <span className={`px-1.5 py-0.5 rounded border text-[10px] font-sans font-bold uppercase ${getStatusBadgeClass(o.status)}`}>
                           {resolveOrderDisplayStatusLabel(o)}
                         </span>
                         {o.bumpedIncomplete && (
-                          <span className="rounded bg-red-100 text-[#DC2626] px-1.5 py-0.5 text-[10px] font-sans font-bold">
+                          <span className="rounded bg-red-100 text-[var(--ds-danger)] px-1.5 py-0.5 text-[10px] font-sans font-bold">
                             BUMPED
                           </span>
                         )}
                         {o.needsAdminReview && (
-                          <span className="rounded bg-amber-100 text-[#B45309] px-1.5 py-0.5 text-[10px] font-sans font-bold">
+                          <span className="rounded bg-amber-100 text-[var(--ds-warning)] px-1.5 py-0.5 text-[10px] font-sans font-bold">
                             REVIEW
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] text-[#667085] truncate mt-0.5">
+                      <div className="text-[11px] text-[var(--ds-text-muted)] truncate mt-0.5">
                         {formatKarachiTime(o.createdAt)} · {formatChannelLabel(o.channel)} · {String(o.orderType || 'delivery').replace(/_/g, ' ')}
                         {o.tableLabel ? ` · ${o.tableLabel}` : ''}
                       </div>
                     </div>
                     <div className="text-right shrink-0">
-                      <div className="font-mono text-sm font-bold text-[#172033] dark:text-white tabular-nums">
+                      <div className="font-mono text-sm font-bold text-[var(--ds-text)] dark:text-white tabular-nums">
                         {formatPkr(o.totalPkr)}
                       </div>
-                      <div className="text-[10px] font-semibold uppercase text-[#667085]">
+                      <div className="text-[10px] font-semibold uppercase text-[var(--ds-text-muted)]">
                         {o.paymentMethod || 'Cash'} · {o.paymentStatus}
                       </div>
                     </div>
@@ -839,7 +839,7 @@ export const OrdersView: React.FC = () => {
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
-                  <tr className="text-left text-[11px] font-semibold uppercase tracking-wider text-[#667085] dark:text-slate-400 border-b border-[#E5E7EB] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-800/60">
+                  <tr className="text-left text-[11px] font-semibold uppercase tracking-wider text-[var(--ds-text-muted)] dark:text-slate-400 border-b border-[var(--ds-border)] dark:border-slate-800 bg-[var(--ds-surface-2)] dark:bg-slate-800/60">
                     <th className="py-2.5 px-3">Order #</th>
                     <th className="py-2.5 px-3">Customer / Staff</th>
                     <th className="py-2.5 px-3">Source</th>
@@ -851,7 +851,7 @@ export const OrdersView: React.FC = () => {
                     <th className="py-2.5 px-3 text-right">Inspect</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E5E7EB] dark:divide-slate-800">
+                <tbody className="divide-y divide-[var(--ds-border)] dark:divide-slate-800">
                   {filtered.map((o) => (
                     <tr
                       key={o.id}
@@ -859,13 +859,13 @@ export const OrdersView: React.FC = () => {
                         setSelectedOrderId(o.id);
                         setShowEmergencyOverride(false);
                       }}
-                      className="hover:bg-[#F8FAFC] dark:hover:bg-slate-800/40 cursor-pointer transition"
+                      className="hover:bg-[var(--ds-surface-2)] dark:hover:bg-slate-800/40 cursor-pointer transition"
                     >
-                      <td className="py-2.5 px-3 font-mono text-[#172033] dark:text-white">
+                      <td className="py-2.5 px-3 font-mono text-[var(--ds-text)] dark:text-white">
                         <div className="flex items-center gap-1.5 flex-wrap font-bold">
                           <span>{o.orderNumber}</span>
                           {o.bumpedIncomplete && (
-                            <span className="rounded bg-red-100 dark:bg-rose-500/20 text-[#DC2626] dark:text-rose-200 px-1.5 py-0.5 text-[10px] font-sans font-bold uppercase">
+                            <span className="rounded bg-red-100 dark:bg-rose-500/20 text-[var(--ds-danger)] dark:text-rose-200 px-1.5 py-0.5 text-[10px] font-sans font-bold uppercase">
                               BUMPED
                             </span>
                           )}
@@ -875,21 +875,21 @@ export const OrdersView: React.FC = () => {
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] font-sans text-[#667085]">
+                        <div className="text-[11px] font-sans text-[var(--ds-text-muted)]">
                           {formatKarachiTime(o.createdAt)}
                           {o.kitchenPrintCount ? ` · KOT×${o.kitchenPrintCount}` : ''}
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 text-[#172033] dark:text-slate-200">
+                      <td className="py-2.5 px-3 text-[var(--ds-text)] dark:text-slate-200">
                         <div className="font-medium truncate max-w-[160px]">{o.customerName || o.serverName || 'Walk-in'}</div>
-                        <div className="text-[11px] text-[#667085] font-mono">{o.customerPhone || o.createdBy || '—'}</div>
+                        <div className="text-[11px] text-[var(--ds-text-muted)] font-mono">{o.customerPhone || o.createdBy || '—'}</div>
                       </td>
                       <td className="py-2.5 px-3">
-                        <span className="px-2 py-0.5 rounded-md bg-[#F5F7FA] dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 text-[#344054] dark:text-slate-300 text-[11px] font-medium whitespace-nowrap">
+                        <span className="px-2 py-0.5 rounded-md bg-[var(--ds-surface-2)] dark:bg-slate-800 border border-[var(--ds-border)] dark:border-slate-700 text-[var(--ds-text-muted)] dark:text-slate-300 text-[11px] font-medium whitespace-nowrap">
                           {formatChannelLabel(o.channel)}
                         </span>
                       </td>
-                      <td className="py-2.5 px-3 text-[#344054] dark:text-slate-300 whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-[var(--ds-text-muted)] dark:text-slate-300 whitespace-nowrap">
                         <span className="capitalize font-medium">{String(o.orderType || 'delivery').replace(/_/g, ' ')}</span>
                         {o.tableLabel ? ` · ${o.tableLabel}` : ''}
                       </td>
@@ -897,10 +897,10 @@ export const OrdersView: React.FC = () => {
                         <span
                           className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
                             o.paymentStatus === 'paid'
-                              ? 'bg-emerald-50 text-[#16A34A] dark:bg-emerald-500/15 dark:text-emerald-300'
+                              ? 'bg-emerald-50 text-[var(--ds-success)] dark:bg-emerald-500/15 dark:text-emerald-300'
                               : o.paymentVerificationStatus === 'pending_verification'
-                                ? 'bg-blue-50 text-[#2563EB] dark:bg-blue-500/15 dark:text-blue-300'
-                                : 'bg-amber-50 text-[#D97706] dark:bg-amber-500/15 dark:text-amber-300'
+                                ? 'bg-blue-50 text-[var(--ds-accent-text)] dark:bg-blue-500/15 dark:text-blue-300'
+                                : 'bg-amber-50 text-[var(--ds-warning)] dark:bg-amber-500/15 dark:text-amber-300'
                           }`}
                         >
                           {o.paymentMethod || 'Cash'} · {o.paymentStatus}
@@ -912,16 +912,16 @@ export const OrdersView: React.FC = () => {
                             {resolveOrderDisplayStatusLabel(o)}
                           </span>
                           {o.needsAdminReview && (
-                            <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-[#B45309] dark:text-amber-200 text-[10px] font-bold uppercase">
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-[var(--ds-warning)] dark:text-amber-200 text-[10px] font-bold uppercase">
                               Review
                             </span>
                           )}
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 text-[#667085] dark:text-slate-300 whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-[var(--ds-text-muted)] dark:text-slate-300 whitespace-nowrap">
                         {o.riderName || '—'}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono font-bold text-[#172033] dark:text-white tabular-nums whitespace-nowrap">
+                      <td className="py-2.5 px-3 text-right font-mono font-bold text-[var(--ds-text)] dark:text-white tabular-nums whitespace-nowrap">
                         {formatPkr(o.totalPkr)}
                       </td>
                       <td className="py-2.5 px-3 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
@@ -932,15 +932,15 @@ export const OrdersView: React.FC = () => {
                               setSelectedOrderId(o.id);
                               setShowEmergencyOverride(false);
                             }}
-                            className="h-7 px-2.5 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
+                            className="h-7 px-2.5 rounded-lg bg-[var(--ds-accent)] hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
                           >
                             Inspect
                           </button>
                           <button
                             type="button"
                             onClick={() => setOrderToDelete(o)}
-                            title="Soft-Delete Order (Requires PIN; paid/completed orders protected)"
-                            className="w-7 h-7 rounded-lg bg-red-50 dark:bg-rose-500/15 border border-red-200 dark:border-rose-500/40 hover:bg-red-100 text-[#DC2626] dark:text-rose-300 flex items-center justify-center cursor-pointer"
+                            title="Delete Order Permanently"
+                            className="w-7 h-7 rounded-lg bg-red-50 dark:bg-rose-500/15 border border-red-200 dark:border-rose-500/40 hover:bg-red-100 text-[var(--ds-danger)] dark:text-rose-300 flex items-center justify-center cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -952,9 +952,9 @@ export const OrdersView: React.FC = () => {
               </table>
             </div>
             {(hasMoreOrders || ordersTotalCount !== null) && (
-              <div className="px-4 py-3 border-t border-[#E5E7EB] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 text-xs text-[#667085] dark:text-slate-400">
+              <div className="px-4 py-3 border-t border-[var(--ds-border)] dark:border-slate-800 bg-[var(--ds-surface-2)] dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ds-text-muted)] dark:text-slate-400">
                 <span>
-                  Loaded <strong className="text-[#172033] dark:text-white">{orders.length}</strong>
+                  Loaded <strong className="text-[var(--ds-text)] dark:text-white">{orders.length}</strong>
                   {ordersTotalCount !== null ? ` of ${ordersTotalCount}` : ''} orders
                 </span>
                 {hasMoreOrders && (
@@ -962,7 +962,7 @@ export const OrdersView: React.FC = () => {
                     type="button"
                     disabled={isLoadingMoreOrders}
                     onClick={() => void loadMoreOrders()}
-                    className="h-8 px-3.5 rounded-lg bg-[#172033] text-white dark:bg-blue-600 text-xs font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                    className="h-8 px-3.5 rounded-lg bg-[var(--ds-text)] text-white dark:bg-blue-600 text-xs font-semibold hover:opacity-90 disabled:opacity-50 cursor-pointer"
                   >
                     {isLoadingMoreOrders ? 'Loading...' : 'Load More Historical Orders'}
                   </button>
@@ -980,24 +980,24 @@ export const OrdersView: React.FC = () => {
           onClick={() => setSelectedOrderId(null)}
         >
           <div
-            className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-2xl max-w-2xl w-full p-4 sm:p-5 space-y-4 max-h-[88dvh] overflow-y-auto overscroll-contain"
+            className="bg-white dark:bg-slate-900 border border-[var(--ds-border)] dark:border-slate-800 rounded-xl shadow-2xl max-w-2xl w-full p-4 sm:p-5 space-y-4 max-h-[88dvh] overflow-y-auto overscroll-contain"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
-            <div className="flex items-start justify-between border-b border-[#E5E7EB] dark:border-slate-800 pb-3 gap-3">
+            <div className="flex items-start justify-between border-b border-[var(--ds-border)] dark:border-slate-800 pb-3 gap-3">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h3 className="text-base font-bold text-[#172033] dark:text-white font-mono">
+                  <h3 className="text-base font-bold text-[var(--ds-text)] dark:text-white font-mono">
                     Order #{selectedOrder.orderNumber}
                   </h3>
                   <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${getStatusBadgeClass(selectedOrder.status)}`}>
                     {resolveOrderDisplayStatusLabel(selectedOrder)}
                   </span>
-                  <span className="px-2 py-0.5 rounded-md bg-[#F5F7FA] dark:bg-slate-800 text-[#667085] dark:text-slate-300 text-[11px] font-medium">
+                  <span className="px-2 py-0.5 rounded-md bg-[var(--ds-surface-2)] dark:bg-slate-800 text-[var(--ds-text-muted)] dark:text-slate-300 text-[11px] font-medium">
                     {formatChannelLabel(selectedOrder.channel)}
                   </span>
                 </div>
-                <p className="text-xs text-[#667085] dark:text-slate-400 mt-0.5">
+                <p className="text-xs text-[var(--ds-text-muted)] dark:text-slate-400 mt-0.5">
                   {String(selectedOrder.orderType || 'delivery').replace(/_/g, ' ').toUpperCase()}
                   {selectedOrder.tableLabel ? ` · ${selectedOrder.tableLabel}` : ''}
                   {selectedOrder.guestCount ? ` (${selectedOrder.guestCount} guests)` : ''} ·{' '}
@@ -1007,7 +1007,7 @@ export const OrdersView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setSelectedOrderId(null)}
-                className="w-8 h-8 rounded-lg border border-[#E5E7EB] dark:border-slate-700 text-[#667085] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer shrink-0"
+                className="w-8 h-8 rounded-lg border border-[var(--ds-border)] dark:border-slate-700 text-[var(--ds-text-muted)] hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1017,7 +1017,7 @@ export const OrdersView: React.FC = () => {
             {selectedOrder.needsAdminReview && (
               <div className="rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-500/50 p-3.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
                 <div className="flex items-start gap-2 text-amber-950 dark:text-amber-100">
-                  <ShieldAlert className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
+                  <ShieldAlert className="w-4 h-4 text-[var(--ds-warning)] shrink-0 mt-0.5" />
                   <div className="space-y-0.5">
                     <div className="font-bold uppercase tracking-wide">
                       Flagged for Admin Review
@@ -1053,7 +1053,7 @@ export const OrdersView: React.FC = () => {
                       setReviewBusy(false);
                     }
                   }}
-                  className="h-8 px-3 rounded-lg bg-[#D97706] hover:bg-amber-700 text-white font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+                  className="h-8 px-3 rounded-lg bg-[var(--ds-warning)] hover:bg-amber-700 text-white font-semibold cursor-pointer disabled:opacity-50 shrink-0"
                 >
                   {reviewBusy ? 'Clearing...' : 'Mark Reviewed & Clear Flag'}
                 </button>
@@ -1064,7 +1064,7 @@ export const OrdersView: React.FC = () => {
             {selectedOrder.bumpedIncomplete && (
               <div className="rounded-xl bg-red-50 dark:bg-rose-950/60 border border-red-300 dark:border-rose-500/50 p-3.5 space-y-2.5">
                 <div className="flex items-start gap-2 text-xs text-red-900 dark:text-rose-100">
-                  <AlertTriangle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" />
+                  <AlertTriangle className="w-4 h-4 text-[var(--ds-danger)] shrink-0 mt-0.5" />
                   <div className="space-y-0.5">
                     <div className="font-bold uppercase tracking-wide">
                       BUMP / INCOMPLETE Exception — Admin Resolution Required
@@ -1081,7 +1081,7 @@ export const OrdersView: React.FC = () => {
                   value={bumpResolutionNote}
                   onChange={(e) => setBumpResolutionNote(e.target.value)}
                   placeholder="Optional admin resolution note (logged to audit trail)..."
-                  className="w-full h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-red-200 dark:border-rose-500/40 text-xs text-[#172033] dark:text-white"
+                  className="w-full h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-red-200 dark:border-rose-500/40 text-xs text-[var(--ds-text)] dark:text-white"
                 />
                 <div className="flex flex-wrap gap-1.5">
                   <button
@@ -1096,7 +1096,7 @@ export const OrdersView: React.FC = () => {
                         setBumpBusy(false);
                       }
                     }}
-                    className="h-8 px-3 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    className="h-8 px-3 rounded-lg bg-[var(--ds-accent)] hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
                   >
                     Reopen to Preparing
                   </button>
@@ -1112,7 +1112,7 @@ export const OrdersView: React.FC = () => {
                         setBumpBusy(false);
                       }
                     }}
-                    className="h-8 px-3 rounded-lg bg-[#DC2626] hover:bg-red-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    className="h-8 px-3 rounded-lg bg-[var(--ds-danger)] hover:bg-red-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
                   >
                     Cancel Order
                   </button>
@@ -1137,32 +1137,32 @@ export const OrdersView: React.FC = () => {
             )}
 
             {/* Operational Separation Summary & Timestamps */}
-            <div className="bg-[#F8FAFC] dark:bg-slate-800/50 border border-[#E5E7EB] dark:border-slate-700 rounded-xl p-3 space-y-2 text-xs">
+            <div className="bg-[var(--ds-surface-2)] dark:bg-slate-800/50 border border-[var(--ds-border)] dark:border-slate-700 rounded-xl p-3 space-y-2 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-bold text-[#172033] dark:text-white">
+                <span className="font-bold text-[var(--ds-text)] dark:text-white">
                   Operational Lifecycle (Managed in Counter / Waiter / Rider Apps)
                 </span>
-                <span className="text-[11px] font-mono text-[#667085]">
+                <span className="text-[11px] font-mono text-[var(--ds-text-muted)]">
                   State: {selectedOrder.operationalState || selectedOrder.status.toUpperCase()}
                 </span>
               </div>
-              <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[#667085] dark:text-slate-400">
-                <span>Created: <strong className="text-[#172033] dark:text-slate-200">{formatKarachiTime(selectedOrder.createdAt)}</strong></span>
-                {selectedOrder.acceptedBy && <span>Accepted by: <strong className="text-[#172033] dark:text-slate-200">{selectedOrder.acceptedBy}</strong></span>}
-                {selectedOrder.preparationStartedAt && <span>Prep: <strong className="text-[#172033] dark:text-slate-200">{formatKarachiTime(selectedOrder.preparationStartedAt)}</strong></span>}
-                {selectedOrder.readyAt && <span>Ready: <strong className="text-[#172033] dark:text-slate-200">{formatKarachiTime(selectedOrder.readyAt)}</strong></span>}
-                {selectedOrder.dispatchedAt && <span>Dispatched: <strong className="text-[#172033] dark:text-slate-200">{formatKarachiTime(selectedOrder.dispatchedAt)}</strong></span>}
-                {selectedOrder.completedAt && <span>Completed: <strong className="text-[#16A34A]">{formatKarachiTime(selectedOrder.completedAt)}</strong></span>}
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[var(--ds-text-muted)] dark:text-slate-400">
+                <span>Created: <strong className="text-[var(--ds-text)] dark:text-slate-200">{formatKarachiTime(selectedOrder.createdAt)}</strong></span>
+                {selectedOrder.acceptedBy && <span>Accepted by: <strong className="text-[var(--ds-text)] dark:text-slate-200">{selectedOrder.acceptedBy}</strong></span>}
+                {selectedOrder.preparationStartedAt && <span>Prep: <strong className="text-[var(--ds-text)] dark:text-slate-200">{formatKarachiTime(selectedOrder.preparationStartedAt)}</strong></span>}
+                {selectedOrder.readyAt && <span>Ready: <strong className="text-[var(--ds-text)] dark:text-slate-200">{formatKarachiTime(selectedOrder.readyAt)}</strong></span>}
+                {selectedOrder.dispatchedAt && <span>Dispatched: <strong className="text-[var(--ds-text)] dark:text-slate-200">{formatKarachiTime(selectedOrder.dispatchedAt)}</strong></span>}
+                {selectedOrder.completedAt && <span>Completed: <strong className="text-[var(--ds-success)]">{formatKarachiTime(selectedOrder.completedAt)}</strong></span>}
               </div>
             </div>
 
             {/* Order Items Summary */}
-            <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-3.5 space-y-2">
-              <div className="text-xs font-bold text-[#172033] dark:text-white">
+            <div className="bg-white dark:bg-slate-900 border border-[var(--ds-border)] dark:border-slate-800 rounded-xl p-3.5 space-y-2">
+              <div className="text-xs font-bold text-[var(--ds-text)] dark:text-white">
                 Order Items ({selectedOrder.items.length})
               </div>
               {selectedOrder.items.map((li) => (
-                <div key={li.lineId} className="flex items-start justify-between gap-2 text-xs text-[#344054] dark:text-slate-300">
+                <div key={li.lineId} className="flex items-start justify-between gap-2 text-xs text-[var(--ds-text-muted)] dark:text-slate-300">
                   <div className="min-w-0">
                     <span>
                       {li.quantity}x {li.name} {li.note ? `(${li.note})` : ''}
@@ -1176,7 +1176,7 @@ export const OrdersView: React.FC = () => {
                   <span className="font-mono tabular-nums shrink-0 font-semibold">{formatPkr(li.lineTotalPkr)}</span>
                 </div>
               ))}
-              <div className="border-t border-[#E5E7EB] dark:border-slate-800 pt-2 flex justify-between text-sm font-bold text-[#172033] dark:text-white tabular-nums">
+              <div className="border-t border-[var(--ds-border)] dark:border-slate-800 pt-2 flex justify-between text-sm font-bold text-[var(--ds-text)] dark:text-white tabular-nums">
                 <span>Total (Delivery {formatPkr(selectedOrder.deliveryFeePkr)}, Discount {formatPkr(selectedOrder.discountPkr || 0)})</span>
                 <span className="font-mono">{formatPkr(selectedOrder.totalPkr)}</span>
               </div>
@@ -1193,18 +1193,18 @@ export const OrdersView: React.FC = () => {
                 Boolean(selectedOrder.locationMapUrl);
               const isCompletedOrder = ['delivered', 'completed', 'cancelled'].includes(selectedOrder.status);
               return (
-                <div className="bg-[#F8FAFC] dark:bg-slate-800/50 border border-[#E5E7EB] dark:border-slate-700 rounded-xl p-3.5 space-y-2.5 text-xs">
-                  <div className="font-bold text-[#172033] dark:text-white flex items-center gap-1.5">
-                    <Truck className="w-4 h-4 text-[#2563EB]" />
+                <div className="bg-[var(--ds-surface-2)] dark:bg-slate-800/50 border border-[var(--ds-border)] dark:border-slate-700 rounded-xl p-3.5 space-y-2.5 text-xs">
+                  <div className="font-bold text-[var(--ds-text)] dark:text-white flex items-center gap-1.5">
+                    <Truck className="w-4 h-4 text-[var(--ds-accent-text)]" />
                     <span>Delivery &amp; Rider Assignment Monitor</span>
                   </div>
-                  <div className="text-[#344054] dark:text-slate-300">
+                  <div className="text-[var(--ds-text-muted)] dark:text-slate-300">
                     Customer: <strong>{selectedOrder.customerName || '—'}</strong> · {selectedOrder.customerPhone || '—'}
                   </div>
-                  <div className="text-[#667085] dark:text-slate-400">
+                  <div className="text-[var(--ds-text-muted)] dark:text-slate-400">
                     Address: {selectedOrder.deliveryAddress || '—'}
                   </div>
-                  <div className="text-[#344054] dark:text-slate-300">
+                  <div className="text-[var(--ds-text-muted)] dark:text-slate-300">
                     Rider:{' '}
                     <strong>
                       {selectedOrder.riderName
@@ -1268,13 +1268,13 @@ export const OrdersView: React.FC = () => {
             })()}
 
             {/* Payment & Proof Verification Panel */}
-            <div className="bg-[#F8FAFC] dark:bg-slate-800/60 border border-[#E5E7EB] dark:border-slate-700 rounded-xl p-3.5 space-y-3 text-xs">
+            <div className="bg-[var(--ds-surface-2)] dark:bg-slate-800/60 border border-[var(--ds-border)] dark:border-slate-700 rounded-xl p-3.5 space-y-3 text-xs">
               <div className="flex items-center justify-between gap-2">
-                <div className="font-bold text-[#172033] dark:text-white flex items-center gap-1.5">
-                  <CreditCard className="w-4 h-4 text-[#2563EB]" />
+                <div className="font-bold text-[var(--ds-text)] dark:text-white flex items-center gap-1.5">
+                  <CreditCard className="w-4 h-4 text-[var(--ds-accent-text)]" />
                   <span>Payment: {selectedOrder.paymentMethod || 'Cash'}</span>
                 </div>
-                <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-700 font-bold uppercase text-[10px]">
+                <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-[var(--ds-border)] dark:border-slate-700 font-bold uppercase text-[10px]">
                   {selectedOrder.paymentStatus} · {(selectedOrder.paymentVerificationStatus || 'not_required').replace(/_/g, ' ')}
                 </span>
               </div>
@@ -1283,7 +1283,7 @@ export const OrdersView: React.FC = () => {
                 <div className="space-y-2">
                   {selectedOrder.transactionId && (
                     <div>
-                      Transaction ID (TID): <strong className="font-mono text-[#2563EB]">{selectedOrder.transactionId}</strong>
+                      Transaction ID (TID): <strong className="font-mono text-[var(--ds-accent-text)]">{selectedOrder.transactionId}</strong>
                     </div>
                   )}
                   {selectedOrder.paymentProofDataUrl && (
@@ -1291,7 +1291,7 @@ export const OrdersView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setProofZoomUrl(selectedOrder.paymentProofDataUrl || null)}
-                        className="rounded-lg overflow-hidden border border-[#E5E7EB] cursor-pointer"
+                        className="rounded-lg overflow-hidden border border-[var(--ds-border)] cursor-pointer"
                       >
                         <img
                           src={selectedOrder.paymentProofDataUrl}
@@ -1302,7 +1302,7 @@ export const OrdersView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setProofZoomUrl(selectedOrder.paymentProofDataUrl || null)}
-                        className="h-8 px-3 rounded-lg bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-700 font-semibold text-[#2563EB] cursor-pointer inline-flex items-center gap-1"
+                        className="h-8 px-3 rounded-lg bg-white dark:bg-slate-900 border border-[var(--ds-border)] dark:border-slate-700 font-semibold text-[var(--ds-accent-text)] cursor-pointer inline-flex items-center gap-1"
                       >
                         <ImageIcon className="w-3.5 h-3.5" />
                         <span>Inspect Full Screenshot</span>
@@ -1316,7 +1316,7 @@ export const OrdersView: React.FC = () => {
                           type="button"
                           disabled={paymentBusy}
                           onClick={() => void handleVerifyPayment(selectedOrder)}
-                          className="h-8 px-3 rounded-lg bg-[#16A34A] hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          className="h-8 px-3 rounded-lg bg-[var(--ds-success)] hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           <span>Verify &amp; Mark Paid</span>
@@ -1324,7 +1324,7 @@ export const OrdersView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setShowRejectProofBox((v) => !v)}
-                          className="h-8 px-3 rounded-lg bg-red-50 border border-red-200 text-[#DC2626] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          className="h-8 px-3 rounded-lg bg-red-50 border border-red-200 text-[var(--ds-danger)] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           <XCircle className="w-3.5 h-3.5" />
                           <span>Reject Proof</span>
@@ -1343,7 +1343,7 @@ export const OrdersView: React.FC = () => {
                             type="button"
                             disabled={paymentBusy}
                             onClick={() => void handleRejectPaymentProof(selectedOrder)}
-                            className="h-8 px-3 rounded-lg bg-[#DC2626] text-white font-semibold cursor-pointer disabled:opacity-50"
+                            className="h-8 px-3 rounded-lg bg-[var(--ds-danger)] text-white font-semibold cursor-pointer disabled:opacity-50"
                           >
                             Confirm Reject
                           </button>
@@ -1355,13 +1355,13 @@ export const OrdersView: React.FC = () => {
               )}
 
               {selectedOrderAssignment && (
-                <div className="pt-2 border-t border-[#E5E7EB] dark:border-slate-700 flex items-center justify-between text-[11px]">
+                <div className="pt-2 border-t border-[var(--ds-border)] dark:border-slate-700 flex items-center justify-between text-[11px]">
                   <span className="inline-flex items-center gap-1 font-semibold">
-                    <Wallet className="w-3.5 h-3.5 text-[#D97706]" />
+                    <Wallet className="w-3.5 h-3.5 text-[var(--ds-warning)]" />
                     COD Handover: {(selectedOrderAssignment.cashHandoverStatus || 'not_applicable').replace(/_/g, ' ')}
                   </span>
                   {selectedOrderAssignment.cashConfirmedPkr !== undefined && (
-                    <span className="font-mono font-bold text-[#16A34A]">
+                    <span className="font-mono font-bold text-[var(--ds-success)]">
                       Confirmed {formatPkr(selectedOrderAssignment.cashConfirmedPkr)}
                     </span>
                   )}
@@ -1371,23 +1371,23 @@ export const OrdersView: React.FC = () => {
 
             {/* Print Job History & Audit Timeline */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-3 space-y-2">
-                <div className="text-xs font-bold text-[#172033] dark:text-white flex items-center gap-1.5">
-                  <History className="w-3.5 h-3.5 text-[#2563EB]" />
+              <div className="bg-white dark:bg-slate-900 border border-[var(--ds-border)] dark:border-slate-800 rounded-xl p-3 space-y-2">
+                <div className="text-xs font-bold text-[var(--ds-text)] dark:text-white flex items-center gap-1.5">
+                  <History className="w-3.5 h-3.5 text-[var(--ds-accent-text)]" />
                   <span>Live Order Timeline ({orderEvents.length})</span>
                 </div>
                 {orderEvents.length === 0 ? (
-                  <div className="text-[11px] text-[#667085]">No sub-events recorded yet.</div>
+                  <div className="text-[11px] text-[var(--ds-text-muted)]">No sub-events recorded yet.</div>
                 ) : (
                   <div className="space-y-1.5 max-h-44 overflow-y-auto text-[11px]">
                     {orderEvents.map((ev) => (
                       <div key={ev.id} className="border-s-2 border-blue-200 dark:border-blue-500/40 ps-2 py-0.5">
-                        <div className="font-semibold text-[#172033] dark:text-slate-200 capitalize">
+                        <div className="font-semibold text-[var(--ds-text)] dark:text-slate-200 capitalize">
                           {String(ev.action || 'event').replace(/_/g, ' ')}
                           {ev.toStatus ? ` → ${ev.toStatus}` : ''}
                         </div>
-                        {ev.note && <div className="text-[#667085] dark:text-slate-400">{ev.note}</div>}
-                        <div className="text-[10px] text-[#667085] flex items-center gap-1">
+                        {ev.note && <div className="text-[var(--ds-text-muted)] dark:text-slate-400">{ev.note}</div>}
+                        <div className="text-[10px] text-[var(--ds-text-muted)] flex items-center gap-1">
                           <Clock className="w-2.5 h-2.5" />
                           <span>{formatKarachiTime(ev.createdAt)} · {ev.actorEmail}</span>
                         </div>
@@ -1397,22 +1397,22 @@ export const OrdersView: React.FC = () => {
                 )}
               </div>
 
-              <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl p-3 space-y-2">
-                <div className="text-xs font-bold text-[#172033] dark:text-white flex items-center gap-1.5">
-                  <Printer className="w-3.5 h-3.5 text-[#2563EB]" />
+              <div className="bg-white dark:bg-slate-900 border border-[var(--ds-border)] dark:border-slate-800 rounded-xl p-3 space-y-2">
+                <div className="text-xs font-bold text-[var(--ds-text)] dark:text-white flex items-center gap-1.5">
+                  <Printer className="w-3.5 h-3.5 text-[var(--ds-accent-text)]" />
                   <span>Print History ({selectedOrderPrintJobs.length})</span>
                 </div>
                 {selectedOrderPrintJobs.length === 0 ? (
-                  <div className="text-[11px] text-[#667085]">No print jobs logged for this order.</div>
+                  <div className="text-[11px] text-[var(--ds-text-muted)]">No print jobs logged for this order.</div>
                 ) : (
                   <div className="space-y-1.5 max-h-44 overflow-y-auto text-[11px]">
                     {selectedOrderPrintJobs.map((j) => (
-                      <div key={j.id} className="flex items-center justify-between gap-2 border-b border-[#E5E7EB] dark:border-slate-800 pb-1 last:border-b-0">
+                      <div key={j.id} className="flex items-center justify-between gap-2 border-b border-[var(--ds-border)] dark:border-slate-800 pb-1 last:border-b-0">
                         <div>
                           <div className="font-semibold capitalize">{String(j.jobType || 'receipt').replace(/_/g, ' ')}</div>
-                          <div className="text-[10px] text-[#667085]">{formatKarachiTime(j.createdAt)}</div>
+                          <div className="text-[10px] text-[var(--ds-text-muted)]">{formatKarachiTime(j.createdAt)}</div>
                         </div>
-                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${j.status === 'failed' ? 'bg-red-50 text-[#DC2626]' : 'bg-emerald-50 text-emerald-700'}`}>
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${j.status === 'failed' ? 'bg-red-50 text-[var(--ds-danger)]' : 'bg-emerald-50 text-emerald-700'}`}>
                           {j.status}
                         </span>
                       </div>
@@ -1427,7 +1427,7 @@ export const OrdersView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowEmergencyOverride((v) => !v)}
-                className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-bold text-[#DC2626] dark:text-rose-300 cursor-pointer"
+                className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-bold text-[var(--ds-danger)] dark:text-rose-300 cursor-pointer"
               >
                 <span className="inline-flex items-center gap-1.5">
                   <ShieldAlert className="w-4 h-4" />
@@ -1475,7 +1475,7 @@ export const OrdersView: React.FC = () => {
                     type="button"
                     disabled={overrideBusy}
                     onClick={() => void handleExecuteEmergencyOverride()}
-                    className="h-8 px-3.5 rounded-lg bg-[#DC2626] hover:bg-red-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    className="h-8 px-3.5 rounded-lg bg-[var(--ds-danger)] hover:bg-red-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
                   >
                     {overrideBusy ? 'Applying Override...' : 'Confirm Audited Emergency Override'}
                   </button>
@@ -1499,7 +1499,7 @@ export const OrdersView: React.FC = () => {
             )}
 
             {/* Footer Utilities — Separate Cancel Order vs Delete / Archive Order */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E5E7EB] dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--ds-border)] dark:border-slate-800">
               <button
                 type="button"
                 onClick={() =>
@@ -1510,10 +1510,10 @@ export const OrdersView: React.FC = () => {
                     selectedOrder.id,
                   )
                 }
-                className="h-8 px-3 rounded-lg bg-white dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 text-xs font-semibold text-[#172033] dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                className="h-8 px-3 rounded-lg bg-white dark:bg-slate-800 border border-[var(--ds-border)] dark:border-slate-700 text-xs font-semibold text-[var(--ds-text)] dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
-                <span>View / Print Duplicate Copy</span>
+                <span>Reprint customer copy</span>
               </button>
               <div className="flex flex-wrap items-center gap-2">
                 {!selectedOrder.deletedAt &&
@@ -1545,14 +1545,14 @@ export const OrdersView: React.FC = () => {
                       <span>{cancelBusy ? 'Cancelling...' : 'Cancel Order'}</span>
                     </button>
                   )}
-                {isOwner && !selectedOrder.deletedAt && (
+                {isOwner && (
                   <button
                     type="button"
                     onClick={() => setOrderToDelete(selectedOrder)}
-                    className="h-8 px-3 rounded-lg bg-[#DC2626] hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    className="h-8 px-3 rounded-lg bg-[var(--ds-danger)] hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete / Archive Order</span>
+                    <span>Delete Order</span>
                   </button>
                 )}
               </div>

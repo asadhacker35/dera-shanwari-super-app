@@ -1,5 +1,13 @@
-import React, {useState} from 'react';
-import {Check, Copy, ExternalLink, MapPin, MessageCircle, Share2} from 'lucide-react';
+import React, {useEffect, useRef, useState} from 'react';
+import {
+  Check,
+  ChevronDown,
+  Copy,
+  ExternalLink,
+  MapPin,
+  MessageCircle,
+  Share2,
+} from 'lucide-react';
 import {formatKarachiTime} from '../lib/format';
 import {
   buildGoogleMapsUrl,
@@ -29,6 +37,10 @@ export interface LocationShareControlsProps {
   testIdPrefix?: string;
 }
 
+/**
+ * Single unified "Share location" control with an inline menu for
+ * Open in Google Maps, WhatsApp, Share, and Copy Link.
+ */
 export const LocationShareControls: React.FC<LocationShareControlsProps> = ({
   lat,
   lng,
@@ -39,13 +51,32 @@ export const LocationShareControls: React.FC<LocationShareControlsProps> = ({
   orderNumber,
   whatsappPhone,
   trackingStatus,
-  theme = 'light',
   compact = false,
   onFeedback,
   testIdPrefix,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [actionHint, setActionHint] = useState<string | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('keydown', onEsc);
+    };
+  }, [menuOpen]);
 
   const hasValidCoords = isValidLatLng(lat, lng);
   const resolvedUrl = hasValidCoords
@@ -55,24 +86,25 @@ export const LocationShareControls: React.FC<LocationShareControlsProps> = ({
   if (!resolvedUrl) return null;
 
   const accuracyLabel = formatLocationAccuracy(accuracyMeters);
-  const isDark = theme === 'dark';
 
   const handleCopy = async () => {
     const ok = await copyTextToClipboard(resolvedUrl);
+    setMenuOpen(false);
     if (ok) {
       setCopied(true);
-      setActionHint('Google Maps link copied!');
+      setActionHint('Google Maps link copied.');
       onFeedback?.('Google Maps location link copied.');
       window.setTimeout(() => {
         setCopied(false);
         setActionHint(null);
       }, 2400);
     } else {
-      setActionHint('Copy failed — use Open in Maps instead.');
+      setActionHint('Copy failed — use Open in Google Maps instead.');
     }
   };
 
   const handleShare = async () => {
+    setMenuOpen(false);
     if (hasValidCoords) {
       const res = await shareLocationAction({
         lat: lat as number,
@@ -81,11 +113,11 @@ export const LocationShareControls: React.FC<LocationShareControlsProps> = ({
         text: orderNumber ? `${label} for Order #${orderNumber}` : label,
       });
       if (res.outcome === 'shared') {
-        setActionHint('Shared location!');
+        setActionHint('Location shared.');
         onFeedback?.('Location shared.');
       } else if (res.outcome === 'copied') {
         setCopied(true);
-        setActionHint('Web Share unavailable — link copied to clipboard!');
+        setActionHint('Link copied to clipboard.');
         onFeedback?.('Google Maps link copied to clipboard.');
         window.setTimeout(() => {
           setCopied(false);
@@ -98,7 +130,7 @@ export const LocationShareControls: React.FC<LocationShareControlsProps> = ({
     const copiedFallback = await copyTextToClipboard(resolvedUrl);
     if (copiedFallback) {
       setCopied(true);
-      setActionHint('Link copied to clipboard!');
+      setActionHint('Link copied to clipboard.');
       window.setTimeout(() => {
         setCopied(false);
         setActionHint(null);
@@ -118,33 +150,15 @@ export const LocationShareControls: React.FC<LocationShareControlsProps> = ({
         `${label}${orderNumber ? ` (Order #${orderNumber})` : ''}: ${resolvedUrl}`,
       )}`;
 
-  const statusBadge = (() => {
+  const statusMeta = (() => {
     if (trackingStatus === 'live_tracking') {
-      return {
-        text: 'Live Tracking Active',
-        cls: isDark
-          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
-          : 'bg-emerald-100 text-emerald-800 border-emerald-200',
-        dotCls: 'bg-emerald-500 animate-pulse',
-      };
+      return {text: 'Live', dotCls: 'bg-[#16A34A] animate-pulse'};
     }
     if (trackingStatus === 'stopped') {
-      return {
-        text: 'Sharing Stopped',
-        cls: isDark
-          ? 'bg-slate-800 text-slate-300 border-slate-700'
-          : 'bg-stone-200 text-stone-700 border-stone-300',
-        dotCls: 'bg-slate-400',
-      };
+      return {text: 'Stopped', dotCls: 'bg-[var(--ds-text-muted)]'};
     }
     if (trackingStatus === 'single_snapshot') {
-      return {
-        text: 'Single Snapshot Shared',
-        cls: isDark
-          ? 'bg-cyan-500/15 text-cyan-200 border-cyan-400/40'
-          : 'bg-sky-100 text-sky-800 border-sky-200',
-        dotCls: 'bg-sky-500',
-      };
+      return {text: 'Snapshot', dotCls: 'bg-[#C9A24B]'};
     }
     return null;
   })();
@@ -152,117 +166,118 @@ export const LocationShareControls: React.FC<LocationShareControlsProps> = ({
   return (
     <div
       data-testid={testIdPrefix ? `${testIdPrefix}-container` : undefined}
-      className={`rounded-xl border ${compact ? 'p-2 space-y-1.5' : 'p-3 space-y-2'} ${
-        isDark
-          ? 'bg-slate-900/80 border-slate-700/80 text-slate-200'
-          : 'bg-stone-50 border-stone-200 text-stone-800'
+      className={`rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-2)] text-[var(--ds-text)] ${
+        compact ? 'p-2.5 space-y-2' : 'p-3 space-y-2.5'
       }`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <MapPin className={`w-3.5 h-3.5 shrink-0 ${isDark ? 'text-emerald-400' : 'text-emerald-600'}`} />
-          <span className={`font-bold truncate ${compact ? 'text-[11px]' : 'text-xs'}`}>
-            {label}
-          </span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <MapPin className="w-4 h-4 shrink-0 text-[#C9A24B]" />
+          <div className="min-w-0">
+            <div className={`font-semibold truncate ${compact ? 'text-xs' : 'text-sm'}`}>
+              {label}
+            </div>
+            {(hasValidCoords || accuracyLabel || timestamp) && (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--ds-text-muted)] font-mono">
+                {hasValidCoords && (
+                  <span data-testid={testIdPrefix ? `${testIdPrefix}-coords` : undefined}>
+                    {formatCoordinates(lat as number, lng as number)}
+                  </span>
+                )}
+                {accuracyLabel && <span>±{accuracyLabel}</span>}
+                {timestamp && <span className="font-sans">{formatKarachiTime(timestamp)}</span>}
+              </div>
+            )}
+          </div>
         </div>
-        {statusBadge && (
-          <span
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold ${statusBadge.cls}`}
-          >
-            <span className={`w-1.5 h-1.5 rounded-full ${statusBadge.dotCls}`} />
-            <span>{statusBadge.text}</span>
-          </span>
-        )}
-      </div>
 
-      {(hasValidCoords || accuracyLabel || timestamp) && (
-        <div
-          className={`flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono ${
-            compact ? 'text-[10px]' : 'text-[11px]'
-          } ${isDark ? 'text-slate-300' : 'text-stone-600'}`}
-        >
-          {hasValidCoords && (
-            <span data-testid={testIdPrefix ? `${testIdPrefix}-coords` : undefined}>
-              {formatCoordinates(lat as number, lng as number)}
+        <div className="flex items-center gap-2 shrink-0">
+          {statusMeta && (
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--ds-text-muted)]">
+              <span className={`w-1.5 h-1.5 rounded-full ${statusMeta.dotCls}`} />
+              <span>{statusMeta.text}</span>
             </span>
           )}
-          {accuracyLabel && <span>Accuracy {accuracyLabel}</span>}
-          {timestamp && (
-            <span className="font-sans">
-              Updated {formatKarachiTime(timestamp)}
-            </span>
-          )}
+
+          {/* Single unified "Share location" button + dropdown menu */}
+          <div ref={menuRef} className="relative inline-flex items-center">
+            <button
+              type="button"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              aria-expanded={menuOpen}
+              aria-haspopup="menu"
+              data-testid={testIdPrefix ? `${testIdPrefix}-menu-btn` : undefined}
+              className="min-h-[40px] px-3 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] hover:bg-[var(--ds-surface-2)] text-[var(--ds-text)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Share2 className="w-3.5 h-3.5 text-[#C9A24B]" />
+              <span>Share location</span>
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${menuOpen ? 'rotate-180' : ''}`} />
+            </button>
+
+            {menuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full mt-1.5 z-40 w-52 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] shadow-xl p-1 space-y-0.5"
+              >
+                <a
+                  href={resolvedUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  role="menuitem"
+                  onClick={() => setMenuOpen(false)}
+                  data-testid={testIdPrefix ? `${testIdPrefix}-maps-link` : undefined}
+                  className="min-h-[40px] px-3 rounded-lg hover:bg-[var(--ds-surface-2)] text-[var(--ds-text)] text-xs font-medium flex items-center gap-2.5 transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-[#C9A24B] shrink-0" />
+                  <span>Open in Google Maps</span>
+                </a>
+
+                <a
+                  href={waUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  role="menuitem"
+                  onClick={() => setMenuOpen(false)}
+                  data-testid={testIdPrefix ? `${testIdPrefix}-whatsapp-link` : undefined}
+                  className="min-h-[40px] px-3 rounded-lg hover:bg-[var(--ds-surface-2)] text-[var(--ds-text)] text-xs font-medium flex items-center gap-2.5 transition-colors"
+                >
+                  <MessageCircle className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
+                  <span>Send via WhatsApp</span>
+                </a>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void handleShare()}
+                  data-testid={testIdPrefix ? `${testIdPrefix}-share-btn` : undefined}
+                  className="w-full min-h-[40px] px-3 rounded-lg hover:bg-[var(--ds-surface-2)] text-[var(--ds-text)] text-xs font-medium flex items-center gap-2.5 cursor-pointer transition-colors"
+                >
+                  <Share2 className="w-3.5 h-3.5 text-[var(--ds-text-muted)] shrink-0" />
+                  <span>Share via Device</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void handleCopy()}
+                  data-testid={testIdPrefix ? `${testIdPrefix}-copy-btn` : undefined}
+                  className="w-full min-h-[40px] px-3 rounded-lg hover:bg-[var(--ds-surface-2)] text-[var(--ds-text)] text-xs font-medium flex items-center gap-2.5 cursor-pointer transition-colors"
+                >
+                  {copied ? (
+                    <Check className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-[var(--ds-text-muted)] shrink-0" />
+                  )}
+                  <span>{copied ? 'Link copied' : 'Copy Maps link'}</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
-      )}
-
-      <div className="flex flex-wrap items-center gap-1.5">
-        <a
-          href={resolvedUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          data-testid={testIdPrefix ? `${testIdPrefix}-maps-link` : undefined}
-          className={`inline-flex items-center gap-1 rounded-lg font-bold transition ${
-            compact ? 'px-2 py-1 text-[10px]' : 'px-2.5 py-1.5 text-[11px]'
-          } bg-emerald-600 hover:bg-emerald-500 text-white`}
-        >
-          <ExternalLink className="w-3 h-3" />
-          <span>Open in Google Maps</span>
-        </a>
-
-        <a
-          href={waUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          data-testid={testIdPrefix ? `${testIdPrefix}-whatsapp-link` : undefined}
-          className={`inline-flex items-center gap-1 rounded-lg font-bold transition ${
-            compact ? 'px-2 py-1 text-[10px]' : 'px-2.5 py-1.5 text-[11px]'
-          } bg-green-600 hover:bg-green-500 text-white`}
-        >
-          <MessageCircle className="w-3 h-3" />
-          <span>WhatsApp</span>
-        </a>
-
-        <button
-          type="button"
-          onClick={() => void handleShare()}
-          data-testid={testIdPrefix ? `${testIdPrefix}-share-btn` : undefined}
-          className={`inline-flex items-center gap-1 rounded-lg font-bold border cursor-pointer transition ${
-            compact ? 'px-2 py-1 text-[10px]' : 'px-2.5 py-1.5 text-[11px]'
-          } ${
-            isDark
-              ? 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-100'
-              : 'bg-white hover:bg-stone-100 border-stone-300 text-stone-800'
-          }`}
-        >
-          <Share2 className="w-3 h-3" />
-          <span>Share</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => void handleCopy()}
-          data-testid={testIdPrefix ? `${testIdPrefix}-copy-btn` : undefined}
-          className={`inline-flex items-center gap-1 rounded-lg font-bold border cursor-pointer transition ${
-            compact ? 'px-2 py-1 text-[10px]' : 'px-2.5 py-1.5 text-[11px]'
-          } ${
-            copied
-              ? isDark
-                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                : 'bg-emerald-100 border-emerald-300 text-emerald-800'
-              : isDark
-                ? 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-100'
-                : 'bg-white hover:bg-stone-100 border-stone-300 text-stone-800'
-          }`}
-        >
-          {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-          <span>{copied ? 'Copied!' : 'Copy Link'}</span>
-        </button>
       </div>
 
       {actionHint && (
-        <div className={`text-[10px] font-semibold ${isDark ? 'text-emerald-300' : 'text-emerald-700'}`}>
-          {actionHint}
-        </div>
+        <div className="text-[11px] font-medium text-[#16A34A]">{actionHint}</div>
       )}
     </div>
   );

@@ -31,41 +31,77 @@ async function withTestServer<T>(
   }
 }
 
-describe('Push Notification Payload Builders & Financial Scrubbing', () => {
-  it('strictly scrubs PKR amounts, Rs, COD, and payment wording from Rider push payloads', () => {
-    const cleaned = sanitizeRiderPushText('New Delivery #DS-101 (COD Rs 2,450) Collect Cash PKR 2450');
-    assert.equal(/\b(?:pkr|rs|cod|collect cash|2,450|2450)\b/i.test(cleaned), false, `Leaked financial text: ${cleaned}`);
+describe('Push Notification Payload Builders & Rider Privacy Guardrails', () => {
+  it('keeps owner-approved Rider summary (COD/ONLINE PAID, name, short address, parcel) while strictly scrubbing phone numbers and GPS coordinates/links', () => {
+    const cleaned = sanitizeRiderPushText(
+      'Asad · Model Town · Call +92 300 1234567 · 30.0561, 70.6348 · https://maps.google.com/?q=30.0561,70.6348 · COD Rs 2,260',
+    );
+    assert.equal(cleaned.includes('300 1234567'), false, `Leaked phone: ${cleaned}`);
+    assert.equal(cleaned.includes('30.0561'), false, `Leaked GPS: ${cleaned}`);
+    assert.equal(/maps\.google/i.test(cleaned), false, `Leaked map link: ${cleaned}`);
+    assert.equal(cleaned.includes('Asad'), true);
+    assert.equal(cleaned.includes('COD Rs 2,260'), true);
 
     const riderPayload = buildRiderPushPayload({
       eventId: 'evt_rider_1',
       orderId: 'ord-abc-123',
-      orderNumber: 'DS-901',
-      title: 'Order #DS-901 (COD Rs 3,500)',
-      body: 'Collect cash PKR 3500 from customer gate',
+      orderNumber: '0142',
+      customerName: 'Asad',
+      deliveryAddress: 'Block C, Model Town, DGK',
+      parcelSummary: '2x Chicken Karahi, 3x Naan',
+      paymentLine: 'COD Rs 2,260',
     });
 
+    assert.equal(riderPayload.title, 'New delivery #0142');
+    assert.equal(riderPayload.body.includes('Asad'), true);
+    assert.equal(riderPayload.body.includes('Block C, Model Town, DGK'), true);
+    assert.equal(riderPayload.body.includes('2x Chicken Karahi'), true);
+    assert.equal(riderPayload.body.includes('COD Rs 2,260'), true);
     assert.equal(riderPayload.data.mode, 'rider');
     assert.equal(riderPayload.data.orderId, 'ord-abc-123');
     assert.equal(riderPayload.targetUrl, '/?mode=rider&orderId=ord-abc-123');
-    assert.equal('totalPkr' in riderPayload.data, false);
-    assert.equal('paymentType' in riderPayload.data, false);
-    assert.equal(/\b(?:pkr|rs|cod|3,500|3500|collect cash)\b/i.test(riderPayload.title), false);
-    assert.equal(/\b(?:pkr|rs|cod|3,500|3500|collect cash)\b/i.test(riderPayload.body), false);
 
-    const clientSafe = buildSafeRiderAssignmentPushPayload({
+    const clientCod = buildSafeRiderAssignmentPushPayload({
       order: {
         id: 'ord-abc-123',
-        orderNumber: 'DS-901',
+        orderNumber: '0142',
         orderType: 'delivery',
+        customerName: 'Asad',
+        deliveryAddress: 'Block C, Model Town, DGK 03007776666 30.0561, 70.6348',
+        items: [{name: 'Chicken Karahi', quantity: 2}],
         paymentMethod: 'Cash',
         paymentStatus: 'unpaid',
-        totalPkr: 3500,
+        totalPkr: 2260,
       },
       assignmentId: 'assign-1',
       riderId: 'rider-1',
       eventId: 'evt_rider_client_1',
     });
-    assert.equal(/\b(?:pkr|rs|cod|cash|payment|3500)\b/i.test(clientSafe.title + ' ' + clientSafe.body), false);
+    assert.equal(clientCod.title, 'New delivery #0142');
+    assert.equal(clientCod.body.includes('03007776666'), false);
+    assert.equal(clientCod.body.includes('30.0561'), false);
+    assert.equal(clientCod.body.includes('Asad'), true);
+    assert.equal(clientCod.body.includes('COD Rs 2,260'), true);
+
+    const clientPaid = buildSafeRiderAssignmentPushPayload({
+      order: {
+        id: 'ord-abc-124',
+        orderNumber: '0143',
+        orderType: 'delivery',
+        customerName: 'Sana',
+        deliveryAddress: 'Fareedabad Colony 03119998888',
+        items: [{name: 'Mutton Handi', quantity: 1}],
+        paymentMethod: 'EasyPaisa',
+        paymentStatus: 'paid',
+        paymentVerificationStatus: 'verified',
+        totalPkr: 2400,
+      },
+      assignmentId: 'assign-2',
+      riderId: 'rider-1',
+      eventId: 'evt_rider_client_2',
+    });
+    assert.equal(clientPaid.body.includes('03119998888'), false);
+    assert.equal(clientPaid.body.includes('ONLINE PAID — do not collect cash'), true);
   });
 
   it('builds Counter and Admin push payloads with orderId, orderSource, and portal deep link', () => {
@@ -81,7 +117,8 @@ describe('Push Notification Payload Builders & Financial Scrubbing', () => {
     assert.equal(counter.data.orderId, 'ord-77');
     assert.equal(counter.data.orderSource, 'WhatsApp Order');
     assert.equal(counter.targetUrl, '/?mode=counter&orderId=ord-77');
-    assert.match(counter.title, /WhatsApp Order/);
+    assert.equal(counter.title, 'New order #DS-77');
+    assert.match(counter.body, /Bilal/);
 
     const admin = buildAdminPushPayload({
       eventId: 'evt_a_1',
@@ -210,7 +247,7 @@ describe('Server Push Registry, Deduplication, Revocation & Honest Failure Repor
         }),
       });
 
-      // 4. Rider assignment push strips any injected financial text/fields & deduplicates duplicate eventId
+      // 4. Rider assignment push strips phone/GPS while carrying approved COD summary & deduplicates duplicate eventId
       const riderPush1 = await fetch(`${baseUrl}/api/notifications/rider-push`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json', Authorization: 'Bearer counter-tok'},
@@ -220,10 +257,11 @@ describe('Server Push Registry, Deduplication, Revocation & Honest Failure Repor
           orderNumber: 'DS-55',
           riderId: 'rider-ext-1',
           riderEmail: 'rider1@dera.pk',
-          title: 'New Delivery #DS-55 (COD Rs 1,900)',
-          body: 'Collect cash PKR 1900 at gate',
-          totalPkr: 1900,
-          paymentTypeLabel: 'COD',
+          customerName: 'Usman',
+          deliveryAddress: 'Block B, DGK',
+          parcelSummary: '1x Karahi',
+          paymentLine: 'COD Rs 1,900',
+          body: 'Usman · Block B, DGK · 03001234567 · 30.0561, 70.6348 · COD Rs 1,900',
         }),
       });
       const riderPush1Json = (await riderPush1.json()) as {delivered: boolean; sentCount: number};
@@ -233,7 +271,10 @@ describe('Server Push Registry, Deduplication, Revocation & Honest Failure Repor
       const sentRiderMsg = sentMessages[0];
       assert.equal(sentRiderMsg.token, 'fcm_rider_token_refreshed_987654');
       const serialized = JSON.stringify(sentRiderMsg.payload);
-      assert.equal(/\b(?:1900|1,900|pkr|cod|totalpkr|paymenttype)\b/i.test(serialized), false, `Financial data leaked in Rider FCM payload: ${serialized}`);
+      assert.equal(serialized.includes('03001234567'), false, `Phone leaked in Rider FCM payload: ${serialized}`);
+      assert.equal(serialized.includes('30.0561'), false, `GPS leaked in Rider FCM payload: ${serialized}`);
+      assert.equal(serialized.includes('COD Rs 1,900'), true);
+      assert.equal(serialized.includes('Usman'), true);
 
       // Duplicate eventId suppressed
       const riderPushDup = await fetch(`${baseUrl}/api/notifications/rider-push`, {
@@ -375,9 +416,9 @@ describe('Server Push Registry, Deduplication, Revocation & Honest Failure Repor
 });
 
 describe('Service Worker Deep-Link Audit', () => {
-  it('Service Worker preserves single-authority APP_CACHE_NAME v11 and supports multi-portal orderId deep links', () => {
+  it('Service Worker preserves single-authority APP_CACHE_NAME v12 and supports multi-portal orderId deep links', () => {
     const swSrc = fs.readFileSync(path.join(ROOT, 'public/sw-notifications.js'), 'utf8');
-    assert.match(swSrc, /APP_CACHE_NAME\s*=\s*'dera-offline-app-v11'/);
+    assert.match(swSrc, /APP_CACHE_NAME\s*=\s*'dera-offline-app-v12'/);
     assert.match(swSrc, /NOTIFICATION_ORDER_CLICK/);
     assert.match(swSrc, /getPortalIcon/);
     assert.match(swSrc, /counter-icon-192\.png/);

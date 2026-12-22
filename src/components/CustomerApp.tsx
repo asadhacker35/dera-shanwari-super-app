@@ -88,6 +88,11 @@ import {
 } from '../lib/customerStore';
 import {resolveDishDisplayImage, resolveDishFallbackImage} from '../lib/dishAssets';
 import {
+  buildServerOrderCreatePayload,
+  submitCustomerOrderToServer,
+  type ServerOrderCreatePayload,
+} from '../lib/customerOrderClient';
+import {
   compareDateDesc,
   formatKarachiTime,
   formatPkr,
@@ -179,7 +184,7 @@ type PaymentChoice = CustomerPaymentPreference;
 
 interface CustomerAppProps {
   onOpenAdminPortal?: () => void;
-  onOpenPortal?: (portal: PortalKey) => void;
+  onOpenPortal?: (portal: PortalKey | 'kitchen') => void;
 }
 
 const DEFAULT_PUBLIC_SETTINGS: Partial<RestaurantSettings> = {
@@ -799,22 +804,48 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
           continue;
         }
         try {
-          await setDoc(doc(db, 'orders', orderId), next.orderDoc, {merge: true});
-          if (next.trackingDoc) {
-            await setDoc(doc(db, 'publicOrderTracking', orderId), next.trackingDoc, {merge: true}).catch(() => {});
+          let syncedOrderId = orderId;
+          let syncedStatus: OrderRecord['status'] = 'pending';
+          let createdViaServer = false;
+
+          if (next.serverPayload) {
+            const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
+            const serverRes = await submitCustomerOrderToServer(
+              next.serverPayload as unknown as ServerOrderCreatePayload,
+              {idToken},
+            );
+            if (serverRes.ok) {
+              syncedOrderId = serverRes.orderId;
+              syncedStatus = serverRes.status;
+              createdViaServer = true;
+            } else if (serverRes.offline) {
+              throw new Error(serverRes.error || 'Server offline');
+            } else if (!serverRes.fallbackAllowed) {
+              throw new Error(serverRes.error || 'Server rejected queued order');
+            }
           }
-          setOrderHistory(updateLocalOrderStatus(orderId, 'pending'));
+
+          if (!createdViaServer) {
+            await setDoc(doc(db, 'orders', orderId), next.orderDoc, {merge: true});
+            if (next.trackingDoc) {
+              await setDoc(doc(db, 'publicOrderTracking', orderId), next.trackingDoc, {merge: true}).catch(() => {});
+            }
+            const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
+            void triggerNewOrderPushNotification({
+              orderId,
+              orderNumber: String(orderDoc.orderNumber || orderId),
+              orderSource: 'customer_web',
+              orderType: String(orderDoc.orderType || 'delivery'),
+              customerName: String(orderDoc.customerName || ''),
+              idToken,
+            });
+          }
+
+          setOrderHistory(updateLocalOrderStatus(syncedOrderId, syncedStatus));
           void patchSyncHistoryEntry(orderId, {
-            serverRecordId: orderId,
+            serverRecordId: syncedOrderId,
             syncStatus: 'synced_to_admin',
             failureReason: undefined,
-          });
-          void triggerNewOrderPushNotification({
-            orderId,
-            orderNumber: String(orderDoc.orderNumber || orderId),
-            orderSource: 'customer_web',
-            orderType: String(orderDoc.orderType || 'delivery'),
-            customerName: String(orderDoc.customerName || ''),
           });
           remaining.shift();
           syncedCount += 1;
@@ -890,7 +921,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
   const getDishTotalQtyInCart = useCallback(
     (itemId: string): number => {
       let total = 0;
-      for (const [key, q] of Object.entries(cart)) {
+      for (const [key, q] of Object.entries(cart ?? {})) {
         if (key === itemId || key.startsWith(`${itemId}::`)) {
           total += q || 0;
         }
@@ -970,7 +1001,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
   } => {
     const expiredKeys: string[] = [];
     const expiredTitles: string[] = [];
-    for (const [cartKey, qty] of Object.entries(cart)) {
+    for (const [cartKey, qty] of Object.entries(cart ?? {})) {
       if (!cartKey.startsWith('offer::') || qty <= 0) continue;
       const offerId = cartKey.slice('offer::'.length);
       const latest = liveOffers.find((o) => o.id === offerId) || offerSnapshots[offerId];
@@ -997,7 +1028,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
   }, [cart, liveOffers, offerSnapshots]);
 
   const cartLines = useMemo<OrderLineItem[]>(() => {
-    return Object.entries(cart)
+    return Object.entries(cart ?? {})
       .map(([cartKey, quantity]) => {
         if (quantity <= 0) return null;
         if (cartKey.startsWith('offer::')) {
@@ -1061,7 +1092,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
 
   const offerDiscountPkr = useMemo(() => {
     let saved = 0;
-    for (const [cartKey, qty] of Object.entries(cart)) {
+    for (const [cartKey, qty] of Object.entries(cart ?? {})) {
       if (!cartKey.startsWith('offer::') || qty <= 0) continue;
       const offerId = cartKey.slice('offer::'.length);
       const offer = liveOffers.find((o) => o.id === offerId) || offerSnapshots[offerId];
@@ -1362,6 +1393,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
   const handlePlaceOrder = async () => {
     if (submitLockRef.current || submitting) return;
     setCheckoutError(null);
+    if (settings.pauseOnlineOrders) {
+      setCheckoutError(
+        settings.pauseOnlineOrdersMessage?.trim() ||
+          'Online ordering is temporarily paused. Please try again shortly.',
+      );
+      return;
+    }
     if (cartLines.length === 0) {
       setCheckoutError('Please add at least one dish or offer to your cart.');
       return;
@@ -1555,10 +1593,45 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       updatedAt: nowIso,
     };
 
+    const serverOrderPayload = buildServerOrderCreatePayload({
+      clientOrderId: orderId,
+      orderType,
+      customerName: effectiveName.slice(0, 120),
+      customerPhone: effectivePhone.slice(0, 32),
+      deliveryAddress: orderType === 'delivery' ? savedProfile.address.slice(0, 400) : undefined,
+      deliveryAddressLabel: orderType === 'delivery' ? savedProfile.label : undefined,
+      deliveryInstructions:
+        orderType === 'delivery' && savedProfile.instructions
+          ? savedProfile.instructions.slice(0, 300)
+          : undefined,
+      deliveryLat:
+        orderType === 'delivery' && isValidLatLng(savedProfile.lat, savedProfile.lng)
+          ? (savedProfile.lat as number)
+          : undefined,
+      deliveryLng:
+        orderType === 'delivery' && isValidLatLng(savedProfile.lat, savedProfile.lng)
+          ? (savedProfile.lng as number)
+          : undefined,
+      locationMapUrl:
+        orderType === 'delivery' && isValidLatLng(savedProfile.lat, savedProfile.lng)
+          ? buildGoogleMapsUrl(savedProfile.lat as number, savedProfile.lng as number)
+          : undefined,
+      tableId: orderType === 'dine_in' ? resolvedTableId : undefined,
+      tableLabel: orderType === 'dine_in' ? tableBadge.slice(0, 40) : undefined,
+      guestCount: orderType === 'dine_in' ? safeGuests : undefined,
+      qrVerifiedTable: orderType === 'dine_in' && Boolean(verifiedQrTable),
+      paymentMethod: paymentMethodLabel,
+      transactionId: transactionId.trim() ? transactionId.trim().slice(0, 80) : undefined,
+      paymentProofDataUrl: paymentProofDataUrl ? paymentProofDataUrl.slice(0, 440000) : undefined,
+      notes: combinedNote.slice(0, 300),
+      cartLines,
+    });
+
     let finalOrderId = orderId;
     let finalOrderNumber = orderNumber;
     let finalTotalPkr = grandTotalPkr;
     let finalItems = taggedItems;
+    let finalStatus: OrderRecord['status'] = 'pending';
     let mergedIntoExistingBill = false;
     let savedOffline = !isOnline;
 
@@ -1591,18 +1664,44 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
           finalOrderNumber = ownActiveTableOrder.orderNumber;
           finalTotalPkr = mergedTotal;
           finalItems = mergedItems;
+          savedOffline = false;
         } else {
-          await setDoc(doc(db, 'orders', orderId), cleanOrderDoc, {merge: true});
-          await setDoc(doc(db, 'publicOrderTracking', orderId), trackingDoc, {merge: true}).catch(() => {});
-          void triggerNewOrderPushNotification({
-            orderId,
-            orderNumber,
-            orderSource: 'customer_web',
-            orderType,
-            customerName: savedProfile.name,
-          });
+          // Primary production checkout path: Server-authoritative POST /api/orders/create
+          const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
+          const serverRes = await submitCustomerOrderToServer(serverOrderPayload, {idToken});
+
+          if (serverRes.ok) {
+            finalOrderId = serverRes.orderId;
+            finalOrderNumber = serverRes.orderNumber;
+            finalTotalPkr = serverRes.totalPkr;
+            finalStatus = serverRes.status;
+            if (Array.isArray(serverRes.items) && serverRes.items.length > 0) {
+              finalItems = serverRes.items;
+            }
+            savedOffline = false;
+          } else if (serverRes.offline) {
+            savedOffline = true;
+          } else if (serverRes.fallbackAllowed) {
+            // Environment without server Admin credentials yet: fallback to direct Firestore while active rules allow it
+            await setDoc(doc(db, 'orders', orderId), cleanOrderDoc, {merge: true});
+            await setDoc(doc(db, 'publicOrderTracking', orderId), trackingDoc, {merge: true}).catch(() => {});
+            void triggerNewOrderPushNotification({
+              orderId,
+              orderNumber,
+              orderSource: 'customer_web',
+              orderType,
+              customerName: savedProfile.name,
+              idToken,
+            });
+            savedOffline = false;
+          } else {
+            // Real server validation, pause, phone block, or rate-limit rejection: surface honestly
+            submitLockRef.current = false;
+            setSubmitting(false);
+            setCheckoutError(serverRes.error || 'Could not place order right now. Please check your details.');
+            return;
+          }
         }
-        savedOffline = false;
       } catch (fbErr) {
         if (isOfflineLikeCheckoutError(fbErr)) {
           savedOffline = true;
@@ -1626,7 +1725,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       paymentMethod: paymentMethodLabel,
       transactionId: transactionId.trim() || undefined,
       totalPkr: finalTotalPkr,
-      status: 'pending',
+      status: finalStatus,
       items: finalItems,
       deliveryAddress: orderType === 'delivery' ? savedProfile.address : undefined,
       createdAt: nowIso,
@@ -1634,7 +1733,11 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     };
 
     if (savedOffline) {
-      enqueueCustomerOrder({orderDoc: cleanOrderDoc, trackingDoc});
+      enqueueCustomerOrder({
+        orderDoc: cleanOrderDoc,
+        trackingDoc,
+        serverPayload: serverOrderPayload as unknown as Record<string, unknown>,
+      });
       setQueuedCount(readQueuedCustomerOrders().length);
       localSummary.pendingSync = true;
     }
@@ -1997,7 +2100,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
   const allReviews = useMemo(() => {
     const map = new Map<string, OrderReview>();
     for (const r of publicReviews) map.set(r.orderId || r.id, r);
-    for (const r of Object.values(mySubmittedReviews)) map.set(r.orderId || r.id, r);
+    for (const r of Object.values(mySubmittedReviews ?? {})) map.set(r.orderId || r.id, r);
     return Array.from(map.values()).sort((a, b) => compareDateDesc(a.createdAt, b.createdAt));
   }, [publicReviews, mySubmittedReviews]);
 
@@ -3440,6 +3543,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
             onClearLocalProfile={handleDeleteCustomerProfile}
             onOpenPortal={onOpenPortal}
             onOpenAdminPortal={onOpenAdminPortal}
+            kitchenModeEnabled={Boolean(settings.kitchenModeEnabled)}
             onShowToast={showToast}
           />
         ) : view === 'track' ? (

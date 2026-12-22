@@ -131,6 +131,7 @@ export function updateLocalOrderStatus(
 export interface QueuedCustomerOrder {
   orderDoc: Record<string, unknown>;
   trackingDoc: Record<string, unknown>;
+  serverPayload?: Record<string, unknown>;
 }
 
 export function readQueuedCustomerOrders(): QueuedCustomerOrder[] {

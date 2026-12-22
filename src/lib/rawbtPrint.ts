@@ -360,9 +360,9 @@ function readPrintedSignatures(): Record<string, {jobId: string; printedAt: stri
 
 function recordPrintedSignature(signature: string, jobId: string): void {
   try {
-    const map = readPrintedSignatures();
+    const map = readPrintedSignatures() ?? {};
     map[signature] = {jobId, printedAt: new Date().toISOString()};
-    const entries = Object.entries(map);
+    const entries = Object.entries(map ?? {});
     const trimmed = entries.length > 500 ? Object.fromEntries(entries.slice(-400)) : map;
     localStorage.setItem(PRINTED_SIGNATURE_STORE_KEY, JSON.stringify(trimmed));
   } catch {

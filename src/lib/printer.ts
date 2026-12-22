@@ -2,6 +2,7 @@ import QRCode from 'qrcode';
 import type {OrderRecord, PrintJob, ReceiptSectionKey, ReceiptTemplateConfig, RestaurantSettings} from '../types';
 import {formatKarachiTime, formatPkr} from './format';
 import {computeOrderPaymentSummary} from './paymentLedger';
+import {getApiBaseUrl} from './apiClient';
 
 export type PaperWidthOption = '56mm' | '58mm' | '80mm' | 'custom';
 export type PrinterConnectionMode =
@@ -433,7 +434,8 @@ export async function sendToWifiLanPrinter(params: {
   }
 
   try {
-    const endpoint = `${(params.apiBaseUrl || '').replace(/\/$/, '')}/api/print/tcp`;
+    const base = (params.apiBaseUrl ?? getApiBaseUrl()).replace(/\/$/, '');
+    const endpoint = `${base}/api/print/tcp`;
     const headers: Record<string, string> = {'Content-Type': 'application/json'};
     if (params.idToken) {
       headers.Authorization = `Bearer ${params.idToken}`;

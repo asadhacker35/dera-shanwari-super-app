@@ -284,48 +284,40 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
         </div>
       )}
 
-      {/* Master Control Center Header Strip + Restaurant Operational Status */}
-      <div className="bg-white dark:bg-[#0F1623] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      {/* Overview Header Strip */}
+      <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-[var(--ds-radius-card)] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="space-y-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/35 text-amber-800 dark:text-amber-300 text-[11px] font-bold uppercase tracking-wide">
-              <Activity className="w-3 h-3" />
-              Master Control Center
-            </span>
+            <h2 className="text-lg font-semibold text-[var(--ds-text)]">
+              Overview
+            </h2>
             <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border text-[11px] font-bold ${operationalStatus.tone}`}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg border text-xs font-medium ${operationalStatus.tone}`}
             >
               <span className={`w-1.5 h-1.5 rounded-full ${operationalStatus.dot}`} />
               <span>{operationalStatus.label}</span>
             </span>
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Cycle: <strong className="text-slate-900 dark:text-white">{businessCycle.cycleLabel}</strong> (Closes{' '}
-              {settings.dailyClosingTime || '12:00'})
+            <span className="text-xs text-[var(--ds-text-muted)]">
+              {businessCycle.cycleLabel} · Closes {settings.dailyClosingTime || '12:00'}
             </span>
           </div>
-          <h2 className="text-base font-bold text-slate-900 dark:text-white">
-            {settings.name} — Live Operations Oversight
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Real-time monitoring across Counter POS, Waiter Tables, Kitchen KDS, Delivery Riders, Daily Offers, and Staff Access.
-          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => onNavigate('counter_monitor')}
-            className="h-8 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+            className="min-h-[36px] px-3 rounded-[var(--ds-radius-control)] bg-[var(--ds-primary)] text-[var(--ds-primary-text)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition"
           >
             <Monitor className="w-3.5 h-3.5" />
-            <span>Operations Monitor</span>
+            <span>Live view</span>
           </button>
           <button
             type="button"
             onClick={() => onNavigate('offers')}
-            className="h-8 px-3 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 border border-amber-300 dark:border-amber-500/40 text-amber-900 dark:text-amber-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
+            className="min-h-[36px] px-3 rounded-[var(--ds-radius-control)] bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-[var(--ds-text)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition"
           >
-            <Tag className="w-3.5 h-3.5" />
-            <span>Daily Offers ({metrics.activeOffersCount})</span>
+            <Tag className="w-3.5 h-3.5 text-[var(--ds-accent-text)]" />
+            <span>Offers ({metrics.activeOffersCount})</span>
           </button>
           <button
             type="button"
@@ -341,7 +333,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
       {/* Primary Financial & Business KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         {/* Daily Revenue */}
-        <div className="bg-white dark:bg-[#0F1623] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs">
+        <div className="bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
             <span>Daily Revenue</span>
             <TrendingUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
@@ -361,7 +353,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
         </div>
 
         {/* Cash Collection */}
-        <div className="bg-white dark:bg-[#0F1623] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs">
+        <div className="bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
             <span>Cash Collection</span>
             <Banknote className="w-4 h-4 text-amber-600 dark:text-amber-400" />
@@ -384,7 +376,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
         <button
           type="button"
           onClick={() => onNavigate('orders')}
-          className="text-left bg-white dark:bg-[#0F1623] border border-stone-200 dark:border-slate-800 hover:border-amber-400 dark:hover:border-amber-500/50 rounded-xl p-4 shadow-xs transition cursor-pointer"
+          className="text-left bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 hover:border-amber-400 dark:hover:border-amber-500/50 rounded-xl p-4 shadow-xs transition cursor-pointer"
         >
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
             <span>Pending Payments</span>
@@ -403,7 +395,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
         </button>
 
         {/* Table Occupancy */}
-        <div className="bg-white dark:bg-[#0F1623] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs">
+        <div className="bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
             <span>Table Occupancy</span>
             <UtensilsCrossed className="w-4 h-4 text-amber-600 dark:text-amber-400" />
@@ -431,7 +423,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
         <button
           type="button"
           onClick={() => onNavigate('offers')}
-          className="col-span-2 lg:col-span-1 text-left bg-gradient-to-br from-amber-50 to-white dark:from-amber-500/15 dark:to-[#0F1623] border border-amber-200 dark:border-amber-500/35 hover:border-amber-400 rounded-xl p-4 shadow-xs transition cursor-pointer"
+          className="col-span-2 lg:col-span-1 text-left bg-gradient-to-br from-amber-50 to-white dark:from-amber-500/15 dark:to-[var(--ds-surface)] border border-amber-200 dark:border-amber-500/35 hover:border-amber-400 rounded-xl p-4 shadow-xs transition cursor-pointer"
         >
           <div className="flex items-center justify-between text-xs text-amber-800 dark:text-amber-300 font-semibold">
             <span>Active Daily Offers</span>
@@ -450,7 +442,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
       </div>
 
       {/* Complete Order Pipeline KPIs: Total | New | Preparing | Ready | Dispatched | Completed | Cancelled */}
-      <div className="bg-white dark:bg-[#0F1623] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3">
+      <div className="bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
             <ChefHat className="w-4 h-4 text-amber-600 dark:text-amber-400" />
@@ -537,7 +529,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
         <button
           type="button"
           onClick={() => onNavigate('counter_monitor')}
-          className="text-left bg-white dark:bg-[#0F1623] border border-stone-200 dark:border-slate-800 hover:border-amber-400 dark:hover:border-amber-500/50 rounded-xl p-4 shadow-xs transition cursor-pointer space-y-2"
+          className="text-left bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 hover:border-amber-400 dark:hover:border-amber-500/50 rounded-xl p-4 shadow-xs transition cursor-pointer space-y-2"
         >
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-amber-300 uppercase">
@@ -576,7 +568,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
         <button
           type="button"
           onClick={() => onNavigate('counter_monitor')}
-          className="text-left bg-white dark:bg-[#0F1623] border border-stone-200 dark:border-slate-800 hover:border-amber-400 dark:hover:border-amber-500/50 rounded-xl p-4 shadow-xs transition cursor-pointer space-y-2"
+          className="text-left bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 hover:border-amber-400 dark:hover:border-amber-500/50 rounded-xl p-4 shadow-xs transition cursor-pointer space-y-2"
         >
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-800 dark:text-amber-300 uppercase">
@@ -614,7 +606,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
         <button
           type="button"
           onClick={() => onNavigate('riders')}
-          className="text-left bg-white dark:bg-[#0F1623] border border-stone-200 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-500/50 rounded-xl p-4 shadow-xs transition cursor-pointer space-y-2"
+          className="text-left bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-500/50 rounded-xl p-4 shadow-xs transition cursor-pointer space-y-2"
         >
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-400 uppercase">
@@ -649,7 +641,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
 
       {/* Read-Only Floor & Table Occupancy Monitor + Latest Activity */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-7 bg-white dark:bg-[#0F1623] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3">
+        <div className="lg:col-span-7 bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3">
           <div className="flex items-center justify-between">
             <div>
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
@@ -714,7 +706,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
           )}
         </div>
 
-        <div className="lg:col-span-5 bg-white dark:bg-[#0F1623] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3">
+        <div className="lg:col-span-5 bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
               <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />

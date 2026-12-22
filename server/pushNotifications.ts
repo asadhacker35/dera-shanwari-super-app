@@ -1,4 +1,4 @@
-export type PushPortal = 'admin' | 'counter' | 'waiter' | 'rider';
+export type PushPortal = 'admin' | 'counter' | 'waiter' | 'rider' | 'customer';
 
 export interface RegisteredPushTokenRecord {
   userUid: string;
@@ -61,6 +61,9 @@ export function isRoleAllowedForPushPortal(
   if (portal === 'rider') {
     return isOwner || normalized === 'rider';
   }
+  if (portal === 'customer') {
+    return true;
+  }
   return false;
 }
 
@@ -75,18 +78,21 @@ export function normalizeOrderSourceLabel(channel?: string | null): string {
 }
 
 /**
- * Strips any currency amounts, PKR totals, or COD/payment references from Rider notification copy
- * to enforce strict financial isolation for Rider devices.
+ * Removes customer phone numbers and exact GPS coordinates / map links from Rider notification text.
+ * Preserves customer name, short delivery address/area, parcel summary, and payment line.
  */
-export function sanitizeRiderPushText(raw: string): string {
+export function sanitizeRiderPrivacyText(raw: string): string {
   return String(raw || '')
-    .replace(/\(\s*(?:cod|cash|online\s*paid|paid|unpaid)[^)]*\)/gi, '')
-    .replace(/\b(?:pkr|rs\.?)\s*[\d,]+(?:\.\d+)?/gi, '')
-    .replace(/\b[\d,]+(?:\.\d+)?\s*(?:pkr|rs\.?)\b/gi, '')
-    .replace(/\b(?:cod|cash on delivery|online paid|do not collect cash|collect cash|payment|total\s*bill)\b/gi, '')
+    .replace(/\+?\d[\d\s\-()]{8,16}\d/g, '')
+    .replace(/https?:\/\/\S*(?:maps|goo\.gl|google\.com\/maps)\S*/gi, '')
+    .replace(/-?\d{1,3}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}/g, '')
     .replace(/\s{2,}/g, ' ')
     .replace(/\s+([.,!?;:])/g, '$1')
     .trim();
+}
+
+export function sanitizeRiderPushText(raw: string): string {
+  return sanitizeRiderPrivacyText(raw);
 }
 
 export function buildRiderPushPayload(params: {
@@ -95,6 +101,11 @@ export function buildRiderPushPayload(params: {
   orderNumber: string;
   title?: string;
   body?: string;
+  customerName?: string;
+  deliveryAddress?: string;
+  parcelSummary?: string;
+  paymentLine?: string;
+  removed?: boolean;
 }): {
   title: string;
   body: string;
@@ -104,18 +115,51 @@ export function buildRiderPushPayload(params: {
   tag: string;
   icon: string;
 } {
-  const orderNum = String(params.orderNumber || params.orderId).trim().slice(0, 40);
+  const rawNum = String(params.orderNumber || params.orderId).trim().slice(0, 40);
+  const orderNum = rawNum.startsWith('#') ? rawNum : `#${rawNum}`;
   const safeOrderId = String(params.orderId || '').trim().slice(0, 128);
-  const targetUrl = `/?mode=rider&orderId=${encodeURIComponent(safeOrderId)}`;
-  const rawTitle = params.title
-    ? sanitizeRiderPushText(params.title)
-    : `New Delivery Assigned · #${orderNum}`;
-  const rawBody = params.body
-    ? sanitizeRiderPushText(params.body)
-    : `Delivery order #${orderNum} is assigned to you. Tap to open delivery details.`;
-  const title = (rawTitle || `New Delivery Assigned · #${orderNum}`).slice(0, 140);
+  const targetUrl = params.removed
+    ? '/?mode=rider'
+    : `/?mode=rider&orderId=${encodeURIComponent(safeOrderId)}`;
+
+  if (params.removed) {
+    return {
+      title: `Delivery removed ${orderNum}`.slice(0, 140),
+      body: `Order ${orderNum} was reassigned to another rider.`.slice(0, 260),
+      targetUrl,
+      data: {
+        eventId: String(params.eventId || '').slice(0, 128),
+        type: 'rider_reassigned_away',
+        mode: 'rider',
+        orderId: safeOrderId,
+        orderNumber: orderNum.replace(/^#/, ''),
+        targetUrl,
+        url: targetUrl,
+      },
+      androidChannelId: 'dera_rider_orders_high',
+      tag: `rider_order_${safeOrderId}`,
+      icon: './branding/rider/rider-icon-192.png',
+    };
+  }
+
+  const parts: string[] = [];
+  if (params.customerName) parts.push(sanitizeRiderPrivacyText(params.customerName).slice(0, 40));
+  if (params.deliveryAddress) parts.push(sanitizeRiderPrivacyText(params.deliveryAddress).slice(0, 60));
+  if (params.parcelSummary) parts.push(sanitizeRiderPrivacyText(params.parcelSummary).slice(0, 90));
+  if (params.paymentLine) parts.push(sanitizeRiderPrivacyText(params.paymentLine).slice(0, 48));
+
+  const title = (
+    params.title
+      ? sanitizeRiderPrivacyText(params.title)
+      : `New delivery ${orderNum}`
+  ).slice(0, 140);
+
   const body = (
-    rawBody || `Delivery order #${orderNum} is assigned to you. Tap to open delivery details.`
+    params.body
+      ? sanitizeRiderPrivacyText(params.body)
+      : parts.length > 0
+        ? parts.join(' · ')
+        : `Delivery ${orderNum} assigned to you. Tap to open job details.`
   ).slice(0, 260);
 
   return {
@@ -127,7 +171,7 @@ export function buildRiderPushPayload(params: {
       type: 'rider_assignment',
       mode: 'rider',
       orderId: safeOrderId,
-      orderNumber: orderNum,
+      orderNumber: orderNum.replace(/^#/, ''),
       targetUrl,
       url: targetUrl,
     },
@@ -144,6 +188,9 @@ export function buildCounterPushPayload(params: {
   orderSource?: string | null;
   orderType?: string | null;
   customerName?: string | null;
+  itemCount?: number | null;
+  totalPkr?: number | null;
+  isReminder?: boolean;
 }): {
   title: string;
   body: string;
@@ -153,26 +200,40 @@ export function buildCounterPushPayload(params: {
   tag: string;
   icon: string;
 } {
-  const orderNum = String(params.orderNumber || params.orderId).trim().slice(0, 40);
+  const rawNum = String(params.orderNumber || params.orderId).trim().slice(0, 40);
+  const orderNum = rawNum.startsWith('#') ? rawNum : `#${rawNum}`;
   const safeOrderId = String(params.orderId || '').trim().slice(0, 128);
   const sourceLabel = normalizeOrderSourceLabel(params.orderSource);
-  const typeLabel = String(params.orderType || 'order').replace(/_/g, ' ');
-  const customerBit = params.customerName ? ` · ${String(params.customerName).trim().slice(0, 50)}` : '';
+  const typeLabel = String(params.orderType || 'order')
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (m) => m.toUpperCase());
   const targetUrl = `/?mode=counter&orderId=${encodeURIComponent(safeOrderId)}`;
 
+  const summaryBits: string[] = [typeLabel];
+  if (typeof params.itemCount === 'number' && params.itemCount > 0) {
+    summaryBits.push(`${params.itemCount} item${params.itemCount === 1 ? '' : 's'}`);
+  }
+  if (typeof params.totalPkr === 'number' && params.totalPkr >= 0) {
+    summaryBits.push(`Rs ${Math.round(params.totalPkr).toLocaleString('en-PK')}`);
+  }
+  if (params.customerName) {
+    summaryBits.push(String(params.customerName).trim().slice(0, 40));
+  }
+
+  const title = params.isReminder
+    ? `Still waiting: ${orderNum}`.slice(0, 140)
+    : `New order ${orderNum}`.slice(0, 140);
+
   return {
-    title: `New ${sourceLabel} · #${orderNum}`.slice(0, 140),
-    body: `Order #${orderNum} (${typeLabel}${customerBit}) arrived from ${sourceLabel}. Tap to open in Counter.`.slice(
-      0,
-      260,
-    ),
+    title,
+    body: summaryBits.join(' · ').slice(0, 260),
     targetUrl,
     data: {
       eventId: String(params.eventId || '').slice(0, 128),
-      type: 'new_order',
+      type: params.isReminder ? 'order_reminder' : 'new_order',
       mode: 'counter',
       orderId: safeOrderId,
-      orderNumber: orderNum,
+      orderNumber: orderNum.replace(/^#/, ''),
       orderSource: sourceLabel,
       targetUrl,
       url: targetUrl,
@@ -188,7 +249,11 @@ export function buildAdminPushPayload(params: {
   orderId?: string;
   orderNumber?: string;
   orderSource?: string | null;
-  eventType?: 'new_order' | 'operational_alert';
+  orderType?: string | null;
+  customerName?: string | null;
+  itemCount?: number | null;
+  totalPkr?: number | null;
+  eventType?: 'new_order' | 'order_reminder' | 'operational_alert';
   title?: string;
   body?: string;
 }): {
@@ -201,20 +266,36 @@ export function buildAdminPushPayload(params: {
   icon: string;
 } {
   const safeOrderId = String(params.orderId || '').trim().slice(0, 128);
-  const orderNum = String(params.orderNumber || safeOrderId || 'Alert').trim().slice(0, 40);
+  const rawNum = String(params.orderNumber || safeOrderId || 'Alert').trim().slice(0, 40);
+  const orderNum = rawNum === 'Alert' || rawNum.startsWith('#') ? rawNum : `#${rawNum}`;
   const sourceLabel = normalizeOrderSourceLabel(params.orderSource);
   const targetUrl = safeOrderId
     ? `/?mode=admin&orderId=${encodeURIComponent(safeOrderId)}`
     : '/?mode=admin';
+  const typeLabel = String(params.orderType || 'order')
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (m) => m.toUpperCase());
+  const summaryBits: string[] = [typeLabel];
+  if (typeof params.itemCount === 'number' && params.itemCount > 0) {
+    summaryBits.push(`${params.itemCount} item${params.itemCount === 1 ? '' : 's'}`);
+  }
+  if (typeof params.totalPkr === 'number' && params.totalPkr >= 0) {
+    summaryBits.push(`Rs ${Math.round(params.totalPkr).toLocaleString('en-PK')}`);
+  }
+  if (params.customerName) {
+    summaryBits.push(String(params.customerName).trim().slice(0, 40));
+  }
+
   const title = String(
     params.title ||
       (params.eventType === 'operational_alert'
-        ? `Admin Operational Alert · #${orderNum}`
-        : `New ${sourceLabel} · #${orderNum}`),
+        ? `Admin Alert ${orderNum}`
+        : params.eventType === 'order_reminder'
+          ? `Still waiting: ${orderNum}`
+          : `New order ${orderNum}`),
   ).slice(0, 140);
   const body = String(
-    params.body ||
-      `Order #${orderNum} received via ${sourceLabel}. Tap to inspect in Dera Shanwari Admin.`,
+    params.body || summaryBits.join(' · '),
   ).slice(0, 260);
 
   return {
@@ -226,7 +307,7 @@ export function buildAdminPushPayload(params: {
       type: params.eventType || 'new_order',
       mode: 'admin',
       orderId: safeOrderId,
-      orderNumber: orderNum,
+      orderNumber: orderNum.replace(/^#/, ''),
       orderSource: sourceLabel,
       targetUrl,
       url: targetUrl,
@@ -234,6 +315,47 @@ export function buildAdminPushPayload(params: {
     androidChannelId: 'dera_admin_ops_high',
     tag: safeOrderId ? `admin_order_${safeOrderId}` : `admin_event_${params.eventId.slice(0, 32)}`,
     icon: './branding/admin/admin-icon-192.png',
+  };
+}
+
+export function buildCustomerPushPayload(params: {
+  eventId: string;
+  orderId: string;
+  orderNumber: string;
+  statusLabel: string;
+  title?: string;
+  body?: string;
+}): {
+  title: string;
+  body: string;
+  targetUrl: string;
+  data: Record<string, string>;
+  androidChannelId: string;
+  tag: string;
+  icon: string;
+} {
+  const safeOrderId = String(params.orderId || '').trim().slice(0, 128);
+  const rawNum = String(params.orderNumber || safeOrderId).trim().slice(0, 40);
+  const orderNum = rawNum.startsWith('#') ? rawNum : `#${rawNum}`;
+  const targetUrl = `/?mode=customer&orderId=${encodeURIComponent(safeOrderId)}`;
+  return {
+    title: String(params.title || `Order ${orderNum}: ${params.statusLabel}`).slice(0, 140),
+    body: String(
+      params.body || `Your Dera Shanwari order ${orderNum} is now ${params.statusLabel}. Tap to track live.`,
+    ).slice(0, 260),
+    targetUrl,
+    data: {
+      eventId: String(params.eventId || '').slice(0, 128),
+      type: 'customer_order_update',
+      mode: 'customer',
+      orderId: safeOrderId,
+      orderNumber: orderNum.replace(/^#/, ''),
+      targetUrl,
+      url: targetUrl,
+    },
+    androidChannelId: 'dera_customer_orders_high',
+    tag: `customer_order_${safeOrderId}`,
+    icon: './branding/customer/customer-icon-192.png',
   };
 }
 
@@ -291,12 +413,72 @@ export function buildFcmHttpV1Body(
 // ---------------------------------------------------------------------------
 // In-Memory Push Token Registry & Deduplication Store (Firebase-only mode)
 // ---------------------------------------------------------------------------
+export interface OrderPushLogRecord {
+  orderId: string;
+  orderNumber: string;
+  initialEventId: string;
+  reminderCount: number;
+  acknowledged: boolean;
+  createdAt: string;
+  acknowledgedAt?: string | null;
+}
+
+export interface PushPersistenceAdapter {
+  saveToken: (record: RegisteredPushTokenRecord) => Promise<void>;
+  deactivateTokens: (tokens: string[], revokedAt: string) => Promise<void>;
+  listActiveTokensForPortal: (portal: PushPortal) => Promise<RegisteredPushTokenRecord[]>;
+  writePushLog?: (logId: string, entry: Record<string, unknown>) => Promise<void>;
+}
+
+let persistenceAdapter: PushPersistenceAdapter | null = null;
+
+export function setPushPersistenceAdapter(adapter: PushPersistenceAdapter | null): void {
+  persistenceAdapter = adapter;
+}
+
 const memoryTokenRegistry = new Map<string, RegisteredPushTokenRecord>();
 const memoryProcessedEvents = new Map<string, number>();
+const memoryOrderPushLogs = new Map<string, OrderPushLogRecord>();
+const activeReminderTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
 
 export function __resetPushRegistryForTests(): void {
   memoryTokenRegistry.clear();
   memoryProcessedEvents.clear();
+  for (const timers of activeReminderTimers.values()) {
+    for (const t of timers) clearTimeout(t);
+  }
+  activeReminderTimers.clear();
+  memoryOrderPushLogs.clear();
+  persistenceAdapter = null;
+}
+
+export function getOrderPushLog(orderId: string): OrderPushLogRecord | null {
+  return memoryOrderPushLogs.get(orderId) || null;
+}
+
+export function markOrderPushAcknowledged(orderId: string): void {
+  const cleanId = String(orderId || '').trim();
+  if (!cleanId) return;
+  const timers = activeReminderTimers.get(cleanId);
+  if (timers) {
+    for (const t of timers) clearTimeout(t);
+    activeReminderTimers.delete(cleanId);
+  }
+  const existing = memoryOrderPushLogs.get(cleanId);
+  if (existing) {
+    existing.acknowledged = true;
+    existing.acknowledgedAt = new Date().toISOString();
+  } else {
+    memoryOrderPushLogs.set(cleanId, {
+      orderId: cleanId,
+      orderNumber: cleanId,
+      initialEventId: `push_new_${cleanId}`,
+      reminderCount: 0,
+      acknowledged: true,
+      createdAt: new Date().toISOString(),
+      acknowledgedAt: new Date().toISOString(),
+    });
+  }
 }
 
 export function __listMemoryPushTokensForTests(): RegisteredPushTokenRecord[] {
@@ -342,10 +524,12 @@ export async function registerPushDeviceToken(
   const existing = memoryTokenRegistry.get(cleanToken);
 
   // Deactivate stale tokens belonging to the same deviceId + portal (handles token refresh without duplicates)
+  const deactivatedTokens: string[] = [];
   for (const [tok, rec] of memoryTokenRegistry.entries()) {
     if (rec.deviceId === cleanDeviceId && rec.portal === input.portal && tok !== cleanToken && rec.active) {
       rec.active = false;
       rec.revokedAt = nowIso;
+      deactivatedTokens.push(tok);
     }
   }
 
@@ -369,7 +553,19 @@ export async function registerPushDeviceToken(
   };
   memoryTokenRegistry.set(cleanToken, record);
 
-  return {persistedToDb: true, record};
+  let persistedToDb = true;
+  if (persistenceAdapter) {
+    try {
+      if (deactivatedTokens.length > 0) {
+        await persistenceAdapter.deactivateTokens(deactivatedTokens, nowIso);
+      }
+      await persistenceAdapter.saveToken(record);
+    } catch {
+      persistedToDb = false;
+    }
+  }
+
+  return {persistedToDb, record};
 }
 
 export async function unregisterPushDeviceToken(
@@ -384,6 +580,7 @@ export async function unregisterPushDeviceToken(
   const nowIso = new Date().toISOString();
   const normEmail = params.userEmail?.trim().toLowerCase();
   let deactivatedCount = 0;
+  const deactivatedTokens: string[] = [];
 
   for (const rec of memoryTokenRegistry.values()) {
     const tokenMatch = params.fcmToken && rec.fcmToken === params.fcmToken.trim();
@@ -401,8 +598,13 @@ export async function unregisterPushDeviceToken(
       rec.active = false;
       rec.enabled = false;
       rec.revokedAt = nowIso;
+      deactivatedTokens.push(rec.fcmToken);
       deactivatedCount++;
     }
+  }
+
+  if (persistenceAdapter && deactivatedTokens.length > 0) {
+    await persistenceAdapter.deactivateTokens(deactivatedTokens, nowIso).catch(() => {});
   }
 
   return {deactivatedCount};
@@ -504,6 +706,20 @@ export async function collectActiveTokensForPortal(
   const normRiderEmail = params.riderEmail?.trim().toLowerCase() || '';
   const normOnlyEmail = params.onlyUserEmail?.trim().toLowerCase() || '';
 
+  // Hydrate persisted tokens for this portal when Firestore persistence adapter is active
+  if (persistenceAdapter) {
+    try {
+      const persisted = await persistenceAdapter.listActiveTokensForPortal(params.portal);
+      for (const rec of persisted) {
+        if (rec.fcmToken && !memoryTokenRegistry.has(rec.fcmToken)) {
+          memoryTokenRegistry.set(rec.fcmToken, rec);
+        }
+      }
+    } catch {
+      // Non-fatal: continue with in-memory registry
+    }
+  }
+
   for (const rec of memoryTokenRegistry.values()) {
     if (!rec.active || !rec.enabled || rec.portal !== params.portal) continue;
     if (normOnlyEmail && rec.userEmail !== normOnlyEmail) continue;
@@ -596,8 +812,26 @@ export async function dispatchPushNotification(params: {
 
   const nowIso = new Date().toISOString();
 
-  const recordLog = async (_summary: PushDeliverySummary) => {
-    // Delivery state is recorded on the in-memory push registry.
+  const recordLog = async (summary: PushDeliverySummary) => {
+    if (persistenceAdapter?.writePushLog) {
+      await persistenceAdapter
+        .writePushLog(cleanEventId, {
+          eventId: cleanEventId,
+          portal: params.portal,
+          orderId: params.orderId || null,
+          orderNumber: params.orderNumber || null,
+          orderSource: params.orderSource || null,
+          delivered: summary.delivered,
+          deliveryMode: summary.deliveryMode,
+          status: summary.status,
+          sentCount: summary.sentCount,
+          tokenCount: summary.tokenCount,
+          prunedCount: summary.prunedCount,
+          reason: summary.reason || null,
+          createdAt: nowIso,
+        })
+        .catch(() => {});
+    }
   };
 
   if (!params.fcmPushConfigured || !params.sendTransport) {
@@ -696,4 +930,248 @@ export async function dispatchPushNotification(params: {
   };
   await recordLog(summary);
   return summary;
+}
+
+/**
+ * Authoritative server-side new-order push with deterministic `push_new_<orderId>` deduplication
+ * plus idempotent reminder scheduling at 60s and 180s (stops immediately when acknowledged).
+ */
+export async function sendNewOrderPushWithReminders(params: {
+  orderId: string;
+  orderNumber: string;
+  orderSource?: string | null;
+  orderType?: string | null;
+  customerName?: string | null;
+  itemCount?: number | null;
+  totalPkr?: number | null;
+  fcmPushConfigured: boolean;
+  sendTransport?: FcmSendTransport | null;
+  verifyUserStillAuthorized?: (email: string, portal: PushPortal) => Promise<boolean>;
+  reminderDelaysMs?: [number, number];
+  isOrderStillNew?: () => Promise<boolean>;
+}): Promise<{
+  eventId: string;
+  counter: PushDeliverySummary;
+  admin: PushDeliverySummary;
+}> {
+  const safeOrderId = String(params.orderId || params.orderNumber).trim().slice(0, 128);
+  const baseEventId = `push_new_${safeOrderId}`;
+  if (!memoryOrderPushLogs.has(safeOrderId)) {
+    memoryOrderPushLogs.set(safeOrderId, {
+      orderId: safeOrderId,
+      orderNumber: params.orderNumber,
+      initialEventId: baseEventId,
+      reminderCount: 0,
+      acknowledged: false,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  const counterEventId = `${baseEventId}_counter`;
+  const adminEventId = `${baseEventId}_admin`;
+
+  const [counter, admin] = await Promise.all([
+    dispatchPushNotification({
+      eventId: counterEventId,
+      portal: 'counter',
+      orderId: safeOrderId,
+      orderNumber: params.orderNumber,
+      orderSource: params.orderSource,
+      fcmPayload: buildCounterPushPayload({
+        eventId: counterEventId,
+        orderId: safeOrderId,
+        orderNumber: params.orderNumber,
+        orderSource: params.orderSource,
+        orderType: params.orderType,
+        customerName: params.customerName,
+        itemCount: params.itemCount,
+        totalPkr: params.totalPkr,
+      }),
+      fcmPushConfigured: params.fcmPushConfigured,
+      sendTransport: params.sendTransport,
+      verifyUserStillAuthorized: params.verifyUserStillAuthorized,
+    }),
+    dispatchPushNotification({
+      eventId: adminEventId,
+      portal: 'admin',
+      orderId: safeOrderId,
+      orderNumber: params.orderNumber,
+      orderSource: params.orderSource,
+      fcmPayload: buildAdminPushPayload({
+        eventId: adminEventId,
+        orderId: safeOrderId,
+        orderNumber: params.orderNumber,
+        orderSource: params.orderSource,
+        orderType: params.orderType,
+        customerName: params.customerName,
+        itemCount: params.itemCount,
+        totalPkr: params.totalPkr,
+        eventType: 'new_order',
+      }),
+      fcmPushConfigured: params.fcmPushConfigured,
+      sendTransport: params.sendTransport,
+      verifyUserStillAuthorized: params.verifyUserStillAuthorized,
+    }),
+  ]);
+
+  // Schedule 60s and 180s reminders if not already scheduled or acknowledged
+  const log = memoryOrderPushLogs.get(safeOrderId);
+  if (log && !log.acknowledged && !activeReminderTimers.has(safeOrderId)) {
+    const delays = params.reminderDelaysMs || [60_000, 180_000];
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    delays.forEach((delayMs, idx) => {
+      const remNum = idx + 1;
+      const t = setTimeout(() => {
+        void (async () => {
+          const current = memoryOrderPushLogs.get(safeOrderId);
+          if (!current || current.acknowledged) return;
+          if (params.isOrderStillNew) {
+            const stillNew = await params.isOrderStillNew().catch(() => false);
+            if (!stillNew) {
+              markOrderPushAcknowledged(safeOrderId);
+              return;
+            }
+          }
+          current.reminderCount = Math.max(current.reminderCount, remNum);
+          const remEventBase = `push_rem${remNum}_${safeOrderId}`;
+          await Promise.all([
+            dispatchPushNotification({
+              eventId: `${remEventBase}_counter`,
+              portal: 'counter',
+              orderId: safeOrderId,
+              orderNumber: params.orderNumber,
+              orderSource: params.orderSource,
+              fcmPayload: buildCounterPushPayload({
+                eventId: `${remEventBase}_counter`,
+                orderId: safeOrderId,
+                orderNumber: params.orderNumber,
+                orderSource: params.orderSource,
+                orderType: params.orderType,
+                customerName: params.customerName,
+                itemCount: params.itemCount,
+                totalPkr: params.totalPkr,
+                isReminder: true,
+              }),
+              fcmPushConfigured: params.fcmPushConfigured,
+              sendTransport: params.sendTransport,
+              verifyUserStillAuthorized: params.verifyUserStillAuthorized,
+            }),
+            dispatchPushNotification({
+              eventId: `${remEventBase}_admin`,
+              portal: 'admin',
+              orderId: safeOrderId,
+              orderNumber: params.orderNumber,
+              orderSource: params.orderSource,
+              fcmPayload: buildAdminPushPayload({
+                eventId: `${remEventBase}_admin`,
+                orderId: safeOrderId,
+                orderNumber: params.orderNumber,
+                orderSource: params.orderSource,
+                orderType: params.orderType,
+                customerName: params.customerName,
+                itemCount: params.itemCount,
+                totalPkr: params.totalPkr,
+                eventType: 'order_reminder',
+              }),
+              fcmPushConfigured: params.fcmPushConfigured,
+              sendTransport: params.sendTransport,
+              verifyUserStillAuthorized: params.verifyUserStillAuthorized,
+            }),
+          ]);
+        })();
+      }, delayMs);
+      if (typeof (t as {unref?: () => void}).unref === 'function') {
+        (t as {unref: () => void}).unref();
+      }
+      timers.push(t);
+    });
+    activeReminderTimers.set(safeOrderId, timers);
+  }
+
+  return {eventId: baseEventId, counter, admin};
+}
+
+/**
+ * Sends a rider assignment push to the assigned rider only, and if reassigning
+ * from a previous rider, sends a "Delivery removed" notification to the old rider.
+ */
+export async function dispatchRiderAssignmentWithReassign(params: {
+  eventId: string;
+  orderId: string;
+  orderNumber: string;
+  riderId?: string | null;
+  riderEmail?: string | null;
+  previousRiderId?: string | null;
+  previousRiderEmail?: string | null;
+  customerName?: string;
+  deliveryAddress?: string;
+  parcelSummary?: string;
+  paymentLine?: string;
+  title?: string;
+  body?: string;
+  extraTokens?: string[];
+  fcmPushConfigured: boolean;
+  sendTransport?: FcmSendTransport | null;
+  verifyUserStillAuthorized?: (email: string, portal: PushPortal) => Promise<boolean>;
+}): Promise<{
+  assigned: PushDeliverySummary;
+  removedOld?: PushDeliverySummary;
+}> {
+  const assignedPayload = buildRiderPushPayload({
+    eventId: params.eventId,
+    orderId: params.orderId,
+    orderNumber: params.orderNumber,
+    title: params.title,
+    body: params.body,
+    customerName: params.customerName,
+    deliveryAddress: params.deliveryAddress,
+    parcelSummary: params.parcelSummary,
+    paymentLine: params.paymentLine,
+  });
+
+  const assigned = await dispatchPushNotification({
+    eventId: params.eventId,
+    portal: 'rider',
+    riderId: params.riderId || null,
+    riderEmail: params.riderEmail || null,
+    orderId: params.orderId,
+    orderNumber: params.orderNumber,
+    orderSource: 'rider_assignment',
+    fcmPayload: assignedPayload,
+    extraTokens: params.extraTokens,
+    fcmPushConfigured: params.fcmPushConfigured,
+    sendTransport: params.sendTransport,
+    verifyUserStillAuthorized: params.verifyUserStillAuthorized,
+  });
+
+  const oldDiffers =
+    (params.previousRiderId && params.previousRiderId !== params.riderId) ||
+    (params.previousRiderEmail &&
+      params.previousRiderEmail.trim().toLowerCase() !==
+        String(params.riderEmail || '').trim().toLowerCase());
+
+  let removedOld: PushDeliverySummary | undefined;
+  if (oldDiffers) {
+    const remEventId = `${params.eventId}_removed_old`;
+    removedOld = await dispatchPushNotification({
+      eventId: remEventId,
+      portal: 'rider',
+      riderId: params.previousRiderId || null,
+      riderEmail: params.previousRiderEmail || null,
+      orderId: params.orderId,
+      orderNumber: params.orderNumber,
+      orderSource: 'rider_reassignment',
+      fcmPayload: buildRiderPushPayload({
+        eventId: remEventId,
+        orderId: params.orderId,
+        orderNumber: params.orderNumber,
+        removed: true,
+      }),
+      fcmPushConfigured: params.fcmPushConfigured,
+      sendTransport: params.sendTransport,
+      verifyUserStillAuthorized: params.verifyUserStillAuthorized,
+    });
+  }
+
+  return {assigned, removedOld};
 }

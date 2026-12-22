@@ -1,5 +1,3 @@
-import QRCode from 'qrcode';
-
 export const DEFAULT_CUSTOMER_WEB_URL = 'https://derashanwariss.cc.cd';
 
 export interface TableQrCardItem {
@@ -48,6 +46,7 @@ export function buildTableQrUrl(baseUrl: string, tableNumber: string, tableId?: 
 }
 
 export async function generateQrDataUrl(targetUrl: string): Promise<string> {
+  const {default: QRCode} = await import('qrcode');
   return QRCode.toDataURL(targetUrl, {
     width: 360,
     margin: 2,

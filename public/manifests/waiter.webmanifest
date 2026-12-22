@@ -1,0 +1,29 @@
+{
+  "name": "Dera Shanwari — Waiter",
+  "short_name": "DS Waiter",
+  "description": "Table orders and kitchen tickets.",
+  "start_url": "/?mode=waiter",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0A0A0B",
+  "theme_color": "#0A0A0B",
+  "icons": [
+    {
+      "src": "/branding/waiter/waiter-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/branding/waiter/waiter-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/branding/waiter/waiter-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

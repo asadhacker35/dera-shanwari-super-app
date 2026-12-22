@@ -1,59 +1,129 @@
 @import "tailwindcss";
-@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
 @layer base {
-  :root {
-    --font-display: 'Plus Jakarta Sans', 'Noto Sans Arabic', system-ui, sans-serif;
-    --font-body: 'DM Sans', 'Noto Sans Arabic', system-ui, sans-serif;
+  :root,
+  [data-theme="light"] {
+    --font-display: 'Inter', 'Noto Nastaliq Urdu', system-ui, -apple-system, sans-serif;
+    --font-body: 'Inter', system-ui, -apple-system, sans-serif;
+    --font-urdu: 'Noto Nastaliq Urdu', serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
-    /* Unified Dera Shanwari Staff Portal Design Tokens */
-    --surface-canvas: #F4F6F9;
-    --surface-panel: #FFFFFF;
-    --surface-card: #FFFFFF;
-    --surface-elevated: #F8FAFC;
-    --surface-border: #E2E8F0;
-    --surface-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
-    --text-primary: #0F172A;
-    --text-secondary: #64748B;
-    --accent-primary: #0F172A;
-    --accent-teal: #0D9488;
-    --accent-success: #16A34A;
-    --accent-warning: #D97706;
-    --accent-danger: #DC2626;
-    --scroll-track: #F1F5F9;
-    --scroll-thumb: #CBD5E1;
-    --scroll-thumb-hover: #94A3B8;
+    /* Dera Shanwari Design System — Light (Premium B&W + Muted Gold) */
+    --ds-bg: #F7F7F8;
+    --ds-surface: #FFFFFF;
+    --ds-surface-2: #EFEFF1;
+    --ds-surface-elevated: #EFEFF1;
+    --ds-border: #E5E5E7;
+    --ds-text: #0A0A0B;
+    --ds-text-muted: #5C5C63;
+    --ds-primary: #0A0A0B;
+    --ds-primary-text: #FFFFFF;
+    --ds-accent: #C9A24B;
+    --ds-accent-ink: #0A0A0B;
+    --ds-accent-soft: rgba(201, 162, 75, 0.14);
+    --ds-accent-text: #8A6B21;
+    --ds-shadow: 0 1px 3px rgba(10, 10, 11, 0.06), 0 1px 2px rgba(10, 10, 11, 0.04);
+
+    /* Status colors ONLY for status badges */
+    --ds-success: #15803D;
+    --ds-success-bg: rgba(21, 128, 61, 0.1);
+    --ds-warning: #B45309;
+    --ds-warning-bg: rgba(180, 83, 9, 0.12);
+    --ds-danger: #B91C1C;
+    --ds-danger-bg: rgba(185, 28, 28, 0.1);
+
+    /* Unified radii & type scale (2 corner radii + 5-step scale) */
+    --ds-radius-control: 8px;
+    --ds-radius-card: 12px;
+    --ds-text-xs: 12px;
+    --ds-text-sm: 14px;
+    --ds-text-base: 16px;
+    --ds-text-lg: 20px;
+    --ds-text-xl: 28px;
+    --ds-motion-fast: 150ms;
+
+    /* Legacy CSS variable aliases mapped to DS tokens */
+    --surface-canvas: var(--ds-bg);
+    --surface-panel: var(--ds-surface);
+    --surface-card: var(--ds-surface);
+    --surface-elevated: var(--ds-surface-elevated);
+    --surface-border: var(--ds-border);
+    --surface-shadow: var(--ds-shadow);
+    --text-primary: var(--ds-text);
+    --text-secondary: var(--ds-text-muted);
+    --accent-primary: var(--ds-accent);
+    --accent-teal: var(--ds-accent-text);
+    --accent-success: var(--ds-success);
+    --accent-warning: var(--ds-warning);
+    --accent-danger: var(--ds-danger);
+    --scroll-track: #EFEFF1;
+    --scroll-thumb: #D1D1D6;
+    --scroll-thumb-hover: #A1A1AA;
   }
 
-  .dark {
-    /* Balanced Dark Mode Surfaces */
-    --surface-canvas: #0B1120;
-    --surface-panel: #111827;
-    --surface-card: #111827;
-    --surface-elevated: #1E293B;
-    --surface-border: #1E293B;
-    --surface-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
-    --text-primary: #F1F5F9;
-    --text-secondary: #94A3B8;
-    --accent-primary: #0D9488;
-    --accent-teal: #14B8A6;
-    --accent-success: #22C55E;
-    --accent-warning: #F59E0B;
-    --accent-danger: #EF4444;
-    --scroll-track: rgba(15, 23, 42, 0.45);
-    --scroll-thumb: rgba(148, 163, 184, 0.25);
-    --scroll-thumb-hover: rgba(13, 148, 136, 0.5);
+  .dark,
+  [data-theme="dark"] {
+    /* Dera Shanwari Design System — Dark (True Black + Elevated Surfaces + Muted Gold) */
+    --ds-bg: #000000;
+    --ds-surface: #0E0E10;
+    --ds-surface-2: #16161A;
+    --ds-surface-elevated: #16161A;
+    --ds-border: #26262A;
+    --ds-text: #FFFFFF;
+    --ds-text-muted: #A1A1AA;
+    --ds-primary: #FFFFFF;
+    --ds-primary-text: #0A0A0B;
+    --ds-accent: #C9A24B;
+    --ds-accent-ink: #0A0A0B;
+    --ds-accent-soft: rgba(201, 162, 75, 0.16);
+    --ds-accent-text: #DFC072;
+    --ds-shadow: none;
+
+    /* Status colors ONLY for status badges */
+    --ds-success: #4ADE80;
+    --ds-success-bg: rgba(74, 222, 128, 0.14);
+    --ds-warning: #FBBF24;
+    --ds-warning-bg: rgba(251, 191, 36, 0.14);
+    --ds-danger: #F87171;
+    --ds-danger-bg: rgba(248, 113, 113, 0.14);
+
+    /* Legacy CSS variable aliases mapped to DS tokens */
+    --surface-canvas: var(--ds-bg);
+    --surface-panel: var(--ds-surface);
+    --surface-card: var(--ds-surface);
+    --surface-elevated: var(--ds-surface-elevated);
+    --surface-border: var(--ds-border);
+    --surface-shadow: var(--ds-shadow);
+    --text-primary: var(--ds-text);
+    --text-secondary: var(--ds-text-muted);
+    --accent-primary: var(--ds-accent);
+    --accent-teal: var(--ds-accent-text);
+    --accent-success: var(--ds-success);
+    --accent-warning: var(--ds-warning);
+    --accent-danger: var(--ds-danger);
+    --scroll-track: #0E0E10;
+    --scroll-thumb: #2E2E34;
+    --scroll-thumb-hover: #C9A24B;
   }
 
+  html,
   body {
     font-family: var(--font-body);
-    background-color: var(--surface-canvas);
-    color: var(--text-primary);
+    background-color: var(--ds-bg);
+    color: var(--ds-text);
+    overflow-x: hidden;
   }
 
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
+    letter-spacing: -0.015em;
+  }
+
+  .font-urdu {
+    font-family: var(--font-urdu);
+    line-height: 1.9;
+    letter-spacing: 0;
   }
 
   .tabular-nums {
@@ -61,88 +131,21 @@
   }
 }
 
-/* Crisp ERP Surface Tokens — clean white cards in Light mode, balanced dark panels in Dark mode */
-.glass-panel {
-  background: var(--surface-panel);
-  border: 1px solid var(--surface-border);
-  box-shadow: var(--surface-shadow);
-}
-
-.clay-card {
-  background: var(--surface-card);
-  border: 1px solid var(--surface-border);
-  box-shadow: var(--surface-shadow);
-}
-
-.surface-box {
-  background: var(--surface-card);
-  border: 1px solid var(--surface-border);
-  border-radius: 0.75rem;
-  box-shadow: var(--surface-shadow);
-}
-
+/* Shared surface primitives harmonized to B&W + hairline border */
+.glass-panel,
+.clay-card,
+.surface-box,
 .erp-card {
-  background: var(--surface-card);
-  border: 1px solid var(--surface-border);
-  border-radius: 0.75rem;
-  box-shadow: var(--surface-shadow);
+  background: var(--ds-surface);
+  border: 1px solid var(--ds-border);
+  border-radius: 1rem;
+  box-shadow: var(--ds-shadow);
 }
 
-/* Light-mode semantic compatibility for Admin pages */
-html:not(.dark) .admin-surface .text-white {
-  color: #0F172A;
-}
-html:not(.dark) .admin-surface .text-slate-100,
-html:not(.dark) .admin-surface .text-slate-200 {
-  color: #0F172A;
-}
-html:not(.dark) .admin-surface .text-slate-300 {
-  color: #334155;
-}
-html:not(.dark) .admin-surface .text-slate-400,
-html:not(.dark) .admin-surface .text-slate-500 {
-  color: #64748B;
-}
-html:not(.dark) .admin-surface .text-cyan-300,
-html:not(.dark) .admin-surface .text-cyan-200,
-html:not(.dark) .admin-surface .text-cyan-400 {
-  color: #0F766E;
-}
-html:not(.dark) .admin-surface .text-emerald-300,
-html:not(.dark) .admin-surface .text-emerald-200 {
-  color: #15803D;
-}
-html:not(.dark) .admin-surface .text-amber-300,
-html:not(.dark) .admin-surface .text-amber-200,
-html:not(.dark) .admin-surface .text-amber-100 {
-  color: #B45309;
-}
-html:not(.dark) .admin-surface .text-rose-300,
-html:not(.dark) .admin-surface .text-rose-200,
-html:not(.dark) .admin-surface .text-rose-100 {
-  color: #B91C1C;
-}
-/* Explicit dark banner islands inside Admin Light Mode retain crisp white & luminous accents */
-html:not(.dark) .admin-surface .dark-banner {
-  background-color: #0F172A;
-  color: #FFFFFF;
-}
-html:not(.dark) .admin-surface .dark-banner .text-white {
-  color: #FFFFFF !important;
-}
-html:not(.dark) .admin-surface .dark-banner .text-slate-100,
-html:not(.dark) .admin-surface .dark-banner .text-slate-200,
-html:not(.dark) .admin-surface .dark-banner .text-slate-300 {
-  color: #E2E8F0 !important;
-}
-html:not(.dark) .admin-surface .dark-banner .text-amber-200,
-html:not(.dark) .admin-surface .dark-banner .text-amber-200\/90,
-html:not(.dark) .admin-surface .dark-banner .text-amber-300 {
-  color: #FDE68A !important;
-}
-html:not(.dark) .admin-surface .dark-banner .text-emerald-200,
-html:not(.dark) .admin-surface .dark-banner .text-emerald-300 {
-  color: #A7F3D0 !important;
+/* Admin surface palette mapping — clean B&W + subtle hairline borders */
+.admin-surface {
+  background-color: var(--ds-bg);
+  color: var(--ds-text);
 }
 html:not(.dark) .admin-surface .bg-slate-950,
 html:not(.dark) .admin-surface .bg-slate-950\/90,
@@ -159,14 +162,31 @@ html:not(.dark) .admin-surface .bg-slate-900\/60,
 html:not(.dark) .admin-surface .bg-slate-800,
 html:not(.dark) .admin-surface .bg-slate-800\/90,
 html:not(.dark) .admin-surface .bg-slate-800\/80 {
-  background-color: #F8FAFC;
+  background-color: var(--ds-surface-elevated);
 }
-html:not(.dark) .admin-surface button.bg-slate-900.text-white {
-  background-color: #0F172A;
-  color: #FFFFFF;
+html.dark .admin-surface .bg-white,
+html.dark .admin-surface .bg-slate-50 {
+  background-color: var(--ds-surface);
 }
-html:not(.dark) .admin-surface button.bg-slate-900.text-white:hover {
-  background-color: #1E293B;
+html.dark .admin-surface .bg-slate-100,
+html.dark .admin-surface .bg-slate-900,
+html.dark .admin-surface .bg-slate-950,
+html.dark .admin-surface .bg-\[\#0B1120\],
+html.dark .admin-surface .bg-\[\#070b14\],
+html.dark .admin-surface .bg-\[\#060913\] {
+  background-color: var(--ds-surface);
+}
+html:not(.dark) .admin-surface .text-white,
+html:not(.dark) .admin-surface .text-slate-100,
+html:not(.dark) .admin-surface .text-slate-200 {
+  color: var(--ds-text);
+}
+html:not(.dark) .admin-surface .text-slate-300 {
+  color: #27272A;
+}
+html:not(.dark) .admin-surface .text-slate-400,
+html:not(.dark) .admin-surface .text-slate-500 {
+  color: var(--ds-text-muted);
 }
 html:not(.dark) .admin-surface .border-slate-800,
 html:not(.dark) .admin-surface .border-slate-800\/90,
@@ -175,178 +195,180 @@ html:not(.dark) .admin-surface .border-slate-800\/70,
 html:not(.dark) .admin-surface .border-slate-700,
 html:not(.dark) .admin-surface .border-slate-700\/80,
 html:not(.dark) .admin-surface .border-slate-700\/70 {
-  border-color: #E5E7EB;
+  border-color: var(--ds-border);
 }
-html:not(.dark) .admin-surface .divide-slate-800\/70 > :not(:last-child),
-html:not(.dark) .admin-surface .divide-slate-800 > :not(:last-child) {
-  border-color: #E5E7EB;
+html.dark .admin-surface .border-slate-800,
+html.dark .admin-surface .border-slate-700,
+html.dark .admin-surface .border-slate-200,
+html.dark .admin-surface .border-\[\#E5E7EB\] {
+  border-color: var(--ds-border);
+}
+html:not(.dark) .admin-surface .text-cyan-300,
+html:not(.dark) .admin-surface .text-cyan-200,
+html:not(.dark) .admin-surface .text-cyan-400 {
+  color: var(--ds-accent-text);
+}
+html.dark .admin-surface .text-cyan-300,
+html.dark .admin-surface .text-cyan-200,
+html.dark .admin-surface .text-cyan-400 {
+  color: var(--ds-accent-text);
 }
 html:not(.dark) .admin-surface .bg-cyan-400,
-html:not(.dark) .admin-surface .bg-cyan-500 {
-  background-color: #2563EB;
-  color: #FFFFFF;
+html:not(.dark) .admin-surface .bg-cyan-500,
+html:not(.dark) .admin-surface .bg-\[\#2563EB\],
+html:not(.dark) .admin-surface .bg-blue-600 {
+  background-color: var(--ds-accent);
+  color: var(--ds-accent-ink);
 }
-html:not(.dark) .admin-surface .bg-cyan-400:hover,
-html:not(.dark) .admin-surface .bg-cyan-500:hover {
-  background-color: #1D4ED8;
+html.dark .admin-surface .bg-cyan-400,
+html.dark .admin-surface .bg-cyan-500,
+html.dark .admin-surface .bg-\[\#2563EB\],
+html.dark .admin-surface .bg-blue-600 {
+  background-color: var(--ds-accent);
+  color: var(--ds-accent-ink);
 }
-html:not(.dark) .admin-surface .bg-cyan-500\/15,
-html:not(.dark) .admin-surface .bg-cyan-500\/10,
-html:not(.dark) .admin-surface .bg-cyan-400\/15 {
-  background-color: #EFF6FF;
-}
-html:not(.dark) .admin-surface .border-cyan-400\/30,
-html:not(.dark) .admin-surface .border-cyan-400\/35,
-html:not(.dark) .admin-surface .border-cyan-400\/40,
-html:not(.dark) .admin-surface .border-cyan-400\/50 {
-  border-color: #BFDBFE;
+html:not(.dark) .admin-surface .bg-\[\#2563EB\] .text-white,
+html:not(.dark) .admin-surface .bg-blue-600 .text-white,
+html.dark .admin-surface .bg-\[\#2563EB\] .text-white,
+html.dark .admin-surface .bg-blue-600 .text-white {
+  color: var(--ds-accent-ink);
 }
 html:not(.dark) .admin-surface .bg-emerald-400,
 html:not(.dark) .admin-surface .bg-emerald-500,
-html:not(.dark) .admin-surface .bg-emerald-600 {
-  background-color: #16A34A;
+html:not(.dark) .admin-surface .bg-emerald-600,
+html:not(.dark) .admin-surface .bg-\[\#16A34A\] {
+  background-color: var(--ds-success);
   color: #FFFFFF;
 }
 html:not(.dark) .admin-surface .bg-amber-400,
-html:not(.dark) .admin-surface .bg-amber-500 {
-  background-color: #D97706;
+html:not(.dark) .admin-surface .bg-amber-500,
+html:not(.dark) .admin-surface .bg-\[\#D97706\] {
+  background-color: var(--ds-warning);
   color: #FFFFFF;
 }
 html:not(.dark) .admin-surface .bg-rose-500,
 html:not(.dark) .admin-surface .bg-rose-600,
-html:not(.dark) .admin-surface .bg-red-600 {
-  background-color: #DC2626;
+html:not(.dark) .admin-surface .bg-red-600,
+html:not(.dark) .admin-surface .bg-\[\#DC2626\] {
+  background-color: var(--ds-danger);
   color: #FFFFFF;
 }
-/* Guarantee crisp white text on solid colored ERP CTA buttons and badges */
-html:not(.dark) .admin-surface .bg-\[\#2563EB\],
-html:not(.dark) .admin-surface .bg-blue-600,
-html:not(.dark) .admin-surface .bg-blue-700,
-html:not(.dark) .admin-surface .bg-\[\#16A34A\],
-html:not(.dark) .admin-surface .bg-green-600,
-html:not(.dark) .admin-surface .bg-\[\#D97706\],
-html:not(.dark) .admin-surface .bg-\[\#DC2626\],
-html:not(.dark) .admin-surface .bg-indigo-600,
-html:not(.dark) .admin-surface .bg-violet-600 {
+html:not(.dark) .admin-surface .dark-banner {
+  background-color: #0E0E10;
   color: #FFFFFF;
 }
-html:not(.dark) .admin-surface .bg-\[\#2563EB\] .text-white,
-html:not(.dark) .admin-surface .bg-blue-600 .text-white,
-html:not(.dark) .admin-surface .bg-emerald-600 .text-white,
-html:not(.dark) .admin-surface .bg-rose-600 .text-white,
-html:not(.dark) .admin-surface .bg-red-600 .text-white,
-html:not(.dark) .admin-surface .bg-amber-500 .text-white,
-html:not(.dark) .admin-surface .bg-amber-600 .text-white {
+html:not(.dark) .admin-surface .dark-banner .text-white {
   color: #FFFFFF;
+}
+html:not(.dark) .admin-surface .dark-banner .text-slate-100,
+html:not(.dark) .admin-surface .dark-banner .text-slate-200,
+html:not(.dark) .admin-surface .dark-banner .text-slate-300 {
+  color: #E4E4E7;
 }
 
-/* Dark-mode semantic readability for Customer storefront cards written with warm light surfaces */
-html.dark .customer-surface {
-  background: #070b14;
-  color: #f1f5f9;
+/* Customer surface palette mapping — clean B&W + muted gold */
+.customer-surface {
+  background-color: var(--ds-bg);
+  color: var(--ds-text);
 }
 html.dark .customer-surface .bg-white,
 html.dark .customer-surface .bg-white\/95,
 html.dark .customer-surface .bg-white\/90 {
-  background-color: #0f172a;
+  background-color: var(--ds-surface);
 }
 html.dark .customer-surface .bg-stone-50,
 html.dark .customer-surface .bg-stone-50\/90,
-html.dark .customer-surface .bg-stone-100 {
-  background-color: #162033;
+html.dark .customer-surface .bg-stone-100,
+html.dark .customer-surface .bg-\[\#FFF8F2\] {
+  background-color: var(--ds-surface-elevated);
 }
 html.dark .customer-surface .border-stone-200,
 html.dark .customer-surface .border-stone-200\/90,
 html.dark .customer-surface .border-stone-200\/80,
 html.dark .customer-surface .border-stone-200\/70,
 html.dark .customer-surface .border-stone-300 {
-  border-color: #293548;
+  border-color: var(--ds-border);
 }
 html.dark .customer-surface .text-stone-950,
 html.dark .customer-surface .text-stone-900 {
-  color: #f8fafc;
+  color: var(--ds-text);
 }
 html.dark .customer-surface .text-stone-800,
 html.dark .customer-surface .text-stone-700 {
-  color: #e2e8f0;
+  color: #E4E4E7;
 }
 html.dark .customer-surface .text-stone-600,
 html.dark .customer-surface .text-stone-500 {
-  color: #94a3b8;
+  color: var(--ds-text-muted);
 }
 html.dark .customer-surface .bg-stone-950,
-html.dark .customer-surface .bg-stone-900 {
-  background-color: #ea580c;
-  color: #ffffff;
+html.dark .customer-surface .bg-stone-900,
+html:not(.dark) .customer-surface .bg-orange-600,
+html.dark .customer-surface .bg-orange-600,
+html:not(.dark) .customer-surface .bg-red-600,
+html.dark .customer-surface .bg-red-600 {
+  background-color: var(--ds-accent);
+  color: var(--ds-accent-ink);
+}
+html.dark .customer-surface .bg-orange-600 .text-white,
+html:not(.dark) .customer-surface .bg-orange-600 .text-white {
+  color: var(--ds-accent-ink);
 }
 html.dark .customer-surface .from-\[\#FFE7D6\] {
-  background-image: linear-gradient(135deg, #131c31 0%, #0f172a 55%, #0c1926 100%);
-  border-color: #293548;
+  background-image: linear-gradient(135deg, #16161A 0%, #0E0E10 100%);
+  border-color: var(--ds-border);
 }
-html.dark .customer-surface .from-emerald-50 {
-  background-image: linear-gradient(135deg, rgba(6, 78, 59, 0.35) 0%, rgba(15, 23, 42, 0.9) 100%);
-  border-color: rgba(16, 185, 129, 0.4);
+html:not(.dark) .customer-surface .from-\[\#FFE7D6\] {
+  background-image: linear-gradient(135deg, #FFFFFF 0%, #F7F7F8 100%);
+  border-color: var(--ds-border);
 }
-html.dark .customer-surface .from-rose-50 {
-  background-image: linear-gradient(135deg, rgba(136, 19, 55, 0.35) 0%, rgba(15, 23, 42, 0.9) 100%);
-  border-color: rgba(244, 63, 94, 0.4);
+html.dark .customer-surface .bg-orange-50,
+html.dark .customer-surface .bg-amber-50 {
+  background-color: var(--ds-accent-soft);
 }
 html.dark .customer-surface .bg-emerald-50 {
-  background-color: rgba(6, 78, 59, 0.35);
-}
-html.dark .customer-surface .bg-orange-50 {
-  background-color: rgba(154, 52, 18, 0.35);
-}
-html.dark .customer-surface .bg-amber-50 {
-  background-color: rgba(120, 53, 15, 0.35);
+  background-color: var(--ds-success-bg);
 }
 html.dark .customer-surface .bg-rose-50 {
-  background-color: rgba(136, 19, 55, 0.35);
+  background-color: var(--ds-danger-bg);
 }
 html.dark .customer-surface .text-emerald-900,
 html.dark .customer-surface .text-emerald-800,
 html.dark .customer-surface .text-emerald-700 {
-  color: #6ee7b7;
+  color: var(--ds-success);
 }
 html.dark .customer-surface .text-orange-900,
 html.dark .customer-surface .text-orange-800,
-html.dark .customer-surface .text-orange-700 {
-  color: #fdba74;
-}
+html.dark .customer-surface .text-orange-700,
 html.dark .customer-surface .text-amber-900,
 html.dark .customer-surface .text-amber-800,
 html.dark .customer-surface .text-amber-700 {
-  color: #fcd34d;
+  color: var(--ds-accent-text);
 }
 html.dark .customer-surface .text-rose-700,
 html.dark .customer-surface .text-rose-800 {
-  color: #fda4af;
+  color: var(--ds-danger);
 }
 
+/* Restraint buttons & scrollbars */
 .clay-button {
-  box-shadow: 0 6px 16px -6px rgba(6, 182, 212, 0.4);
   transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), opacity 150ms ease;
 }
-
 .clay-button:active {
   transform: scale(0.98);
 }
 
-/* Custom scrollbar matching active Light / Dark theme */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
-
 ::-webkit-scrollbar-track {
   background: var(--scroll-track);
 }
-
 ::-webkit-scrollbar-thumb {
   background: var(--scroll-thumb);
   border-radius: 9999px;
 }
-
 ::-webkit-scrollbar-thumb:hover {
   background: var(--scroll-thumb-hover);
 }
@@ -355,7 +377,6 @@ html.dark .customer-surface .text-rose-800 {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
-
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -380,40 +401,13 @@ html.dark .customer-surface .text-rose-800 {
   }
 }
 
-/* Tactile 3D Buttons & Tactile Cards */
-.btn-3d {
-  position: relative;
-  transition: all 0.12s cubic-bezier(0.4, 0, 0.2, 1);
-  box-shadow: 0 4px 0 rgba(0, 0, 0, 0.25), 0 6px 12px rgba(0, 0, 0, 0.15);
-}
-
-.btn-3d:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 5px 0 rgba(0, 0, 0, 0.25), 0 8px 16px rgba(0, 0, 0, 0.2);
-}
-
-.btn-3d:active {
-  transform: translateY(3px);
-  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.25), 0 2px 4px rgba(0, 0, 0, 0.15);
-}
-
-.glass-3d {
-  background: rgba(255, 255, 255, 0.05);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37), inset 0 1px 0 0 rgba(255, 255, 255, 0.15);
-}
-
-/* RTL & Multilingual Typography */
+/* RTL & Urdu typography support */
 [dir="rtl"] {
-  font-family: 'Noto Sans Arabic', 'Plus Jakarta Sans', system-ui, sans-serif;
+  font-family: var(--font-urdu);
   letter-spacing: 0;
   text-align: right;
 }
-
 [dir="rtl"] .tabular-nums {
   direction: ltr;
   display: inline-block;
 }
-

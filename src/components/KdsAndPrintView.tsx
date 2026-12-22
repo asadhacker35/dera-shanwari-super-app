@@ -41,14 +41,10 @@ export const KdsAndPrintView: React.FC = () => {
     safeSetDoc,
     safeUpdateDoc,
     dismissKitchenAlarm,
-    assignRiderToOrder,
-    transitionOrderStage,
-    printOrderReceipts,
     enableSystemNotifications,
     pushToast,
   } = useAdminData();
   const [now, setNow] = useState(() => Date.now());
-  const [riderPickByOrder, setRiderPickByOrder] = useState<Record<string, string>>({});
   const [bridgeStatus, setBridgeStatus] = useState<{checked: boolean; online: boolean; printer?: string; error?: string}>({
     checked: false,
     online: false,
@@ -176,88 +172,6 @@ export const KdsAndPrintView: React.FC = () => {
 
   const requestBrowserNotifications = async () => {
     await enableSystemNotifications();
-  };
-
-  const handleStartPreparing = async (order: OrderRecord) => {
-    try {
-      const res = await transitionOrderStage(order, 'PREPARING');
-      if (res.ok) {
-        pushToast('success', res.message || `Order #${order.orderNumber} moved to Preparing.`);
-      } else if (res.message) {
-        pushToast(res.message.toLowerCase().includes('permission') ? 'error' : 'info', res.message);
-      }
-    } catch (err) {
-      pushToast('error', err instanceof Error ? err.message : 'Unable to start preparing order.');
-    }
-  };
-
-  const handleMarkReady = async (order: OrderRecord) => {
-    try {
-      const docId = resolveOrderDocId(order);
-      const res = await transitionOrderStage(order, 'READY');
-      if (res.ok) {
-        dismissKitchenAlarm(docId);
-        pushToast('success', res.message || `${order.orderNumber} marked Ready!`);
-      } else if (res.message) {
-        pushToast(res.message.toLowerCase().includes('permission') ? 'error' : 'info', res.message);
-      }
-    } catch (err) {
-      pushToast('error', err instanceof Error ? err.message : 'Unable to mark order Ready.');
-    }
-  };
-
-  const handleReprintKitchenTicket = async (order: OrderRecord) => {
-    const orderDocId = resolveOrderDocId(order);
-    const nowIso = new Date().toISOString();
-    const text = formatReceiptText(order, settings, 'kitchen_ticket', true, {
-      paperWidth,
-      customCols: paperWidth === 'custom' ? customCols : undefined,
-    });
-    const jobId = `pj_${orderDocId}_kot_${Date.now()}`;
-    const idToken = await auth.currentUser?.getIdToken().catch(() => undefined);
-    const dispatchRes = await dispatchRawBtTextPrint({
-      plainText: text,
-      paperWidth,
-      customCols: paperWidth === 'custom' ? customCols : undefined,
-      title: `${order.orderNumber}-KOT`,
-      jobId,
-      settings,
-      connectionMode,
-      wifiConfig: {host: wifiHost, port: wifiPort},
-      idToken,
-    });
-    const job: PrintJob = {
-      id: jobId,
-      idempotencyKey: `${orderDocId}:kot:${Date.now()}`,
-      orderId: orderDocId,
-      orderNumber: order.orderNumber,
-      jobType: 'kitchen_ticket',
-      paperWidth,
-      ...(paperWidth === 'custom' ? {customCols} : {}),
-      printerTarget: dispatchRes.channel,
-      channel: dispatchRes.channel,
-      status: dispatchRes.honestStatus,
-      isDuplicate: true,
-      isReprint: true,
-      payloadText: text,
-      attempts: 1,
-      ...(dispatchRes.lastError ? {lastError: dispatchRes.lastError} : {}),
-      createdAt: nowIso,
-    };
-    await safeSetDoc('printJobs', jobId, job as unknown as Record<string, unknown>).catch(() => {});
-    void safeUpdateDoc('orders', orderDocId, {
-      kitchenPrintCount: (order.kitchenPrintCount || 0) + 1,
-      kitchenPrintedAt: nowIso,
-      lastPrintJobId: jobId,
-      lastPrintStatus: dispatchRes.honestStatus,
-      lastPrintedAt: nowIso,
-      updatedAt: nowIso,
-    }).catch(() => {});
-    if (dispatchRes.ok) {
-      pushToast('success', dispatchRes.message);
-    } else {
-      pushToast('error', dispatchRes.message);
-    }
   };
 
   const retryPrintJob = async (job: PrintJob) => {
@@ -465,87 +379,21 @@ export const KdsAndPrintView: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Action Footer */}
-                <div className="space-y-2 pt-2.5 border-t border-[#E5E7EB] dark:border-slate-800">
-                  <div className="flex flex-wrap gap-1.5">
-                    {(order.status === 'new' || order.status === 'pending' || order.status === 'accepted') && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void printOrderReceipts(order, 'both')}
-                          className="flex-1 h-8 px-2.5 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
-                        >
-                          <Printer className="w-3.5 h-3.5" />
-                          <span>Print &amp; Prepare</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleStartPreparing(order)}
-                          className="h-8 px-2.5 rounded-lg bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/40 text-[#2563EB] dark:text-blue-300 font-semibold text-xs cursor-pointer transition"
-                        >
-                          Start Prep
-                        </button>
-                      </>
-                    )}
-                    {order.status === 'preparing' && (
-                      <button
-                        type="button"
-                        onClick={() => handleMarkReady(order)}
-                        className="flex-1 h-8 px-3 rounded-lg bg-[#16A34A] hover:bg-emerald-700 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Mark Ready</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleReprintKitchenTicket(order)}
-                      className="h-8 px-2.5 rounded-lg bg-[#F8FAFC] dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-[#344054] dark:text-slate-200 cursor-pointer transition"
-                    >
-                      Print KOT
-                    </button>
-                  </div>
-
-                  {/* Ready Delivery Order -> Instant Rider Assignment */}
-                  {order.status === 'ready' && order.orderType === 'delivery' && (
-                    <div className="rounded-lg bg-white dark:bg-slate-950/90 border border-emerald-200 dark:border-emerald-500/40 p-2.5 space-y-2">
-                      <div className="text-[11px] font-bold text-[#16A34A] dark:text-emerald-300 flex items-center gap-1.5">
-                        <Truck className="w-3.5 h-3.5" />
-                        <span>Ready — Assign Delivery Rider</span>
-                      </div>
-                      <div className="flex gap-1.5">
-                        <select
-                          value={riderPickByOrder[order.id] || order.riderId || ''}
-                          onChange={(e) =>
-                            setRiderPickByOrder((prev) => ({...prev, [order.id]: e.target.value}))
-                          }
-                          className="flex-1 min-w-0 h-8 px-2 rounded-lg bg-[#F8FAFC] dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-700 text-xs text-[#172033] dark:text-white"
-                        >
-                          <option value="">Select Approved Rider...</option>
-                          {approvedRiders.map((r) => (
-                            <option key={r.id} value={r.id}>
-                              {r.name} ({r.phone}) · {r.isOnline ? 'Online' : 'Offline'}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const pickedId = riderPickByOrder[order.id] || order.riderId || '';
-                            const rider = approvedRiders.find((r) => r.id === pickedId);
-                            if (!rider) {
-                              pushToast('warning', 'Please select a rider first.');
-                              return;
-                            }
-                            await assignRiderToOrder(order, rider);
-                          }}
-                          className="h-8 px-3 rounded-lg bg-[#16A34A] hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer shrink-0 transition"
-                        >
-                          Dispatch
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                {/* Read-only Oversight Footer — Single-owner rule: actions live in Counter (or Kitchen mode) */}
+                <div className="pt-2.5 border-t border-[var(--ds-border)] flex items-center justify-between gap-2 text-xs">
+                  <span className="text-[var(--ds-text-muted)]">
+                    {order.riderName
+                      ? `Rider: ${order.riderName}`
+                      : order.status === 'ready' && order.orderType === 'delivery'
+                        ? 'Awaiting rider in Counter'
+                        : 'Managed in Counter'}
+                  </span>
+                  <a
+                    href="./?mode=counter"
+                    className="font-medium text-[var(--ds-accent-text)] hover:underline whitespace-nowrap"
+                  >
+                    Open in Counter
+                  </a>
                 </div>
               </div>
             );

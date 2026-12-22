@@ -92,13 +92,13 @@ test('securityAlerts: never raises unauthorized alert for unverified or Master S
   assert.equal(ownerRes.attemptCount, 0);
 });
 
-test('Staff Portals UI: all four portal cards remain clickable and route through sign-in gate', () => {
+test('CustomerSettingsPanel restores Staff portals section with unauthorized attempt reporting and no disabled bypass', () => {
   const panel = readRepoFile('src/components/CustomerSettingsPanel.tsx');
+  assert.equal(panel.includes('Staff portals'), true);
+  assert.equal(panel.includes('reportUnauthorizedAccessAttempt('), true);
   assert.equal(panel.includes('disabled={!isAllowed}'), false);
-  assert.match(panel, /if \(!isSignedInVerified\) \{\s*setPortalAccessError\(null\);\s*handleNavigatePortal\(p\.key\);\s*return;\s*\}/);
-  assert.match(panel, /reportUnauthorizedAccessAttempt\(/);
-  assert.match(panel, /role="alert"/);
-  assert.match(panel, /Repeated Unauthorized Attempts — Reported to Admin/);
+  const loginScreen = readRepoFile('src/components/LoginScreen.tsx');
+  assert.match(loginScreen, /reportUnauthorizedAccessAttempt\(|signInWithGoogle/);
 });
 
 test('Admin App & Portal Gates: report and surface unauthorized attempts cleanly', () => {

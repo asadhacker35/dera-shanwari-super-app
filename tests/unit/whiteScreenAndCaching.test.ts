@@ -104,51 +104,54 @@ test('2. Thermal & receipt formatters do not crash when legacy cached orders lac
   assert.match(cust, /1x Chicken Karahi/);
 });
 
-test('3. VitePWA config disables auto SW registration, enables selfDestroying, and uses relative ./ paths', () => {
+test('3. Vite config enables code splitting, static manifest, and version.json emission', () => {
   const viteCfg = fs.readFileSync(path.resolve(ROOT, 'vite.config.ts'), 'utf8');
-  assert.match(viteCfg, /base:\s*process\.env\.VITE_BASE_PATH\s*\|\|\s*['"]\.\/['"]/);
-  assert.match(viteCfg, /injectRegister:\s*false/);
-  assert.match(viteCfg, /selfDestroying:\s*true/);
-  assert.match(viteCfg, /start_url:\s*['"]\.\/['"]/);
-  assert.match(viteCfg, /['"]\.\/\?app=super['"]/);
-  assert.match(viteCfg, /scope:\s*['"]\.\/['"]/);
-  assert.match(viteCfg, /['"]\.\/pwa-192x192\.png['"]/);
+  assert.match(viteCfg, /base:\s*['"]\.\/['"]/);
+  assert.doesNotMatch(viteCfg, /codeSplitting:\s*false/);
+  assert.match(viteCfg, /version\.json/);
+  assert.match(viteCfg, /VITE_BUILD_VERSION/);
+
+  const manifest = JSON.parse(
+    fs.readFileSync(path.resolve(ROOT, 'public/manifest.webmanifest'), 'utf8'),
+  ) as {start_url?: string; scope?: string};
+  assert.equal(manifest.start_url, './');
+  assert.equal(manifest.scope, './');
 });
 
-test('4. Authoritative sw-notifications.js increments cache v11, uses Network-First for JS/CSS/HTML, and preserves notifications', () => {
+test('4. Single authoritative sw-notifications.js uses cache v12, hashed asset caching, and version.json bypass', () => {
+  assert.equal(fs.existsSync(path.resolve(ROOT, 'public/firebase-messaging-sw.js')), false);
   const swSrc = fs.readFileSync(path.resolve(ROOT, 'public/sw-notifications.js'), 'utf8');
-  assert.match(swSrc, /APP_CACHE_NAME\s*=\s*'dera-offline-app-v11'/);
-  assert.match(swSrc, /MEDIA_CACHE_NAME\s*=\s*'dera-media-cache-v5'/);
-  assert.match(swSrc, /'\.\/app\.js'/);
-  assert.match(swSrc, /'\.\/style\.css'/);
-  assert.match(swSrc, /function isNetworkFirstCodeAsset/);
-  assert.match(swSrc, /pathname\.endsWith\('sw-notifications\.js'\)/);
-  assert.match(swSrc, /pathname\.endsWith\('sw\.js'\)/);
+  assert.match(swSrc, /dera-offline-app-v12/);
+  assert.match(swSrc, /dera-hashed-assets-v1/);
+  assert.match(swSrc, /version\.json/);
   assert.match(swSrc, /addEventListener\('push'/);
   assert.match(swSrc, /addEventListener\('notificationclick'/);
-  assert.match(swSrc, /caches\.delete\(k\)/);
+  assert.match(swSrc, /caches\.delete/);
+  assert.doesNotMatch(swSrc, /supabase/i);
 });
 
-test('5. main.tsx, index.html, and App.tsx enforce single SW authority, visible startup recovery, and subpath-safe mode switching', () => {
+test('5. main.tsx, index.html, and App.tsx enforce single SW authority, smart watchdog, version check, and lazy portals', () => {
   const mainSrc = fs.readFileSync(path.resolve(ROOT, 'src/main.tsx'), 'utf8');
   assert.match(mainSrc, /register\('\.\/sw-notifications\.js'/);
   assert.match(mainSrc, /updateViaCache:\s*'none'/);
-  assert.match(mainSrc, /\.unregister\(\)/);
+  assert.match(mainSrc, /version\.json/);
   assert.doesNotMatch(mainSrc, /virtual:pwa-register/);
 
   const htmlSrc = fs.readFileSync(path.resolve(ROOT, 'index.html'), 'utf8');
   assert.match(htmlSrc, /Loading Dera Shanwari/);
   assert.match(htmlSrc, /__DERA_RESET_CACHE_AND_RELOAD__/);
   assert.match(htmlSrc, /__DERA_SHOW_BOOT_ERROR__/);
-  assert.match(htmlSrc, /Startup Recovery/);
+  assert.match(htmlSrc, /Application Recovery|Startup Recovery/);
+  assert.match(htmlSrc, /Details/);
   assert.match(htmlSrc, /vite:preloadError/);
 
   const appSrc = fs.readFileSync(path.resolve(ROOT, 'src/App.tsx'), 'utf8');
   assert.match(appSrc, /url\.searchParams\.set\('mode',\s*nextMode\)/);
+  assert.match(appSrc, /React\.lazy|lazy\(/);
   assert.doesNotMatch(appSrc, /url\.pathname\s*=\s*'\/'\s*;/);
 });
 
-test('6. firebase.json prevents stale caching of sw-notifications.js, sw.js, and JS/CSS bundles', () => {
+test('6. firebase.json prevents stale caching of sw-notifications.js and /version.json while allowing hashed asset caching', () => {
   const fbJson = JSON.parse(fs.readFileSync(path.resolve(ROOT, 'firebase.json'), 'utf8')) as {
     hosting?: {headers?: Array<{source: string; headers: Array<{key: string; value: string}>}>};
   };
@@ -158,8 +161,11 @@ test('6. firebase.json prevents stale caching of sw-notifications.js, sw.js, and
   assert.ok(
     swNotifHeader.headers.some((h) => h.key.toLowerCase() === 'cache-control' && h.value.includes('no-store')),
   );
-  const jsCssHeader = headers.find((h) => h.source.includes('@(js|css)'));
-  assert.ok(jsCssHeader, 'firebase.json must configure no-cache revalidation for JS/CSS');
+  const versionHeader = headers.find((h) => h.source === '/version.json');
+  assert.ok(versionHeader, 'firebase.json must define no-cache headers for /version.json');
+  assert.ok(
+    versionHeader.headers.some((h) => h.key.toLowerCase() === 'cache-control' && h.value.includes('no-store')),
+  );
 });
 
 test('7. AdminDataContext hydrates cached snapshots safely, syncs publicSettings, and preserves authorizedEmails waiter access', () => {

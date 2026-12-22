@@ -92,7 +92,7 @@ export function isRecordPending(
 
 export function hasPortalAccess(
   record: Pick<AuthorizedStaffEmail, 'role' | 'roles' | 'active' | 'status'> | null | undefined,
-  portal: PortalKey,
+  portal: PortalKey | 'kitchen',
   isOwner = false,
 ): boolean {
   if (portal === 'customer') return true;
@@ -100,7 +100,7 @@ export function hasPortalAccess(
   if (isOwner) return true;
   if (!isRecordActive(record)) return false;
   const roles = resolveEffectiveRoles(record);
-  if (portal === 'counter') {
+  if (portal === 'counter' || portal === 'kitchen') {
     return roles.some((r) => COUNTER_PORTAL_ROLES.has(r));
   }
   if (portal === 'waiter') {

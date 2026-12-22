@@ -5,22 +5,61 @@ import './index.css';
 declare global {
   interface Window {
     __DERA_APP_MOUNTED__?: boolean;
+    __DERA_SHOW_BOOT_ERROR__?: (msg: string, stack?: string) => void;
+    __DERA_RESET_CACHE_AND_RELOAD__?: () => void;
     gm_authFailure?: () => void;
   }
 }
 
-// Google Maps Platform Tier-1 quota/auth defense listener
+const BUILD_VERSION = String(import.meta.env.VITE_BUILD_VERSION || 'dev');
+
+// Google Maps Platform auth & quota listeners (never conflate key errors with quota exhaustion)
 window.gm_authFailure = () => {
-  window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+  window.dispatchEvent(new CustomEvent('gmp-auth-error'));
 };
 const origConsoleError = console.error;
 console.error = (...args: unknown[]) => {
   origConsoleError.apply(console, args);
   const msg = args.map((a) => String(a)).join(' ');
-  if (msg.includes('OverQuotaMapError') || msg.includes('QuotaExceededError')) {
+  if (
+    msg.includes('InvalidKeyMapError') ||
+    msg.includes('ApiNotActivatedMapError') ||
+    msg.includes('RefererNotAllowedMapError') ||
+    msg.includes('MissingKeyMapError')
+  ) {
+    window.dispatchEvent(new CustomEvent('gmp-auth-error'));
+  } else if (msg.includes('OverQuotaMapError') || msg.includes('QuotaExceededError')) {
     window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
   }
 };
+
+// Build-version check: auto-clear cache once and reload if /version.json differs from loaded bundle
+async function checkBuildVersionOnce(): Promise<void> {
+  if (
+    typeof window === 'undefined' ||
+    import.meta.env.DEV ||
+    BUILD_VERSION === 'dev'
+  ) {
+    return;
+  }
+  try {
+    const resp = await fetch(`./version.json?t=${Date.now()}`, {cache: 'no-store'});
+    if (!resp.ok) return;
+    const data = (await resp.json()) as {version?: string};
+    if (!data?.version || data.version === 'dev') return;
+    if (data.version === BUILD_VERSION) {
+      sessionStorage.removeItem('dera_version_reloaded');
+      return;
+    }
+    if (sessionStorage.getItem('dera_version_reloaded') === data.version) return;
+    sessionStorage.setItem('dera_version_reloaded', data.version);
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.set('v', data.version);
+    window.location.replace(nextUrl.toString());
+  } catch {
+    // Offline or dev server without version.json — ignore silently
+  }
+}
 
 const rootEl = document.getElementById('root');
 if (rootEl) {
@@ -32,14 +71,18 @@ if (rootEl) {
     } catch {
       // ignore storage errors
     }
+    void checkBuildVersionOnce();
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    rootEl.innerHTML = `<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#060913;color:#f1f5f9;font-family:system-ui,sans-serif"><div style="max-width:440px;width:100%;background:#0f172a;border:1px solid #334155;border-radius:20px;padding:24px"><h2 style="margin:0 0 8px;color:#fb7185;font-size:18px">Startup Error</h2><p style="margin:0 0 16px;font-size:13px;color:#cbd5e1;word-break:break-word">${msg.replace(/[<>&]/g, '')}</p><div style="display:flex;gap:10px;flex-wrap:wrap"><button onclick="location.reload()" style="padding:10px 18px;border:0;border-radius:12px;background:#22d3ee;color:#020617;font-weight:700;cursor:pointer">Reload Page</button><button onclick="if(window.__DERA_RESET_CACHE_AND_RELOAD__)window.__DERA_RESET_CACHE_AND_RELOAD__();else location.reload();" style="padding:10px 18px;border:1px solid #475569;border-radius:12px;background:#1e293b;color:#f1f5f9;font-weight:700;cursor:pointer">Clear Cache & Reload</button></div></div></div>`;
+    const stack = err instanceof Error ? err.stack || '' : '';
+    if (window.__DERA_SHOW_BOOT_ERROR__) {
+      window.__DERA_SHOW_BOOT_ERROR__(msg, stack);
+    }
   }
 }
 
-// Single authoritative Service Worker registration (`./sw-notifications.js`).
-// Actively removes any legacy VitePWA `sw.js` registrations so stale bundles are never pinned.
+// Single authoritative Service Worker registration (./sw-notifications.js)
+// Unregisters any legacy/conflicting service workers immediately.
 if (
   typeof window !== 'undefined' &&
   'serviceWorker' in navigator &&

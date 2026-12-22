@@ -10,7 +10,7 @@ import {
 import {
   applyMenuCategoryNormalization,
   buildMenuCategoryNormalizationPlan,
-} from '../../database/migrations/normalizeMenuCategories';
+} from '../../src/lib/normalizeMenuCategories';
 import {computeCategorySalesReport} from '../../src/lib/reports';
 
 function makeMenuItem(overrides: Partial<MenuItem>): MenuItem {

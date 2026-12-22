@@ -6,21 +6,39 @@ import http from 'http';
 import net from 'net';
 import path from 'path';
 import {fileURLToPath} from 'url';
-import {getApp, getApps, initializeApp} from 'firebase-admin/app';
+import {cert, getApp, getApps, initializeApp, type App as FirebaseAdminApp} from 'firebase-admin/app';
+import {getAppCheck} from 'firebase-admin/app-check';
 import {getAuth} from 'firebase-admin/auth';
+import {getFirestore} from 'firebase-admin/firestore';
 import {GoogleGenAI, Type} from '@google/genai';
+import {
+  formatSequentialOrderNumber,
+  getKarachiCounterDateKey,
+  isPhoneBlocked,
+  isValidPkPhone,
+  normalizePhoneDigits,
+  recomputeOrderTotals,
+  type CatalogItemPriceRef,
+  type CatalogOfferPriceRef,
+} from './src/lib/orderFlowHardening.ts';
 import {
   buildAdminPushPayload,
   buildCounterPushPayload,
+  buildCustomerPushPayload,
   buildRiderPushPayload,
   dispatchPushNotification,
+  dispatchRiderAssignmentWithReassign,
   getPushDeviceStatus,
   isRoleAllowedForPushPortal,
+  markOrderPushAcknowledged,
   registerPushDeviceToken,
+  sendNewOrderPushWithReminders,
+  setPushPersistenceAdapter,
   unregisterPushDeviceToken,
   updatePushDevicePreferences,
   type FcmSendTransport,
   type PushPortal,
+  type RegisteredPushTokenRecord,
 } from './server/pushNotifications.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -66,7 +84,10 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Request-Id');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, X-Request-Id, X-Firebase-AppCheck, X-Idempotency-Key',
+    );
     res.setHeader('Access-Control-Max-Age', '86400');
   }
   if (req.method === 'OPTIONS') {
@@ -138,15 +159,70 @@ export interface VerifiedUser {
   idToken: string;
 }
 
-const FIRESTORE_PROJECT_ID = firebaseConfig.projectId || '';
-const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId || '(default)';
+const FIRESTORE_PROJECT_ID = firebaseConfig.projectId || 'gen-lang-client-0720723059';
+const FIRESTORE_DATABASE_ID =
+  firebaseConfig.firestoreDatabaseId || 'ai-studio-android-derashan-98dceec4-93fc-4e01-84ca-3f9b56493693';
 
-function getAdminAuthInstance() {
+interface ServiceAccountJson {
+  project_id?: string;
+  client_email?: string;
+  private_key?: string;
+}
+
+export function parseServiceAccountFromEnv(
+  rawJson: string = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '',
+): ServiceAccountJson | null {
+  const raw = rawJson.trim();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as ServiceAccountJson;
+    if (parsed.client_email && parsed.private_key) {
+      return {
+        ...parsed,
+        private_key: String(parsed.private_key).replace(/\\n/g, '\n'),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function getOrInitAdminApp(): FirebaseAdminApp | null {
   if (!FIRESTORE_PROJECT_ID || FIRESTORE_PROJECT_ID === 'remixed-project-id') {
     return null;
   }
   try {
-    const adminApp = getApps().length > 0 ? getApp() : initializeApp({projectId: FIRESTORE_PROJECT_ID});
+    if (getApps().length > 0) {
+      return getApp();
+    }
+    const sa = parseServiceAccountFromEnv();
+    if (sa && sa.client_email && sa.private_key) {
+      const targetProjectId = sa.project_id || FIRESTORE_PROJECT_ID;
+      if (sa.project_id && sa.project_id !== FIRESTORE_PROJECT_ID) {
+        console.warn(
+          `[DeraServer] FIREBASE_SERVICE_ACCOUNT_JSON project_id (${sa.project_id}) differs from firebase-applet-config.json (${FIRESTORE_PROJECT_ID}).`,
+        );
+      }
+      return initializeApp({
+        credential: cert({
+          projectId: targetProjectId,
+          clientEmail: sa.client_email,
+          privateKey: sa.private_key,
+        }),
+        projectId: FIRESTORE_PROJECT_ID,
+      });
+    }
+    return initializeApp({projectId: FIRESTORE_PROJECT_ID});
+  } catch {
+    return null;
+  }
+}
+
+function getAdminAuthInstance() {
+  const adminApp = getOrInitAdminApp();
+  if (!adminApp) return null;
+  try {
     return getAuth(adminApp);
   } catch {
     return null;
@@ -166,6 +242,24 @@ export interface ServerAuthTestHooks {
   sendFcmPush?: FcmSendTransport;
   forceFcmConfigured?: boolean;
   verifyPushUserAuthorized?: (email: string, portal: PushPortal) => Promise<boolean>;
+  orderStore?: {
+    getCatalog: () => Promise<{
+      menuItems: CatalogItemPriceRef[];
+      dailyOffers: CatalogOfferPriceRef[];
+      settings: {
+        defaultDeliveryFeePkr: number;
+        taxPercent?: number;
+        minDeliveryOrderPkr?: number;
+        pauseOnlineOrders?: boolean;
+        pauseOnlineOrdersMessage?: string;
+        blockedPhones?: string[];
+      };
+    }>;
+    getExistingOrder?: (orderId: string) => Promise<Record<string, unknown> | null>;
+    nextDailyOrderSequence: (dateKey: string) => Promise<number>;
+    saveOrder: (orderId: string, orderDoc: Record<string, unknown>, trackingDoc: Record<string, unknown>) => Promise<void>;
+  };
+  verifyAppCheck?: (token: string) => Promise<boolean>;
 }
 
 let serverAuthTestHooks: ServerAuthTestHooks | null = null;
@@ -176,6 +270,8 @@ export function __setServerAuthTestHooks(hooks: ServerAuthTestHooks | null) {
 
 export function __resetServerAuthTestHooks() {
   serverAuthTestHooks = null;
+  orderIdempotencyCache.clear();
+  orderPhoneRateMap.clear();
 }
 
 async function lookupFirestoreDocWithToken(
@@ -535,25 +631,11 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
 // ---------------------------------------------------------------------------
 // FCM HTTP v1 Push Notification Helper (Server-Only Service Account)
 // ---------------------------------------------------------------------------
-interface ServiceAccountJson {
-  project_id?: string;
-  client_email?: string;
-  private_key?: string;
-}
-
 let cachedFcmAccessToken: {token: string; expiresAt: number} | null = null;
 const processedPushEventIds = new Map<string, number>();
 
 function parseServiceAccount(): ServiceAccountJson | null {
-  const raw = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as ServiceAccountJson;
-    if (parsed.client_email && parsed.private_key) return parsed;
-    return null;
-  } catch {
-    return null;
-  }
+  return parseServiceAccountFromEnv();
 }
 
 function base64UrlEncode(input: string | Buffer): string {
@@ -700,6 +782,7 @@ async function verifyUserStillAuthorizedForPush(email: string, portal: PushPorta
 // Health Endpoint
 // ---------------------------------------------------------------------------
 function buildHealthPayload() {
+  const sa = parseServiceAccount();
   return {
     ok: true,
     service: 'dera-shanwari-admin',
@@ -710,6 +793,8 @@ function buildHealthPayload() {
     uptimeSeconds: Math.round((Date.now() - SERVER_START_MS) / 1000),
     hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
     fcmPushConfigured: isFcmPushConfigured(),
+    adminCredentialMode: sa ? 'service_account' : 'adc_or_none',
+    appCheckEnforced: process.env.REQUIRE_APP_CHECK === 'true',
   };
 }
 
@@ -793,7 +878,7 @@ app.post('/api/admin/staff/resolve-uid', verifyFirebaseIdToken, requireSuperAdmi
 // ---------------------------------------------------------------------------
 // Push Notification Token Registry & Multi-Portal FCM Dispatch
 // ---------------------------------------------------------------------------
-const VALID_PUSH_PORTALS: PushPortal[] = ['admin', 'counter', 'waiter', 'rider'];
+const VALID_PUSH_PORTALS: PushPortal[] = ['admin', 'counter', 'waiter', 'rider', 'customer'];
 
 function parsePushPortal(raw: unknown): PushPortal | null {
   const s = String(raw || '').trim().toLowerCase() as PushPortal;
@@ -857,69 +942,119 @@ async function verifyAnyFirebaseCustomerToken(req: Request): Promise<{
   };
 }
 
-app.post('/api/push/register', verifyFirebaseIdToken, async (req: Request, res: Response) => {
-  try {
-    const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
-    const body = (req.body || {}) as {
-      portal?: unknown;
-      deviceId?: unknown;
-      fcmToken?: unknown;
-      riderId?: unknown;
-      platform?: unknown;
-      permissionState?: unknown;
-      enabled?: unknown;
-    };
-    const portal = parsePushPortal(body.portal);
-    const deviceId = String(body.deviceId || '').trim();
-    const fcmToken = String(body.fcmToken || '').trim();
-
-    if (!portal) {
-      res.status(400).json({error: 'Valid portal (admin, counter, waiter, rider) is required.'});
-      return;
-    }
-    if (!isRoleAllowedForPushPortal(verifiedUser.role, verifiedUser.isOwner, portal)) {
-      res.status(403).json({
-        error: `Account role '${verifiedUser.role}' is not authorized to receive '${portal}' push notifications.`,
-      });
-      return;
-    }
-    if (!deviceId || deviceId.length < 4 || !fcmToken || fcmToken.length < 16) {
-      res.status(400).json({error: 'Valid deviceId and FCM token are required.'});
-      return;
-    }
-
-    const {persistedToDb, record} = await registerPushDeviceToken({
-      userUid: verifiedUser.localId,
-      userEmail: verifiedUser.email,
-      role: verifiedUser.role,
-      portal,
-      riderId: typeof body.riderId === 'string' && body.riderId.trim() ? body.riderId.trim() : null,
-      deviceId,
-      fcmToken,
-      platform: typeof body.platform === 'string' ? body.platform : 'web_pwa',
-      permissionState: typeof body.permissionState === 'string' ? body.permissionState : 'granted',
-      enabled: body.enabled !== false,
-    });
-
-    const tok = record.fcmToken;
-    res.json({
-      ok: true,
-      registered: true,
-      persistedToDb,
-      fcmPushConfigured: isFcmPushConfigured(),
-      portal: record.portal,
-      enabled: record.enabled,
-      tokenPreview: tok.length > 16 ? `${tok.slice(0, 8)}...${tok.slice(-6)}` : tok,
-    });
-  } catch (err) {
-    res.status(500).json({
-      ok: false,
-      error: err instanceof Error ? err.message : 'Failed to register push device token.',
-    });
+app.post('/api/push/register', async (req: Request, res: Response, next: NextFunction) => {
+  const body = (req.body || {}) as {
+    portal?: unknown;
+    deviceId?: unknown;
+    fcmToken?: unknown;
+    riderId?: unknown;
+    platform?: unknown;
+    permissionState?: unknown;
+    enabled?: unknown;
+  };
+  const portal = parsePushPortal(body.portal);
+  if (!portal) {
+    res.status(400).json({error: 'Valid portal (admin, counter, waiter, rider, customer) is required.'});
+    return;
   }
+
+  // Customer portal allows any authenticated Firebase user (including guest/customer accounts)
+  if (portal === 'customer') {
+    try {
+      const fbCaller = await verifyAnyFirebaseCustomerToken(req);
+      if (!fbCaller) {
+        res.status(401).json({error: 'Authenticated Firebase session required to register customer push notifications.'});
+        return;
+      }
+      const deviceId = String(body.deviceId || '').trim();
+      const fcmToken = String(body.fcmToken || '').trim();
+      if (!deviceId || deviceId.length < 4 || !fcmToken || fcmToken.length < 16) {
+        res.status(400).json({error: 'Valid deviceId and FCM token are required.'});
+        return;
+      }
+      const {persistedToDb, record} = await registerPushDeviceToken({
+        userUid: fbCaller.uid,
+        userEmail: fbCaller.email || `${fbCaller.uid}@customer.local`,
+        role: 'customer',
+        portal: 'customer',
+        riderId: null,
+        deviceId,
+        fcmToken,
+        platform: typeof body.platform === 'string' ? body.platform : 'web_pwa',
+        permissionState: typeof body.permissionState === 'string' ? body.permissionState : 'granted',
+        enabled: body.enabled !== false,
+      });
+      const tok = record.fcmToken;
+      res.json({
+        ok: true,
+        registered: true,
+        persistedToDb,
+        fcmPushConfigured: isFcmPushConfigured(),
+        portal: record.portal,
+        enabled: record.enabled,
+        tokenPreview: tok.length > 16 ? `${tok.slice(0, 8)}...${tok.slice(-6)}` : tok,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to register customer push device token.',
+      });
+    }
+    return;
+  }
+
+  // Staff portals (admin, counter, waiter, rider) strictly require verified staff RBAC
+  await verifyFirebaseIdToken(req, res, async () => {
+    try {
+      const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
+      const deviceId = String(body.deviceId || '').trim();
+      const fcmToken = String(body.fcmToken || '').trim();
+
+      if (!isRoleAllowedForPushPortal(verifiedUser.role, verifiedUser.isOwner, portal)) {
+        res.status(403).json({
+          error: `Account role '${verifiedUser.role}' is not authorized to receive '${portal}' push notifications.`,
+        });
+        return;
+      }
+      if (!deviceId || deviceId.length < 4 || !fcmToken || fcmToken.length < 16) {
+        res.status(400).json({error: 'Valid deviceId and FCM token are required.'});
+        return;
+      }
+
+      const {persistedToDb, record} = await registerPushDeviceToken({
+        userUid: verifiedUser.localId,
+        userEmail: verifiedUser.email,
+        role: verifiedUser.role,
+        portal,
+        riderId: typeof body.riderId === 'string' && body.riderId.trim() ? body.riderId.trim() : null,
+        deviceId,
+        fcmToken,
+        platform: typeof body.platform === 'string' ? body.platform : 'web_pwa',
+        permissionState: typeof body.permissionState === 'string' ? body.permissionState : 'granted',
+        enabled: body.enabled !== false,
+      });
+
+      const tok = record.fcmToken;
+      res.json({
+        ok: true,
+        registered: true,
+        persistedToDb,
+        fcmPushConfigured: isFcmPushConfigured(),
+        portal: record.portal,
+        enabled: record.enabled,
+        tokenPreview: tok.length > 16 ? `${tok.slice(0, 8)}...${tok.slice(-6)}` : tok,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to register push device token.',
+      });
+    }
+  });
+  void next;
 });
 
-app.post('/api/push/unregister', async (req: Request, res: Response) => {
+app.post('/api/push/unregister', createRateLimiter(30, 60_000), async (req: Request, res: Response) => {
   try {
     let callerEmail = '';
     let callerUid = '';
@@ -1092,8 +1227,24 @@ app.post('/api/push/test', verifyFirebaseIdToken, async (req: Request, res: Resp
   }
 });
 
-// New Order Push Notification Dispatch -> Counter & Admin Devices
-app.post('/api/push/notify-new-order', async (req: Request, res: Response) => {
+// Acknowledge order -> stops pending 60s / 180s reminder pushes immediately
+app.post('/api/push/ack-order', verifyFirebaseIdToken, createRateLimiter(60, 60_000), (req: Request, res: Response) => {
+  const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
+  if (!verifiedUser.isOwner && !['owner', 'manager', 'counter', 'cashier', 'kitchen'].includes(verifiedUser.role)) {
+    res.status(403).json({error: 'Only authorized staff may acknowledge order alerts.'});
+    return;
+  }
+  const orderId = String((req.body as {orderId?: unknown})?.orderId || '').trim().slice(0, 128);
+  if (!orderId) {
+    res.status(400).json({error: 'orderId is required.'});
+    return;
+  }
+  markOrderPushAcknowledged(orderId);
+  res.json({ok: true, orderId});
+});
+
+// New Order Push Notification Dispatch -> Counter & Admin Devices (idempotent `push_new_<orderId>`)
+app.post('/api/push/notify-new-order', createRateLimiter(30, 60_000), async (req: Request, res: Response) => {
   try {
     const body = (req.body || {}) as {
       eventId?: unknown;
@@ -1102,6 +1253,8 @@ app.post('/api/push/notify-new-order', async (req: Request, res: Response) => {
       orderSource?: unknown;
       orderType?: unknown;
       customerName?: unknown;
+      itemCount?: unknown;
+      totalPkr?: unknown;
     };
 
     const orderId = String(body.orderId || '').trim().slice(0, 128);
@@ -1109,7 +1262,8 @@ app.post('/api/push/notify-new-order', async (req: Request, res: Response) => {
     const orderSource = String(body.orderSource || 'customer_web').trim().slice(0, 60);
     const orderType = String(body.orderType || 'delivery').trim().slice(0, 40);
     const customerName = typeof body.customerName === 'string' ? body.customerName.trim().slice(0, 60) : '';
-    const baseEventId = String(body.eventId || `new_order_${orderId || orderNumber}`).trim().slice(0, 110);
+    const itemCount = typeof body.itemCount === 'number' && Number.isFinite(body.itemCount) ? body.itemCount : undefined;
+    const totalPkr = typeof body.totalPkr === 'number' && Number.isFinite(body.totalPkr) ? body.totalPkr : undefined;
 
     if (!orderId && !orderNumber) {
       res.status(400).json({error: 'orderId or orderNumber is required.'});
@@ -1137,58 +1291,25 @@ app.post('/api/push/notify-new-order', async (req: Request, res: Response) => {
       return;
     }
 
-    const fcmConfigured = isFcmPushConfigured();
-    const transport = createFcmSendTransport();
-
-    const counterEventId = `${baseEventId}_counter`;
-    const adminEventId = `${baseEventId}_admin`;
-
-    const counterPayload = buildCounterPushPayload({
-      eventId: counterEventId,
+    const result = await sendNewOrderPushWithReminders({
       orderId: orderId || orderNumber,
       orderNumber,
       orderSource,
       orderType,
       customerName,
+      itemCount,
+      totalPkr,
+      fcmPushConfigured: isFcmPushConfigured(),
+      sendTransport: createFcmSendTransport(),
+      verifyUserStillAuthorized: verifyUserStillAuthorizedForPush,
     });
-    const adminPayload = buildAdminPushPayload({
-      eventId: adminEventId,
-      orderId: orderId || orderNumber,
-      orderNumber,
-      orderSource,
-      eventType: 'new_order',
-    });
-
-    const [counterSummary, adminSummary] = await Promise.all([
-      dispatchPushNotification({
-        eventId: counterEventId,
-        portal: 'counter',
-        orderId: orderId || orderNumber,
-        orderNumber,
-        orderSource,
-        fcmPayload: counterPayload,
-        fcmPushConfigured: fcmConfigured,
-        sendTransport: transport,
-        verifyUserStillAuthorized: verifyUserStillAuthorizedForPush,
-      }),
-      dispatchPushNotification({
-        eventId: adminEventId,
-        portal: 'admin',
-        orderId: orderId || orderNumber,
-        orderNumber,
-        orderSource,
-        fcmPayload: adminPayload,
-        fcmPushConfigured: fcmConfigured,
-        sendTransport: transport,
-        verifyUserStillAuthorized: verifyUserStillAuthorizedForPush,
-      }),
-    ]);
 
     res.json({
       ok: true,
-      delivered: counterSummary.delivered || adminSummary.delivered,
-      counter: counterSummary,
-      admin: adminSummary,
+      eventId: result.eventId,
+      delivered: result.counter.delivered || result.admin.delivered,
+      counter: result.counter,
+      admin: result.admin,
     });
   } catch (err) {
     res.status(500).json({
@@ -1200,10 +1321,469 @@ app.post('/api/push/notify-new-order', async (req: Request, res: Response) => {
 });
 
 // ---------------------------------------------------------------------------
-// Rider Assignment Push Notification Sender (/api/notifications/rider-push)
-// Strictly excludes payment amounts, PKR totals, COD, or financial details.
+// Server-Authoritative Customer Order Creation (POST /api/orders/create)
+// Recomputes totals from live menu/offers, checks blocked numbers & pause
+// flag, enforces per-phone/IP rate limits & idempotency, assigns sequential
+// daily #0142 order number (Asia/Karachi), and writes order +
+// publicOrderTracking atomically.
 // ---------------------------------------------------------------------------
-app.post('/api/notifications/rider-push', verifyFirebaseIdToken, async (req: Request, res: Response) => {
+const orderPhoneRateMap = new Map<string, {count: number; resetAt: number}>();
+const orderIdempotencyCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    response: Record<string, unknown>;
+  }
+>();
+const ORDER_PHONE_WINDOW_MS = 10 * 60_000;
+const ORDER_PHONE_MAX = 6;
+const ORDER_IDEMPOTENCY_TTL_MS = 15 * 60_000;
+
+function getAdminFirestoreInstance() {
+  const adminApp = getOrInitAdminApp();
+  if (!adminApp) return null;
+  try {
+    return FIRESTORE_DATABASE_ID && FIRESTORE_DATABASE_ID !== '(default)'
+      ? getFirestore(adminApp, FIRESTORE_DATABASE_ID)
+      : getFirestore(adminApp);
+  } catch {
+    return null;
+  }
+}
+
+async function verifyRequestAppCheckToken(token: string): Promise<boolean> {
+  if (serverAuthTestHooks?.verifyAppCheck) {
+    return serverAuthTestHooks.verifyAppCheck(token);
+  }
+  const adminApp = getOrInitAdminApp();
+  if (!adminApp) return false;
+  try {
+    await getAppCheck(adminApp).verifyToken(token);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Request, res: Response) => {
+  try {
+    // Optional Firebase App Check enforcement when enabled in production
+    if (process.env.REQUIRE_APP_CHECK === 'true') {
+      const appCheckToken = String(req.headers['x-firebase-appcheck'] || '').trim();
+      if (!appCheckToken) {
+        res.status(401).json({ok: false, error: 'Missing App Check verification token.'});
+        return;
+      }
+      const valid = await verifyRequestAppCheckToken(appCheckToken);
+      if (!valid) {
+        res.status(401).json({ok: false, error: 'Invalid App Check token.'});
+        return;
+      }
+    }
+
+    const body = (req.body || {}) as {
+      clientOrderId?: unknown;
+      orderType?: unknown;
+      customerName?: unknown;
+      customerPhone?: unknown;
+      deliveryAddress?: unknown;
+      deliveryAddressLabel?: unknown;
+      deliveryInstructions?: unknown;
+      deliveryLat?: unknown;
+      deliveryLng?: unknown;
+      locationMapUrl?: unknown;
+      tableId?: unknown;
+      tableLabel?: unknown;
+      guestCount?: unknown;
+      qrVerifiedTable?: unknown;
+      paymentMethod?: unknown;
+      transactionId?: unknown;
+      paymentProofDataUrl?: unknown;
+      notes?: unknown;
+      items?: unknown;
+    };
+
+    const nowMs = Date.now();
+    // Prune expired idempotency entries
+    for (const [k, entry] of orderIdempotencyCache.entries()) {
+      if (entry.expiresAt <= nowMs) orderIdempotencyCache.delete(k);
+    }
+
+    const headerIdemKey = String(req.headers['x-idempotency-key'] || '').trim();
+    const idSeed = String(body.clientOrderId || headerIdemKey || '').trim();
+    const hasClientOrderId = /^[a-zA-Z0-9_-]{8,80}$/.test(idSeed);
+
+    // Fast-path duplicate prevention before rate-limit count or sequence increment
+    if (hasClientOrderId) {
+      const cached = orderIdempotencyCache.get(idSeed);
+      if (cached && cached.expiresAt > nowMs) {
+        res.status(200).json({...cached.response, duplicate: true});
+        return;
+      }
+    }
+
+    const orderType =
+      body.orderType === 'takeaway'
+        ? 'takeaway'
+        : body.orderType === 'dine_in'
+          ? 'dine_in'
+          : 'delivery';
+    const customerName = String(body.customerName || '').trim().slice(0, 100);
+    const rawPhone = String(body.customerPhone || '').trim();
+    const deliveryAddress = String(body.deliveryAddress || '').trim().slice(0, 350);
+    const deliveryAddressLabel = String(body.deliveryAddressLabel || '').trim().slice(0, 40);
+    const deliveryInstructions = String(body.deliveryInstructions || '').trim().slice(0, 200);
+    const notes = String(body.notes || '').trim().slice(0, 300);
+    const paymentMethod = String(body.paymentMethod || 'Cash').trim().slice(0, 40);
+    const transactionId = String(body.transactionId || '').trim().slice(0, 80);
+    const rawProof = typeof body.paymentProofDataUrl === 'string' ? body.paymentProofDataUrl.trim() : '';
+    const paymentProofDataUrl =
+      rawProof.startsWith('data:image/') && rawProof.length <= 450_000 ? rawProof : '';
+
+    if (!customerName || customerName.length < 2) {
+      res.status(400).json({ok: false, error: 'Customer name is required.'});
+      return;
+    }
+
+    const safeTableIdForPhone = String(body.tableId || '')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 24);
+    const isQrTableDineInPhone =
+      orderType === 'dine_in' &&
+      (/^Table-[a-zA-Z0-9_-]{1,24}$/i.test(rawPhone) ||
+        (body.qrVerifiedTable === true && Boolean(safeTableIdForPhone) && !rawPhone));
+    if (!isQrTableDineInPhone && !isValidPkPhone(rawPhone)) {
+      res.status(400).json({ok: false, error: 'Enter a valid Pakistan mobile number (03XXXXXXXXX).'});
+      return;
+    }
+    if (orderType === 'delivery' && deliveryAddress.length < 5) {
+      res.status(400).json({ok: false, error: 'Delivery address is required.'});
+      return;
+    }
+
+    const normalizedPhone = isQrTableDineInPhone
+      ? rawPhone || `Table-${safeTableIdForPhone}`
+      : normalizePhoneDigits(rawPhone);
+
+    const orderStore = serverAuthTestHooks?.orderStore;
+    const adminDb = orderStore ? null : getAdminFirestoreInstance();
+    if (!orderStore && !adminDb) {
+      res.status(503).json({
+        ok: false,
+        fallbackAllowed: true,
+        error: 'Server order creation is not configured on this environment.',
+      });
+      return;
+    }
+
+    // Persistent duplicate check against Firestore / orderStore before sequence increment
+    if (hasClientOrderId) {
+      const existingOrder = orderStore?.getExistingOrder
+        ? await orderStore.getExistingOrder(idSeed)
+        : adminDb
+          ? await adminDb
+              .collection('orders')
+              .doc(idSeed)
+              .get()
+              .then((snap) => (snap.exists ? (snap.data() as Record<string, unknown>) : null))
+              .catch(() => null)
+          : null;
+      if (existingOrder) {
+        const dupPayload = {
+          ok: true,
+          duplicate: true,
+          orderId: idSeed,
+          orderNumber: String(existingOrder.orderNumber || idSeed),
+          dailySequence: typeof existingOrder.dailySequence === 'number' ? existingOrder.dailySequence : undefined,
+          subtotalPkr: Number(existingOrder.subtotalPkr || 0),
+          deliveryFeePkr: Number(existingOrder.deliveryFeePkr || 0),
+          taxPkr: Number(existingOrder.taxPkr || 0),
+          discountPkr: Number(existingOrder.discountPkr || 0),
+          totalPkr: Number(existingOrder.totalPkr || 0),
+          status: String(existingOrder.status || 'new'),
+          items: Array.isArray(existingOrder.items) ? existingOrder.items : undefined,
+        };
+        orderIdempotencyCache.set(idSeed, {expiresAt: nowMs + ORDER_IDEMPOTENCY_TTL_MS, response: dupPayload});
+        res.status(200).json(dupPayload);
+        return;
+      }
+    }
+
+    // Per-phone rate limiting
+    const phoneEntry = orderPhoneRateMap.get(normalizedPhone);
+    if (!phoneEntry || nowMs > phoneEntry.resetAt) {
+      orderPhoneRateMap.set(normalizedPhone, {count: 1, resetAt: nowMs + ORDER_PHONE_WINDOW_MS});
+    } else {
+      phoneEntry.count += 1;
+      if (phoneEntry.count > ORDER_PHONE_MAX) {
+        res.status(429).json({
+          ok: false,
+          error: 'Too many orders from this phone number. Please wait a few minutes or call the restaurant.',
+        });
+        return;
+      }
+    }
+
+    const catalog = orderStore
+      ? await orderStore.getCatalog()
+      : await (async () => {
+          const db = adminDb!;
+          const [menuSnap, offerSnap, settingsSnap] = await Promise.all([
+            db.collection('menuItems').get(),
+            db.collection('dailyOffers').get(),
+            db.collection('restaurantSettings').doc('default').get(),
+          ]);
+          const settingsData = (settingsSnap.data() || {}) as Record<string, unknown>;
+          return {
+            menuItems: menuSnap.docs.map((d) => ({id: d.id, ...(d.data() as Record<string, unknown>)})) as CatalogItemPriceRef[],
+            dailyOffers: offerSnap.docs.map((d) => ({id: d.id, ...(d.data() as Record<string, unknown>)})) as CatalogOfferPriceRef[],
+            settings: {
+              defaultDeliveryFeePkr: Number(settingsData.defaultDeliveryFeePkr ?? 150),
+              taxPercent: Number(settingsData.taxPercent ?? 0),
+              minDeliveryOrderPkr: Number(settingsData.minDeliveryOrderPkr ?? 0),
+              pauseOnlineOrders: Boolean(settingsData.pauseOnlineOrders),
+              pauseOnlineOrdersMessage: String(settingsData.pauseOnlineOrdersMessage || ''),
+              blockedPhones: Array.isArray(settingsData.blockedPhones)
+                ? settingsData.blockedPhones.map(String)
+                : [],
+            },
+          };
+        })();
+
+    if (catalog.settings.pauseOnlineOrders) {
+      res.status(503).json({
+        ok: false,
+        paused: true,
+        error:
+          catalog.settings.pauseOnlineOrdersMessage ||
+          'Online ordering is temporarily paused. Please call the restaurant.',
+      });
+      return;
+    }
+
+    if (!isQrTableDineInPhone && isPhoneBlocked(normalizedPhone, catalog.settings.blockedPhones || [])) {
+      res.status(403).json({
+        ok: false,
+        error: 'This phone number cannot place online orders. Please contact the restaurant.',
+      });
+      return;
+    }
+
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+    const totals = recomputeOrderTotals({
+      orderType,
+      items: rawItems as Array<{
+        itemId?: string;
+        offerId?: string;
+        name?: string;
+        variantId?: string;
+        variantLabel?: string;
+        modifiers?: Array<{name?: string; priceDeltaPkr?: number}>;
+        quantity: number;
+      }>,
+      menuItems: catalog.menuItems,
+      dailyOffers: catalog.dailyOffers,
+      defaultDeliveryFeePkr: catalog.settings.defaultDeliveryFeePkr,
+      taxPercent: catalog.settings.taxPercent,
+      minDeliveryOrderPkr: catalog.settings.minDeliveryOrderPkr,
+      nowMs,
+    });
+
+    if (!totals.ok) {
+      res.status(400).json({ok: false, error: totals.error || 'Invalid order items.'});
+      return;
+    }
+
+    // Bind verified customerUid only from verified Bearer token (never trust body.customerUid)
+    const verifiedCustomer = await verifyAnyFirebaseCustomerToken(req).catch(() => null);
+
+    const dateKey = getKarachiCounterDateKey(new Date(nowMs));
+    const seq = orderStore
+      ? await orderStore.nextDailyOrderSequence(dateKey)
+      : await adminDb!.runTransaction(async (tx) => {
+          const ref = adminDb!.collection('orderCounters').doc(dateKey);
+          const snap = await tx.get(ref);
+          const next = (Number(snap.data()?.seq) || 0) + 1;
+          tx.set(ref, {seq: next, dateKey, updatedAt: new Date(nowMs).toISOString()}, {merge: true});
+          return next;
+        });
+
+    const displayNumber = formatSequentialOrderNumber(seq);
+    const safeClientOrderId = hasClientOrderId
+      ? idSeed
+      : `ord_${dateKey.replace(/-/g, '')}_${crypto.randomBytes(6).toString('hex')}`;
+    const nowIso = new Date(nowMs).toISOString();
+
+    const isDigitalMethod = ['easypaisa', 'jazzcash', 'bank transfer'].includes(paymentMethod.toLowerCase());
+    const paymentVerificationStatus = isDigitalMethod ? 'pending_verification' : 'not_required';
+    const codCollectionStatus =
+      orderType === 'delivery' && !isDigitalMethod ? 'pending' : 'not_applicable';
+
+    const resolvedItems = totals.items.map((it, idx) => ({
+      lineId: `${safeClientOrderId}_${idx + 1}`,
+      itemId: it.itemId,
+      name: it.name,
+      unitPricePkr: it.unitPricePkr,
+      quantity: it.quantity,
+      lineTotalPkr: it.lineTotalPkr,
+      addedAt: nowIso,
+      source: 'customer_web',
+      ...(it.variantLabel ? {variantName: it.variantLabel, variantLabel: it.variantLabel} : {}),
+      ...(it.modifiers && it.modifiers.length > 0 ? {modifiers: it.modifiers} : {}),
+    }));
+
+    const orderDoc: Record<string, unknown> = {
+      id: safeClientOrderId,
+      orderNumber: `${displayNumber}`,
+      idempotencyKey: safeClientOrderId,
+      dailySequence: seq,
+      dailyDateKey: dateKey,
+      channel: 'customer_web',
+      orderType,
+      status: 'new',
+      operationalState: 'NEW_INCOMING',
+      customerName,
+      customerPhone: normalizedPhone,
+      ...(verifiedCustomer?.uid ? {customerUid: verifiedCustomer.uid} : {}),
+      deliveryAddress: orderType === 'delivery' ? deliveryAddress : '',
+      ...(orderType === 'delivery' && deliveryAddressLabel ? {deliveryAddressLabel} : {}),
+      deliveryInstructions,
+      notes,
+      items: resolvedItems,
+      subtotalPkr: totals.subtotalPkr,
+      deliveryFeePkr: totals.deliveryFeePkr,
+      taxPkr: totals.taxPkr,
+      discountPkr: totals.discountPkr,
+      extraChargesPkr: 0,
+      totalPkr: totals.totalPkr,
+      paidPkr: 0,
+      paymentMethod,
+      paymentStatus: isDigitalMethod ? 'verification_pending' : 'unpaid',
+      paymentVerificationStatus,
+      codCollectionStatus,
+      ...(transactionId ? {transactionId} : {}),
+      ...(paymentProofDataUrl ? {paymentProofDataUrl} : {}),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      source: 'server_verified',
+    };
+
+    const latNum = typeof body.deliveryLat === 'number' && Number.isFinite(body.deliveryLat) ? body.deliveryLat : null;
+    const lngNum = typeof body.deliveryLng === 'number' && Number.isFinite(body.deliveryLng) ? body.deliveryLng : null;
+    if (orderType === 'delivery' && latNum !== null && lngNum !== null && Math.abs(latNum) <= 90 && Math.abs(lngNum) <= 180) {
+      orderDoc.deliveryLat = latNum;
+      orderDoc.deliveryLng = lngNum;
+      const rawMapUrl = String(body.locationMapUrl || '').trim();
+      if (/^https:\/\/(www\.)?google\.com\/maps\b/i.test(rawMapUrl)) {
+        orderDoc.locationMapUrl = rawMapUrl.slice(0, 300);
+      }
+    }
+
+    if (orderType === 'dine_in') {
+      const safeTableId = String(body.tableId || '').trim().slice(0, 60);
+      const safeTableLabel = String(body.tableLabel || '').trim().slice(0, 40);
+      const safeGuests = Math.max(1, Math.min(40, Math.round(Number(body.guestCount) || 2)));
+      if (safeTableId) orderDoc.tableId = safeTableId;
+      if (safeTableLabel) orderDoc.tableLabel = safeTableLabel;
+      orderDoc.guestCount = safeGuests;
+      if (body.qrVerifiedTable === true) orderDoc.qrVerifiedTable = true;
+    }
+
+    const trackingDoc: Record<string, unknown> = {
+      id: safeClientOrderId,
+      orderNumber: `${displayNumber}`,
+      status: 'new',
+      operationalState: 'NEW_INCOMING',
+      orderType,
+      paymentMethod,
+      paymentStatus: isDigitalMethod ? 'verification_pending' : 'unpaid',
+      paymentVerificationStatus,
+      paidPkr: 0,
+      totalPkr: totals.totalPkr,
+      ...(orderType === 'dine_in' && orderDoc.tableLabel
+        ? {tableId: orderDoc.tableId, tableLabel: orderDoc.tableLabel, guestCount: orderDoc.guestCount}
+        : {}),
+      ...(orderType === 'delivery' && latNum !== null && lngNum !== null
+        ? {deliveryLat: latNum, deliveryLng: lngNum}
+        : {}),
+      updatedAt: nowIso,
+      createdAt: nowIso,
+    };
+
+    if (orderStore) {
+      await orderStore.saveOrder(safeClientOrderId, orderDoc, trackingDoc);
+    } else {
+      const batch = adminDb!.batch();
+      batch.set(adminDb!.collection('orders').doc(safeClientOrderId), orderDoc, {merge: false});
+      batch.set(adminDb!.collection('publicOrderTracking').doc(safeClientOrderId), trackingDoc, {merge: true});
+      await batch.commit();
+    }
+
+    // Authoritative server-side new-order push (idempotent push_new_<orderId> + 60s/180s reminders)
+    void sendNewOrderPushWithReminders({
+      orderId: safeClientOrderId,
+      orderNumber: displayNumber,
+      orderSource: 'customer_web',
+      orderType,
+      customerName,
+      itemCount: totals.items.reduce((sum, it) => sum + Math.max(1, Number(it.quantity) || 1), 0),
+      totalPkr: totals.totalPkr,
+      fcmPushConfigured: isFcmPushConfigured(),
+      sendTransport: createFcmSendTransport(),
+      verifyUserStillAuthorized: verifyUserStillAuthorizedForPush,
+      isOrderStillNew: adminDb
+        ? async () => {
+            const latest = await adminDb.collection('orders').doc(safeClientOrderId).get();
+            const st = String((latest.data() as {status?: string} | undefined)?.status || '').toLowerCase();
+            return st === 'new' || st === 'pending';
+          }
+        : undefined,
+    }).catch(() => {
+      // Push failures must never block a confirmed order response
+    });
+
+    const responseBody = {
+      ok: true,
+      orderId: safeClientOrderId,
+      orderNumber: displayNumber,
+      dailySequence: seq,
+      subtotalPkr: totals.subtotalPkr,
+      deliveryFeePkr: totals.deliveryFeePkr,
+      taxPkr: totals.taxPkr,
+      discountPkr: totals.discountPkr,
+      totalPkr: totals.totalPkr,
+      status: 'new',
+      items: resolvedItems,
+    };
+
+    orderIdempotencyCache.set(safeClientOrderId, {
+      expiresAt: nowMs + ORDER_IDEMPOTENCY_TTL_MS,
+      response: responseBody,
+    });
+
+    res.status(201).json(responseBody);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unable to create order.';
+    const isPerm = /permission_denied|permission|could not load the default credentials|default credentials/i.test(
+      message,
+    );
+    res.status(isPerm ? 503 : 500).json({
+      ok: false,
+      fallbackAllowed: isPerm,
+      error: isPerm
+        ? 'Server Firestore credentials are not configured yet. Using client order write fallback.'
+        : message,
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Rider Assignment Push Notification Sender (/api/notifications/rider-push)
+// Owner-approved content: name, short address, parcel summary, COD / ONLINE PAID line.
+// Strictly excludes customer phone number and exact GPS coordinates.
+// ---------------------------------------------------------------------------
+app.post('/api/notifications/rider-push', verifyFirebaseIdToken, createRateLimiter(60, 60_000), async (req: Request, res: Response) => {
   try {
     const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
     if (!verifiedUser.isOwner && !['owner', 'manager', 'counter', 'cashier'].includes(verifiedUser.role)) {
@@ -1217,6 +1797,12 @@ app.post('/api/notifications/rider-push', verifyFirebaseIdToken, async (req: Req
       orderNumber?: string;
       riderId?: string;
       riderEmail?: string;
+      previousRiderId?: string;
+      previousRiderEmail?: string;
+      customerName?: string;
+      deliveryAddress?: string;
+      parcelSummary?: string;
+      paymentLine?: string;
       title?: string;
       body?: string;
     };
@@ -1232,36 +1818,33 @@ app.post('/api/notifications/rider-push', verifyFirebaseIdToken, async (req: Req
       return;
     }
 
-    const fcmPayload = buildRiderPushPayload({
-      eventId,
-      orderId,
-      orderNumber,
-      title: body.title,
-      body: body.body,
-    });
-
     // Direct Firestore token lookup (merged & deduplicated with in-memory push registry)
     const legacyFirestoreTokens =
       riderId && !serverAuthTestHooks?.verifyToken
         ? await fetchRiderFcmTokens(riderId, verifiedUser.idToken).catch(() => [])
         : [];
 
-    const summary = await dispatchPushNotification({
+    const {assigned, removedOld} = await dispatchRiderAssignmentWithReassign({
       eventId,
-      portal: 'rider',
-      riderId: riderId || null,
-      riderEmail: riderEmail || null,
       orderId,
       orderNumber,
-      orderSource: 'rider_assignment',
-      fcmPayload,
+      riderId: riderId || null,
+      riderEmail: riderEmail || null,
+      previousRiderId: body.previousRiderId || null,
+      previousRiderEmail: body.previousRiderEmail || null,
+      customerName: body.customerName,
+      deliveryAddress: body.deliveryAddress,
+      parcelSummary: body.parcelSummary,
+      paymentLine: body.paymentLine,
+      title: body.title,
+      body: body.body,
       extraTokens: legacyFirestoreTokens,
       fcmPushConfigured: isFcmPushConfigured(),
       sendTransport: createFcmSendTransport(),
       verifyUserStillAuthorized: verifyUserStillAuthorizedForPush,
     });
 
-    res.json(summary);
+    res.json({...assigned, removedOld});
   } catch (err) {
     res.status(500).json({
       ok: false,
@@ -1801,6 +2384,14 @@ export async function startServer() {
   const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV !== 'production') {
+    app.get('/version.json', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.json({
+        version: 'dev',
+        builtAt: new Date(SERVER_START_MS).toISOString(),
+      });
+    });
+
     const vitePromise = (async () => {
       const {createServer: createViteServer} = await import('vite');
       return createViteServer({
@@ -1836,6 +2427,95 @@ export async function startServer() {
       });
     }
   }
+
+  // Wire persistent Firestore push token + pushLog storage when Admin SDK has credentials
+  const adminDb = getAdminFirestoreInstance();
+  if (adminDb && parseServiceAccount()) {
+    const tokenDocId = (fcmToken: string) =>
+      crypto.createHash('sha256').update(fcmToken).digest('hex').slice(0, 40);
+    setPushPersistenceAdapter({
+      saveToken: async (record: RegisteredPushTokenRecord) => {
+        await adminDb.collection('pushTokens').doc(tokenDocId(record.fcmToken)).set(record, {merge: true});
+      },
+      deactivateTokens: async (tokens: string[], revokedAt: string) => {
+        const batch = adminDb.batch();
+        for (const tok of tokens) {
+          batch.set(
+            adminDb.collection('pushTokens').doc(tokenDocId(tok)),
+            {active: false, enabled: false, revokedAt},
+            {merge: true},
+          );
+        }
+        await batch.commit();
+      },
+      listActiveTokensForPortal: async (portal: PushPortal) => {
+        const snap = await adminDb
+          .collection('pushTokens')
+          .where('portal', '==', portal)
+          .where('active', '==', true)
+          .where('enabled', '==', true)
+          .limit(200)
+          .get();
+        return snap.docs.map((d) => d.data() as RegisteredPushTokenRecord);
+      },
+      writePushLog: async (logId: string, entry: Record<string, unknown>) => {
+        await adminDb.collection('pushLog').doc(logId.slice(0, 120)).set(entry, {merge: true});
+      },
+    });
+  }
+
+  // Optional server-authoritative Firestore listeners for legacy direct writes + order acceptance ack.
+  // Silently skipped if IAM roles/datastore.user isn't granted on the hosting project.
+  if (adminDb && process.env.DISABLE_FIRESTORE_PUSH_LISTENERS !== 'true') {
+    const startMs = Date.now();
+    try {
+      adminDb
+        .collection('orders')
+        .where('status', 'in', ['new', 'pending'])
+        .onSnapshot(
+          (snap) => {
+            for (const change of snap.docChanges()) {
+              // When an order leaves the ['new', 'pending'] query (accepted, preparing, cancelled), stop reminders immediately
+              if (change.type === 'removed') {
+                markOrderPushAcknowledged(change.doc.id);
+                continue;
+              }
+              if (change.type !== 'added') continue;
+              const d = change.doc.data() as Record<string, unknown>;
+              const createdMs = Date.parse(String(d.createdAt || '')) || 0;
+              if (createdMs && createdMs < startMs - 60_000) continue;
+              const items = Array.isArray(d.items) ? (d.items as Array<{quantity?: number}>) : [];
+              const itemCount = items.reduce((sum, it) => sum + Math.max(1, Number(it.quantity) || 1), 0);
+              void sendNewOrderPushWithReminders({
+                orderId: change.doc.id,
+                orderNumber: String(d.orderNumber || change.doc.id),
+                orderSource: String(d.channel || 'customer_web'),
+                orderType: String(d.orderType || 'delivery'),
+                customerName: String(d.customerName || ''),
+                itemCount,
+                totalPkr: Number(d.totalPkr || 0),
+                fcmPushConfigured: isFcmPushConfigured(),
+                sendTransport: createFcmSendTransport(),
+                verifyUserStillAuthorized: verifyUserStillAuthorizedForPush,
+                isOrderStillNew: async () => {
+                  const latest = await adminDb.collection('orders').doc(change.doc.id).get();
+                  const st = String((latest.data() as {status?: string} | undefined)?.status || '').toLowerCase();
+                  return st === 'new' || st === 'pending';
+                },
+              }).catch(() => {});
+            }
+          },
+          () => {
+            // Starter Tier / missing IAM roles/datastore.user — client/route path remains active.
+          },
+        );
+    } catch {
+      // Ignore listener startup failure on non-IAM environments.
+    }
+  }
+
+  // Keep reference to buildCustomerPushPayload available for future customer status pushes
+  void buildCustomerPushPayload;
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Dera Shanwari Admin server running on http://0.0.0.0:${PORT}`);

@@ -5,29 +5,33 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Dera Shanwari Super App</title>
     <meta name="application-name" content="Dera Shanwari Super App" />
-    <meta name="description" content="Unified Dera Shanwari Super App — Online Ordering, Counter POS, Waiter Terminal, Rider Delivery, Daily Offers & Admin Control Center." />
+    <meta name="description" content="Unified Dera Shanwari Super App — Customer Ordering, Counter POS, Waiter Terminal, Rider Delivery & Admin Control Center." />
     <meta property="og:title" content="Dera Shanwari Super App" />
-    <meta property="og:description" content="Unified Dera Shanwari Super App — Online Ordering, Counter POS, Waiter Terminal, Rider Delivery, Daily Offers & Admin Control Center." />
+    <meta property="og:description" content="Unified Dera Shanwari Super App — Customer Ordering, Counter POS, Waiter Terminal, Rider Delivery & Admin Control Center." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#DC2626" />
-    <meta name="msapplication-TileColor" content="#DC2626" />
+    <meta name="theme-color" content="#0A0A0B" />
+    <meta name="msapplication-TileColor" content="#0A0A0B" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Dera Shanwari" />
+    <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
     <link rel="apple-touch-startup-image" href="./pwa-512x512.png" />
     <link rel="icon" type="image/png" href="./pwa-192x192.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600;700&family=Noto+Sans+Arabic:wght@400;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Nastaliq+Urdu:wght@400;600;700&display=swap" rel="stylesheet" />
     <script>
       (function () {
         try {
-          var saved = localStorage.getItem('dera_theme_mode_v1');
-          var mode = saved === 'dark' ? 'dark' : 'light';
-          if (mode === 'dark') {
+          var saved = localStorage.getItem('dera_theme_mode_v2') || localStorage.getItem('dera_theme_mode_v1');
+          var mode = saved === 'dark' || saved === 'light' || saved === 'system' ? saved : 'light';
+          var prefersDark = false;
+          try { prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches; } catch (e) {}
+          var resolved = mode === 'system' ? (prefersDark ? 'dark' : 'light') : mode;
+          if (resolved === 'dark') {
             document.documentElement.classList.add('dark');
             document.documentElement.dataset.theme = 'dark';
             document.documentElement.style.colorScheme = 'dark';
@@ -36,21 +40,35 @@
             document.documentElement.dataset.theme = 'light';
             document.documentElement.style.colorScheme = 'light';
           }
-          // Safe stale-chunk recovery: reload at most once per session if a lazy chunk fails after deploy
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', resolved === 'dark' ? '#000000' : '#FFFFFF');
+
           window.addEventListener('vite:preloadError', function (ev) {
             if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
             if (!sessionStorage.getItem('dera_chunk_reloaded')) {
               sessionStorage.setItem('dera_chunk_reloaded', '1');
               window.location.reload();
             } else {
-              window.__DERA_SHOW_BOOT_ERROR__('Updated app assets could not load cleanly. Tap Reset Cache & Reload.');
+              window.__DERA_SHOW_BOOT_ERROR__('Updated app files could not load. Tap Clear Cache & Reload.', '');
             }
           });
+
           window.__DERA_RESET_CACHE_AND_RELOAD__ = function () {
-            try { sessionStorage.removeItem('dera_chunk_reloaded'); } catch (e) {}
+            try {
+              sessionStorage.removeItem('dera_chunk_reloaded');
+              sessionStorage.removeItem('dera_version_reloaded');
+            } catch (e) {}
+            try {
+              var stale = [];
+              for (var i = 0; i < localStorage.length; i++) {
+                var k = localStorage.key(i);
+                if (k && /^dera_.*(cache|snapshot|version)/i.test(k)) stale.push(k);
+              }
+              stale.forEach(function (k) { localStorage.removeItem(k); });
+            } catch (e) {}
             var jobs = [];
             try {
-              if ('serviceWorker' in navigator) {
+              if ('serviceWorker' in navigator && navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === 'function') {
                 jobs.push(
                   navigator.serviceWorker.getRegistrations().then(function (regs) {
                     return Promise.all((regs || []).map(function (r) { return r.unregister(); }));
@@ -59,10 +77,10 @@
               }
             } catch (e) {}
             try {
-              if ('caches' in window) {
+              if (window.caches && typeof window.caches.keys === 'function') {
                 jobs.push(
-                  caches.keys().then(function (keys) {
-                    return Promise.all((keys || []).map(function (k) { return caches.delete(k); }));
+                  window.caches.keys().then(function (keys) {
+                    return Promise.all((keys || []).map(function (k) { return window.caches.delete(k); }));
                   }),
                 );
               }
@@ -79,56 +97,71 @@
                 }
               });
           };
-          window.__DERA_SHOW_BOOT_ERROR__ = function (msg) {
+
+          window.__DERA_SHOW_BOOT_ERROR__ = function (msg, stack) {
             if (window.__DERA_APP_MOUNTED__) return;
             var root = document.getElementById('root');
             if (!root) return;
-            var safe = String(msg || 'Application failed to start. Please clear cache and reload.').replace(/[<>&]/g, '');
+            var esc = function (s) { return String(s || '').replace(/[&<>]/g, function (c) { return c === '&' ? '&amp;' : c === '<' ? '&lt;' : '&gt;'; }); };
+            var safeMsg = esc(msg || 'Application failed to start. Please clear cache and reload.');
+            var safeStack = esc(stack || '');
+            var detailsHtml = safeStack
+              ? '<details style="margin:0 0 16px;padding:8px 12px;border:1px solid #26262A;border-radius:10px;background:#16161A;font-size:12px"><summary style="cursor:pointer;color:#A1A1AA;font-weight:500">Details</summary><pre style="margin:8px 0 0;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,monospace;font-size:11px;color:#A1A1AA;max-height:160px;overflow:auto">' + safeStack + '</pre></details>'
+              : '';
             root.innerHTML =
-              '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:#0B1120;color:#F8FAFC;font-family:system-ui,-apple-system,sans-serif">' +
-              '<div style="max-width:440px;width:100%;background:#111827;border:1px solid #334155;border-radius:18px;padding:24px;box-shadow:0 20px 50px rgba(0,0,0,0.45)">' +
-              '<div style="font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#F59E0B;margin-bottom:6px">Dera Shanwari Super App</div>' +
-              '<h1 style="margin:0 0 8px;font-size:18px;font-weight:800;color:#FB7185">Startup Recovery</h1>' +
-              '<p style="margin:0 0 18px;font-size:13px;line-height:1.55;color:#CBD5E1;word-break:break-word">' + safe + '</p>' +
+              '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:#000000;color:#FFFFFF;font-family:Inter,system-ui,-apple-system,sans-serif">' +
+              '<div style="max-width:440px;width:100%;background:#0E0E10;border:1px solid #26262A;border-radius:16px;padding:24px">' +
+              '<div style="font-size:12px;font-weight:600;color:#C9A24B;margin-bottom:4px">Dera Shanwari Super App</div>' +
+              '<h1 style="margin:0 0 8px;font-size:18px;font-weight:600;color:#FFFFFF">Application Recovery</h1>' +
+              '<p style="margin:0 0 16px;font-size:13px;line-height:1.55;color:#A1A1AA;word-break:break-word">' + safeMsg + '</p>' +
+              detailsHtml +
               '<div style="display:flex;flex-wrap:wrap;gap:10px">' +
-              '<button type="button" onclick="window.__DERA_RESET_CACHE_AND_RELOAD__()" style="padding:10px 16px;border:0;border-radius:10px;background:#DC2626;color:#FFFFFF;font-weight:700;font-size:13px;cursor:pointer">Clear Cache &amp; Reload</button>' +
-              '<button type="button" onclick="window.location.reload()" style="padding:10px 16px;border:1px solid #475569;border-radius:10px;background:#1E293B;color:#E2E8F0;font-weight:600;font-size:13px;cursor:pointer">Reload Page</button>' +
+              '<button type="button" onclick="window.__DERA_RESET_CACHE_AND_RELOAD__()" style="min-height:44px;padding:0 18px;border:0;border-radius:12px;background:#C9A24B;color:#0A0A0B;font-weight:600;font-size:13px;cursor:pointer">Clear Cache &amp; Reload</button>' +
+              '<button type="button" onclick="window.location.reload()" style="min-height:44px;padding:0 18px;border:1px solid #26262A;border-radius:12px;background:#16161A;color:#FFFFFF;font-weight:500;font-size:13px;cursor:pointer">Reload Page</button>' +
               '</div></div></div>';
           };
+
           window.addEventListener('error', function (ev) {
             if (!window.__DERA_APP_MOUNTED__) {
               var target = ev && ev.target;
               if (target && target.tagName === 'SCRIPT') {
-                window.__DERA_SHOW_BOOT_ERROR__('Failed to load app bundle (' + (target.getAttribute('src') || 'app.js') + '). Check internet or tap Clear Cache & Reload.');
+                window.__DERA_SHOW_BOOT_ERROR__('Failed to load app bundle (' + (target.getAttribute('src') || 'script') + '). Check your connection or clear cache.', '');
                 return;
               }
-              window.__DERA_SHOW_BOOT_ERROR__((ev && (ev.message || (ev.error && ev.error.message))) || 'Startup runtime error');
+              var err = ev && ev.error;
+              window.__DERA_SHOW_BOOT_ERROR__((ev && (ev.message || (err && err.message))) || 'Startup runtime error', err && err.stack ? err.stack : '');
             }
           }, true);
+
           window.addEventListener('unhandledrejection', function (ev) {
             if (!window.__DERA_APP_MOUNTED__) {
               var reason = ev && ev.reason;
-              window.__DERA_SHOW_BOOT_ERROR__((reason && reason.message) || reason || 'Unhandled startup rejection');
+              window.__DERA_SHOW_BOOT_ERROR__((reason && reason.message) || reason || 'Unhandled startup rejection', reason && reason.stack ? reason.stack : '');
             }
           });
+
+          // Only trigger recovery if the app genuinely fails to mount after 25s (not on normal slow networks)
           setTimeout(function () {
             if (!window.__DERA_APP_MOUNTED__) {
-              window.__DERA_SHOW_BOOT_ERROR__('The application is taking too long to start or a cached bundle failed to run.');
+              var scripts = document.querySelectorAll('script[type="module"]');
+              window.__DERA_SHOW_BOOT_ERROR__(
+                'The application failed to finish starting. Check your internet connection or clear cached files.',
+                'Mounted: false\nModule scripts: ' + scripts.length + '\nURL: ' + window.location.pathname
+              );
             }
-          }, 10000);
+          }, 25000);
         } catch (e) {}
       })();
     </script>
   </head>
-  <body class="bg-[#F5F7FA] text-[#172033] dark:bg-[#0B1120] dark:text-slate-100 antialiased selection:bg-blue-600/15 selection:text-blue-900 dark:selection:bg-blue-500/25 dark:selection:text-blue-200 transition-colors duration-200">
+  <body class="bg-[var(--ds-bg)] text-[var(--ds-text)] antialiased transition-colors duration-150">
     <div id="root">
-      <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:system-ui,-apple-system,sans-serif">
-        <div style="padding:16px 22px;border-radius:16px;border:1px solid rgba(148,163,184,0.28);background:rgba(15,23,42,0.06);font-size:14px;font-weight:600;display:flex;align-items:center;gap:10px">
-          <span>Loading Dera Shanwari...</span>
+      <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:Inter,system-ui,-apple-system,sans-serif">
+        <div style="padding:14px 20px;border-radius:12px;font-size:14px;font-weight:500;opacity:0.75">
+          Loading Dera Shanwari...
         </div>
       </div>
     </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

@@ -302,7 +302,7 @@ export function guardAgainstStaleOrderSyncPatch(
   delete safeClone.acceptedAt;
   delete safeClone.acceptedBy;
 
-  const remainingMeaningfulKeys = Object.keys(safeClone).filter(
+  const remainingMeaningfulKeys = Object.keys(safeClone ?? {}).filter(
     (k) => k !== 'updatedAt' && k !== 'updatedBy' && k !== 'pendingSync',
   );
   if (remainingMeaningfulKeys.length === 0) {

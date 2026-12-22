@@ -572,13 +572,37 @@ export function canCounterCompleteOrderDirectly(
   return {allowed: true};
 }
 
+function stripPhoneAndGps(raw: string): string {
+  return String(raw || '')
+    .replace(/\+?\d[\d\s\-()]{8,16}\d/g, '')
+    .replace(/https?:\/\/\S*(?:maps|goo\.gl|google\.com\/maps)\S*/gi, '')
+    .replace(/-?\d{1,3}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 /**
- * Builds a privacy-safe & financially-isolated Rider push notification payload for a new assignment.
- * STRICT PRIVACY & FINANCIAL RULE: Never include customer phone, street address, payment amounts,
- * or financial records in Rider push notifications!
+ * Builds the owner-approved Rider push notification payload for a new assignment.
+ * Includes: customer name, short delivery address/area, parcel summary, and payment line
+ * ("COD Rs X" or "ONLINE PAID — do not collect cash").
+ * STRICT PRIVACY RULE: NEVER include customer phone number or exact GPS coordinates!
  */
 export function buildSafeRiderAssignmentPushPayload(params: {
-  order: Pick<OrderRecord, 'id' | 'orderNumber' | 'totalPkr' | 'orderType' | 'paymentMethod' | 'paymentStatus' | 'paymentVerificationStatus' | 'paymentState'>;
+  order: Pick<
+    OrderRecord,
+    | 'id'
+    | 'orderNumber'
+    | 'totalPkr'
+    | 'orderType'
+    | 'paymentMethod'
+    | 'paymentStatus'
+    | 'paymentVerificationStatus'
+    | 'paymentState'
+  > & {
+    customerName?: string | null;
+    deliveryAddress?: string | null;
+    items?: Array<{name?: string; quantity?: number}>;
+  };
   assignmentId: string;
   riderId: string;
   eventId: string;
@@ -591,15 +615,34 @@ export function buildSafeRiderAssignmentPushPayload(params: {
   title: string;
   body: string;
 } {
-  const orderNum = params.order.orderNumber || params.order.id;
-  const title = `New Delivery Assigned · #${orderNum}`;
-  const body = `Delivery order #${orderNum} is ready for pickup. Tap to open your assigned delivery.`;
+  const rawNum = String(params.order.orderNumber || params.order.id).trim();
+  const orderNum = rawNum.startsWith('#') ? rawNum : `#${rawNum}`;
+  const title = `New delivery ${orderNum}`;
+
+  const customerName = stripPhoneAndGps(params.order.customerName || '').slice(0, 40) || 'Customer';
+  const shortAddress = stripPhoneAndGps(params.order.deliveryAddress || '').slice(0, 60) || 'See address in app';
+  const parcelSummary = Array.isArray(params.order.items) && params.order.items.length > 0
+    ? params.order.items
+        .slice(0, 4)
+        .map((it) => `${Math.max(1, Number(it.quantity) || 1)}x ${stripPhoneAndGps(it.name || 'Item').slice(0, 24)}`)
+        .join(', ') + (params.order.items.length > 4 ? ` +${params.order.items.length - 4} more` : '')
+    : 'Parcel details in app';
+
+  const payStatus = String(params.order.paymentStatus || '').toLowerCase();
+  const payState = String(params.order.paymentState || '').toUpperCase();
+  const isPaid = payStatus === 'paid' || payState === 'PAID' || payState === 'ONLINE_PAID';
+  const totalAmount = Math.max(0, Math.round(Number(params.order.totalPkr) || 0));
+  const paymentLine = isPaid
+    ? 'ONLINE PAID — do not collect cash'
+    : `COD Rs ${totalAmount.toLocaleString('en-PK')}`;
+
+  const body = `${customerName} · ${shortAddress} · ${parcelSummary} · ${paymentLine}`.slice(0, 260);
   return {
     eventId: params.eventId,
     riderId: params.riderId,
     orderId: params.order.id,
     assignmentId: params.assignmentId,
-    orderNumber: orderNum,
+    orderNumber: orderNum.replace(/^#/, ''),
     title,
     body,
   };

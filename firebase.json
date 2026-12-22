@@ -50,7 +50,7 @@
         ]
       },
       {
-        "source": "/index.html",
+        "source": "/version.json",
         "headers": [
           {
             "key": "Cache-Control",
@@ -59,11 +59,11 @@
         ]
       },
       {
-        "source": "/**/*.@(js|css)",
+        "source": "/index.html",
         "headers": [
           {
             "key": "Cache-Control",
-            "value": "no-cache, must-revalidate"
+            "value": "no-cache, no-store, must-revalidate"
           }
         ]
       },
@@ -85,22 +85,5 @@
   },
   "storage": {
     "rules": "storage.rules"
-  },
-  "functions": [
-    {
-      "source": "functions",
-      "codebase": "default",
-      "runtime": "nodejs22",
-      "ignore": [
-        "node_modules",
-        ".git",
-        "firebase-debug.log",
-        "firebase-debug.*.log",
-        "*.local"
-      ],
-      "predeploy": [
-        "npm --prefix \"$RESOURCE_DIR\" run build"
-      ]
-    }
-  ]
+  }
 }

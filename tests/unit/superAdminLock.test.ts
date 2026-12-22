@@ -289,12 +289,10 @@ test('Server Auth & Routes: /api/auth/verify-super-admin, admin routes & financi
   }
 });
 
-test('Static Security Invariants: rules, functions, frontend bypass removal, and spelling audit', () => {
+test('Static Security Invariants: rules, frontend bypass removal, and spelling audit', () => {
   const filesToCheck = [
     'firestore.rules',
-    'database/firestore.rules',
     'storage.rules',
-    'functions/src/index.ts',
     'server.ts',
     'src/firebase.ts',
     'src/context/AdminDataContext.tsx',
@@ -312,22 +310,15 @@ test('Static Security Invariants: rules, functions, frontend bypass removal, and
   }
 
   const rootRules = fs.readFileSync(path.join(ROOT_DIR, 'firestore.rules'), 'utf8');
-  const dbRules = fs.readFileSync(path.join(ROOT_DIR, 'database/firestore.rules'), 'utf8');
   const storageRules = fs.readFileSync(path.join(ROOT_DIR, 'storage.rules'), 'utf8');
-  const functionsTs = fs.readFileSync(path.join(ROOT_DIR, 'functions/src/index.ts'), 'utf8');
   const loginTsx = fs.readFileSync(path.join(ROOT_DIR, 'src/components/LoginScreen.tsx'), 'utf8');
   const appTsx = fs.readFileSync(path.join(ROOT_DIR, 'src/App.tsx'), 'utf8');
 
-  // Rules: minimal hybrid Firestore rules strictly lock writes to Owner / menuManagers
+  // Rules: single root Firestore rules strictly lock writes to Owner / authorized roles
   assert.ok(rootRules.includes('function isOwner()'));
-  assert.ok(dbRules.includes('function isOwner()'));
-  assert.equal(rootRules, dbRules);
   assert.ok(/function hasAdminClaim\(\)\s*\{\s*return isSuperAdmin\(\);\s*\}/.test(storageRules));
-
-  // Cloud Functions: superAdmin custom claim & syncSuperAdminClaim exported
-  assert.ok(functionsTs.includes('isVerifiedSuperAdminCaller'));
-  assert.ok(functionsTs.includes('export const syncSuperAdminClaim'));
-  assert.ok(functionsTs.includes('superAdmin: isTargetOwner && active'));
+  assert.equal(fs.existsSync(path.join(ROOT_DIR, 'database/firestore.rules')), false);
+  assert.equal(fs.existsSync(path.join(ROOT_DIR, 'functions/src/index.ts')), false);
 
   // Frontend: offline POS bypass button and Admin->Counter redirect removed
   assert.equal(loginTsx.includes('Open Offline Local POS Mode'), false);

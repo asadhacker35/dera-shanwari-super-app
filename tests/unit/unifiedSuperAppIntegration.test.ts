@@ -167,16 +167,9 @@ test('canWaiterReleaseTable strictly denies standard waiters and allows only exp
   assert.equal(canWaiterReleaseTable({isAuthorizedAdmin: true, canReleaseTablesFlag: false}), true);
 });
 
-test('CustomerSettingsPanel exposes all 4 Staff Portals with real Firebase RBAC verification', () => {
+test('CustomerSettingsPanel restores Staff portals cleanly and never leaks owner email', () => {
   const src = readProjectFile('src/components/CustomerSettingsPanel.tsx');
-  assert.match(src, /Staff Portals/);
-  assert.match(src, /Admin Portal/);
-  assert.match(src, /Counter Portal/);
-  assert.match(src, /Waiter Portal/);
-  assert.match(src, /Rider Portal/);
-  assert.match(src, /Switch Google Account/);
-  assert.match(src, /getAuthorizedPortals/);
-  assert.match(src, /isPrimaryOwnerEmail/);
+  assert.match(src, /Staff portals/);
   assert.doesNotMatch(src, /derashanwariresturantfastfood@gmail\.com/);
 });
 

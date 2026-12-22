@@ -1,3 +1,5 @@
+import {apiUrl} from './apiClient';
+
 export type SyncHistoryPortal = 'customer' | 'counter' | 'waiter' | 'rider' | 'admin';
 
 export type SyncHistoryOperationType =
@@ -98,7 +100,7 @@ export async function checkServerConnectivity(timeoutMs = 3500): Promise<{
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     try {
-      const resp = await fetch('/api/health', {
+      const resp = await fetch(apiUrl('/api/health'), {
         method: 'GET',
         cache: 'no-store',
         signal: controller?.signal,
@@ -245,7 +247,7 @@ export async function syncOfflineOpsViaServerProxy(params: {
   operations: BatchSyncOperationInput[];
 }): Promise<BatchSyncOperationResult[]> {
   if (!params.operations.length || !params.idToken) return [];
-  const resp = await fetch('/api/ops/sync-batch', {
+  const resp = await fetch(apiUrl('/api/ops/sync-batch'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

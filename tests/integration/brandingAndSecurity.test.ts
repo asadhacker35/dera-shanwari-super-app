@@ -70,11 +70,11 @@ test('.env.example uses blank placeholders only and .gitignore excludes sensitiv
   assert.match(gitignore, /dist\//);
 });
 
-test('firestore.rules secures immutable khataTransactions, paymentLedger, and Admin-only credit limits', () => {
+test('firestore.rules secures khataTransactions, immutable audit logs, and Admin/Owner RBAC', () => {
   const rules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
-  assert.match(rules, /match \/khataTransactions\/\{txId\}/);
-  assert.match(rules, /allow update, delete:\s*if false;/);
-  assert.match(rules, /creditLimitPkr/);
-  assert.match(rules, /isCounterStaff\(\)/);
-  assert.match(rules, /isAdmin\(\)/);
+  assert.match(rules, /match \/khataTransactions\/\{txId\}[\s\S]*allow delete:\s*if isOwner\(\);/);
+  assert.match(rules, /match \/auditLogs\/\{logId\}[\s\S]*allow update, delete:\s*if false;/);
+  assert.match(rules, /function isCounter\(\)/);
+  assert.match(rules, /function isAdmin\(\)/);
+  assert.match(rules, /function isOwner\(\)/);
 });

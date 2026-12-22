@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <dimen name="switcher_radius">16dp</dimen>
-    <dimen name="card_radius">14dp</dimen>
-    <dimen name="button_radius">12dp</dimen>
-    <dimen name="pill_radius">999dp</dimen>
-</resources>

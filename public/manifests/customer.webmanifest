@@ -1,0 +1,28 @@
+{
+  "name": "Dera Shanwari — Order Online",
+  "short_name": "Dera Shanwari",
+  "description": "Order Karahi, BBQ, Tandoor, and Fast Food from Dera Shanwari.",
+  "start_url": "/?mode=customer",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0A0A0B",
+  "theme_color": "#C9A24B",
+  "icons": [
+    {
+      "src": "/branding/customer/customer-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/branding/customer/customer-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/branding/customer/customer-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

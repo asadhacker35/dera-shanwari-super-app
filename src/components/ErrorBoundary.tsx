@@ -4,15 +4,19 @@ import {formatStaffFriendlyError} from '../firebase';
 interface State {
   hasError: boolean;
   message: string;
+  details: string;
 }
 
 export class ErrorBoundary extends React.Component<{children: React.ReactNode}, State> {
-  state: State = {hasError: false, message: ''};
+  state: State = {hasError: false, message: '', details: ''};
 
   static getDerivedStateFromError(error: Error): State {
+    const rawMsg = String(error?.message || error || '');
+    const stack = String(error?.stack || '');
     return {
       hasError: true,
       message: formatStaffFriendlyError(error, 'An unexpected display error occurred. Please reload the app.'),
+      details: [rawMsg, stack].filter(Boolean).join('\n\n').slice(0, 2000),
     };
   }
 
@@ -22,26 +26,44 @@ export class ErrorBoundary extends React.Component<{children: React.ReactNode}, 
       message: String(error?.message || error || '').slice(0, 320),
       componentStack: (info.componentStack || '').slice(0, 500),
     });
+    if (info.componentStack) {
+      this.setState((prev) => ({
+        details: `${prev.details}\n\nComponent Stack:\n${info.componentStack}`.slice(0, 3000),
+      }));
+    }
   }
 
   private handleResetCacheAndReload = async () => {
     try {
       sessionStorage.removeItem('dera_chunk_reloaded');
+      sessionStorage.removeItem('dera_version_reloaded');
     } catch {
       // ignore storage errors
     }
     try {
-      if ('serviceWorker' in navigator) {
+      if (typeof localStorage !== 'undefined') {
+        const staleKeys: string[] = [];
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const k = localStorage.key(i);
+          if (k && /^dera_.*(cache|snapshot|version)/i.test(k)) staleKeys.push(k);
+        }
+        staleKeys.forEach((k) => localStorage.removeItem(k));
+      }
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         const regs = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(regs.map((r) => r.unregister().catch(() => false)));
+        await Promise.all((regs || []).map((r) => r.unregister().catch(() => false)));
       }
     } catch {
       // ignore SW errors
     }
     try {
-      if ('caches' in window) {
-        const keys = await caches.keys();
-        await Promise.all(keys.map((k) => caches.delete(k).catch(() => false)));
+      if (typeof window !== 'undefined' && window.caches && typeof window.caches.keys === 'function') {
+        const keys = await window.caches.keys();
+        await Promise.all((keys || []).map((k) => window.caches.delete(k).catch(() => false)));
       }
     } catch {
       // ignore cache errors
@@ -52,24 +74,37 @@ export class ErrorBoundary extends React.Component<{children: React.ReactNode}, 
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#F5F7FA] dark:bg-[#0B1120] text-[#172033] dark:text-slate-100 flex items-center justify-center p-6">
-          <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 shadow-sm rounded-xl max-w-lg w-full p-6 space-y-4">
-            <h1 className="text-lg font-bold text-[#DC2626] dark:text-rose-400">Application Recovery</h1>
-            <p className="text-sm text-[#667085] dark:text-slate-300 break-words">{this.state.message}</p>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                className="h-9 px-4 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white font-semibold text-xs transition cursor-pointer"
-              >
-                Reload App
-              </button>
+        <div className="min-h-screen bg-[var(--ds-bg)] text-[var(--ds-text)] flex items-center justify-center p-6">
+          <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-2xl max-w-lg w-full p-6 space-y-4">
+            <div className="space-y-1">
+              <p className="text-xs font-medium text-[var(--ds-accent)]">Dera Shanwari Super App</p>
+              <h1 className="text-lg font-semibold text-[var(--ds-text)]">Application Recovery</h1>
+            </div>
+            <p className="text-sm text-[var(--ds-text-muted)] break-words">{this.state.message}</p>
+            {this.state.details && (
+              <details className="rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] px-3 py-2 text-xs">
+                <summary className="cursor-pointer font-medium text-[var(--ds-text-muted)] select-none">
+                  Details
+                </summary>
+                <pre className="mt-2 whitespace-pre-wrap break-words font-mono text-[11px] text-[var(--ds-text-muted)] max-h-48 overflow-auto">
+                  {this.state.details}
+                </pre>
+              </details>
+            )}
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
               <button
                 type="button"
                 onClick={() => void this.handleResetCacheAndReload()}
-                className="h-9 px-4 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-[#172033] dark:text-slate-200 font-semibold text-xs transition cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl bg-[var(--ds-accent)] text-[#0A0A0B] font-semibold text-sm transition cursor-pointer hover:opacity-90"
               >
                 Clear Cache &amp; Reload
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="min-h-[44px] px-4 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] font-medium text-sm transition cursor-pointer hover:border-[var(--ds-text-muted)]"
+              >
+                Reload App
               </button>
             </div>
           </div>

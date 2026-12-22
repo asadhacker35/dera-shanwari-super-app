@@ -36,71 +36,71 @@ export type StaffActionSize = 'sm' | 'md' | 'lg';
 export type StaffSemanticTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'accent';
 
 export const STAFF_PALETTE = {
-  primary: '#0F172A',
-  primaryHover: '#1E293B',
-  secondary: '#475569',
-  accent: '#0D9488',
-  accentDark: '#0F766E',
-  canvasLight: '#F4F6F9',
-  canvasDark: '#0B1120',
+  primary: '#0A0A0B',
+  primaryHover: '#222226',
+  secondary: '#52525B',
+  accent: '#C9A24B',
+  accentDark: '#A88435',
+  canvasLight: '#F7F7F8',
+  canvasDark: '#000000',
   surfaceLight: '#FFFFFF',
-  surfaceDark: '#111827',
-  borderLight: '#E2E8F0',
-  borderDark: '#1E293B',
-  textPrimaryLight: '#0F172A',
-  textSecondaryLight: '#64748B',
+  surfaceDark: '#0E0E10',
+  borderLight: '#E4E4E7',
+  borderDark: '#27272A',
+  textPrimaryLight: '#0A0A0B',
+  textSecondaryLight: '#6B7280',
   success: '#16A34A',
   warning: '#D97706',
   danger: '#DC2626',
-  info: '#1D4ED8',
+  info: '#2563EB',
 } as const;
 
 export const STAFF_UI_TOKENS = {
-  canvas: 'bg-[#F4F6F9] text-[#0F172A] dark:bg-[#0B1120] dark:text-slate-100',
+  canvas: 'bg-[var(--ds-bg)] text-[var(--ds-text)]',
   header:
-    'bg-white/95 dark:bg-[#111827]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800',
-  card: 'bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.04)]',
+    'bg-[var(--ds-surface)]/95 backdrop-blur-md border-b border-[var(--ds-border)]',
+  card: 'bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl',
   cardSubtle:
-    'bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl',
+    'bg-[var(--ds-surface-2)] border border-[var(--ds-border)] rounded-xl',
   input:
-    'min-h-[42px] sm:min-h-[38px] w-full rounded-lg bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 px-3 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-600 dark:focus:border-teal-400 transition-colors',
+    'min-h-[44px] w-full rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] px-3 text-sm text-[var(--ds-text)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#C9A24B]/30 focus:border-[#C9A24B] transition-colors',
   select:
-    'min-h-[42px] sm:min-h-[38px] rounded-lg bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 px-3 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-600 dark:focus:border-teal-400 transition-colors',
+    'min-h-[44px] rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] px-3 text-sm text-[var(--ds-text)] focus:outline-none focus:ring-2 focus:ring-[#C9A24B]/30 focus:border-[#C9A24B] transition-colors',
   textarea:
-    'w-full rounded-lg bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 px-3 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-teal-600/25 focus:border-teal-600 dark:focus:border-teal-400 transition-colors',
-  divider: 'border-slate-200 dark:border-slate-800',
-  labelMuted: 'text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400',
+    'w-full rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] px-3 py-2.5 text-sm text-[var(--ds-text)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#C9A24B]/30 focus:border-[#C9A24B] transition-colors',
+  divider: 'border-[var(--ds-border)]',
+  labelMuted: 'text-[11px] font-semibold uppercase tracking-wider text-[var(--ds-text-muted)]',
   tableHeader:
-    'bg-slate-50 dark:bg-slate-900/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800',
+    'bg-[var(--ds-surface-2)] text-[11px] font-semibold uppercase tracking-wider text-[var(--ds-text-muted)] border-b border-[var(--ds-border)]',
   segmentedWrap:
-    'inline-flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800',
+    'inline-flex items-center gap-1 p-1 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)]',
   segmentedItemActive:
-    'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-[0_1px_2px_rgba(15,23,42,0.06)] font-semibold',
+    'bg-[var(--ds-surface)] text-[var(--ds-text)] shadow-sm font-semibold',
   segmentedItemIdle:
-    'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 font-medium',
+    'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] font-medium',
 } as const;
 
 const BUTTON_VARIANTS: Record<StaffActionVariant, string> = {
   primary:
-    'bg-[#0F172A] hover:bg-[#1E293B] text-white dark:bg-teal-600 dark:hover:bg-teal-500 dark:text-white border border-transparent',
+    'bg-[var(--ds-primary)] hover:opacity-90 text-[var(--ds-primary-text)] border border-transparent',
   accent:
-    'bg-teal-700 hover:bg-teal-800 text-white dark:bg-teal-600 dark:hover:bg-teal-500 dark:text-white border border-transparent',
+    'bg-[#C9A24B] hover:bg-[#B8903D] text-[#0A0A0B] border border-transparent',
   success:
-    'bg-emerald-700 hover:bg-emerald-800 text-white dark:bg-emerald-600 dark:hover:bg-emerald-500 dark:text-white border border-transparent',
+    'bg-[#16A34A] hover:bg-[#15803D] text-white border border-transparent',
   secondary:
-    'bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 dark:bg-slate-900 dark:hover:bg-slate-800 dark:text-slate-100 dark:border-slate-700',
+    'bg-[var(--ds-surface)] hover:bg-[var(--ds-surface-2)] text-[var(--ds-text)] border border-[var(--ds-border)]',
   outline:
-    'bg-transparent hover:bg-slate-100 text-slate-800 border border-slate-300 dark:hover:bg-slate-800 dark:text-slate-100 dark:border-slate-700',
+    'bg-transparent hover:bg-[var(--ds-surface-2)] text-[var(--ds-text)] border border-[var(--ds-border)]',
   danger:
-    'bg-red-600 hover:bg-red-700 text-white dark:bg-red-600 dark:hover:bg-red-500 dark:text-white border border-transparent',
+    'bg-[#DC2626] hover:bg-[#B91C1C] text-white border border-transparent',
   ghost:
-    'bg-transparent hover:bg-slate-100 text-slate-700 dark:hover:bg-slate-800 dark:text-slate-200 border border-transparent',
+    'bg-transparent hover:bg-[var(--ds-surface-2)] text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] border border-transparent',
 };
 
 const BUTTON_SIZES: Record<StaffActionSize, string> = {
-  sm: 'min-h-[38px] sm:min-h-[34px] px-3 py-1.5 text-xs gap-1.5',
-  md: 'min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs sm:text-sm gap-2',
-  lg: 'min-h-[46px] px-5 py-2.5 text-sm gap-2',
+  sm: 'min-h-[40px] sm:min-h-[36px] px-3 py-1.5 text-xs gap-1.5',
+  md: 'min-h-[44px] sm:min-h-[40px] px-4 py-2 text-xs sm:text-sm gap-2',
+  lg: 'min-h-[48px] px-5 py-2.5 text-sm gap-2',
 };
 
 export interface StaffActionButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
@@ -124,7 +124,7 @@ export const StaffActionButton: React.FC<StaffActionButtonProps> = ({
   <button
     type={type}
     disabled={disabled || loading}
-    className={`inline-flex items-center justify-center rounded-lg font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600/40 disabled:opacity-50 disabled:cursor-not-allowed ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[size]} ${fullWidth ? 'w-full' : ''} ${className}`}
+    className={`inline-flex items-center justify-center rounded-lg font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A24B]/45 disabled:opacity-50 disabled:cursor-not-allowed ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[size]} ${fullWidth ? 'w-full' : ''} ${className}`}
     {...rest}
   >
     {loading && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />}
@@ -227,18 +227,18 @@ export const StaffSurfaceCard: React.FC<StaffSurfaceCardProps> = ({
 );
 
 const STATUS_DOT_CLASS: Record<StaffSemanticTone, string> = {
-  neutral: 'bg-slate-400 dark:bg-slate-500',
+  neutral: 'bg-zinc-400 dark:bg-zinc-500',
   info: 'bg-blue-600 dark:bg-blue-400',
-  accent: 'bg-teal-600 dark:bg-teal-400',
+  accent: 'bg-[#C9A24B]',
   success: 'bg-emerald-600 dark:bg-emerald-400',
   warning: 'bg-amber-600 dark:bg-amber-400',
   danger: 'bg-red-600 dark:bg-red-400',
 };
 
 const STATUS_TEXT_CLASS: Record<StaffSemanticTone, string> = {
-  neutral: 'text-slate-600 dark:text-slate-300',
+  neutral: 'text-[var(--ds-text-muted)]',
   info: 'text-blue-700 dark:text-blue-300',
-  accent: 'text-teal-700 dark:text-teal-300',
+  accent: 'text-[#A88435] dark:text-[#C9A24B]',
   success: 'text-emerald-700 dark:text-emerald-300',
   warning: 'text-amber-700 dark:text-amber-300',
   danger: 'text-red-700 dark:text-red-300',
@@ -271,15 +271,15 @@ export const StaffSectionHeader: React.FC<{
   <div className={`flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3 ${className}`}>
     <div className="min-w-0">
       {eyebrow && (
-        <div className="text-[11px] font-semibold uppercase tracking-wider text-teal-700 dark:text-teal-400 mb-1">
+        <div className="text-[11px] font-semibold uppercase tracking-wider text-[#A88435] dark:text-[#C9A24B] mb-1">
           {eyebrow}
         </div>
       )}
-      <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
+      <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[var(--ds-text)] leading-tight">
         {title}
       </h2>
       {subtitle && (
-        <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1 max-w-2xl">
+        <p className="text-xs sm:text-sm text-[var(--ds-text-muted)] mt-1 max-w-2xl">
           {subtitle}
         </p>
       )}
@@ -300,7 +300,7 @@ export const StaffKpiStrip: React.FC<{
   className?: string;
 }> = ({items, className = ''}) => (
   <div
-    className={`grid grid-cols-2 lg:grid-cols-4 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800 overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${className}`}
+    className={`grid grid-cols-2 lg:grid-cols-4 bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-[var(--ds-border)] overflow-hidden ${className}`}
   >
     {items.map((item) => (
       <div key={item.label} className="px-4 py-3.5 min-w-0">
@@ -490,9 +490,9 @@ export const StaffToastStack: React.FC<{
 };
 
 export const StaffLoadingScreen: React.FC<{label: string}> = ({label}) => (
-  <div className="min-h-screen bg-[#F4F6F9] dark:bg-[#0B1120] text-[#0F172A] dark:text-slate-100 flex items-center justify-center p-5">
-    <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs px-5 py-4 text-sm font-semibold flex items-center gap-3">
-      <Loader2 className="w-4 h-4 text-teal-600 dark:text-teal-400 animate-spin shrink-0" />
+  <div className="min-h-screen bg-[var(--ds-bg)] text-[var(--ds-text)] flex items-center justify-center p-5">
+    <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl px-5 py-4 text-sm font-semibold flex items-center gap-3">
+      <Loader2 className="w-4 h-4 text-[#C9A24B] animate-spin shrink-0" />
       <span>{label}</span>
     </div>
   </div>

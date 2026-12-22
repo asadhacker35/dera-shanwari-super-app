@@ -347,6 +347,12 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
+    match /reviews/{reviewId} {
+      allow get, list: if isAdmin() || isCounter();
+      allow create: if isValidOrderReview(request.resource.data);
+      allow update, delete: if isAdmin();
+    }
+
     // 8. Riders, Waiters & Delivery Assignments (strict self-isolation)
     match /riders/{riderId} {
       allow get: if isAdmin() || isCounter() || (isSignedIn() && request.auth.uid == riderId);
@@ -401,6 +407,20 @@ service cloud.firestore {
       allow delete: if isOwner();
     }
 
+    match /riderSOS/{sosId} {
+      allow get, list: if isAdmin() || isCounter();
+      allow create: if isRider() && request.resource.data.riderId == request.auth.uid;
+      allow update: if isAdmin() || isCounter();
+      allow delete: if isOwner();
+    }
+
+    match /riderDevices/{deviceId} {
+      allow get: if isAdmin() || isCounter() || (isSignedIn() && request.auth.uid == deviceId);
+      allow list: if isAdmin() || isCounter();
+      allow create, update: if isAdmin() || isCounter() || (isRider() && request.auth.uid == deviceId);
+      allow delete: if isAdmin() || (isSignedIn() && request.auth.uid == deviceId);
+    }
+
     // 9. Print jobs, notifications & device sync state
     match /printJobs/{jobId} {
       allow get, list: if isStaff();
@@ -438,6 +458,10 @@ service cloud.firestore {
       allow delete: if isOwner();
     }
 
+    match /heldSales/{saleId} {
+      allow get, list, create, update, delete: if isAdmin() || isCounter();
+    }
+
     match /inventoryItems/{itemId} {
       allow get, list: if isAdmin() || isCounter();
       allow create, update: if isAdmin() || isCounter();
@@ -467,6 +491,12 @@ service cloud.firestore {
     }
 
     // 11. Security, Audit & Backups (immutable logs)
+    match /auditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isStaff();
+      allow update, delete: if false;
+    }
+
     match /permissionAuditLogs/{logId} {
       allow get, list: if isAdmin();
       allow create: if isOwner();

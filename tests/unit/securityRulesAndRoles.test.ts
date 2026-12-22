@@ -258,7 +258,6 @@ test('firestore.rules & app code: strictly enforce exact Primary Owner Gmail (de
   assert.equal(isPrimaryOwnerEmail(null), false);
 
   const rules = fs.readFileSync(path.join(ROOT_DIR, 'firestore.rules'), 'utf8');
-  const dbRules = fs.readFileSync(path.join(ROOT_DIR, 'database/firestore.rules'), 'utf8');
   const storageRules = fs.readFileSync(path.join(ROOT_DIR, 'storage.rules'), 'utf8');
   const firebaseTs = fs.readFileSync(path.join(ROOT_DIR, 'src/firebase.ts'), 'utf8');
   const serverTs = fs.readFileSync(path.join(ROOT_DIR, 'server.ts'), 'utf8');
@@ -266,8 +265,6 @@ test('firestore.rules & app code: strictly enforce exact Primary Owner Gmail (de
   // Single bootstrapped primary owner email (confirmed main Gmail only)
   assert.ok(rules.includes('derashanwariresturantfastfood@gmail.com'));
   assert.equal(rules.includes('derashanwarirestaurantfastfood@gmail.com'), false);
-  assert.ok(dbRules.includes('derashanwariresturantfastfood@gmail.com'));
-  assert.equal(dbRules.includes('derashanwarirestaurantfastfood@gmail.com'), false);
   assert.ok(storageRules.includes("authEmailLower() == 'derashanwariresturantfastfood@gmail.com'"));
   assert.equal(storageRules.includes('derashanwarirestaurantfastfood@gmail.com'), false);
   assert.equal(firebaseTs.includes('derashanwarirestaurantfastfood@gmail.com'), false);
@@ -399,5 +396,5 @@ test('storage.rules, firestore.indexes.json, and firebase.json: static security 
   assert.equal(firebaseJson.firestore.rules, 'firestore.rules');
   assert.equal(firebaseJson.firestore.indexes, 'firestore.indexes.json');
   assert.equal(firebaseJson.storage.rules, 'storage.rules');
-  assert.ok(firebaseJson.functions.some((f) => f.source === 'functions'));
+  assert.equal(firebaseJson.functions, undefined);
 });

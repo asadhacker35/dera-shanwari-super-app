@@ -230,13 +230,13 @@ test('Deployed firestore.rules enforces server-side Waiter, Counter, and Rider r
   const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
   const rules = fs.readFileSync(rulesPath, 'utf8');
 
-  assert.match(rules, /function isCounterStaff\(\)/);
-  assert.match(rules, /match \/orders\/\{orderId\}[\s\S]*?allow delete:\s*if isValidId\(orderId\) && isAdmin\(\);/);
-  assert.match(rules, /match \/tables\/\{tableId\}[\s\S]*?isApprovedWaiter\(\) &&[\s\S]*?incoming\(\)\.status == 'occupied'/);
-  assert.match(rules, /(?:cashHandoverStatus|get\('cashHandoverStatus',\s*''\))\s*!=\s*'received_at_counter'/);
-  assert.match(rules, /match \/expenses\/\{expenseId\}[\s\S]*?allow get, list:\s*if isAdmin\(\);/);
-  assert.match(rules, /match \/cashSessions\/\{sessionId\}[\s\S]*?allow get, list:\s*if isAdmin\(\);/);
-  assert.match(rules, /match \/inventoryItems\/\{itemId\}[\s\S]*?allow get, list:\s*if isAdmin\(\);/);
+  assert.match(rules, /function isCounter\(\)/);
+  assert.match(rules, /match \/orders\/\{orderId\}[\s\S]*?allow delete:\s*if isOwner\(\);/);
+  assert.match(rules, /match \/tables\/\{tableId\}[\s\S]*?isWaiter\(\)[\s\S]*?canReleaseTables\(\)/);
+  assert.match(rules, /match \/orders\/\{orderId\}[\s\S]*?isRider\(\)[\s\S]*?codCollectedPkr/);
+  assert.match(rules, /match \/expenses\/\{expenseId\}[\s\S]*?allow get, list:\s*if isAdmin\(\) \|\| isCounter\(\);/);
+  assert.match(rules, /match \/cashSessions\/\{sessionId\}[\s\S]*?allow get, list:\s*if isAdmin\(\) \|\| isCounter\(\);/);
+  assert.match(rules, /match \/inventoryItems\/\{itemId\}[\s\S]*?allow get, list:\s*if isAdmin\(\) \|\| isCounter\(\);/);
   assert.match(rules, /match \/staff\/\{staffId\}[\s\S]*?allow get, list:\s*if isAdmin\(\);/);
   assert.match(rules, /match \/deviceSyncState\/\{deviceId\}/);
 });
@@ -343,20 +343,22 @@ test('Gmail RBAC email normalization, validation, and firestore.rules authorized
   assert.equal(isValidStaffEmailFormat('not-an-email'), false);
 
   const rules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
-  assert.match(rules, /match \/authorizedEmails\/\{emailKey\}/);
+  assert.match(rules, /match \/authorizedEmails\/\{emailId\}/);
   assert.match(rules, /match \/permissionAuditLogs\/\{logId\}/);
   assert.match(rules, /match \/riderDevices\/\{deviceId\}/);
-  assert.match(rules, /function hasActiveEmailRole\(allowedRoles\)/);
+  assert.match(rules, /function staffHasRole\(roleName\)/);
   assert.match(rules, /(?:data\.status|get\('status',\s*''\)) == 'active'/);
   assert.match(rules, /allow update, delete:\s*if false;/); // immutable permissionAuditLogs
 });
 
-test('Rider pre-accept push notification payload strictly strips customer phone & address PII', () => {
+test('Rider assignment push payload includes approved summary and strictly strips customer phone & GPS', () => {
   const order = makeOrder({
     orderNumber: 'DS-9991',
-    customerName: 'Secret Customer',
+    customerName: 'Usman',
     customerPhone: '03007776666',
-    deliveryAddress: 'House 88, Secret Street, Islamabad',
+    deliveryAddress: 'Block C, Model Town, DGK',
+    deliveryLat: 30.0561,
+    deliveryLng: 70.6348,
     paymentMethod: 'Cash',
     paymentStatus: 'unpaid',
     totalPkr: 3200,
@@ -369,11 +371,13 @@ test('Rider pre-accept push notification payload strictly strips customer phone 
   });
   const serialized = JSON.stringify(push);
   assert.equal(serialized.includes('03007776666'), false);
-  assert.equal(serialized.includes('Secret Street'), false);
-  assert.equal(serialized.includes('Secret Customer'), false);
+  assert.equal(serialized.includes('30.0561'), false);
+  assert.equal(serialized.includes('70.6348'), false);
+  assert.equal(serialized.includes('Usman'), true);
+  assert.equal(serialized.includes('Block C, Model Town, DGK'), true);
+  assert.equal(serialized.includes('COD Rs 3,200'), true);
   assert.equal(push.eventId, 'evt_push_1');
   assert.equal(push.orderId, order.id);
-  assert.equal(/\b(?:3200|3,200|pkr|rs|cod|collect cash)\b/i.test(serialized), false);
 
   const paidOrder = makeOrder({
     orderNumber: 'DS-9992',
@@ -387,7 +391,7 @@ test('Rider pre-accept push notification payload strictly strips customer phone 
     riderId: 'rider_1',
     eventId: 'evt_push_2',
   });
-  assert.equal(/\b(?:pkr|rs|cod|online paid|payment)\b/i.test(JSON.stringify(paidPush)), false);
+  assert.equal(JSON.stringify(paidPush).includes('ONLINE PAID — do not collect cash'), true);
 });
 
 test('Firebase client enforces experimentalForceLongPolling and persistent auth; Admin disables auto-print', () => {
@@ -397,9 +401,10 @@ test('Firebase client enforces experimentalForceLongPolling and persistent auth;
   assert.match(firebaseSrc, /indexedDBLocalPersistence/);
 
   const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  const adminShellSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AdminPortalShell.tsx'), 'utf8');
   assert.match(appSrc, /<AdminDataProvider disableAutoPrint>\s*<AdminAppShell/);
-  assert.match(appSrc, /case 'counter_monitor':/);
-  assert.match(appSrc, /case 'access_control':/);
+  assert.match(adminShellSrc, /case 'counter_monitor':/);
+  assert.match(adminShellSrc, /case 'access_control':/);
 });
 
 // 10. Counter App "Order no longer exists" Root-Cause Fix & Mark Ready Verification
@@ -835,7 +840,7 @@ test('Waiter, Rider, Customer, and Admin apps enforce strict operational invaria
   const riderSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/RiderApp.tsx'), 'utf8');
   assert.match(riderSrc, /incompleteReason:\s*'delivery_failed'/);
   assert.match(riderSrc, /activeOrderId:\s*''/);
-  assert.match(riderSrc, /currentCashStatus === 'submitted_by_rider' \|\| currentCashStatus === 'received_at_counter'/);
+  assert.match(riderSrc, /cashHandoverStatus:\s*'with_rider'/);
   assert.doesNotMatch(riderSrc, /rawbtPrint|triggerSystemPrintWindow|window\.print/);
 
   const customerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CustomerApp.tsx'), 'utf8');

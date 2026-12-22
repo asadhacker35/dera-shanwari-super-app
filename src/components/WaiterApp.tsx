@@ -43,6 +43,12 @@ import {
   X,
 } from 'lucide-react';
 import {deleteUser} from 'firebase/auth';
+import {
+  clearFastSessionMarker,
+  readValidFastSessionMarker,
+  saveFastSessionMarker,
+} from '../lib/fastAuthSession';
+import {Skeleton} from '../design';
 import {useAdminData} from '../context/AdminDataContext';
 import {auth, firebaseConfig} from '../firebase';
 import {usePWAInstall} from '../hooks/usePWA';
@@ -1115,9 +1121,38 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
   // (Approved waiters stay unlocked offline via cached session)
   // ------------------------------------------------------------------
   const hasWaiterAccess = embedded || isApprovedWaiter || isAuthorizedAdmin;
+  const fastWaiterOk =
+    typeof window !== 'undefined' &&
+    Boolean(user && readValidFastSessionMarker('waiter', user.uid));
+
+  useEffect(() => {
+    if (embedded || !authReady) return;
+    if (hasWaiterAccess && user?.email) {
+      saveFastSessionMarker({
+        uid: user.uid,
+        email: user.email,
+        role: isAuthorizedAdmin ? 'owner' : 'waiter',
+        portal: 'waiter',
+      });
+    } else if (!hasWaiterAccess) {
+      clearFastSessionMarker('waiter');
+    }
+  }, [embedded, authReady, hasWaiterAccess, user?.uid, user?.email, isAuthorizedAdmin]);
 
   if (!embedded && !hasWaiterAccess) {
-    // 1. Brief auth initialization check (skipped instantly for cached approved waiters)
+    // 1. Instant skeleton shell for returning approved Waiters
+    if (!authReady && fastWaiterOk) {
+      return (
+        <div className="min-h-screen bg-[var(--ds-bg)] p-4 space-y-4">
+          <Skeleton className="h-14 w-full rounded-xl" />
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <Skeleton className="h-24 w-full rounded-xl" />
+            <Skeleton className="h-24 w-full rounded-xl" />
+            <Skeleton className="h-24 w-full rounded-xl" />
+          </div>
+        </div>
+      );
+    }
     if (!authReady) {
       return <StaffLoadingScreen label="Checking Waiter access..." />;
     }
@@ -1131,8 +1166,8 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       const isSuspended = waiterProfile?.status === 'suspended';
 
       return (
-        <div className="min-h-screen bg-[#070b14] text-slate-100 flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-3xl bg-[#0d1629] border border-slate-800 shadow-2xl p-5 sm:p-6 space-y-5">
+        <div className="min-h-screen bg-[var(--ds-surface)] text-slate-100 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-3xl bg-[var(--ds-surface)] border border-slate-800 shadow-2xl p-5 sm:p-6 space-y-5">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 {user.photoURL ? (
@@ -1316,38 +1351,31 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     return (
       <StaffLoginShell
         portal="waiter"
-        title={settings.name || 'Dera Shanwari'}
-        subtitle="Waiter Ordering Terminal · Staff Access Only"
+        title="Dera Shanwari Waiter"
         logoSrc="./branding/waiter/waiter-logo.svg"
         logoFallbackSrc="./branding/waiter/waiter-icon-192.png"
-        roleSummaryTitle="Protected by Admin Approval"
-        roleSummaryText="Sign in with Google to send your approval request to Admin. Once approved, take table orders Online & Offline with automatic sync, or try the interactive Waiter demo."
         signInLabel={isSigningIn ? 'Signing in...' : 'Sign in with Google'}
         signInDisabled={!isOnline}
         signInLoading={isSigningIn}
         onSignIn={() => void handleWaiterSignIn()}
         onRedirectSignIn={() => void signInWithGoogleRedirect()}
-        redirectLabel="Try Redirect Login (Mobile Backup)"
-        onExploreDemo={() => onExploreDemo?.()}
-        demoLabel="Explore Demo"
-        demoDescription="Test table selection, menu ordering, order notes, and offline queue sync with isolated sample data."
+        onExploreDemo={onExploreDemo}
+        demoLabel="Try demo"
         onBackToCustomer={onBackToCustomer || onOpenCustomerMenu}
         extraAlerts={waiterExtraAlerts}
-        secondaryActions={waiterSecondaryActions}
-        footerNote="Dera Shanwari Floor Service Terminal"
       />
     );
   }
 
   return (
     <div
-      className={`staff-portal-root w-full max-w-full min-w-0 overflow-x-clip flex flex-col font-sans text-[#0F172A] dark:text-slate-100 ${
-        embedded ? 'pb-28' : 'min-h-screen bg-[#F4F6F9] dark:bg-[#0B1120] pb-28'
+      className={`staff-portal-root w-full max-w-full min-w-0 overflow-x-clip flex flex-col font-sans text-[var(--ds-text)] ${
+        embedded ? 'pb-28' : 'min-h-screen bg-[var(--ds-bg)] pb-28'
       }`}
     >
       {/* Standalone Compact Top Bar (Hidden when embedded inside AdminLayout to avoid double sticky headers) */}
       {!embedded && (
-        <header className="sticky top-0 z-30 w-full bg-white/95 dark:bg-[#111827]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
+        <header className="sticky top-0 z-30 w-full bg-[var(--ds-surface)]/95 backdrop-blur-md border-b border-[var(--ds-border)] px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <img
               src="./branding/waiter/waiter-logo.svg"
@@ -1359,7 +1387,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                   target.src = './branding/waiter/waiter-icon-192.png';
                 }
               }}
-              className="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-[#0F172A] shrink-0"
+              className="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-[var(--ds-surface)] shrink-0"
             />
             <div className="min-w-0">
               <div className="font-bold text-sm text-slate-900 dark:text-white truncate leading-tight">
@@ -1453,7 +1481,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         }`}
       >
         {/* Top Mode Switcher: Take Order (Menu) vs Active & Completed Orders (Offline Print + Complete) */}
-        <div className="w-full min-w-0 grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[#0d1629] border border-slate-800">
+        <div className="w-full min-w-0 grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[var(--ds-surface)] border border-slate-800">
           <button
             type="button"
             onClick={() => setActiveView('menu')}
@@ -1593,7 +1621,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         {activeView === 'orders' ? (
           /* ===================== ACTIVE TABLE ORDERS ONLY (NO COMPLETE/TABLE-FREE, NO HISTORY) ===================== */
           <div className="w-full min-w-0 space-y-4">
-            <div className="rounded-2xl bg-[#1E3A8A]/30 border border-[#3B82F6]/35 px-3.5 py-2.5 text-xs text-blue-100">
+            <div className="rounded-2xl bg-[var(--ds-accent)]/30 border border-[var(--ds-accent)]/35 px-3.5 py-2.5 text-xs text-blue-100">
               <strong className="text-white">Table Ordering Role:</strong> Waiters add items and
               print Kitchen Tickets. Only <strong className="text-white">Counter App</strong> can
               settle bills and free occupied tables.
@@ -1608,7 +1636,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               </div>
 
               {activeDineInOrders.length === 0 ? (
-                <div className="rounded-xl bg-[#111827] border border-slate-800">
+                <div className="rounded-xl bg-[var(--ds-surface)] border border-slate-800">
                   <StaffEmptyState
                     icon={<UtensilsCrossed className="w-5 h-5" />}
                     title="No active table orders right now"
@@ -1638,7 +1666,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                         className={`min-w-0 rounded-xl p-4 space-y-3 border transition-colors ${
                           isReadyToServe
                             ? 'bg-emerald-950/30 border-emerald-500/60'
-                            : 'bg-[#111827] border-slate-800'
+                            : 'bg-[var(--ds-surface)] border-slate-800'
                         }`}
                       >
                         {isReadyToServe && (
@@ -1737,7 +1765,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                               if (ord.guestCount) setGuestCount(ord.guestCount);
                               setActiveView('menu');
                             }}
-                            className="h-10 px-2 rounded-xl bg-[#2563EB] hover:bg-[#3B82F6] text-white text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer"
+                            className="h-10 px-2 rounded-xl bg-[var(--ds-accent)] hover:bg-[var(--ds-accent)] text-white text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5 shrink-0" />
                             <span>Add Items</span>
@@ -1754,7 +1782,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           /* ===================== MENU & TABLE ORDERING VIEW ===================== */
           <>
             {/* Compact Table, Guests & Waiter Control Card (100% fits 320px+ screens) */}
-            <section className="w-full min-w-0 rounded-2xl bg-[#0d1629]/95 border border-cyan-500/25 p-3 space-y-2.5 shadow-sm">
+            <section className="w-full min-w-0 rounded-2xl bg-[var(--ds-surface)]/95 border border-cyan-500/25 p-3 space-y-2.5 shadow-sm">
               {/* Row 1: Table Summary + Guest Counter + Waiter Badge */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
@@ -2044,7 +2072,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                 className={`h-10 px-3.5 rounded-xl text-xs font-bold whitespace-nowrap flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
                   selectedDept === 'All'
                     ? 'bg-cyan-400 text-slate-950 shadow-sm font-extrabold'
-                    : 'bg-[#0d1629] text-slate-300 border border-slate-700/80 hover:border-slate-600'
+                    : 'bg-[var(--ds-surface)] text-slate-300 border border-slate-700/80 hover:border-slate-600'
                 }`}
               >
                 <span>🍽️</span>
@@ -2061,7 +2089,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                     className={`h-10 px-3.5 rounded-xl text-xs font-bold whitespace-nowrap flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
                       isSel
                         ? 'bg-cyan-400 text-slate-950 shadow-sm font-extrabold'
-                        : 'bg-[#0d1629] text-slate-300 border border-slate-700/80 hover:border-slate-600'
+                        : 'bg-[var(--ds-surface)] text-slate-300 border border-slate-700/80 hover:border-slate-600'
                     }`}
                   >
                     <span>{getDeptIcon(dept)}</span>
@@ -2076,7 +2104,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                 className={`h-10 px-3.5 rounded-xl text-xs font-bold whitespace-nowrap flex items-center gap-1.5 transition cursor-pointer shrink-0 ${
                   selectedDept === 'Karahi'
                     ? 'bg-amber-400 text-slate-950 shadow-sm font-extrabold'
-                    : 'bg-[#0d1629] text-amber-300 border border-amber-500/35 hover:border-amber-400'
+                    : 'bg-[var(--ds-surface)] text-amber-300 border border-amber-500/35 hover:border-amber-400'
                 }`}
               >
                 <span>🍲</span>
@@ -2092,7 +2120,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search Karahi, BBQ, Biryani, Naan, Drinks..."
-                className="w-full h-11 bg-[#0d1629] border border-slate-700/80 rounded-2xl pl-10 pr-10 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+                className="w-full h-11 bg-[var(--ds-surface)] border border-slate-700/80 rounded-2xl pl-10 pr-10 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
               />
               {searchQuery && (
                 <button
@@ -2108,7 +2136,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
 
             {/* Universal Mobile-Compatible Dish Cards Grid */}
             {visibleItems.length === 0 ? (
-              <div className="w-full rounded-2xl bg-[#0d1629] border border-slate-800 p-8 text-center space-y-2">
+              <div className="w-full rounded-2xl bg-[var(--ds-surface)] border border-slate-800 p-8 text-center space-y-2">
                 <div className="text-sm font-bold text-white">No dishes match your search</div>
                 <button
                   type="button"
@@ -2137,7 +2165,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                   return (
                     <div
                       key={item.id}
-                      className={`min-w-0 w-full overflow-hidden rounded-2xl bg-[#0d1629] border transition-all flex flex-col ${
+                      className={`min-w-0 w-full overflow-hidden rounded-2xl bg-[var(--ds-surface)] border transition-all flex flex-col ${
                         totalItemQty > 0
                           ? 'border-cyan-400/60 shadow-md shadow-cyan-500/10'
                           : 'border-slate-800 hover:border-cyan-500/35'
@@ -2241,7 +2269,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
 
       {/* Compact Sticky Bottom Order Tray Bar (Shown on Menu tab when cart has items) */}
       {activeView === 'menu' && cart.length > 0 && (
-        <div className="fixed bottom-0 inset-x-0 z-40 bg-[#0b1324]/98 backdrop-blur-lg border-t border-cyan-400/40 shadow-2xl">
+        <div className="fixed bottom-0 inset-x-0 z-40 bg-[var(--ds-surface)]/98 backdrop-blur-lg border-t border-cyan-400/40 shadow-2xl">
           {/* Expandable Tray Sheet */}
           {trayExpanded && (
             <div className="max-w-7xl mx-auto px-3 sm:px-5 pt-3 pb-2 border-b border-slate-800 space-y-3 max-h-[55vh] overflow-y-auto">
@@ -2397,7 +2425,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       {/* Portion / Variant Selector Modal */}
       {variantModalItem && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/80 backdrop-blur-sm">
-          <div className="bg-[#0c1427] border-t sm:border border-cyan-500/30 rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 space-y-4 shadow-2xl max-h-[85vh] overflow-y-auto">
+          <div className="bg-[var(--ds-surface)] border-t sm:border border-cyan-500/30 rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 space-y-4 shadow-2xl max-h-[85vh] overflow-y-auto">
             <div className="flex items-center justify-between gap-3 border-b border-slate-800 pb-3">
               <div className="min-w-0">
                 <h3 className="font-bold text-white text-base truncate">{variantModalItem.name}</h3>
@@ -2456,7 +2484,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           onClick={() => setProfileModalOpen(false)}
         >
           <div
-            className="bg-[#0c1427] border border-cyan-500/35 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl"
+            className="bg-[var(--ds-surface)] border border-cyan-500/35 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-3 border-b border-slate-800 pb-3">
@@ -2581,7 +2609,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       {/* iOS Safari Add to Home Screen Guide */}
       {showIOSInstall && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="bg-[#0c1427] border border-cyan-500/35 rounded-2xl max-w-sm w-full p-5 space-y-3 shadow-2xl">
+          <div className="bg-[var(--ds-surface)] border border-cyan-500/35 rounded-2xl max-w-sm w-full p-5 space-y-3 shadow-2xl">
             <h3 className="text-base font-bold text-white">Install Waiter App on iPhone / iPad</h3>
             <p className="text-xs text-slate-300 leading-relaxed">
               1. Tap the <strong>Share</strong> icon in Safari.
@@ -2614,7 +2642,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               );
         return (
           <div className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-3">
-            <div className="w-full max-w-md bg-[#0c1427] border border-cyan-500/35 rounded-2xl p-4 space-y-3 shadow-2xl max-h-[88vh] flex flex-col">
+            <div className="w-full max-w-md bg-[var(--ds-surface)] border border-cyan-500/35 rounded-2xl p-4 space-y-3 shadow-2xl max-h-[88vh] flex flex-col">
               <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
                 <div>
                   <h3 className="text-sm font-extrabold text-white">
@@ -2687,7 +2715,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       {/* Waiter RawBT Printer Settings Modal */}
       {printerModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-3">
-          <div className="w-full max-w-sm bg-[#0c1427] border border-cyan-500/35 rounded-2xl p-4 space-y-3 shadow-2xl">
+          <div className="w-full max-w-sm bg-[var(--ds-surface)] border border-cyan-500/35 rounded-2xl p-4 space-y-3 shadow-2xl">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-extrabold text-white">Waiter RawBT Printer Setup</h3>
               <button
@@ -2762,7 +2790,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           aria-modal="true"
           aria-labelledby="waiter-transfer-modal-title"
         >
-          <div className="w-full max-w-md bg-[#0c1427] border border-amber-500/40 rounded-2xl p-4 space-y-3.5 shadow-2xl">
+          <div className="w-full max-w-md bg-[var(--ds-surface)] border border-amber-500/40 rounded-2xl p-4 space-y-3.5 shadow-2xl">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/35 flex items-center justify-center text-amber-300 shrink-0">

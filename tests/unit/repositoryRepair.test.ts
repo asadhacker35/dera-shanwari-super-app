@@ -19,10 +19,9 @@ describe('Repository Repair Verification (Findings A–H)', () => {
     assert.doesNotMatch(src, /actorEmail:\s*savedAddress\?\.name\s*\|\|\s*'customer'/);
   });
 
-  it('B: firestore.rules and database/firestore.rules remain byte-identical and protect operational orders collection', () => {
+  it('B: single root firestore.rules protects operational orders collection', () => {
     const rootRules = read('firestore.rules');
-    const dbRules = read('database/firestore.rules');
-    assert.equal(rootRules, dbRules);
+    assert.equal(fs.existsSync(path.join(ROOT, 'database/firestore.rules')), false);
     assert.equal(rootRules.includes('match /orders/{orderId}'), true);
     assert.match(rootRules, /allow read, write: if false;/);
 
@@ -115,10 +114,8 @@ describe('Repository Repair Verification (Findings A–H)', () => {
     );
   });
 
-  it('D: firestore.rules defines authorizedEmails RBAC and stays byte-identical with database/firestore.rules', () => {
+  it('D: single root firestore.rules defines authorizedEmails RBAC and default deny', () => {
     const rootRules = read('firestore.rules');
-    const mirrorRules = read('database/firestore.rules');
-    assert.equal(rootRules, mirrorRules);
     assert.equal(rootRules.includes('match /authorizedEmails/{emailId}'), true);
     assert.match(rootRules, /allow read, write: if false;/);
   });
@@ -143,21 +140,20 @@ describe('Repository Repair Verification (Findings A–H)', () => {
     assert.equal(firebaseJson.firestore?.indexes, 'firestore.indexes.json');
   });
 
-  it('F: .github/workflows/static.yml builds and tests with Node 22, uploads dist only, and gates Firebase deploy on secret', () => {
+  it('F: .github/workflows/static.yml builds and tests frontend with Node 22, uploads dist only, and never auto-deploys functions/rules', () => {
     const wf = read('.github/workflows/static.yml');
     assert.match(wf, /node-version:\s*"22"/);
     assert.match(wf, /npm ci/);
     assert.match(wf, /npm run lint/);
-    assert.match(wf, /tsx --test/);
+    assert.match(wf, /npm test/);
     assert.match(wf, /VITE_APP_MODE:\s*dual/);
-    assert.match(wf, /VITE_BASE_PATH:\s*\/dera-shanwari-super-app\//);
+    assert.match(wf, /VITE_API_BASE_URL:/);
     assert.match(wf, /cp dist\/index\.html dist\/404\.html/);
     assert.match(wf, /touch dist\/\.nojekyll/);
     assert.match(wf, /path:\s*dist\b/);
     assert.doesNotMatch(wf, /path:\s*'\.'/);
-    assert.match(wf, /FIREBASE_SERVICE_ACCOUNT_GEN_LANG_CLIENT_0720723059/);
-    assert.match(wf, /VITE_BASE_PATH:\s*\/\n/);
-    assert.match(wf, /has_firebase_secret == 'true'/);
+    assert.doesNotMatch(wf, /--only[^\n]*functions/);
+    assert.doesNotMatch(wf, /firestore:rules/);
   });
 
   it('G: assignRiderToOrder enforces Counter/Super Admin role and rejects missing or unapproved riders without creating partial docs', () => {

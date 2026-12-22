@@ -1,4 +1,3 @@
-import {jsPDF} from 'jspdf';
 import {
   FOOD_DEPARTMENTS,
   MENU_PRIMARY_CATEGORIES,
@@ -568,6 +567,8 @@ export function generateOperationsPdfReport(params: {
   };
   fileName?: string;
 }) {
+  void (async () => {
+  const {jsPDF} = await import('jspdf');
   const {
     title,
     periodLabel,
@@ -733,9 +734,12 @@ export function generateOperationsPdfReport(params: {
   doc.save(
     fileName || `dera-shanwari-report-${periodLabel.replace(/[^a-zA-Z0-9_-]+/g, '_')}.pdf`,
   );
+  })();
 }
 
 export function downloadDailyReportArchivePdf(report: DailyReportRecord, settings: RestaurantSettings) {
+  void (async () => {
+  const {jsPDF} = await import('jspdf');
   const doc = new jsPDF();
   let y = 16;
 
@@ -825,9 +829,12 @@ export function downloadDailyReportArchivePdf(report: DailyReportRecord, setting
   }
 
   doc.save(`dera-shanwari-daily-${report.cycleKey.replace(/[^a-zA-Z0-9_-]+/g, '_')}.pdf`);
+  })();
 }
 
 export function generateReceiptPdf(receiptText: string, orderNumber: string) {
+  void (async () => {
+  const {jsPDF} = await import('jspdf');
   const doc = new jsPDF({unit: 'mm', format: [80, 180]});
   doc.setFont('courier', 'normal');
   doc.setFontSize(8);
@@ -842,6 +849,7 @@ export function generateReceiptPdf(receiptText: string, orderNumber: string) {
     y += 4;
   }
   doc.save(`receipt-${orderNumber}.pdf`);
+  })();
 }
 
 export function downloadCustomerKhataStatementPdf(params: {
@@ -853,6 +861,8 @@ export function downloadCustomerKhataStatementPdf(params: {
   settings: RestaurantSettings;
   filterLabel?: string;
 }) {
+  void (async () => {
+  const {jsPDF} = await import('jspdf');
   const {customer, transactions, settings, filterLabel = 'All Time'} = params;
   const doc = new jsPDF();
   let y = 16;
@@ -899,4 +909,5 @@ export function downloadCustomerKhataStatementPdf(params: {
 
   const safeName = (customer.name || 'customer').replace(/[^a-zA-Z0-9_-]+/g, '_');
   doc.save(`khata-statement-${safeName}-${getKarachiDateKey()}.pdf`);
+  })();
 }

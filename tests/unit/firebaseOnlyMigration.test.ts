@@ -45,10 +45,9 @@ test('Complete Supabase removal: zero Supabase files, dirs, or dependencies rema
   assert.doesNotMatch(envExample, /SUPABASE/i);
 });
 
-test('Firebase-only rules: firestore.rules and database/firestore.rules are byte-identical and enforce RBAC', () => {
+test('Firebase-only rules: single root firestore.rules enforces RBAC', () => {
   const rootRules = fs.readFileSync(path.join(ROOT, 'firestore.rules'), 'utf8');
-  const dbRules = fs.readFileSync(path.join(ROOT, 'database/firestore.rules'), 'utf8');
-  assert.equal(rootRules, dbRules);
+  assert.equal(fs.existsSync(path.join(ROOT, 'database/firestore.rules')), false);
 
   // Exact Primary Owner lock
   assert.match(rootRules, /derashanwariresturantfastfood@gmail\.com/);
