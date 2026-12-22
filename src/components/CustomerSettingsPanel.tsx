@@ -881,8 +881,6 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
   };
 
   const displayName = profile.name || savedAddress?.name || googleUser?.displayName || 'Guest Diner';
-  const displayPhone = profile.phone || savedAddress?.phone || 'No mobile added yet';
-  const displayEmail = profile.email || googleUser?.email || 'No email added yet';
   const avatarUrl = googleUser?.photoURL || profile.photoUrl;
   const initials = displayName
     .split(/\s+/)
@@ -895,37 +893,34 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
   const phoneNum = settings.phone || settings.officialWhatsApp || '';
 
   return (
-    <section className="max-w-3xl mx-auto space-y-4 pb-6">
-      {/* Top Profile Card — Warm Charcoal & Saffron Gold */}
-      <div className="rounded-3xl bg-gradient-to-br from-stone-950 via-stone-900 to-amber-950/90 border border-amber-500/25 p-5 sm:p-6 text-white shadow-xl relative overflow-hidden">
-        <div className="absolute -top-12 -right-12 w-40 h-40 rounded-full bg-amber-500/15 blur-2xl pointer-events-none" />
-        <div className="relative z-10 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5 min-w-0">
+    <section className="max-w-2xl mx-auto space-y-3 pb-6">
+      {/* Compact Clean Profile Card */}
+      <div className="rounded-2xl bg-white border border-stone-200/80 p-4 shadow-xs">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             {avatarUrl ? (
               <img
                 src={avatarUrl}
                 alt={displayName}
                 referrerPolicy="no-referrer"
-                className="w-16 h-16 rounded-2xl object-cover border-2 border-amber-400/60 shadow-md shrink-0"
+                className="w-11 h-11 rounded-full object-cover border border-stone-200 shrink-0"
               />
             ) : (
-              <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-amber-400 to-orange-600 text-stone-950 font-black text-xl flex items-center justify-center border-2 border-amber-300/60 shadow-md shrink-0">
+              <div className="w-11 h-11 rounded-full bg-stone-900 text-white font-bold text-sm flex items-center justify-center shrink-0">
                 {initials}
               </div>
             )}
             <div className="min-w-0">
-              <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-400/15 border border-amber-400/30 text-[10px] font-bold text-amber-300 uppercase tracking-wider mb-1">
-                <span>{googleUser ? 'Google Connected' : 'Dera Shanwari Member'}</span>
-              </div>
-              <h1 className="text-lg sm:text-xl font-extrabold text-white truncate font-display">
+              <h1 className="text-sm sm:text-base font-bold text-stone-950 truncate">
                 {displayName}
               </h1>
-              <p className="text-xs text-stone-300 font-mono truncate">{displayPhone}</p>
-              <p className="text-xs text-stone-400 truncate">{displayEmail}</p>
+              <p className="text-xs text-stone-500 truncate">
+                {profile.phone || savedAddress?.phone || profile.email || googleUser?.email || 'Guest account'}
+              </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -934,33 +929,31 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                 setEmailInput(profile.email || googleUser?.email || '');
                 setEditingProfile((v) => !v);
               }}
-              className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition"
+              className="px-3 py-1.5 rounded-lg border border-stone-200 bg-stone-50 hover:bg-stone-100 text-stone-800 text-xs font-semibold cursor-pointer transition"
             >
-              <Edit3 className="w-3.5 h-3.5" />
-              <span>Edit Profile</span>
+              Edit
             </button>
             {googleUser ? (
               <button
                 type="button"
                 onClick={() => void handleGoogleSignOut()}
-                className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-stone-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+                className="px-2.5 py-1.5 rounded-lg text-stone-500 hover:text-stone-900 hover:bg-stone-100 text-xs font-medium cursor-pointer transition"
               >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Sign Out</span>
+                Sign out
               </button>
             ) : (
               <button
                 type="button"
                 disabled={signingInGoogle || !isOnline}
                 onClick={() => void handleGoogleSignIn()}
-                className="px-3 py-2 rounded-xl bg-white hover:bg-stone-100 text-stone-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 transition"
+                className="px-3 py-1.5 rounded-lg bg-stone-950 hover:bg-stone-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 transition"
               >
                 {signingInGoogle ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
-                  <LogIn className="w-3.5 h-3.5 text-orange-600" />
+                  <LogIn className="w-3.5 h-3.5" />
                 )}
-                <span>Google Sign-In</span>
+                <span>Sign in</span>
               </button>
             )}
           </div>
@@ -970,107 +963,99 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
         {editingProfile && (
           <form
             onSubmit={handleSaveProfile}
-            className="relative z-10 mt-4 pt-4 border-t border-white/15 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs"
+            className="mt-4 pt-3.5 border-t border-stone-100 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs"
           >
             <div>
-              <label className="text-[11px] font-semibold text-amber-200 block mb-1">Full Name *</label>
+              <label className="text-[11px] font-semibold text-stone-600 block mb-1">Full Name *</label>
               <input
                 type="text"
                 value={nameInput}
                 onChange={(e) => setNameInput(e.target.value)}
                 placeholder="Your full name"
-                className="w-full min-h-[40px] px-3 rounded-xl bg-white/10 border border-white/20 text-white placeholder:text-stone-400 focus:outline-none focus:border-amber-400"
+                className="w-full min-h-[38px] px-3 rounded-xl bg-stone-50 border border-stone-200 text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-orange-500"
                 required
               />
             </div>
             <div>
-              <label className="text-[11px] font-semibold text-amber-200 block mb-1">Mobile Number</label>
+              <label className="text-[11px] font-semibold text-stone-600 block mb-1">Mobile Number</label>
               <input
                 type="tel"
                 value={phoneInput}
                 onChange={(e) => setPhoneInput(e.target.value)}
                 placeholder="03XXXXXXXXX"
-                className="w-full min-h-[40px] px-3 rounded-xl bg-white/10 border border-white/20 text-white font-mono placeholder:text-stone-400 focus:outline-none focus:border-amber-400"
+                className="w-full min-h-[38px] px-3 rounded-xl bg-stone-50 border border-stone-200 text-stone-900 font-mono placeholder:text-stone-400 focus:outline-none focus:border-orange-500"
               />
             </div>
             <div>
-              <label className="text-[11px] font-semibold text-amber-200 block mb-1">Email</label>
+              <label className="text-[11px] font-semibold text-stone-600 block mb-1">Email</label>
               <input
                 type="email"
                 value={emailInput}
                 onChange={(e) => setEmailInput(e.target.value)}
                 placeholder="you@example.com"
-                className="w-full min-h-[40px] px-3 rounded-xl bg-white/10 border border-white/20 text-white placeholder:text-stone-400 focus:outline-none focus:border-amber-400"
+                className="w-full min-h-[38px] px-3 rounded-xl bg-stone-50 border border-stone-200 text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-orange-500"
               />
             </div>
             <div className="sm:col-span-3 flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => setEditingProfile(false)}
-                className="px-3.5 py-2 rounded-xl bg-white/10 text-stone-200 font-bold cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-stone-100 text-stone-700 font-semibold cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-extrabold cursor-pointer"
+                className="px-3.5 py-1.5 rounded-lg bg-stone-950 hover:bg-stone-800 text-white font-semibold cursor-pointer"
               >
-                Save Changes
+                Save
               </button>
             </div>
           </form>
         )}
       </div>
 
-      {/* Main Settings List */}
-      <div className="rounded-3xl bg-white/95 border border-stone-200/80 shadow-sm divide-y divide-stone-100 overflow-hidden">
+      {/* Simple Minimalist Settings List */}
+      <div className="rounded-2xl bg-white border border-stone-200/80 shadow-xs divide-y divide-stone-100 overflow-hidden">
         {/* 1. Saved Addresses */}
         <div>
           <button
             type="button"
             onClick={() => setOpenSection(openSection === 'addresses' ? null : 'addresses')}
-            className="w-full px-4 sm:px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-stone-50/80 transition cursor-pointer"
+            className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-stone-50 transition cursor-pointer"
           >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-2xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
-                <MapPin className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-bold text-stone-950">Saved Addresses</div>
-                <div className="text-xs text-stone-500 truncate">
-                  {profile.savedAddresses.length > 0
-                    ? `${profile.savedAddresses.length} saved · Default: ${
-                        (profile.savedAddresses.find((a) => a.isDefault) || profile.savedAddresses[0])?.label
-                      }`
-                    : 'Add Home, Office, or GPS delivery addresses'}
-                </div>
-              </div>
-            </div>
-            {openSection === 'addresses' ? (
-              <ChevronDown className="w-4 h-4 text-stone-400 shrink-0" />
-            ) : (
-              <ChevronRight className="w-4 h-4 text-stone-400 shrink-0" />
-            )}
+            <span className="flex items-center gap-3 min-w-0">
+              <MapPin className="w-4 h-4 text-stone-500 shrink-0" />
+              <span className="text-sm font-medium text-stone-900 truncate">Saved Addresses</span>
+            </span>
+            <span className="flex items-center gap-2 shrink-0">
+              <span className="text-xs text-stone-400">
+                {profile.savedAddresses.length > 0 ? `${profile.savedAddresses.length} saved` : 'None'}
+              </span>
+              {openSection === 'addresses' ? (
+                <ChevronDown className="w-4 h-4 text-stone-400" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-stone-400" />
+              )}
+            </span>
           </button>
 
           {openSection === 'addresses' && (
-            <div className="px-4 sm:px-5 pb-4 space-y-3 bg-stone-50/60">
+            <div className="px-4 pb-4 pt-1 space-y-2.5 bg-stone-50/70">
               {profile.savedAddresses.map((entry) => (
                 <div
                   key={entry.id}
-                  className={`rounded-2xl border p-3.5 space-y-2 ${
+                  className={`rounded-xl border p-3 space-y-1.5 ${
                     entry.isDefault
-                      ? 'bg-white border-amber-400 shadow-xs'
-                      : 'bg-white/90 border-stone-200'
+                      ? 'bg-white border-orange-400'
+                      : 'bg-white border-stone-200'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-extrabold text-stone-900">{entry.label}</span>
+                      <span className="text-xs font-bold text-stone-900">{entry.label}</span>
                       {entry.isDefault && (
-                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
-                          Default
-                        </span>
+                        <span className="text-[10px] font-semibold text-orange-700">Default</span>
                       )}
                     </div>
                     <div className="flex items-center gap-1.5">
@@ -1078,15 +1063,15 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => handleSetDefaultAddress(entry.id)}
-                          className="px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-amber-100 text-stone-700 hover:text-amber-900 text-[11px] font-bold cursor-pointer"
+                          className="px-2 py-1 rounded-md bg-stone-100 hover:bg-stone-200 text-stone-700 text-[11px] font-semibold cursor-pointer"
                         >
-                          Set Default
+                          Default
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={() => openEditAddressForm(entry)}
-                        className="p-1.5 rounded-lg bg-stone-100 text-stone-700 hover:bg-stone-200 cursor-pointer"
+                        className="p-1 rounded-md text-stone-500 hover:bg-stone-100 cursor-pointer"
                         aria-label="Edit address"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
@@ -1094,7 +1079,7 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => handleDeleteAddress(entry.id)}
-                        className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
+                        className="p-1 rounded-md text-rose-600 hover:bg-rose-50 cursor-pointer"
                         aria-label="Delete address"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1109,10 +1094,10 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
               ))}
 
               {addingAddress ? (
-                <div className="rounded-2xl bg-white border border-stone-200 p-3.5 space-y-2.5 text-xs">
+                <div className="rounded-xl bg-white border border-stone-200 p-3 space-y-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-stone-900">
-                      {editingAddressId ? 'Edit Address' : 'Add New Address'}
+                    <span className="font-semibold text-stone-900">
+                      {editingAddressId ? 'Edit Address' : 'New Address'}
                     </span>
                     <div className="flex gap-1">
                       {(['Home', 'Office', 'Other'] as const).map((lbl) => (
@@ -1120,7 +1105,7 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                           key={lbl}
                           type="button"
                           onClick={() => setAddrLabel(lbl)}
-                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer ${
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-semibold cursor-pointer ${
                             addrLabel === lbl
                               ? 'bg-stone-900 text-white'
                               : 'bg-stone-100 text-stone-600'
@@ -1135,7 +1120,7 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                     type="button"
                     disabled={locatingGps}
                     onClick={handleDetectGpsForAddress}
-                    className="w-full min-h-[38px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    className="w-full min-h-[36px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
                     {locatingGps ? (
                       <>
@@ -1154,22 +1139,22 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                     value={addrText}
                     onChange={(e) => setAddrText(e.target.value)}
                     placeholder="House #, Street, Sector / Area *"
-                    className="w-full px-3 py-2 rounded-xl bg-stone-50 border border-stone-200 text-stone-900 focus:outline-none focus:border-amber-500"
+                    className="w-full px-3 py-2 rounded-lg bg-stone-50 border border-stone-200 text-stone-900 focus:outline-none focus:border-orange-500"
                   />
                   <input
                     type="text"
                     value={addrInstructions}
                     onChange={(e) => setAddrInstructions(e.target.value)}
-                    placeholder="Nearby landmark or delivery instructions (optional)"
-                    className="w-full min-h-[38px] px-3 rounded-xl bg-stone-50 border border-stone-200 text-stone-900 focus:outline-none focus:border-amber-500"
+                    placeholder="Nearby landmark (optional)"
+                    className="w-full min-h-[36px] px-3 rounded-lg bg-stone-50 border border-stone-200 text-stone-900 focus:outline-none focus:border-orange-500"
                   />
                   <div className="flex gap-2">
                     <button
                       type="button"
                       onClick={handleSaveAddressEntry}
-                      className="flex-1 min-h-[38px] rounded-xl bg-stone-950 text-white font-bold cursor-pointer"
+                      className="flex-1 min-h-[36px] rounded-lg bg-stone-950 text-white font-semibold cursor-pointer"
                     >
-                      Save Address
+                      Save
                     </button>
                     <button
                       type="button"
@@ -1177,7 +1162,7 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                         setAddingAddress(false);
                         setEditingAddressId(null);
                       }}
-                      className="px-4 min-h-[38px] rounded-xl bg-stone-100 text-stone-700 font-semibold cursor-pointer"
+                      className="px-3.5 min-h-[36px] rounded-lg bg-stone-100 text-stone-700 font-medium cursor-pointer"
                     >
                       Cancel
                     </button>
@@ -1187,62 +1172,58 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                 <button
                   type="button"
                   onClick={openNewAddressForm}
-                  className="w-full min-h-[42px] rounded-2xl border border-dashed border-amber-400 bg-amber-50/60 hover:bg-amber-50 text-amber-900 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="w-full min-h-[38px] rounded-xl border border-dashed border-stone-300 bg-white hover:border-orange-400 text-stone-700 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition"
                 >
-                  <Plus className="w-4 h-4" />
-                  <span>Add New Address</span>
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Address</span>
                 </button>
               )}
             </div>
           )}
         </div>
 
-        {/* 2. Order History & Live Tracking */}
+        {/* 2. Order History & Tracking */}
         <div>
           <button
             type="button"
             onClick={() => setOpenSection(openSection === 'orders' ? null : 'orders')}
-            className="w-full px-4 sm:px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-stone-50/80 transition cursor-pointer"
+            className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-stone-50 transition cursor-pointer"
           >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-2xl bg-orange-50 text-orange-600 flex items-center justify-center shrink-0">
-                <History className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-bold text-stone-950">Order History &amp; Tracking</div>
-                <div className="text-xs text-stone-500">
-                  {orderHistory.length > 0
-                    ? `${orderHistory.length} recent order(s) · Tap to track or reorder`
-                    : 'No past orders on this device yet'}
-                </div>
-              </div>
-            </div>
-            {openSection === 'orders' ? (
-              <ChevronDown className="w-4 h-4 text-stone-400 shrink-0" />
-            ) : (
-              <ChevronRight className="w-4 h-4 text-stone-400 shrink-0" />
-            )}
+            <span className="flex items-center gap-3 min-w-0">
+              <History className="w-4 h-4 text-stone-500 shrink-0" />
+              <span className="text-sm font-medium text-stone-900 truncate">Order History</span>
+            </span>
+            <span className="flex items-center gap-2 shrink-0">
+              <span className="text-xs text-stone-400 tabular-nums">
+                {orderHistory.length > 0 ? orderHistory.length : 'None'}
+              </span>
+              {openSection === 'orders' ? (
+                <ChevronDown className="w-4 h-4 text-stone-400" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-stone-400" />
+              )}
+            </span>
           </button>
 
           {openSection === 'orders' && (
-            <div className="px-4 sm:px-5 pb-4 space-y-2.5 bg-stone-50/60">
+            <div className="px-4 pb-4 pt-1 space-y-2 bg-stone-50/70">
               {orderHistory.length === 0 ? (
-                <p className="text-xs text-stone-500 py-2">
-                  Your placed orders will appear here with live status tracking and 1-tap Reorder.
+                <p className="text-xs text-stone-500 py-1.5">
+                  Your orders will appear here for live tracking and quick reorder.
                 </p>
               ) : (
                 <>
                   {orderHistory.slice(0, 6).map((ord) => (
                     <div
                       key={ord.id}
-                      className="rounded-2xl bg-white border border-stone-200 p-3 flex flex-wrap items-center justify-between gap-2"
+                      className="rounded-xl bg-white border border-stone-200 p-3 flex flex-wrap items-center justify-between gap-2"
                     >
                       <button
                         type="button"
                         onClick={() => onOpenOrderTracking(ord.id)}
                         className="text-left min-w-0 flex-1 cursor-pointer"
                       >
-                        <div className="text-xs font-extrabold font-mono text-stone-950">
+                        <div className="text-xs font-bold font-mono text-stone-950">
                           #{ord.orderNumber}
                         </div>
                         <div className="text-[11px] text-stone-500 truncate">
@@ -1250,20 +1231,20 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                         </div>
                       </button>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="text-xs font-extrabold text-stone-900 tabular-nums">
+                        <span className="text-xs font-bold text-stone-900 tabular-nums">
                           {formatPkr(ord.totalPkr)}
                         </span>
                         <button
                           type="button"
                           onClick={() => onOpenOrderTracking(ord.id)}
-                          className="px-2.5 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-bold cursor-pointer"
+                          className="px-2.5 py-1 rounded-lg bg-stone-100 text-stone-800 text-[11px] font-semibold cursor-pointer"
                         >
                           Track
                         </button>
                         <button
                           type="button"
                           onClick={() => onReorder(ord)}
-                          className="px-2.5 py-1.5 rounded-xl bg-stone-900 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          className="px-2.5 py-1 rounded-lg bg-stone-900 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                         >
                           <RotateCcw className="w-3 h-3" />
                           <span>Reorder</span>
@@ -1274,9 +1255,9 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => onOpenOrderTracking(orderHistory[0]?.id)}
-                    className="w-full min-h-[40px] rounded-xl bg-stone-950 text-amber-400 text-xs font-extrabold cursor-pointer"
+                    className="w-full min-h-[36px] rounded-xl bg-stone-950 text-white text-xs font-semibold cursor-pointer"
                   >
-                    Open Full Live Order Tracker
+                    Open Live Order Tracker
                   </button>
                 </>
               )}
@@ -1284,29 +1265,22 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
           )}
         </div>
 
-        {/* 3. Notifications Preferences */}
-        <div className="px-4 sm:px-5 py-4 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
-              <Bell className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-bold text-stone-950">Notifications</div>
-              <div className="text-xs text-stone-500">
-                Order status updates &amp; live Daily Offer alerts
-              </div>
-            </div>
-          </div>
+        {/* 3. Notifications */}
+        <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+          <span className="flex items-center gap-3 min-w-0">
+            <Bell className="w-4 h-4 text-stone-500 shrink-0" />
+            <span className="text-sm font-medium text-stone-900 truncate">Notifications</span>
+          </span>
           <button
             type="button"
             role="switch"
             aria-checked={profile.notificationsEnabled}
             onClick={() => void handleToggleNotifications()}
-            className={`w-12 h-7 rounded-full transition-colors p-1 flex items-center shrink-0 cursor-pointer ${
+            className={`w-10 h-6 rounded-full transition-colors p-0.5 flex items-center shrink-0 cursor-pointer ${
               profile.notificationsEnabled ? 'bg-emerald-600 justify-end' : 'bg-stone-300 justify-start'
             }`}
           >
-            <span className="w-5 h-5 rounded-full bg-white shadow-sm block" />
+            <span className="w-5 h-5 rounded-full bg-white shadow-xs block" />
           </button>
         </div>
 
@@ -1315,26 +1289,24 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
           <button
             type="button"
             onClick={() => setOpenSection(openSection === 'payment' ? null : 'payment')}
-            className="w-full px-4 sm:px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-stone-50/80 transition cursor-pointer"
+            className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-stone-50 transition cursor-pointer"
           >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-2xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
-                <Wallet className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-bold text-stone-950">Payment Information</div>
-                <div className="text-xs text-stone-500">Preferred: {preferredPayment}</div>
-              </div>
-            </div>
-            {openSection === 'payment' ? (
-              <ChevronDown className="w-4 h-4 text-stone-400 shrink-0" />
-            ) : (
-              <ChevronRight className="w-4 h-4 text-stone-400 shrink-0" />
-            )}
+            <span className="flex items-center gap-3 min-w-0">
+              <Wallet className="w-4 h-4 text-stone-500 shrink-0" />
+              <span className="text-sm font-medium text-stone-900 truncate">Payment Method</span>
+            </span>
+            <span className="flex items-center gap-2 shrink-0">
+              <span className="text-xs text-stone-400 truncate max-w-[120px]">{preferredPayment}</span>
+              {openSection === 'payment' ? (
+                <ChevronDown className="w-4 h-4 text-stone-400" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-stone-400" />
+              )}
+            </span>
           </button>
 
           {openSection === 'payment' && (
-            <div className="px-4 sm:px-5 pb-4 space-y-2.5 bg-stone-50/60">
+            <div className="px-4 pb-4 pt-1 space-y-2.5 bg-stone-50/70">
               <div className="grid grid-cols-2 gap-2">
                 {(
                   [
@@ -1350,10 +1322,10 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                       key={method}
                       type="button"
                       onClick={() => handleSelectPreferredPayment(method)}
-                      className={`min-h-[44px] px-3 py-2 rounded-2xl border text-xs font-bold flex items-center justify-between gap-2 cursor-pointer transition ${
+                      className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer transition ${
                         active
-                          ? 'bg-stone-950 text-amber-400 border-stone-950 shadow-xs'
-                          : 'bg-white border-stone-200 text-stone-700 hover:border-amber-400'
+                          ? 'bg-stone-950 text-white border-stone-950'
+                          : 'bg-white border-stone-200 text-stone-700 hover:border-stone-400'
                       }`}
                     >
                       <span className="truncate">{method}</span>
@@ -1363,17 +1335,17 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                 })}
               </div>
               {(settings.easypaisaNumber || settings.jazzcashNumber) && (
-                <div className="rounded-2xl bg-white border border-stone-200 p-3 text-[11px] text-stone-600 space-y-1">
+                <div className="rounded-xl bg-white border border-stone-200 p-3 text-[11px] text-stone-600 space-y-1">
                   {settings.easypaisaNumber && (
                     <div>
-                      <span className="font-bold text-emerald-700">EasyPaisa:</span>{' '}
+                      <span className="font-semibold text-emerald-700">EasyPaisa:</span>{' '}
                       <span className="font-mono">{settings.easypaisaNumber}</span>{' '}
                       ({settings.easypaisaTitle || settings.name})
                     </div>
                   )}
                   {settings.jazzcashNumber && (
                     <div>
-                      <span className="font-bold text-rose-700">JazzCash:</span>{' '}
+                      <span className="font-semibold text-rose-700">JazzCash:</span>{' '}
                       <span className="font-mono">{settings.jazzcashNumber}</span>{' '}
                       ({settings.jazzcashTitle || settings.name})
                     </div>
@@ -1384,24 +1356,17 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
           )}
         </div>
 
-        {/* 5. About Dera Shanwari */}
+        {/* 5. About Restaurant */}
         <div>
           <button
             type="button"
             onClick={() => setOpenSection(openSection === 'about' ? null : 'about')}
-            className="w-full px-4 sm:px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-stone-50/80 transition cursor-pointer"
+            className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-stone-50 transition cursor-pointer"
           >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-2xl bg-stone-100 text-stone-700 flex items-center justify-center shrink-0">
-                <Info className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-bold text-stone-950">About Dera Shanwari</div>
-                <div className="text-xs text-stone-500 truncate">
-                  {settings.urduName || 'دیره شنوار'} · {settings.descriptor || 'Restaurant & Fast Food'}
-                </div>
-              </div>
-            </div>
+            <span className="flex items-center gap-3 min-w-0">
+              <Info className="w-4 h-4 text-stone-500 shrink-0" />
+              <span className="text-sm font-medium text-stone-900 truncate">About {settings.name || 'Dera Shanwari'}</span>
+            </span>
             {openSection === 'about' ? (
               <ChevronDown className="w-4 h-4 text-stone-400 shrink-0" />
             ) : (
@@ -1410,21 +1375,21 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
           </button>
 
           {openSection === 'about' && (
-            <div className="px-4 sm:px-5 pb-4 bg-stone-50/60">
-              <div className="rounded-2xl bg-white border border-stone-200 p-4 text-xs text-stone-700 space-y-2 leading-relaxed">
+            <div className="px-4 pb-4 pt-1 bg-stone-50/70">
+              <div className="rounded-xl bg-white border border-stone-200 p-3.5 text-xs text-stone-600 space-y-2 leading-relaxed">
                 <p className="font-bold text-stone-950 text-sm">
-                  {settings.name || 'Dera Shanwari'} ({settings.urduName || 'دیره شنوار'})
+                  {settings.name || 'Dera Shanwari'} ({settings.urduName || 'ڈیرہ شنواری'})
                 </p>
                 <p>
                   Authentic Shanwari Karahi, charcoal BBQ, fresh tandoor naan, and fast food prepared fresh to order for dine-in, takeaway, and doorstep delivery.
                 </p>
                 <div className="flex items-center gap-2 text-stone-600 pt-1">
-                  <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <Clock className="w-3.5 h-3.5 text-stone-500 shrink-0" />
                   <span>Hours: {settings.openingHours || '12:00 PM – 2:00 AM'}</span>
                 </div>
                 {settings.address && (
                   <div className="flex items-start gap-2 text-stone-600">
-                    <Building2 className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                    <Building2 className="w-3.5 h-3.5 text-stone-500 shrink-0 mt-0.5" />
                     <span>{settings.address}</span>
                   </div>
                 )}
@@ -1443,17 +1408,12 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
           <button
             type="button"
             onClick={() => setOpenSection(openSection === 'contact' ? null : 'contact')}
-            className="w-full px-4 sm:px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-stone-50/80 transition cursor-pointer"
+            className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-stone-50 transition cursor-pointer"
           >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
-                <MessageCircle className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-bold text-stone-950">Contact Us</div>
-                <div className="text-xs text-stone-500">WhatsApp &amp; direct restaurant helpline</div>
-              </div>
-            </div>
+            <span className="flex items-center gap-3 min-w-0">
+              <MessageCircle className="w-4 h-4 text-stone-500 shrink-0" />
+              <span className="text-sm font-medium text-stone-900 truncate">Contact Us</span>
+            </span>
             {openSection === 'contact' ? (
               <ChevronDown className="w-4 h-4 text-stone-400 shrink-0" />
             ) : (
@@ -1462,8 +1422,8 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
           </button>
 
           {openSection === 'contact' && (
-            <div className="px-4 sm:px-5 pb-4 bg-stone-50/60">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="px-4 pb-4 pt-1 bg-stone-50/70">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {whatsappNum ? (
                   <a
                     href={`https://wa.me/${whatsappNum}?text=${encodeURIComponent(
@@ -1471,27 +1431,27 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                     )}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="min-h-[44px] px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2"
+                    className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-2"
                   >
-                    <MessageCircle className="w-4 h-4" />
+                    <MessageCircle className="w-3.5 h-3.5" />
                     <span>WhatsApp Support</span>
                   </a>
                 ) : (
-                  <div className="min-h-[44px] px-4 rounded-2xl bg-stone-100 text-stone-500 text-xs font-semibold flex items-center justify-center">
-                    WhatsApp not configured yet
+                  <div className="min-h-[38px] px-3.5 rounded-xl bg-stone-100 text-stone-500 text-xs font-medium flex items-center justify-center">
+                    WhatsApp not configured
                   </div>
                 )}
                 {phoneNum ? (
                   <a
                     href={`tel:${normalizePkPhone(phoneNum)}`}
-                    className="min-h-[44px] px-4 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold flex items-center justify-center gap-2"
+                    className="min-h-[38px] px-3.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold flex items-center justify-center gap-2"
                   >
-                    <Phone className="w-4 h-4" />
+                    <Phone className="w-3.5 h-3.5" />
                     <span>Call {phoneNum}</span>
                   </a>
                 ) : (
-                  <div className="min-h-[44px] px-4 rounded-2xl bg-stone-100 text-stone-500 text-xs font-semibold flex items-center justify-center">
-                    Phone not configured yet
+                  <div className="min-h-[38px] px-3.5 rounded-xl bg-stone-100 text-stone-500 text-xs font-medium flex items-center justify-center">
+                    Phone not configured
                   </div>
                 )}
               </div>
@@ -1504,17 +1464,12 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
           <button
             type="button"
             onClick={() => setOpenSection(openSection === 'privacy' ? null : 'privacy')}
-            className="w-full px-4 sm:px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-stone-50/80 transition cursor-pointer"
+            className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-stone-50 transition cursor-pointer"
           >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-2xl bg-stone-100 text-stone-700 flex items-center justify-center shrink-0">
-                <Shield className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-bold text-stone-950">Privacy Policy</div>
-                <div className="text-xs text-stone-500">How we protect your contact, GPS &amp; order data</div>
-              </div>
-            </div>
+            <span className="flex items-center gap-3 min-w-0">
+              <Shield className="w-4 h-4 text-stone-500 shrink-0" />
+              <span className="text-sm font-medium text-stone-900 truncate">Privacy Policy</span>
+            </span>
             {openSection === 'privacy' ? (
               <ChevronDown className="w-4 h-4 text-stone-400 shrink-0" />
             ) : (
@@ -1523,14 +1478,14 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
           </button>
 
           {openSection === 'privacy' && (
-            <div className="px-4 sm:px-5 pb-4 bg-stone-50/60">
-              <div className="rounded-2xl bg-white border border-stone-200 p-4 text-xs text-stone-600 space-y-2 leading-relaxed">
+            <div className="px-4 pb-4 pt-1 bg-stone-50/70">
+              <div className="rounded-xl bg-white border border-stone-200 p-3.5 text-xs text-stone-600 space-y-2 leading-relaxed">
                 <p className="font-bold text-stone-900">Dera Shanwari Privacy Policy</p>
                 <p>
                   We collect only the information needed to prepare and deliver your food: your name, phone number, delivery address, optional email, and optional GPS coordinates when you choose to share them.
                 </p>
                 <p>
-                  Your profile, favorites, and recent orders are stored locally on your device for offline access and faster checkout. Live order tracking uses non-PII status records. You can permanently clear your local profile and delete your saved customer record at any time from Settings.
+                  Your profile, favorites, and recent orders are stored locally on your device for offline access and faster checkout. You can clear your local profile at any time from Settings.
                 </p>
               </div>
             </div>
@@ -1542,17 +1497,12 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
           <button
             type="button"
             onClick={() => setOpenSection(openSection === 'terms' ? null : 'terms')}
-            className="w-full px-4 sm:px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-stone-50/80 transition cursor-pointer"
+            className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-stone-50 transition cursor-pointer"
           >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-2xl bg-stone-100 text-stone-700 flex items-center justify-center shrink-0">
-                <FileText className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-bold text-stone-950">Terms &amp; Conditions</div>
-                <div className="text-xs text-stone-500">Ordering, Daily Offers, payment &amp; delivery terms</div>
-              </div>
-            </div>
+            <span className="flex items-center gap-3 min-w-0">
+              <FileText className="w-4 h-4 text-stone-500 shrink-0" />
+              <span className="text-sm font-medium text-stone-900 truncate">Terms &amp; Conditions</span>
+            </span>
             {openSection === 'terms' ? (
               <ChevronDown className="w-4 h-4 text-stone-400 shrink-0" />
             ) : (
@@ -1561,14 +1511,14 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
           </button>
 
           {openSection === 'terms' && (
-            <div className="px-4 sm:px-5 pb-4 bg-stone-50/60">
-              <div className="rounded-2xl bg-white border border-stone-200 p-4 text-xs text-stone-600 space-y-2 leading-relaxed">
+            <div className="px-4 pb-4 pt-1 bg-stone-50/70">
+              <div className="rounded-xl bg-white border border-stone-200 p-3.5 text-xs text-stone-600 space-y-2 leading-relaxed">
                 <p className="font-bold text-stone-900">Terms &amp; Conditions</p>
                 <p>
                   1. All prices are in Pakistani Rupees (PKR). Menu availability and prices shown while offline are cached and confirmed when back online.
                 </p>
                 <p>
-                  2. Daily Offers are valid strictly within their published start and expiry times while available. Expired offers cannot be checked out at promotional rates.
+                  2. Daily Offers are valid strictly within their published start and expiry times while available.
                 </p>
                 <p>
                   3. EasyPaisa, JazzCash, and Bank Transfer payments require manual verification by the restaurant counter using your Transaction ID or screenshot.
@@ -1584,7 +1534,7 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
         {/* 9. Staff portals (after Terms & Conditions, before Logout — collapsed by default) */}
         <div
           data-testid="customer-staff-portals-section"
-          className="px-4 sm:px-5 py-4 space-y-3"
+          className="px-4 py-3.5 space-y-3"
         >
           <button
             type="button"
@@ -1596,9 +1546,9 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
             }}
             className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
           >
-            <span className="flex items-center gap-2">
-              <Shield className="w-4 h-4 text-[var(--ds-accent-text)] shrink-0" />
-              <span className="text-sm font-bold text-stone-950">Staff portals</span>
+            <span className="flex items-center gap-3">
+              <Shield className="w-4 h-4 text-stone-500 shrink-0" />
+              <span className="text-sm font-medium text-stone-900">Staff portals</span>
             </span>
             {staffExpanded ? (
               <ChevronDown className="w-4 h-4 text-stone-400 shrink-0" />
@@ -1608,7 +1558,7 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
           </button>
 
           {staffExpanded && (
-            <div data-testid="staff-portals-panel" className="space-y-3 pt-1">
+            <div data-testid="staff-portals-panel" className="space-y-2.5 pt-1">
               {isStaffUserVerified && (
                 <div className="flex items-center justify-between gap-2 min-w-0 text-[11px] text-stone-500">
                   <span className="truncate">{normalizedStaffEmail}</span>
@@ -1644,17 +1594,17 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                       onMouseEnter={() => prefetchPortalChunk(key as FastSessionPortal)}
                       onFocus={() => prefetchPortalChunk(key as FastSessionPortal)}
                       onClick={() => void handlePortalTileTap({key, label})}
-                      className={`min-h-[48px] px-3 py-2.5 rounded-[var(--ds-radius-control)] border flex items-center justify-between gap-2 text-xs font-semibold transition cursor-pointer disabled:opacity-60 ${
+                      className={`min-h-[42px] px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs font-semibold transition cursor-pointer disabled:opacity-60 ${
                         locked
-                          ? 'border-[var(--ds-border)] bg-stone-50 text-stone-500'
-                          : 'border-[var(--ds-border)] bg-white text-stone-900 hover:border-amber-400'
+                          ? 'border-stone-200 bg-stone-50 text-stone-400'
+                          : 'border-stone-200 bg-white text-stone-900 hover:border-stone-400'
                       }`}
                     >
                       <span className="flex items-center gap-2 min-w-0">
-                        <Icon className="w-4 h-4 shrink-0" />
+                        <Icon className="w-3.5 h-3.5 shrink-0" />
                         <span className="truncate">{label}</span>
                       </span>
-                      {locked && <Lock className="w-3.5 h-3.5 text-stone-400 shrink-0" />}
+                      {locked && <Lock className="w-3 h-3 text-stone-400 shrink-0" />}
                     </button>
                   );
                 })}
@@ -1663,7 +1613,7 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
               {portalAccessError && (
                 <div
                   role="alert"
-                  className="rounded-[var(--ds-radius-control)] border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-center gap-2"
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-center gap-2"
                 >
                   <Lock className="w-3.5 h-3.5 shrink-0" />
                   <span>{portalAccessError.message}</span>
@@ -1674,19 +1624,19 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
         </div>
 
         {/* 10. Logout / Clear Local Profile */}
-        <div className="p-4 sm:p-5">
+        <div>
           {!confirmClear ? (
             <button
               type="button"
               onClick={() => setConfirmClear(true)}
-              className="w-full min-h-[44px] rounded-2xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100/80 text-rose-700 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition"
+              className="w-full px-4 py-3.5 text-left text-sm font-medium text-rose-600 hover:bg-rose-50/50 flex items-center gap-3 cursor-pointer transition"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-4 h-4 shrink-0" />
               <span>Logout / Clear Local Profile</span>
             </button>
           ) : (
-            <div className="rounded-2xl bg-rose-50 border border-rose-300 p-3.5 space-y-2.5">
-              <p className="text-xs text-rose-800 font-semibold">
+            <div className="p-4 bg-rose-50/70 space-y-2.5">
+              <p className="text-xs text-rose-800 font-medium">
                 Sign out and clear your saved profile, addresses, favorites, and local order history from this device?
               </p>
               <div className="flex gap-2">
@@ -1694,16 +1644,16 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                   type="button"
                   disabled={clearing}
                   onClick={() => void handleConfirmClearProfile()}
-                  className="flex-1 min-h-[40px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  className="flex-1 min-h-[36px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   {clearing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
-                  <span>Confirm Clear Profile</span>
+                  <span>Confirm Clear</span>
                 </button>
                 <button
                   type="button"
                   disabled={clearing}
                   onClick={() => setConfirmClear(false)}
-                  className="px-4 min-h-[40px] rounded-xl bg-white border border-stone-200 text-stone-700 text-xs font-semibold cursor-pointer"
+                  className="px-4 min-h-[36px] rounded-xl bg-white border border-stone-200 text-stone-700 text-xs font-medium cursor-pointer"
                 >
                   Cancel
                 </button>

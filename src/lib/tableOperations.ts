@@ -395,7 +395,11 @@ export function canPerformTableAction(
     case 'print':
       return hasStaffPermission(record, 'printReceipts', isOwner);
     case 'settle':
-      return hasStaffPermission(record, 'managePos', isOwner);
+      return (
+        hasStaffPermission(record, 'managePos', isOwner) ||
+        hasReleaseOverride ||
+        hasStaffPermission(record, 'releaseTables', isOwner)
+      );
     case 'discount':
       return hasStaffPermission(record, 'applyDiscount', isOwner);
     case 'merge':

@@ -19,6 +19,7 @@ export const KitchenDisplayView: React.FC<{
     authReady,
     user,
     isOwner,
+    adminProfile,
     currentAuthRecord,
     authError,
     signInWithGoogle,
@@ -33,13 +34,16 @@ export const KitchenDisplayView: React.FC<{
   const authorized = useMemo(() => {
     if (!user) return false;
     if (isOwner) return true;
-    const role = String(currentAuthRecord?.role || '').toLowerCase();
-    const roles = Array.isArray(currentAuthRecord?.roles)
-      ? currentAuthRecord.roles.map((r) => String(r).toLowerCase())
-      : [];
+    const role = String(currentAuthRecord?.role || (adminProfile?.active ? adminProfile.role : '') || '').toLowerCase();
+    const rawRoles = Array.isArray(currentAuthRecord?.roles)
+      ? currentAuthRecord.roles
+      : adminProfile?.active && Array.isArray(adminProfile.roles)
+        ? adminProfile.roles
+        : [];
+    const roles = rawRoles.map((r) => String(r).toLowerCase());
     return ['owner', 'admin', 'manager', 'kitchen', 'counter'].includes(role) ||
       roles.some((r) => ['owner', 'admin', 'manager', 'kitchen', 'counter'].includes(r));
-  }, [user, isOwner, currentAuthRecord]);
+  }, [user, isOwner, adminProfile, currentAuthRecord]);
 
   const tickets = useMemo(() => {
     return orders

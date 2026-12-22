@@ -73,6 +73,10 @@ import {
   syncPortalPushRegistration,
   unregisterPortalPush,
 } from '../lib/pushNotifications';
+import {
+  buildRiderTransitionPatches,
+  getRiderPaymentDisplay,
+} from '../lib/riderDeliveryFlow';
 import {NotificationSettingsPanel} from './NotificationSettingsPanel';
 import {
   createOutboxRecord,
@@ -1037,69 +1041,22 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
     try {
       // Build patches so both online writes and offline IndexedDB outbox stay identical (delivery status only)
-      const assignPatch: Record<string, unknown> = {
-        status: nextStatus,
-        lastEventId: eventId,
-        updatedAt: nowIso,
-      };
-      if (liveCoords) {
-        assignPatch.riderLat = liveCoords.lat;
-        assignPatch.riderLng = liveCoords.lng;
-        assignPatch.riderLocationUpdatedAt = nowIso;
-      }
+      const riderActor = user.email || profile.name || user.uid;
+      const built = buildRiderTransitionPatches({
+        assignment,
+        nextStatus,
+        nowIso,
+        riderActor,
+        eventId,
+        failureReason: options?.failureReason,
+        liveCoords,
+      });
+      const assignPatch = built.assignmentPatch;
+      const orderPatch = assignment.orderId ? built.orderPatch : null;
+      const trackingPatch = assignment.orderId ? built.trackingPatch : null;
+      const clearActiveOrderOnRider = built.clearActiveOrderOnRider;
 
-      if (nextStatus === 'arrived_restaurant') assignPatch.arrivedRestaurantAt = nowIso;
-      if (nextStatus === 'picked_up') assignPatch.pickedUpAt = nowIso;
-      if (nextStatus === 'arrived_customer') assignPatch.arrivedCustomerAt = nowIso;
-      if (nextStatus === 'delivered') assignPatch.deliveredAt = nowIso;
-
-      if (nextStatus === 'failed') {
-        const cleanFailure = (options?.failureReason || 'Customer unreachable').trim().slice(0, 300);
-        assignPatch.failedAt = nowIso;
-        assignPatch.failureReason = cleanFailure;
-      }
-
-      let trackingStatus: 'dispatched' | 'delivered' | 'completed' | null = null;
-      let orderPatch: Record<string, unknown> | null = null;
-      let clearActiveOrderOnRider = false;
-
-      if (nextStatus === 'picked_up' && assignment.orderId) {
-        trackingStatus = 'dispatched';
-        orderPatch = {
-          status: 'dispatched',
-          operationalState: 'OUT_FOR_DELIVERY',
-          dispatchedAt: nowIso,
-          updatedAt: nowIso,
-        };
-      } else if (nextStatus === 'delivered' && assignment.orderId) {
-        trackingStatus = 'delivered';
-        orderPatch = {
-          status: 'delivered',
-          deliveredAt: nowIso,
-          updatedAt: nowIso,
-        };
-        clearActiveOrderOnRider = true;
-      } else if (nextStatus === 'failed') {
-        const cleanFailure = (options?.failureReason || 'Delivery issue reported by rider')
-          .trim()
-          .slice(0, 300);
-        if (assignment.orderId) {
-          orderPatch = {
-            status: 'ready',
-            operationalState: 'READY',
-            incompleteReason: 'delivery_failed',
-            incompleteNote: cleanFailure,
-            needsAdminReview: true,
-            riderId: '',
-            riderName: '',
-            riderPhone: '',
-            updatedAt: nowIso,
-          };
-        }
-        clearActiveOrderOnRider = true;
-      }
-
-      // Notification to Admin
+      // Notification to Admin & Counter
       const notifTypeMap: Record<Exclude<typeof nextStatus, 'accepted'>, string> = {
         arrived_restaurant: 'rider_arrived_restaurant',
         picked_up: 'rider_picked_up',
@@ -1114,10 +1071,14 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         title: `Order ${assignment.orderNumber || assignment.orderId} · ${nextStatus.replace(/_/g, ' ')}`.slice(0, 160),
         message:
           nextStatus === 'delivered'
-            ? `${profile.name} marked delivery complete.`
-            : nextStatus === 'failed'
-              ? `${profile.name} reported delivery issue (${String(assignPatch.failureReason || 'Unreachable')}).`
-              : `${profile.name} updated status to ${nextStatus.replace(/_/g, ' ')}.`,
+            ? built.isOnlinePaid
+              ? `${profile.name} delivered Online Paid order (completed directly to Admin).`
+              : `${profile.name} delivered COD order (Rs ${built.codAmountPkr} cash pending at Counter).`
+            : nextStatus === 'picked_up'
+              ? `${profile.name} picked up order — now On The Way.`
+              : nextStatus === 'failed'
+                ? `${profile.name} reported delivery issue (${String(assignPatch.failureReason || 'Unreachable')}).`
+                : `${profile.name} updated status to ${nextStatus.replace(/_/g, ' ')}.`,
         orderId: assignment.orderId,
         riderId: user.uid,
         status: 'logged',
@@ -1198,60 +1159,31 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         return;
       }
 
-      const isCodOrder = assignment.paymentStatus !== 'paid' && Number(assignment.totalPkr || 0) > 0;
-      const orderStatusPatch =
-        nextStatus === 'delivered'
-          ? {
-              status: 'delivered',
-              deliveredAt: nowIso,
-              ...(isCodOrder ? {codCollectedPkr: Number(assignment.totalPkr || 0)} : {}),
-              updatedAt: nowIso,
-            }
-          : nextStatus === 'picked_up' || nextStatus === 'arrived_customer'
-            ? {status: 'dispatched', dispatchedAt: nowIso, updatedAt: nowIso}
-            : nextStatus === 'failed'
-              ? {status: 'ready', riderFailureReason: options?.failureReason || '', updatedAt: nowIso}
-              : null;
-      await updateDoc(doc(db, 'riderAssignments', assignment.id), {
-        status: nextStatus,
-        ...(options?.failureReason ? {failureReason: options.failureReason} : {}),
-        ...(nextStatus === 'picked_up' ? {pickedUpAt: nowIso} : {}),
-        ...(nextStatus === 'delivered'
-          ? {
-              deliveredAt: nowIso,
-              ...(isCodOrder
-                ? {
-                    cashCollectedPkr: Number(assignment.totalPkr || 0),
-                    cashHandoverStatus: 'with_rider' as const,
-                  }
-                : {}),
-            }
-          : {}),
-        updatedAt: nowIso,
-      });
-      if (orderStatusPatch && assignment.orderId) {
-        await updateDoc(doc(db, 'orders', assignment.orderId), orderStatusPatch).catch(() => {});
-        await setDoc(
-          doc(db, 'publicOrderTracking', assignment.orderId),
-          {status: orderStatusPatch.status, updatedAt: nowIso},
-          {merge: true},
-        ).catch(() => {});
+      await updateDoc(doc(db, 'riderAssignments', assignment.id), assignPatch);
+      if (orderPatch && assignment.orderId) {
+        try {
+          await updateDoc(doc(db, 'orders', assignment.orderId), orderPatch);
+        } catch (orderErr) {
+          console.error('[RiderApp] Failed to sync order status patch:', orderErr);
+          showToast(
+            'error',
+            `Assignment updated, but order sync failed: ${orderErr instanceof Error ? orderErr.message : 'check permissions'}.`,
+          );
+        }
+      }
+      if (trackingPatch && assignment.orderId) {
+        await setDoc(doc(db, 'publicOrderTracking', assignment.orderId), trackingPatch, {
+          merge: true,
+        }).catch(() => {});
       }
       if (clearActiveOrderOnRider) {
         await updateDoc(doc(db, 'riders', user.uid), {activeOrderId: '', updatedAt: nowIso}).catch(() => {});
       }
+      await setDoc(doc(db, 'notifications', notifId), notifPayload, {merge: true}).catch(() => {});
+
       setAssignments((prev) =>
         prev.map((item) =>
-          item.id === assignment.id
-            ? {
-                ...item,
-                status: nextStatus,
-                ...(nextStatus === 'delivered' && isCodOrder
-                  ? {cashCollectedPkr: Number(assignment.totalPkr || 0), cashHandoverStatus: 'with_rider' as const}
-                  : {}),
-                updatedAt: nowIso,
-              }
-            : item,
+          item.id === assignment.id ? ({...item, ...assignPatch} as RiderAssignment) : item,
         ),
       );
 
@@ -1272,8 +1204,12 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       showToast(
         'success',
         nextStatus === 'delivered'
-          ? 'Delivery marked complete!'
-          : `Delivery status updated: ${nextStatus.replace(/_/g, ' ')}`,
+          ? built.isOnlinePaid
+            ? 'Online Paid order delivered & completed directly to Admin!'
+            : `COD Delivered! Submit Rs ${built.codAmountPkr.toLocaleString('en-PK')} at Counter.`
+          : nextStatus === 'picked_up'
+            ? 'Order picked up — now On The Way!'
+            : `Delivery status updated: ${nextStatus.replace(/_/g, ' ')}`,
       );
       setDeliveringTarget(null);
       setFailingTarget(null);
@@ -1986,20 +1922,36 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               {!isTerminalStatus(selectedAssignment.status) && (
                 <div className="space-y-2.5 pt-1">
                   {/* Payment callout: exact COD amount or explicit online-paid notice */}
-                  {selectedAssignment.paymentStatus !== 'paid' && selectedAssignment.totalPkr > 0 ? (
-                    <div className="rounded-[var(--ds-radius-card)] border border-[var(--ds-warning)]/40 bg-[var(--ds-warning-bg)] px-4 py-3 flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-[var(--ds-warning)]">
-                        Collect cash (COD)
-                      </span>
-                      <span className="text-xl font-bold text-[var(--ds-text)] tabular-nums">
-                        Rs {Math.round(selectedAssignment.totalPkr).toLocaleString('en-PK')}
-                      </span>
-                    </div>
-                  ) : (
-                    <div className="rounded-[var(--ds-radius-card)] border border-[var(--ds-success)]/40 bg-[var(--ds-success-bg)] px-4 py-3 text-center text-xs font-semibold text-[var(--ds-success)]">
-                      ONLINE PAID — do not collect cash
-                    </div>
-                  )}
+                  {(() => {
+                    const payInfo = getRiderPaymentDisplay(selectedAssignment);
+                    if (payInfo.isCod) {
+                      return (
+                        <div className="rounded-[var(--ds-radius-card)] border border-[var(--ds-warning)]/40 bg-[var(--ds-warning-bg)] px-4 py-3 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-[var(--ds-warning)]">
+                              Collect cash (COD)
+                            </span>
+                            <span className="text-xl font-bold text-[var(--ds-text)] tabular-nums">
+                              Rs {payInfo.codAmountPkr.toLocaleString('en-PK')}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[var(--ds-text-muted)]">
+                            Hand over collected cash to Counter after delivery.
+                          </p>
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="rounded-[var(--ds-radius-card)] border border-[var(--ds-success)]/45 bg-[var(--ds-success-bg)] px-4 py-3 text-center space-y-0.5">
+                        <div className="text-xs font-extrabold text-[var(--ds-success)] uppercase tracking-wide">
+                          ONLINE PAID ({payInfo.methodLabel}) — DO NOT COLLECT CASH
+                        </div>
+                        <div className="text-[11px] text-[var(--ds-text-muted)]">
+                          Deliver order only (Rs 0 to collect). Completes directly to Admin.
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* 2-tap primary action button */}
                   <div className="space-y-2">
@@ -2012,7 +1964,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                         className="w-full min-h-[52px] rounded-[var(--ds-radius-control)] bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] font-semibold text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                       >
                         <CheckCircle2 className="w-5 h-5" />
-                        <span>Delivered</span>
+                        <span>Mark Delivered</span>
                       </button>
                     ) : (
                       <button
@@ -2023,7 +1975,8 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                         }
                         className="w-full min-h-[52px] rounded-[var(--ds-radius-control)] bg-[var(--ds-primary)] text-[var(--ds-primary-text)] font-semibold text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                       >
-                        <span>Picked up</span>
+                        <Truck className="w-5 h-5" />
+                        <span>Accept &amp; Pick Up (On The Way)</span>
                       </button>
                     )}
                   </div>
@@ -2192,39 +2145,58 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         )}
       </main>
 
-      {/* Confirm Delivery Modal (Operational Confirmation Only — No Cash Input) */}
-      {deliveringTarget && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="max-w-sm w-full rounded-3xl bg-[var(--ds-surface)] border border-slate-700 p-5 space-y-4">
-            <h3 className="text-lg font-black text-white">Confirm Delivery</h3>
-            <p className="text-xs text-slate-300">
-              Mark order <strong>{deliveringTarget.orderNumber || deliveringTarget.orderId}</strong> for{' '}
-              <strong>{deliveringTarget.customerName || 'Customer'}</strong> as delivered?
-            </p>
-            <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/35 p-3 text-xs text-emerald-200">
-              Delivery completion timestamp will be saved immediately and synced automatically.
-            </div>
+      {/* Confirm Delivery Modal (Clear COD vs Online Paid Notice) */}
+      {deliveringTarget && (() => {
+        const payInfo = getRiderPaymentDisplay(deliveringTarget);
+        return (
+          <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="max-w-sm w-full rounded-3xl bg-[var(--ds-surface)] border border-slate-700 p-5 space-y-4">
+              <h3 className="text-lg font-black text-white">Confirm Delivery</h3>
+              <p className="text-xs text-slate-300">
+                Mark order <strong>{deliveringTarget.orderNumber || deliveringTarget.orderId}</strong> for{' '}
+                <strong>{deliveringTarget.customerName || 'Customer'}</strong> as delivered?
+              </p>
+              {payInfo.isCod ? (
+                <div className="rounded-xl bg-amber-500/15 border border-amber-400/40 p-3 text-xs text-amber-200 space-y-1">
+                  <div className="font-black text-amber-300">
+                    COD Cash Collected: Rs {payInfo.codAmountPkr.toLocaleString('en-PK')}
+                  </div>
+                  <div>
+                    This order will appear in Counter&apos;s <strong>COD Cash Pending</strong> section until you hand over the cash at Counter.
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/35 p-3 text-xs text-emerald-200 space-y-1">
+                  <div className="font-black text-emerald-300">
+                    ONLINE PAID ({payInfo.methodLabel}) — Rs 0 Cash to Collect
+                  </div>
+                  <div>
+                    Deliver order only. Order will complete immediately and record directly in Admin.
+                  </div>
+                </div>
+              )}
 
-            <div className="flex items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setDeliveringTarget(null)}
-                className="flex-1 py-2.5 rounded-xl bg-slate-800 text-slate-200 text-xs font-bold cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={Boolean(busyAction)}
-                onClick={() => void handleTransitionStatus(deliveringTarget, 'delivered')}
-                className="flex-1 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black cursor-pointer disabled:opacity-50"
-              >
-                Confirm Delivered
-              </button>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setDeliveringTarget(null)}
+                  className="flex-1 py-2.5 rounded-xl bg-slate-800 text-slate-200 text-xs font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => void handleTransitionStatus(deliveringTarget, 'delivered')}
+                  className="flex-1 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black cursor-pointer disabled:opacity-50"
+                >
+                  {busyAction ? 'Saving...' : 'Confirm Delivered'}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Report Issue Modal */}
       {failingTarget && (

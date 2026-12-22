@@ -21,11 +21,35 @@ export class ErrorBoundary extends React.Component<{children: React.ReactNode}, 
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    const rawMessage = String(error?.message || error || '');
     console.error('[DeraApp:ErrorBoundary]', {
       timestamp: new Date().toISOString(),
-      message: String(error?.message || error || '').slice(0, 320),
+      message: rawMessage.slice(0, 320),
       componentStack: (info.componentStack || '').slice(0, 500),
     });
+
+    const isRecoverableBundleMismatch =
+      /Cannot read properties of null \(reading '(?:useState|useEffect|useContext|useRef|useMemo|useCallback)'\)/i.test(
+        rawMessage,
+      ) ||
+      /Failed to fetch dynamically imported module|Importing a module script failed|ChunkLoadError/i.test(
+        rawMessage,
+      );
+
+    if (isRecoverableBundleMismatch && typeof window !== 'undefined') {
+      try {
+        const guardKey = 'dera_bundle_auto_recovered_at';
+        const lastAttempt = Number(sessionStorage.getItem(guardKey) || '0');
+        if (!Number.isFinite(lastAttempt) || Date.now() - lastAttempt > 15_000) {
+          sessionStorage.setItem(guardKey, String(Date.now()));
+          window.location.reload();
+          return;
+        }
+      } catch {
+        // fall through to recovery UI if storage is blocked
+      }
+    }
+
     if (info.componentStack) {
       this.setState((prev) => ({
         details: `${prev.details}\n\nComponent Stack:\n${info.componentStack}`.slice(0, 3000),

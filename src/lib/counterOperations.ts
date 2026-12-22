@@ -206,13 +206,12 @@ export function classifyCounterPipelineStage(order: OrderRecord): CounterPipelin
   }
   if (
     st === 'dispatched' ||
-    op === 'ASSIGNED_TO_RIDER' ||
     op === 'PICKED_UP' ||
     op === 'OUT_FOR_DELIVERY'
   ) {
     return 'on_way';
   }
-  if (st === 'ready' || op === 'READY') {
+  if (st === 'ready' || op === 'READY' || op === 'ASSIGNED_TO_RIDER') {
     return 'ready';
   }
   if (st === 'preparing' || op === 'PREPARING') {

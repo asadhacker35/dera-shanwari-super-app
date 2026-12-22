@@ -64,7 +64,11 @@ service cloud.firestore {
     }
 
     function isCounter() {
-      return isAdmin() || staffHasRole('counter');
+      return isAdmin()
+        || staffHasRole('counter')
+        || staffHasRole('manager')
+        || staffHasRole('cashier')
+        || staffHasRole('kitchen');
     }
 
     function isWaiter() {
@@ -308,7 +312,12 @@ service cloud.firestore {
           isRider()
           && resource.data.riderId == request.auth.uid
           && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['status', 'riderAcceptedAt', 'dispatchedAt', 'deliveredAt', 'riderFailureReason', 'codCollectedPkr', 'updatedAt'])
+            .hasOnly(['status', 'operationalState', 'riderAcceptedAt', 'dispatchedAt', 'deliveredAt', 'completedAt', 'completedBy', 'riderFailureReason', 'codCollectedPkr', 'codCollectedByRiderPkr', 'codCollectionStatus', 'updatedAt'])
+          && (
+            request.resource.data.status != 'completed'
+            || resource.data.paymentStatus == 'paid'
+            || resource.data.totalPkr <= 0
+          )
         )
         || (
           isOwningCustomer(resource.data)

@@ -32,6 +32,9 @@ export interface CachedAdminSession {
   email: string;
   name: string;
   role: AdminUser['role'];
+  roles?: AdminUser['roles'];
+  canManageOffers?: boolean;
+  canReleaseTables?: boolean;
   active: boolean;
   cachedAt: string;
 }

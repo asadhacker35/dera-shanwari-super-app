@@ -893,6 +893,7 @@ export interface OrderRecord {
   createdDeviceId?: string;
   deviceId?: string;
   codExpectedPkr?: number;
+  codCollectedPkr?: number;
   codCollectedByRiderPkr?: number;
   codHandedOverPkr?: number;
   codDiscrepancyPkr?: number;

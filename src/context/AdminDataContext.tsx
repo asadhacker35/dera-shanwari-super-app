@@ -82,6 +82,13 @@ import {
   updateOfflineOpRetry,
 } from '../lib/offlineQueue';
 import {
+  hasCachedCounterAccess,
+  mergePendingOfflineOpsIntoOrders,
+  mergePendingOfflineOpsIntoTables,
+  resolveOfflineStaffProfile,
+} from '../lib/offlinePosSession';
+import {patchSyncHistoryEntry} from '../lib/offlineSyncEngine';
+import {
   checkLocalPrintBridge,
   connectSerialPrinter,
   DEFAULT_RECEIPT_TEMPLATE,
@@ -138,6 +145,7 @@ import {
   canStaffManageOffers,
   hasPortalAccess,
   hasStaffPermission,
+  isRecordActive,
   pickPrimaryRole,
   resolveEffectiveRoles,
   toAdminRoleOrNull,
@@ -459,6 +467,8 @@ interface AdminDataContextValue {
     adminOverridePin?: string;
     note?: string;
     completeOrderAfter?: boolean;
+    tableId?: string;
+    discountPkr?: number;
   }) => Promise<{
     ok: boolean;
     message: string;
@@ -741,6 +751,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           email: initialCachedSession.email,
           name: initialCachedSession.name,
           role: initialCachedSession.role,
+          roles: initialCachedSession.roles,
+          canManageOffers: initialCachedSession.canManageOffers,
+          canReleaseTables: initialCachedSession.canReleaseTables,
           active: initialCachedSession.active,
         }
       : null,
@@ -1000,7 +1013,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   );
   const assignedRoles = useMemo<StaffRoleOption[]>(() => {
     if (isOwner) return ['owner'];
-    if (currentAuthRecord && currentAuthRecord.active && currentAuthRecord.status === 'active') {
+    if (isRecordActive(currentAuthRecord)) {
       return resolveEffectiveRoles(currentAuthRecord).filter((r) => r !== 'owner');
     }
     if (adminProfile?.active) {
@@ -1020,9 +1033,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       user &&
       user.emailVerified &&
       ((currentAuthRecord && hasPortalAccess(currentAuthRecord, 'counter', false)) ||
-        (!currentAuthRecord &&
-          adminProfile?.active &&
-          (adminProfile?.role === 'counter' || adminProfile?.role === 'cashier' || adminProfile?.role === 'manager' || adminProfile?.role === 'kitchen'))),
+        (!currentAuthRecord && hasCachedCounterAccess(adminProfile))),
   );
   const isWaiterStaff = Boolean(
     !loggedOutExplicitly &&
@@ -1043,8 +1054,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       (!loggedOutExplicitly &&
         user &&
         user.emailVerified &&
-        (hasPortalAccess(currentAuthRecord, 'counter', isOwner) ||
-          (adminProfile?.active && (adminProfile?.role === 'counter' || adminProfile?.role === 'cashier')))),
+        (hasPortalAccess(currentAuthRecord, 'counter', isOwner) || hasCachedCounterAccess(adminProfile))),
   );
   const isApprovedWaiter = Boolean(
     !loggedOutExplicitly &&
@@ -1062,7 +1072,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     user &&
       user.emailVerified &&
       (isOwner ||
-        Boolean(currentAuthRecord && currentAuthRecord.active && currentAuthRecord.status === 'active') ||
+        isRecordActive(currentAuthRecord) ||
         Boolean(adminProfile && adminProfile.active) ||
         waiterProfile?.status === 'approved'),
   );
@@ -1146,6 +1156,13 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         const ownerMatch = Boolean(u.emailVerified && isSuperAdminEmail(emailLower) && tokenSuperAdminClaim !== false);
         sessionRestoredRef.current = ownerMatch;
 
+        const cachedOfflineStaff = resolveOfflineStaffProfile({
+          uid: u.uid,
+          emailVerified: u.emailVerified,
+          isOwner: ownerMatch,
+          cachedSession: readCachedAdminSession(),
+        });
+
         if (ownerMatch) {
           const immediateProfile: AdminUser = {
             uid: u.uid,
@@ -1160,12 +1177,29 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           setAdminProfile(immediateProfile);
           writeCachedAdminSession({...immediateProfile, cachedAt: new Date().toISOString()});
           setAuthReady(true);
+        } else if (cachedOfflineStaff) {
+          // Preserve verified Counter/Staff profile while offline or awaiting Firestore re-check
+          // (Admin Portal remains strictly Owner-only via isAuthorizedAdmin === isOwner)
+          setAdminProfile(cachedOfflineStaff);
         } else {
           setAdminProfile(null);
           writeCachedAdminSession(null);
         }
 
         if (!navigator.onLine) {
+          const cachedWaiter = readCachedWaiterSession();
+          if (cachedWaiter && cachedWaiter.uid === u.uid && cachedWaiter.status === 'approved') {
+            setWaiterProfile({
+              id: cachedWaiter.uid,
+              uid: cachedWaiter.uid,
+              email: cachedWaiter.email,
+              name: cachedWaiter.name,
+              phone: cachedWaiter.phone,
+              photoUrl: cachedWaiter.photoUrl,
+              status: 'approved',
+            });
+            setWaiterProfileLoaded(true);
+          }
           setAuthReady(true);
           return;
         }
@@ -1177,7 +1211,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             const emailAuthSnap = await getDoc(emailAuthRef).catch(() => null);
             if (emailAuthSnap && emailAuthSnap.exists()) {
               const authData = {id: emailAuthSnap.id, ...(emailAuthSnap.data() as Omit<AuthorizedStaffEmail, 'id'>)};
-              if (authData.active === true && authData.status === 'active') {
+              if (isRecordActive(authData)) {
                 if (authData.uid && authData.uid.trim() !== '' && authData.uid !== u.uid) {
                   setCurrentAuthRecord(null);
                   setAdminProfile(null);
@@ -1365,6 +1399,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             };
             setAdminProfile(fallbackProfile);
             writeCachedAdminSession({...fallbackProfile, cachedAt: new Date().toISOString()});
+          } else if (cachedOfflineStaff) {
+            // Transient network error while online check failed: keep cached non-owner Counter staff unlocked until next online revalidation
+            setAdminProfile(cachedOfflineStaff);
           } else if (!sessionRestoredRef.current && !isDisableAutoPrint) {
             setAuthError(err instanceof Error ? err.message : 'Unable to verify staff role.');
           }
@@ -1433,7 +1470,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           setAuthError(`Access Pending: Your Gmail (${emailLower}) is waiting for Admin approval.`);
           return;
         }
-        if (authData.active !== true || authData.status !== 'active') {
+        if (!isRecordActive(authData)) {
           sessionRestoredRef.current = false;
           setCurrentAuthRecord(authData);
           setAdminProfile(null);
@@ -1787,6 +1824,14 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       const ops = await getOfflineOps();
       queuedDocKeysRef.current = new Set(ops.map((op) => `${op.collectionName}:${op.docId}`));
       setPendingSyncCount(ops.length);
+      if (ops.length > 0) {
+        if (ops.some((op) => op.collectionName === 'orders')) {
+          setOrders((prev) => mergePendingOfflineOpsIntoOrders(prev, ops));
+        }
+        if (ops.some((op) => op.collectionName === 'tables')) {
+          setTables((prev) => mergePendingOfflineOpsIntoTables(prev, ops));
+        }
+      }
     } catch {
       // ignore idb errors in private mode
     }
@@ -2138,6 +2183,11 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             setOrders((prev) =>
               prev.map((o) => (o.id === op.docId ? {...o, pendingSync: false} : o)),
             );
+            void patchSyncHistoryEntry(op.docId, {
+              serverRecordId: op.docId,
+              syncStatus: 'synced_to_admin',
+              failureReason: undefined,
+            });
           } else if (op.collectionName === 'tables') {
             setTables((prev) =>
               prev.map((t) =>
@@ -2170,10 +2220,20 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                   ? prev.filter((o) => o.id !== op.docId)
                   : prev.map((o) => (o.id === op.docId ? {...o, pendingSync: false} : o)),
               );
+              void patchSyncHistoryEntry(op.docId, {
+                syncStatus: 'sync_failed',
+                failureReason: msg.slice(0, 200),
+              });
             }
             droppedCount++;
           } else {
             await updateOfflineOpRetry(op.id, msg);
+            if (op.collectionName === 'orders') {
+              void patchSyncHistoryEntry(op.docId, {
+                syncStatus: 'waiting_for_internet',
+                failureReason: msg.slice(0, 200),
+              });
+            }
             if (!firstRetryError) firstRetryError = msg;
           }
         }
@@ -2544,7 +2604,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
       if (offline) {
         queuedDocKeysRef.current.add(`${collectionName}:${docId}`);
-        void enqueueOfflineOp({
+        await enqueueOfflineOp({
           id: makeQueueOpId(collectionName, docId),
           idempotencyKey: `${collectionName}:${docId}:${Date.now()}`,
           collectionName,
@@ -3712,7 +3772,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
   // Persist workspace snapshot locally for <1.5s instant cold launch & offline work
   useEffect(() => {
-    if (!isAuthorizedAdmin && !disableAutoPrint) return;
+    if (!isAuthorizedAdmin && !isCounterAuthorized && !isApprovedWaiter && !disableAutoPrint) return;
     const timer = setTimeout(() => {
       writeWorkspaceSnapshot({
         settings,
@@ -3746,6 +3806,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     return () => clearTimeout(timer);
   }, [
     isAuthorizedAdmin,
+    isCounterAuthorized,
+    isApprovedWaiter,
     disableAutoPrint,
     settings,
     admins,
@@ -5665,6 +5727,25 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
       const {liveOrder, built} = txOutcome;
 
+      // Apply immediate optimistic state update so Counter/Admin UI reflects the committed stage instantly
+      applyOptimisticMutation('orders', verifiedDocId, 'update', {
+        ...built.orderPatch,
+        pendingSync: false,
+      });
+      if (verifiedDocId !== primaryDocId) {
+        applyOptimisticMutation('orders', primaryDocId, 'delete');
+      }
+      if (targetStage === 'COMPLETED' && liveOrder.orderType === 'dine_in' && liveOrder.tableId) {
+        applyOptimisticMutation('tables', liveOrder.tableId, 'update', {
+          status: 'free',
+          guestCount: 0,
+          activeOrderId: '',
+          occupiedSince: '',
+          serverName: '',
+          updatedAt: nowIso,
+        });
+      }
+
       const completedSummary = computeOrderPaymentSummary(liveOrder);
       const trackDoc = stripUndefined({
         id: verifiedDocId,
@@ -5770,6 +5851,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       return {
         ok: true,
         docId: verifiedDocId,
+        toStatus: built.nextLegacyStatus,
+        orderRevision: built.nextRevision,
         message:
           targetStage === 'CONFIRMED'
             ? `#${liveOrder.orderNumber} accepted & confirmed.`
@@ -5811,6 +5894,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       adminOverridePin?: string;
       note?: string;
       completeOrderAfter?: boolean;
+      tableId?: string;
+      discountPkr?: number;
     }): Promise<{
       ok: boolean;
       message: string;
@@ -5825,13 +5910,32 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       const actor = user?.email || adminProfile?.email || 'counter';
       const actorRole = adminProfile?.role || (isOwner ? 'owner' : 'counter');
       const deviceId = getOrCreateDeviceId();
+      const targetTableId = (params.tableId || params.order.tableId || '').trim();
+      const hasCustomDiscount = typeof params.discountPkr === 'number' && Number.isFinite(params.discountPkr);
+      const cleanDiscountPkr = hasCustomDiscount ? Math.max(0, Math.round(params.discountPkr!)) : undefined;
+      const effectiveInputOrder: OrderRecord =
+        cleanDiscountPkr !== undefined
+          ? {
+              ...params.order,
+              discountPkr: cleanDiscountPkr,
+              totalPkr: Math.max(
+                0,
+                (params.order.subtotalPkr || 0) -
+                  cleanDiscountPkr +
+                  (params.order.taxPkr || 0) +
+                  (params.order.deliveryFeePkr || 0) +
+                  (params.order.extraChargesPkr || 0),
+              ),
+            }
+          : params.order;
 
-      const preSummary = computeOrderPaymentSummary(params.order);
+      const preSummary = computeOrderPaymentSummary(effectiveInputOrder);
       const validPayments = (params.payments || []).filter((p) => Number(p.amountPkr) > 0);
       const isAlreadySettledCompletion =
-        Boolean(params.completeOrderAfter) && preSummary.remainingBalancePkr <= 0;
+        Boolean(params.completeOrderAfter) &&
+        (preSummary.remainingBalancePkr <= 0 || params.order.status === 'completed');
       if (validPayments.length > 0) {
-        const val = validatePaymentEntries({order: params.order, payments: validPayments});
+        const val = validatePaymentEntries({order: effectiveInputOrder, payments: validPayments});
         if (!val.valid) {
           return {ok: false, message: val.error || 'Invalid payment entry.'};
         }
@@ -5994,8 +6098,21 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       // Optimistic local state update
       applyOptimisticMutation('orders', orderDocId, 'update', {
         ...optimisticOrder,
+        ...(cleanDiscountPkr !== undefined
+          ? {discountPkr: cleanDiscountPkr, totalPkr: effectiveInputOrder.totalPkr}
+          : {}),
         pendingSync: !isOnline || !canSyncCloud,
       });
+      if (Boolean(params.completeOrderAfter) && targetTableId) {
+        applyOptimisticMutation('tables', targetTableId, 'update', {
+          status: 'free',
+          guestCount: 0,
+          activeOrderId: '',
+          occupiedSince: '',
+          serverName: '',
+          updatedAt: nowIso,
+        });
+      }
       if (khataTx && targetCustomerDocId) {
         applyOptimisticMutation('khataTransactions', khataTx.id, 'set', khataTx as unknown as Record<string, unknown>);
         const existingCust = customers.find((c) => c.id === targetCustomerDocId);
@@ -6047,14 +6164,57 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       try {
         const inFlight = inFlightOrderWritesRef.current.get(orderDocId);
         if (inFlight) await inFlight.catch(() => {});
+        if (params.order.pendingSync || queuedDocKeysRef.current.has(`orders:${orderDocId}`)) {
+          await flushSyncQueue();
+        }
 
-        const orderRef = doc(db, 'orders', orderDocId);
+        const resolved = await resolveAuthoritativeOrderRef(db, params.order);
+        if (!resolved.found) {
+          applyOptimisticMutation('orders', orderDocId, 'delete');
+          if (Boolean(params.completeOrderAfter) && targetTableId) {
+            await safeUpdateDoc('tables', targetTableId, {
+              status: 'free',
+              guestCount: 0,
+              activeOrderId: '',
+              occupiedSince: '',
+              serverName: '',
+              updatedAt: nowIso,
+            });
+            return {
+              ok: true,
+              updatedOrder: optimisticOrder,
+              message: `Order #${params.order.orderNumber} was already closed; table has been cleared.`,
+            };
+          }
+          return {
+            ok: false,
+            message: `Order #${params.order.orderNumber} no longer exists in Firestore.`,
+          };
+        }
+
+        const resolvedDocId = resolved.docId;
+        const orderRef = resolved.ref;
         const committedOrder = await runTransaction(db, async (tx) => {
           const snap = await tx.get(orderRef);
           if (!snap.exists()) {
             throw new Error(`Order #${params.order.orderNumber} no longer exists in Firestore.`);
           }
-          const liveOrder = normalizeOrderDoc(snap.id, snap.data() as Record<string, unknown>);
+          const rawLiveOrder = normalizeOrderDoc(snap.id, snap.data() as Record<string, unknown>);
+          const liveOrder: OrderRecord =
+            cleanDiscountPkr !== undefined
+              ? {
+                  ...rawLiveOrder,
+                  discountPkr: cleanDiscountPkr,
+                  totalPkr: Math.max(
+                    0,
+                    (rawLiveOrder.subtotalPkr || 0) -
+                      cleanDiscountPkr +
+                      (rawLiveOrder.taxPkr || 0) +
+                      (rawLiveOrder.deliveryFeePkr || 0) +
+                      (rawLiveOrder.extraChargesPkr || 0),
+                  ),
+                }
+              : rawLiveOrder;
           const liveLedger = Array.isArray(liveOrder.paymentLedger) ? liveOrder.paymentLedger : [];
           const existingKeys = new Set(liveLedger.map((e) => e.idempotencyKey || e.id));
           const dedupedNew = newEntries.filter((e) => !existingKeys.has(e.idempotencyKey || e.id));
@@ -6077,10 +6237,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           }
 
           let tableSnapExists = false;
-          const tableRef =
-            shouldComplete && liveOrder.orderType === 'dine_in' && liveOrder.tableId
-              ? doc(db, 'tables', liveOrder.tableId)
-              : null;
+          const txTableId = (params.tableId || liveOrder.tableId || '').trim();
+          const shouldFreeTableInTx =
+            Boolean(params.completeOrderAfter) &&
+            Boolean(txTableId) &&
+            (liveOrder.orderType === 'dine_in' || Boolean(params.tableId));
+          const tableRef = shouldFreeTableInTx ? doc(db, 'tables', txTableId) : null;
           if (tableRef) {
             const tSnap = await tx.get(tableRef);
             tableSnapExists = tSnap.exists();
@@ -6105,6 +6267,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                 : liveOrder.paymentState || 'UNPAID';
 
           const patch = stripUndefined({
+            ...(cleanDiscountPkr !== undefined
+              ? {discountPkr: cleanDiscountPkr, totalPkr: liveOrder.totalPkr}
+              : {}),
             paidPkr: summary.totalValidPaidPkr,
             remainingBalancePkr: summary.remainingBalancePkr,
             creditTransferredPkr: nextCreditTotal,
@@ -6136,6 +6301,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               status: 'free',
               guestCount: 0,
               activeOrderId: '',
+              occupiedSince: '',
               serverName: '',
               updatedAt: nowIso,
             });
@@ -6181,7 +6347,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           }
 
           const trackPayload = stripUndefined({
-            id: orderDocId,
+            id: resolvedDocId,
             orderNumber: liveOrder.orderNumber,
             orderType: liveOrder.orderType,
             status: shouldComplete ? 'completed' : liveOrder.status,
@@ -6194,17 +6360,35 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             completedAt: shouldComplete ? liveOrder.completedAt || nowIso : liveOrder.completedAt,
             updatedAt: nowIso,
           });
-          tx.set(doc(db, 'publicOrderTracking', orderDocId), trackPayload, {merge: true});
+          tx.set(doc(db, 'publicOrderTracking', resolvedDocId), trackPayload, {merge: true});
 
           return {
             ...liveOrder,
             ...(patch as Partial<OrderRecord>),
-            id: orderDocId,
-            firestoreDocId: orderDocId,
+            id: resolvedDocId,
+            firestoreDocId: resolvedDocId,
           } as OrderRecord;
         });
 
-        await safeSetDoc(`orders/${orderDocId}/events`, `evt_pay_${Date.now()}`, {
+        applyOptimisticMutation('orders', resolvedDocId, 'update', {
+          ...committedOrder,
+          pendingSync: false,
+        });
+        if (resolvedDocId !== orderDocId) {
+          applyOptimisticMutation('orders', orderDocId, 'delete');
+        }
+        if (Boolean(params.completeOrderAfter) && targetTableId) {
+          applyOptimisticMutation('tables', targetTableId, 'update', {
+            status: 'free',
+            guestCount: 0,
+            activeOrderId: '',
+            occupiedSince: '',
+            serverName: '',
+            updatedAt: nowIso,
+          });
+        }
+
+        await safeSetDoc(`orders/${resolvedDocId}/events`, `evt_pay_${Date.now()}`, {
           action: khataTx ? 'counter_payment_and_khata' : 'counter_payment_collected',
           note: `Collected Rs ${collectingNowPkr}${khataTx ? ` + Khata Credit Rs ${khataTx.amountPkr}` : ''} · Status: ${committedOrder.paymentStateNormalized || committedOrder.paymentStatus}`,
           actorEmail: actor,
@@ -6251,8 +6435,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       isOnline,
       canSyncCloud,
       applyOptimisticMutation,
+      flushSyncQueue,
       refreshPendingCount,
       safeSetDoc,
+      safeUpdateDoc,
     ],
   );
 

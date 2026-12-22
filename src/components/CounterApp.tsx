@@ -1046,11 +1046,11 @@ export const CounterApp: React.FC<{
       });
 
       if (!isOnline) {
-        void safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
+        await safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
           awaitCloud: false,
         });
         if (targetTable) {
-          void safeUpdateDoc('tables', targetTable.id, {
+          await safeUpdateDoc('tables', targetTable.id, {
             status: 'occupied',
             guestCount: effectiveGuests,
             activeOrderId: orderId,
@@ -1156,6 +1156,13 @@ export const CounterApp: React.FC<{
       if (res.ok) {
         // Show success ONLY after the database transaction succeeds
         pushToast('success', res.message || `Order #${order.orderNumber} updated.`);
+        if (targetStage === 'PREPARING') {
+          scrollToStagePane('preparing');
+        } else if (targetStage === 'READY') {
+          scrollToStagePane('ready');
+        } else if (targetStage === 'DISPATCHED') {
+          scrollToStagePane('on_way');
+        }
         if (autoPrintKot) {
           // Printing runs independently — print failure must NEVER roll back an accepted order
           const committedOrder: OrderRecord = {
@@ -1281,9 +1288,18 @@ export const CounterApp: React.FC<{
   };
 
   const openCodHandover = (order: OrderRecord) => {
-    const assignment = riderAssignments.find((a) => a.orderId === order.id);
+    const orderDocId = resolveOrderDocId(order);
+    const assignment = riderAssignments.find(
+      (a) => a.orderId === orderDocId || a.orderId === order.id,
+    );
     const expected = Math.round(
-      Number(assignment?.collectedCashPkr ?? order.codCollectedByRiderPkr ?? order.totalPkr ?? 0),
+      Number(
+        assignment?.collectedCashPkr ??
+          order.codCollectedByRiderPkr ??
+          order.codCollectedPkr ??
+          order.totalPkr ??
+          0,
+      ),
     );
     setHandoverTarget({order, assignment});
     setReceivedCashInput(String(expected));
@@ -1661,13 +1677,30 @@ export const CounterApp: React.FC<{
           {stage === 'ready' && (
             <>
               {order.orderType === 'delivery' ? (
-                <button
-                  type="button"
-                  onClick={() => setAssignRiderOrder(order)}
-                  className="col-span-2 min-h-[44px] sm:min-h-[38px] px-3 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 text-white font-semibold text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 active:scale-[0.98] cursor-pointer"
-                >
-                  Assign Rider
-                </button>
+                order.riderId ? (
+                  <>
+                    <div className="col-span-2 rounded-lg border border-[var(--ds-accent)]/40 bg-[var(--ds-accent)]/15 px-3 py-2 text-xs font-semibold text-[var(--ds-accent-text)] flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        Assigned: {order.riderName || 'Rider'} · Waiting pickup
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setAssignRiderOrder(order)}
+                        className="shrink-0 px-2.5 py-1 rounded-md bg-[var(--ds-surface)] border border-[var(--ds-border)] text-[var(--ds-text)] text-[11px] font-bold cursor-pointer"
+                      >
+                        Reassign
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setAssignRiderOrder(order)}
+                    className="col-span-2 min-h-[44px] sm:min-h-[38px] px-3 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 text-white font-semibold text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 active:scale-[0.98] cursor-pointer"
+                  >
+                    Assign Rider
+                  </button>
+                )
               ) : (
                 <button
                   type="button"
@@ -2406,31 +2439,20 @@ export const CounterApp: React.FC<{
           await triggerSlipPrint(ord, type, duplicate);
         }}
         onSettleTable={async (tbl, ord, method, discountPkr) => {
-          const orderDocId = resolveOrderDocId(ord);
           const cleanDiscount = Math.max(0, Math.round(Number(discountPkr) || 0));
-          const prevDiscount = Math.max(0, Math.round(Number(ord.discountPkr) || 0));
-          let effectiveOrder = ord;
-          if (cleanDiscount !== prevDiscount) {
-            const nextTotal = Math.max(
-              0,
-              (ord.subtotalPkr || 0) -
-                cleanDiscount +
-                (ord.taxPkr || 0) +
-                (ord.deliveryFeePkr || 0) +
-                (ord.extraChargesPkr || 0),
-            );
-            await safeUpdateDoc('orders', orderDocId, {
-              discountPkr: cleanDiscount,
-              totalPkr: nextTotal,
-              updatedBy: user?.email || adminProfile?.email || 'counter',
-              updatedAt: new Date().toISOString(),
-            });
-            effectiveOrder = {
-              ...ord,
-              discountPkr: cleanDiscount,
-              totalPkr: nextTotal,
-            };
-          }
+          const effectiveTotal = Math.max(
+            0,
+            (ord.subtotalPkr || 0) -
+              cleanDiscount +
+              (ord.taxPkr || 0) +
+              (ord.deliveryFeePkr || 0) +
+              (ord.extraChargesPkr || 0),
+          );
+          const effectiveOrder: OrderRecord = {
+            ...ord,
+            discountPkr: cleanDiscount,
+            totalPkr: effectiveTotal,
+          };
           const paySummary = computeOrderPaymentSummary(effectiveOrder);
           const due = Math.max(0, paySummary.remainingBalancePkr);
           const res = await collectOrderPayment({
@@ -2438,16 +2460,22 @@ export const CounterApp: React.FC<{
             payments: due > 0 ? [{method, amountPkr: due}] : [],
             note: `Settled at Counter POS (${method})`,
             completeOrderAfter: true,
+            tableId: tbl.id,
+            discountPkr: cleanDiscount,
           });
           if (!res.ok) throw new Error(res.message || 'Could not settle table bill.');
-          await safeUpdateDoc('tables', tbl.id, {
-            status: 'free',
+          const clearedPatch = {
+            status: 'free' as const,
             guestCount: 0,
             activeOrderId: '',
             occupiedSince: '',
             serverName: '',
             updatedAt: new Date().toISOString(),
-          });
+          };
+          patchLocalTables([{tableId: tbl.id, patch: clearedPatch}]);
+          if (res.offlineQueued) {
+            await safeUpdateDoc('tables', tbl.id, clearedPatch).catch(() => {});
+          }
           if (selectedTableId === tbl.id) setSelectedTableId('');
           pushToast('success', `${tbl.label || `Table T${tbl.number}`} paid (${method}) & cleared!`);
         }}

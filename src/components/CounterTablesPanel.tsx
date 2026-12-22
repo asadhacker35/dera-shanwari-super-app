@@ -1051,9 +1051,9 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                             setActiveTableId(null);
                           })
                         }
-                        className="py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black cursor-pointer"
+                        className="py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black cursor-pointer disabled:opacity-60"
                       >
-                        Paid &amp; Clear
+                        {busyAction ? 'Settling...' : 'Paid & Clear'}
                       </button>
                     )}
                   </div>

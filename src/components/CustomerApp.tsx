@@ -86,7 +86,7 @@ import {
   type LocalCustomerOrderSummary,
   type SavedCustomerAddress,
 } from '../lib/customerStore';
-import {resolveDishDisplayImage, resolveDishFallbackImage} from '../lib/dishAssets';
+import {CATEGORY_DISH_FALLBACKS, resolveDishDisplayImage, resolveDishFallbackImage} from '../lib/dishAssets';
 import {
   buildServerOrderCreatePayload,
   submitCustomerOrderToServer,
@@ -3079,15 +3079,15 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
 
   return (
     <div className="customer-surface min-h-screen bg-[radial-gradient(circle_at_top_left,#FFF0E5_0%,#FFFDFB_48%,#EEFBF5_100%)] text-stone-900 pb-28 lg:pb-12 overflow-x-clip transition-colors duration-200">
-      {/* Premium Warm-Charcoal & Saffron-Gold Top Header */}
+      {/* Clean Minimal Restaurant Header */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-stone-200/70">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-5">
-          {/* Zone 1: Brand Logo & Wordmark + Online/Offline Indicator */}
-          <div className="min-w-0 flex-1 md:flex-initial flex items-center gap-2.5">
+        <div className="max-w-7xl mx-auto px-3.5 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-3">
+          {/* Zone 1: Brand Logo & Full Restaurant Name */}
+          <div className="min-w-0 flex items-center gap-2.5">
             <button
               type="button"
               onClick={() => setView('home')}
-              className="min-w-0 flex items-center gap-2 text-left cursor-pointer"
+              className="min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
             >
               <img
                 src={logoSrc}
@@ -3100,28 +3100,22 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                     target.src = './branding/customer/customer-logo-original.png';
                   }
                 }}
-                className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-cover border border-amber-500/40 bg-stone-950 shrink-0 shadow-xs"
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg object-cover border border-stone-200 bg-stone-950 shrink-0"
               />
-              <span className="text-[15px] sm:text-lg font-extrabold tracking-tight text-stone-950 truncate font-display">
+              <span className="text-base sm:text-lg font-extrabold tracking-tight text-stone-950 truncate font-display">
                 {settings.name || 'Dera Shanwari'}
               </span>
             </button>
-            <span
-              data-testid="customer-connectivity-badge"
-              className={`hidden sm:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${
-                isOnline
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                  : 'bg-amber-50 border-amber-300 text-amber-800'
-              }`}
-              title={
-                isOnline
-                  ? `Online · Menu updated${catalogSyncedAt ? ` (${formatKarachiTime(catalogSyncedAt)})` : ''}`
-                  : 'Offline · Using saved menu'
-              }
-            >
-              {isOnline ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
-              <span>{isOnline ? 'Online · Menu updated' : 'Offline · Using saved menu'}</span>
-            </span>
+            {!isOnline && (
+              <span
+                data-testid="customer-connectivity-badge"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-50 border-amber-300 text-amber-800 shrink-0"
+                title="Offline · Using saved menu"
+              >
+                <WifiOff className="w-3 h-3" />
+                <span className="hidden sm:inline">Offline</span>
+              </span>
+            )}
           </div>
 
           {/* Zone 2: Desktop Navigation (Public Customer Tabs Only — No Staff Links) */}
@@ -3131,24 +3125,24 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
               onClick={() => setView('home')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer ${
                 view === 'home'
-                  ? 'text-stone-950 border-amber-500'
+                  ? 'text-stone-950 border-orange-600'
                   : 'border-transparent hover:text-stone-950'
               }`}
             >
-              Home
+              Menu
             </button>
             <button
               type="button"
               onClick={() => setView('offers')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer inline-flex items-center gap-1.5 ${
                 view === 'offers'
-                  ? 'text-stone-950 border-amber-500'
+                  ? 'text-stone-950 border-orange-600'
                   : 'border-transparent hover:text-stone-950'
               }`}
             >
               <span>Offers</span>
               {activeValidOffers.length > 0 && (
-                <span className="px-1.5 py-0.5 rounded-full bg-orange-600 text-white text-[10px] font-black leading-none">
+                <span className="px-1.5 py-0.5 rounded-full bg-orange-600 text-white text-[10px] font-bold leading-none">
                   {activeValidOffers.length}
                 </span>
               )}
@@ -3158,29 +3152,29 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
               onClick={() => setView('favorites')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer ${
                 view === 'favorites'
-                  ? 'text-stone-950 border-amber-500'
+                  ? 'text-stone-950 border-orange-600'
                   : 'border-transparent hover:text-stone-950'
               }`}
             >
-              Favorites ({favorites.length})
+              Favorites{favorites.length > 0 ? ` (${favorites.length})` : ''}
             </button>
             <button
               type="button"
               onClick={() => setView('track')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer ${
                 view === 'track'
-                  ? 'text-stone-950 border-amber-500'
+                  ? 'text-stone-950 border-orange-600'
                   : 'border-transparent hover:text-stone-950'
               }`}
             >
-              Track Order
+              Orders
             </button>
             <button
               type="button"
               onClick={() => setView('settings')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer ${
                 view === 'settings'
-                  ? 'text-stone-950 border-amber-500'
+                  ? 'text-stone-950 border-orange-600'
                   : 'border-transparent hover:text-stone-950'
               }`}
             >
@@ -3188,45 +3182,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
             </button>
           </nav>
 
-          {/* Zone 3: Online Pill (mobile) + Theme Switch + Profile + Cart CTA */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <span
-              className={`sm:hidden inline-flex items-center justify-center w-8 h-8 rounded-xl border ${
-                isOnline
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                  : 'bg-amber-50 border-amber-300 text-amber-800'
-              }`}
-              title={isOnline ? 'Online' : 'Offline'}
-              aria-label={isOnline ? 'Online' : 'Offline'}
-            >
-              {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-            </span>
+          {/* Zone 3: Theme Toggle + Cart CTA (Uncluttered on Mobile) */}
+          <div className="flex items-center gap-2 shrink-0">
             <ThemeToggleButton defaultMode="light" />
             <button
               type="button"
-              onClick={() => setView('settings')}
-              className={`px-2 sm:px-3 py-1.5 sm:py-2 rounded-2xl border text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition ${
-                view === 'settings'
-                  ? 'bg-stone-950 border-stone-950 text-amber-400'
-                  : savedAddress?.loggedIn || savedAddress?.phone
-                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                    : 'bg-white border-stone-200 text-stone-700 hover:border-amber-400'
-              }`}
-              title="Profile & Settings"
-            >
-              <User className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-              <span className="max-w-[60px] sm:max-w-[96px] truncate">
-                {savedAddress?.name ? savedAddress.name.split(/\s+/)[0] : 'Profile'}
-              </span>
-              {savedAddress?.liveLocationEnabled && (
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" title="Live Location Active" />
-              )}
-            </button>
-
-            <button
-              type="button"
               onClick={() => setView('cart')}
-              className="px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-2xl bg-gradient-to-r from-[#EA580C] to-[#DC2626] hover:from-[#DC4D07] hover:to-[#B91C1C] text-white text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 sm:gap-2 whitespace-nowrap shrink-0 shadow-sm cursor-pointer tabular-nums"
+              className="px-3 sm:px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs cursor-pointer tabular-nums transition"
             >
               <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
               <span>
@@ -3260,62 +3222,46 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
           </div>
         )}
 
-        {/* QR Table Locked Banner (Shown when scanned from a Table QR Code — table is locked for accuracy) */}
+        {/* Compact QR Table Strip (Shown only when scanned from a Table QR Code) */}
         {qrDetectedTable && view !== 'track' && view !== 'settings' && (
           qrTableLookupState === 'invalid' ? (
-            <div className="rounded-2xl sm:rounded-3xl bg-rose-50 border-2 border-rose-300 text-rose-800 px-4 py-3.5 shadow-sm flex items-start gap-3">
-              <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-              <div className="min-w-0">
-                <div className="text-sm font-extrabold">Invalid Table QR Code</div>
-                <p className="text-xs mt-0.5">{qrTableError}</p>
-              </div>
+            <div className="rounded-xl bg-rose-50 border border-rose-300 text-rose-800 px-3.5 py-2.5 text-xs flex items-center gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span className="font-semibold">Invalid Table QR: {qrTableError}</span>
             </div>
           ) : (
-            <div className="rounded-2xl sm:rounded-3xl bg-gradient-to-r from-stone-950 via-stone-900 to-orange-950 text-white px-4 py-3 sm:px-5 sm:py-3.5 shadow-lg flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-2xl bg-orange-500 text-white flex items-center justify-center shrink-0 shadow-sm">
-                  <Lock className="w-5 h-5" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-extrabold tracking-tight flex flex-wrap items-center gap-2">
-                    <span>
-                      Dine-in · {formatTableBadgeLabel(verifiedQrTable?.number || dineInTable)}
-                      {verifiedQrTable?.floorName ? ` (${verifiedQrTable.floorName})` : ''}
-                    </span>
-                    <span className="text-[11px] font-bold text-emerald-300">
-                      · {verifiedQrTable?.status === 'occupied' && verifiedQrTable?.activeOrderId
-                        ? 'Active Bill Open (Add-on Mode)'
-                        : 'Locked via Table QR'}
-                    </span>
-                  </div>
-                  <p className="text-xs text-stone-300">
-                    {verifiedQrTable?.status === 'occupied' && verifiedQrTable?.activeOrderId
-                      ? 'New items you order will automatically append to your active table bill & send an Added Items ticket to the kitchen.'
-                      : `Select your guest count (${dineInGuests} guests) and order straight to ${formatTableBadgeLabel(verifiedQrTable?.number || dineInTable)}.`}
-                  </p>
-                </div>
+            <div className="rounded-xl bg-stone-900 text-white px-3.5 py-2 flex items-center justify-between gap-2 shadow-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="text-xs font-bold truncate">
+                  {formatTableBadgeLabel(verifiedQrTable?.number || dineInTable)}
+                  {verifiedQrTable?.floorName ? ` · ${verifiedQrTable.floorName}` : ''}
+                </span>
+                <span className="text-[11px] text-emerald-300 font-medium hidden sm:inline">
+                  {verifiedQrTable?.status === 'occupied' && verifiedQrTable?.activeOrderId
+                    ? '· Adding to active bill'
+                    : '· Dine-In'}
+                </span>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/10 border border-white/20 text-xs font-bold">
-                  <Users className="w-3.5 h-3.5 text-orange-300" />
-                  <span>{dineInGuests} Guests</span>
-                  <button
-                    type="button"
-                    onClick={() => setDineInGuests((g) => Math.max(1, g - 1))}
-                    aria-label="Decrease guest count"
-                    className="w-6 h-6 rounded-lg bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
-                  >
-                    <Minus className="w-3 h-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDineInGuests((g) => Math.min(40, g + 1))}
-                    aria-label="Increase guest count"
-                    className="w-6 h-6 rounded-lg bg-orange-500 hover:bg-orange-400 flex items-center justify-center cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" />
-                  </button>
-                </div>
+              <div className="inline-flex items-center gap-1.5 shrink-0 text-xs font-semibold">
+                <Users className="w-3.5 h-3.5 text-stone-400" />
+                <button
+                  type="button"
+                  onClick={() => setDineInGuests((g) => Math.max(1, g - 1))}
+                  aria-label="Decrease guest count"
+                  className="w-6 h-6 rounded-md bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
+                >
+                  <Minus className="w-3 h-3" />
+                </button>
+                <span className="min-w-[1.25rem] text-center tabular-nums">{dineInGuests}</span>
+                <button
+                  type="button"
+                  onClick={() => setDineInGuests((g) => Math.min(40, g + 1))}
+                  aria-label="Increase guest count"
+                  className="w-6 h-6 rounded-md bg-orange-600 hover:bg-orange-500 flex items-center justify-center cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
               </div>
             </div>
           )
@@ -3366,49 +3312,49 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
           </section>
         ) : view === 'offers' ? (
           /* LIVE DAILY OFFERS TAB */
-          <section className="space-y-5">
-            <div className="rounded-3xl bg-gradient-to-r from-stone-950 via-stone-900 to-amber-950 text-white p-5 sm:p-6 border border-amber-500/30 shadow-xl flex flex-wrap items-center justify-between gap-4">
-              <div className="space-y-1">
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/40 text-[11px] font-bold text-amber-300 uppercase tracking-wider">
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Live Daily Promotions</span>
-                </div>
-                <h1 className="text-2xl sm:text-3xl font-extrabold font-display tracking-tight">
-                  Dera Shanwari Daily Offers
+          <section className="space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h1 className="text-xl sm:text-2xl font-extrabold font-display tracking-tight text-stone-950">
+                  Daily Offers
                 </h1>
-                <p className="text-xs sm:text-sm text-stone-300">
-                  Exclusive limited-time deals updated live from our restaurant counter.
+                <p className="text-xs text-stone-500">
+                  Limited-time combos &amp; deals from {settings.name || 'Dera Shanwari'}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
                 {(!isOnline || offersMeta.stale) && (
-                  <span className="px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-bold inline-flex items-center gap-1.5">
-                    <WifiOff className="w-3.5 h-3.5" />
-                    <span>Cached (Offline)</span>
+                  <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold inline-flex items-center gap-1">
+                    <WifiOff className="w-3 h-3" />
+                    <span>Cached</span>
                   </span>
                 )}
-                <span className="px-3.5 py-1.5 rounded-xl bg-amber-500 text-stone-950 text-xs font-black">
-                  {activeValidOffers.length} Active Deal{activeValidOffers.length === 1 ? '' : 's'}
-                </span>
+                {activeValidOffers.length > 0 && (
+                  <span className="text-xs font-semibold text-stone-600 tabular-nums">
+                    {activeValidOffers.length} active
+                  </span>
+                )}
               </div>
             </div>
 
             {activeValidOffers.length === 0 ? (
-              <div className="rounded-3xl bg-white/95 border border-stone-200 p-10 text-center space-y-3">
-                <Tag className="w-10 h-10 text-amber-500/70 mx-auto" />
-                <div className="text-base font-extrabold text-stone-900">
-                  No active Daily Offers right now
+              <div className="rounded-2xl bg-white border border-stone-200/80 px-6 py-10 text-center space-y-2.5">
+                <Tag className="w-8 h-8 text-stone-400 mx-auto" />
+                <div className="text-sm font-bold text-stone-900">
+                  No active offers right now
                 </div>
-                <p className="text-xs text-stone-500 max-w-md mx-auto">
-                  Check back soon for fresh Shanwari Karahi combos, BBQ platters, and family deals — or explore our full menu now.
+                <p className="text-xs text-stone-500 max-w-sm mx-auto">
+                  Explore our fresh Shanwari Karahi, BBQ, and Fast Food menu in the meantime.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setView('home')}
-                  className="px-5 py-2.5 rounded-2xl bg-stone-950 text-amber-400 text-xs font-extrabold cursor-pointer"
-                >
-                  Browse Full Menu
-                </button>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setView('home')}
+                    className="px-4 py-2 rounded-xl bg-stone-950 text-white text-xs font-semibold cursor-pointer hover:bg-stone-800 transition"
+                  >
+                    View Menu
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 sm:gap-5">
@@ -3567,7 +3513,21 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
           />
         ) : view === 'track' ? (
           /* TRACK ORDER & RECENT ORDERS VIEW */
-          <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
+          <section className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h1 className="text-lg sm:text-xl font-extrabold font-display text-stone-950">
+                Your Orders
+              </h1>
+              <button
+                type="button"
+                onClick={() => setScanReceiptModalOpen(true)}
+                className="px-3 py-1.5 rounded-xl bg-white border border-stone-200 text-stone-700 hover:border-stone-400 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                <span>Scan Receipt</span>
+              </button>
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
             <div className="lg:col-span-7 rounded-2xl sm:rounded-3xl bg-white/95 border border-stone-200/80 p-4 sm:p-6 shadow-[0_14px_34px_-16px_rgba(24,24,27,0.12)] space-y-5 sm:space-y-6">
               {!isOnline && (
                 <div className="rounded-2xl bg-amber-50 border border-amber-300 px-3.5 py-2.5 text-xs font-bold text-amber-950 flex items-center gap-2">
@@ -4195,61 +4155,31 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                 </div>
               )}
             </div>
+            </div>
           </section>
         ) : (
           <>
-            {/* Quick Action Bar on Home: Track Active Order Pill + Favorites + Scan Receipt */}
-            {view === 'home' && (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                {activeOrderForPill ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveTrackOrderId(activeOrderForPill.id);
-                      setView('track');
-                    }}
-                    className="flex-1 sm:flex-initial min-h-[42px] px-4 py-2 rounded-2xl bg-gradient-to-r from-stone-950 to-amber-950 border border-amber-500/40 text-white text-xs font-bold inline-flex items-center justify-between sm:justify-start gap-2.5 shadow-md cursor-pointer transition hover:brightness-110"
-                  >
-                    <span className="inline-flex items-center gap-2 min-w-0">
-                      <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
-                      <span className="truncate">
-                        Track Active Order #{activeOrderForPill.orderNumber} · {activeOrderForPill.status.toUpperCase()}
-                      </span>
-                    </span>
-                    <ChevronRight className="w-4 h-4 text-amber-400 shrink-0" />
-                  </button>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setView('track')}
-                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-stone-200 text-stone-700 hover:border-amber-400 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Clock className="w-3.5 h-3.5 text-amber-600" />
-                      <span>Order History</span>
-                    </button>
-                  </div>
-                )}
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setView('favorites')}
-                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-stone-200 text-stone-700 hover:border-rose-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Heart className="w-3.5 h-3.5 text-rose-500" />
-                    <span>Favorites ({favorites.length})</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setScanReceiptModalOpen(true)}
-                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <QrCode className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Scan Receipt</span>
-                  </button>
-                </div>
-              </div>
+            {/* Active Order Live Strip (Shown ONLY when customer has a live order in progress) */}
+            {view === 'home' && activeOrderForPill && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTrackOrderId(activeOrderForPill.id);
+                  setView('track');
+                }}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-stone-900 text-white text-xs font-semibold flex items-center justify-between gap-2 shadow-xs cursor-pointer transition hover:bg-stone-800"
+              >
+                <span className="inline-flex items-center gap-2 min-w-0">
+                  <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="truncate">
+                    Active Order #{activeOrderForPill.orderNumber} · {activeOrderForPill.status.toUpperCase()}
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-0.5 text-amber-300 font-bold shrink-0">
+                  <span>Track</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </span>
+              </button>
             )}
 
             {/* Live Daily Promotions Carousel / Banner (on Home) */}
@@ -4325,150 +4255,99 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
               </section>
             )}
 
-            {/* Soft Gradient Hero Split (Shown on Menu Home) */}
+            {/* Clean Photographic Restaurant Hero Banner */}
             {view === 'home' && (
-              <section className="rounded-3xl sm:rounded-[2rem] bg-gradient-to-br from-[#FFE7D6] via-[#FFF6EE] to-[#E6F8EF] border border-orange-200/50 p-4 sm:p-8 shadow-[0_20px_48px_-24px_rgba(234,88,12,0.18)]">
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-stretch">
-                  <div className="lg:col-span-7 flex flex-col justify-between gap-4 sm:gap-5">
-                    <div className="space-y-2.5 sm:space-y-3">
-                      <div className="flex items-center gap-3">
-                        <img
-                          src={logoSrc}
-                          alt={settings.name || 'Dera Shanwari'}
-                          referrerPolicy="no-referrer"
-                          onError={(e) => {
-                            const target = e.currentTarget;
-                            if (!target.dataset.fallbackUsed) {
-                              target.dataset.fallbackUsed = '1';
-                              target.src = './branding/customer/customer-logo-original.png';
-                            }
-                          }}
-                          className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl object-cover border border-white shadow-sm bg-stone-950 shrink-0"
-                        />
-                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] sm:text-xs text-stone-600 font-medium min-w-0">
-                          <span>{settings.urduName || 'دیره شنوار'}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{settings.openingHours || 'Open Daily 12 PM – 2 AM'}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{categories.length} Categories</span>
-                        </div>
-                      </div>
+              <section className="space-y-3">
+                <div className="relative rounded-2xl sm:rounded-3xl overflow-hidden bg-stone-950 shadow-sm min-h-[180px] sm:min-h-[250px] flex items-end">
+                  <img
+                    src={CATEGORY_DISH_FALLBACKS.karahiHandi}
+                    alt={`${settings.name || 'Dera Shanwari'} — Shanwari Karahi & Charcoal BBQ`}
+                    className="absolute inset-0 w-full h-full object-cover object-center"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-stone-950/90 via-stone-950/50 to-stone-950/20 sm:bg-gradient-to-r sm:from-stone-950/90 sm:via-stone-950/55 sm:to-stone-950/15" />
 
-                      <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-stone-950 font-display text-balance leading-tight">
-                        Authentic Shanwari Karahi &amp; BBQ, ordered in seconds.
+                  <div className="relative z-10 w-full p-4 sm:p-7 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+                    <div className="space-y-1 sm:space-y-1.5 max-w-xl">
+                      <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] sm:text-xs font-semibold text-amber-300 tracking-wide">
+                        <span dir="rtl">{settings.urduName || 'ڈیرہ شنواری'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span dir="ltr">{settings.openingHours || '11:00 AM – 01:00 AM'}</span>
+                      </div>
+                      <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-white font-display leading-tight">
+                        {settings.name || 'Dera Shanwari'}
                       </h1>
-                      <p className="text-xs sm:text-base text-stone-600 max-w-2xl leading-relaxed">
-                        Pin your exact location once with GPS, pay with Cash on Delivery, EasyPaisa, or JazzCash, and send your order directly to our kitchen.
+                      <p className="text-xs sm:text-sm text-stone-200 leading-snug">
+                        Authentic Shanwari Karahi, Charcoal BBQ, Fresh Tandoor &amp; Fast Food
                       </p>
                     </div>
 
-                    {/* Interactive Mode Switcher & Search */}
-                    <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 sm:gap-3">
-                      <div className="grid grid-cols-3 sm:inline-flex p-1 rounded-2xl bg-white/90 border border-stone-200/80 shadow-xs w-full sm:w-auto">
-                        {(
-                          [
-                            {id: 'delivery' as OrderType, label: 'Delivery'},
-                            {id: 'takeaway' as OrderType, label: 'Takeaway'},
-                            {id: 'dine_in' as OrderType, label: 'Dine-In'},
-                          ]
-                        ).map((mode) => (
-                          <button
-                            key={mode.id}
-                            type="button"
-                            onClick={() => setOrderType(mode.id)}
-                            className={`min-h-[38px] px-2.5 sm:px-4 rounded-xl text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                              orderType === mode.id
-                                ? 'bg-stone-950 text-white shadow-xs'
-                                : 'text-stone-600 hover:text-stone-950'
-                            }`}
-                          >
-                            {mode.label}
-                          </button>
-                        ))}
-                      </div>
+                    {featuredDish && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (featuredDish.variants && featuredDish.variants.length > 0) {
+                            openDishModal(featuredDish);
+                          } else {
+                            adjustCart(featuredDish.id, 1);
+                          }
+                        }}
+                        className="hidden md:flex items-center gap-3 px-4 py-2.5 rounded-2xl bg-stone-950/75 hover:bg-stone-950/90 backdrop-blur-md border border-white/15 text-left transition cursor-pointer shrink-0"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-semibold text-amber-300 uppercase tracking-wider">
+                            House Special
+                          </div>
+                          <div className="text-sm font-bold text-white truncate max-w-[180px]">
+                            {featuredDish.name}
+                          </div>
+                          <div className="text-xs font-semibold text-stone-300 tabular-nums">
+                            {featuredDish.variants && featuredDish.variants.length > 0
+                              ? `From ${formatPkr(getItemStartingPricePkr(featuredDish))}`
+                              : formatPkr(featuredDish.pricePkr)}
+                          </div>
+                        </div>
+                        <span className="px-3 py-1.5 rounded-xl bg-orange-600 text-white text-xs font-bold shrink-0">
+                          {featuredDish.variants && featuredDish.variants.length > 0 ? 'Order' : '+ Add'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
 
-                      <div className="relative w-full sm:flex-1 sm:min-w-[210px]">
-                        <Search className="w-4 h-4 text-stone-400 absolute start-3.5 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="text"
-                          value={searchQuery}
-                          onChange={(e) => setSearchQuery(e.target.value)}
-                          placeholder="Search Mutton Karahi, Tikka, Naan..."
-                          className="w-full min-h-[44px] sm:min-h-[46px] ps-10 pe-4 rounded-2xl bg-white/95 border border-stone-200/90 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-orange-400"
-                        />
-                      </div>
-                    </div>
+                {/* Clean Order Mode Switcher + Search Bar */}
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                  <div className="grid grid-cols-3 sm:inline-flex p-1 rounded-xl bg-white border border-stone-200/90 w-full sm:w-auto shrink-0">
+                    {(
+                      [
+                        {id: 'delivery' as OrderType, label: 'Delivery'},
+                        {id: 'takeaway' as OrderType, label: 'Takeaway'},
+                        {id: 'dine_in' as OrderType, label: 'Dine-In'},
+                      ]
+                    ).map((mode) => (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        onClick={() => setOrderType(mode.id)}
+                        className={`min-h-[36px] px-3 sm:px-4 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                          orderType === mode.id
+                            ? 'bg-stone-950 text-white'
+                            : 'text-stone-600 hover:text-stone-950'
+                        }`}
+                      >
+                        {mode.label}
+                      </button>
+                    ))}
                   </div>
 
-                  {/* Hero Official Restaurant Brand Emblem & House Specialty Showcase */}
-                  <div className="lg:col-span-5">
-                    <div className="h-full min-h-[220px] rounded-3xl overflow-hidden bg-gradient-to-br from-stone-900 via-stone-950 to-orange-950 border border-orange-500/30 shadow-xl relative flex flex-col justify-between p-5 text-white">
-                      {/* Decorative Background Accent */}
-                      <div className="absolute -top-12 -right-12 w-40 h-40 bg-orange-500/20 rounded-full blur-2xl pointer-events-none" />
-                      <div className="absolute -bottom-8 -left-8 w-36 h-36 bg-amber-500/15 rounded-full blur-xl pointer-events-none" />
-
-                      {/* Official Restaurant Brand Header */}
-                      <div className="relative z-10 flex items-center gap-3.5">
-                        <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-white/10 border-2 border-orange-400/50 p-1 flex items-center justify-center shrink-0 shadow-lg overflow-hidden backdrop-blur-sm">
-                          {logoSrc ? (
-                            <img
-                              src={logoSrc}
-                              alt={settings.name || 'Dera Shanwari'}
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover rounded-xl"
-                            />
-                          ) : (
-                            <div className="w-full h-full rounded-xl bg-orange-500/20 flex items-center justify-center text-orange-400">
-                              <UtensilsCrossed className="w-8 h-8" />
-                            </div>
-                          )}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-orange-500/20 border border-orange-400/35 text-[10px] font-bold text-orange-300 uppercase tracking-wider mb-1">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                            <span>Official Verified Store</span>
-                          </div>
-                          <h2 className="text-lg sm:text-xl font-black text-white tracking-tight leading-snug">
-                            {settings.name || 'Dera Shanwari'}
-                          </h2>
-                          <p className="text-xs text-orange-200/90 font-medium">
-                            {settings.urduName || 'دیره شنوار'} · {settings.descriptor || 'Restaurant and Fast Food'}
-                          </p>
-                        </div>
-                      </div>
-
-                      {/* Featured Specialty Callout */}
-                      {featuredDish && (
-                        <div className="relative z-10 mt-4 pt-3 border-t border-white/10 flex items-center justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="text-[10px] uppercase font-bold text-amber-300 tracking-wider">
-                              ⭐ House Specialty
-                            </div>
-                            <div className="text-sm font-extrabold text-white truncate">
-                              {featuredDish.name}
-                            </div>
-                            <div className="text-xs font-bold text-stone-300 tabular-nums">
-                              {featuredDish.variants && featuredDish.variants.length > 0
-                                ? `From ${formatPkr(getItemStartingPricePkr(featuredDish))}`
-                                : formatPkr(featuredDish.pricePkr)}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (featuredDish.variants && featuredDish.variants.length > 0) {
-                                openDishModal(featuredDish);
-                              } else {
-                                adjustCart(featuredDish.id, 1);
-                              }
-                            }}
-                            className="px-4 py-2 rounded-2xl bg-orange-500 hover:bg-orange-400 text-white text-xs font-bold transition shadow-md shrink-0 cursor-pointer"
-                          >
-                            {featuredDish.variants && featuredDish.variants.length > 0 ? 'Select Size' : '+ Add'}
-                          </button>
-                        </div>
-                      )}
-                    </div>
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-stone-400 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search Karahi, Tikka, Biryani, Naan..."
+                      className="w-full min-h-[42px] ps-10 pe-4 rounded-xl bg-white border border-stone-200/90 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-orange-500"
+                    />
                   </div>
                 </div>
               </section>

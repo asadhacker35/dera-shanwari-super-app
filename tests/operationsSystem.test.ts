@@ -837,10 +837,10 @@ test('Waiter, Rider, Customer, and Admin apps enforce strict operational invaria
   assert.doesNotMatch(waiterSrc, /deleteOrderWithCleanup/);
   assert.doesNotMatch(waiterSrc, /freeTable/);
 
-  const riderSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/RiderApp.tsx'), 'utf8');
-  assert.match(riderSrc, /incompleteReason:\s*'delivery_failed'/);
+  const riderSrc = `${fs.readFileSync(path.resolve(process.cwd(), 'src/components/RiderApp.tsx'), 'utf8')}\n${fs.readFileSync(path.resolve(process.cwd(), 'src/lib/riderDeliveryFlow.ts'), 'utf8')}`;
+  assert.match(riderSrc, /incompleteReason\s*=\s*'delivery_failed'|incompleteReason:\s*'delivery_failed'/);
   assert.match(riderSrc, /activeOrderId:\s*''/);
-  assert.match(riderSrc, /cashHandoverStatus:\s*'with_rider'/);
+  assert.match(riderSrc, /cashHandoverStatus\s*=\s*'with_rider'|cashHandoverStatus:\s*'with_rider'/);
   assert.doesNotMatch(riderSrc, /rawbtPrint|triggerSystemPrintWindow|window\.print/);
 
   const customerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CustomerApp.tsx'), 'utf8');
