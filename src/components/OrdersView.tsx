@@ -17,6 +17,7 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
   Trash2,
   Truck,
   Wallet,
@@ -125,6 +126,7 @@ export const OrdersView: React.FC = () => {
   const [reviewBusy, setReviewBusy] = useState(false);
   const [cancelBusy, setCancelBusy] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const selectedOrder = useMemo(
@@ -512,239 +514,89 @@ export const OrdersView: React.FC = () => {
               </span>
             </span>
           ) : ordersCacheStatus === 'loading_initial' ? (
-            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ds-accent-text)] dark:text-blue-300">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-blue-700 dark:text-blue-300">
               <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              <span>Loading orders from Firebase...</span>
+              <span>Loading orders...</span>
             </span>
           ) : ordersCacheStatus === 'syncing' || ordersCacheStatus === 'cached' ? (
-            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ds-accent-text)] dark:text-blue-300">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-blue-700 dark:text-blue-300">
               <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              <span>
-                {ordersCacheLoadedFromIdb
-                  ? 'Refreshing in background — showing saved orders'
-                  : 'Syncing orders in background...'}
-              </span>
+              <span>{ordersCacheLoadedFromIdb ? 'Refreshing orders...' : 'Syncing...'}</span>
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Synced</span>
+              <span>{orders.filter((o) => !o.deletedAt).length} Orders</span>
             </span>
           )}
-          <span className="text-[11px] opacity-80">
-            · {orders.filter((o) => !o.deletedAt).length} active/history orders loaded
+          <span className="text-[11px] text-[var(--ds-text-muted)] truncate">
             {ordersCacheLastSyncedAt || lastSyncedAt
-              ? ` · Last synced ${formatKarachiTime(ordersCacheLastSyncedAt || lastSyncedAt || '')}`
+              ? `· ${formatKarachiTime(ordersCacheLastSyncedAt || lastSyncedAt || '')}`
               : ''}
           </span>
         </div>
-        <button
-          type="button"
-          onClick={() => void refreshOrdersNow()}
-          className="h-7 px-2.5 rounded-lg bg-white dark:bg-slate-800 border border-[var(--ds-border)] dark:border-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
-        >
-          <RefreshCw className={`w-3 h-3 ${ordersCacheStatus === 'syncing' ? 'animate-spin' : ''}`} />
-          <span>Refresh</span>
-        </button>
-      </div>
 
-      <div className="bg-blue-50/70 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 rounded-xl px-3.5 py-2.5 text-xs text-blue-950 dark:text-blue-100 flex flex-wrap items-center justify-between gap-2">
-        <span>
-          <strong>Orders Monitor (Read-Only Routine Flow):</strong> Inspect orders across all 5 stages, timelines, printing logs, online payment proofs, and Admin Review exceptions. Routine processing &amp; rider dispatch run in the Counter App.
-        </span>
-        <button
-          type="button"
-          disabled={migratingLegacy}
-          onClick={async () => {
-            setMigratingLegacy(true);
-            try {
-              await runLegacyOrdersMigration();
-            } catch (err) {
-              pushToast('error', err instanceof Error ? err.message : 'Legacy migration failed.');
-            } finally {
-              setMigratingLegacy(false);
-            }
-          }}
-          className="h-7 px-3 rounded-lg bg-white dark:bg-slate-900 border border-blue-300 dark:border-blue-500/40 text-[var(--ds-accent-text)] dark:text-blue-200 text-[11px] font-bold hover:bg-blue-100/50 cursor-pointer disabled:opacity-50 shrink-0"
-        >
-          {migratingLegacy ? 'Normalizing Legacy Orders...' : 'Normalize Legacy Orders'}
-        </button>
-      </div>
-
-      {/* Active / Cancelled / Archived Orders Scope Selector */}
-      <div className="flex flex-wrap items-center gap-2">
-        {(
-          [
-            {id: 'active', label: 'Active Orders', count: scopeCounts.active + scopeCounts.cancelled},
-            {id: 'cancelled', label: 'Cancelled Orders', count: scopeCounts.cancelled},
-            ...(isOwner
-              ? [{id: 'archived' as const, label: 'Archived / Deleted Orders', count: scopeCounts.archived}]
-              : []),
-          ] as const
-        ).map((scope) => {
-          const active = archiveScope === scope.id;
-          return (
-            <button
-              key={scope.id}
-              type="button"
-              onClick={() => {
-                setArchiveScope(scope.id);
-                if (scope.id === 'cancelled') setStageFilter('cancelled');
-                else if (stageFilter === 'cancelled') setStageFilter('all');
-              }}
-              className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 border transition cursor-pointer ${
-                active
-                  ? scope.id === 'archived'
-                    ? 'bg-slate-800 text-white border-slate-800 dark:bg-rose-600 dark:border-rose-600'
-                    : 'bg-[var(--ds-text)] text-white border-[var(--ds-text)] dark:bg-blue-600 dark:border-blue-600'
-                  : 'bg-white dark:bg-slate-900 border-[var(--ds-border)] dark:border-slate-700 text-[var(--ds-text-muted)] dark:text-slate-300'
-              }`}
-            >
-              {scope.id === 'archived' && <Archive className="w-3.5 h-3.5" />}
-              <span>{scope.label}</span>
-              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums bg-black/10 dark:bg-white/10">
-                {scope.count}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Unified Source Tabs + Search + Type Filter */}
-      <div className="bg-white dark:bg-slate-900 border border-[var(--ds-border)] dark:border-slate-800 rounded-xl p-3.5 shadow-xs space-y-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-          {(
-            [
-              {id: 'all', label: 'All Sources'},
-              {id: 'counter_app', label: 'Counter App'},
-              {id: 'pos_walkin', label: 'POS / Walk-in'},
-              {id: 'waiter_app', label: 'Waiter App'},
-              {id: 'customer_web', label: 'Customer Web'},
-              {id: 'whatsapp', label: 'WhatsApp'},
-              {id: 'phone_call', label: 'Phone'},
-            ] as const
-          ).map((tab) => {
-            const active = !onlyBumped && !onlyNeedsReview && channelFilter === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setOnlyBumped(false);
-                  setOnlyNeedsReview(false);
-                  setChannelFilter(tab.id as 'all' | OrderChannel);
-                }}
-                className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
-                  active
-                    ? 'bg-[var(--ds-accent)] text-white'
-                    : 'bg-[var(--ds-surface-2)] dark:bg-slate-800 text-[var(--ds-text-muted)] dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
-                }`}
-              >
-                <span>{tab.label}</span>
-                <span
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums ${
-                    active ? 'bg-white/20 text-white' : 'bg-white dark:bg-slate-900 text-[var(--ds-text-muted)] dark:text-slate-400'
-                  }`}
-                >
-                  {channelCounts[tab.id] || 0}
-                </span>
-              </button>
-            );
-          })}
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={() => {
-              setOnlyNeedsReview(false);
-              setOnlyBumped((v) => !v);
-            }}
-            className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
-              onlyBumped
-                ? 'bg-[var(--ds-danger)] text-white'
-                : bumpedCount > 0
-                  ? 'bg-red-50 dark:bg-rose-500/20 border border-red-200 dark:border-rose-500/40 text-[var(--ds-danger)] dark:text-rose-200'
-                  : 'bg-[var(--ds-surface-2)] dark:bg-slate-800 text-[var(--ds-text-muted)] dark:text-slate-400'
-            }`}
-          >
-            <AlertTriangle className="w-3.5 h-3.5" />
-            <span>BUMP / Incomplete</span>
-            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums bg-white/80 dark:bg-slate-900 text-[var(--ds-danger)]">
-              {bumpedCount}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setOnlyBumped(false);
-              setOnlyNeedsReview((v) => !v);
-            }}
-            className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
+            data-testid="orders-filters-toggle"
+            onClick={() => setFiltersOpen((v) => !v)}
+            className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition ${
+              filtersOpen ||
+              archiveScope !== 'active' ||
+              channelFilter !== 'all' ||
+              typeFilter !== 'all' ||
+              dateFilter !== 'all' ||
+              onlyBumped ||
               onlyNeedsReview
-                ? 'bg-[var(--ds-warning)] text-white'
-                : needsReviewCount > 0
-                  ? 'bg-amber-50 dark:bg-amber-500/20 border border-amber-200 dark:border-amber-500/40 text-[var(--ds-warning)] dark:text-amber-200'
-                  : 'bg-[var(--ds-surface-2)] dark:bg-slate-800 text-[var(--ds-text-muted)] dark:text-slate-400'
+                ? 'bg-amber-600 text-white border-amber-600 dark:bg-blue-600 dark:border-blue-600'
+                : 'bg-white dark:bg-slate-800 border-[var(--ds-border)] dark:border-slate-700 text-[var(--ds-text)] dark:text-slate-200'
             }`}
           >
-            <ShieldAlert className="w-3.5 h-3.5" />
-            <span>Admin Review Queue</span>
-            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums bg-white/80 dark:bg-slate-900 text-[var(--ds-warning)]">
-              {needsReviewCount}
-            </span>
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>Filters</span>
+            {(bumpedCount > 0 || needsReviewCount > 0) && (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-red-600 text-white tabular-nums">
+                {bumpedCount + needsReviewCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void refreshOrdersNow()}
+            title="Refresh orders"
+            aria-label="Refresh orders"
+            className="w-8 h-8 rounded-lg bg-white dark:bg-slate-800 border border-[var(--ds-border)] dark:border-slate-700 text-[var(--ds-text)] dark:text-slate-200 flex items-center justify-center cursor-pointer shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${ordersCacheStatus === 'syncing' ? 'animate-spin' : ''}`} />
           </button>
         </div>
+      </div>
 
-        <div className="flex flex-col sm:flex-row gap-2">
-          <div className="relative flex-1 min-w-0">
-            <Search className="w-4 h-4 text-[var(--ds-text-muted)] absolute start-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search order #, customer, phone, table, waiter, rider, or dish..."
-              className="w-full h-9 ps-9 pe-3 rounded-lg bg-white dark:bg-slate-950 border border-[var(--ds-border)] dark:border-slate-700 text-xs text-[var(--ds-text)] dark:text-white placeholder:text-[var(--ds-text-muted)]"
-            />
-          </div>
-          <select
-            value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value as 'all' | OrderType)}
-            className="h-9 px-3 rounded-lg bg-white dark:bg-slate-950 border border-[var(--ds-border)] dark:border-slate-700 text-xs font-medium text-[var(--ds-text)] dark:text-slate-200 shrink-0"
-          >
-            <option value="all">All Order Types</option>
-            <option value="dine_in">Dine-In</option>
-            <option value="takeaway">Takeaway</option>
-            <option value="delivery">Delivery</option>
-          </select>
-          <select
-            value={dateFilter}
-            onChange={(e) => setDateFilter(e.target.value as 'all' | 'today' | 'yesterday' | 'last7' | 'custom')}
-            className="h-9 px-3 rounded-lg bg-white dark:bg-slate-950 border border-[var(--ds-border)] dark:border-slate-700 text-xs font-medium text-[var(--ds-text)] dark:text-slate-200 shrink-0"
-          >
-            <option value="all">All Dates</option>
-            <option value="today">Today (PKT)</option>
-            <option value="yesterday">Yesterday (PKT)</option>
-            <option value="last7">Last 7 Days (PKT)</option>
-            <option value="custom">Pick Date (PKT)</option>
-          </select>
-          {dateFilter === 'custom' && (
-            <input
-              type="date"
-              value={customDateKey}
-              onChange={(e) => setCustomDateKey(e.target.value)}
-              className="h-9 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-[var(--ds-border)] dark:border-slate-700 text-xs text-[var(--ds-text)] dark:text-slate-200 shrink-0"
-            />
-          )}
+      {/* Compact Search + Readable Stage Pills (Orders visible immediately below!) */}
+      <div className="bg-white dark:bg-slate-900 border border-[var(--ds-border)] dark:border-slate-800 rounded-xl p-3 shadow-xs space-y-2.5">
+        <div className="relative">
+          <Search className="w-4 h-4 text-[var(--ds-text-muted)] absolute start-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="Search order #, customer, phone, table, or dish..."
+            className="w-full h-9 ps-9 pe-3 rounded-lg bg-stone-50 dark:bg-slate-950 border border-[var(--ds-border)] dark:border-slate-700 text-xs text-[var(--ds-text)] dark:text-white placeholder:text-[var(--ds-text-muted)]"
+          />
         </div>
 
-        {/* 5-Stage Pipeline Pills */}
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+        {/* Crisp High-Contrast Stage Pills */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {(
             [
-              {id: 'all', label: 'All Stages'},
-              {id: 'new', label: '1. NEW'},
-              {id: 'preparing', label: '2. PREPARING'},
-              {id: 'ready', label: '3. READY'},
-              {id: 'delivery', label: '4. DELIVERY'},
-              {id: 'completed', label: '5. COMPLETED'},
+              {id: 'all', label: 'All'},
+              {id: 'new', label: 'New'},
+              {id: 'preparing', label: 'Preparing'},
+              {id: 'ready', label: 'Ready'},
+              {id: 'delivery', label: 'Delivery'},
+              {id: 'completed', label: 'Completed'},
               {id: 'cancelled', label: 'Cancelled'},
             ] as const
           ).map((st) => {
@@ -754,18 +606,176 @@ export const OrdersView: React.FC = () => {
                 key={st.id}
                 type="button"
                 onClick={() => setStageFilter(st.id)}
-                className={`h-7 px-2.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 border transition cursor-pointer ${
+                className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 border transition cursor-pointer ${
                   active
-                    ? 'bg-[var(--ds-text)] text-white border-[var(--ds-text)] dark:bg-blue-600 dark:border-blue-600'
-                    : 'bg-white dark:bg-slate-800/60 border-[var(--ds-border)] dark:border-slate-700 text-[var(--ds-text-muted)] dark:text-slate-300 hover:bg-slate-50'
+                    ? 'bg-amber-600 text-white border-amber-600 dark:bg-blue-600 dark:border-blue-600'
+                    : 'bg-stone-50 dark:bg-slate-800/70 border-[var(--ds-border)] dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-stone-100 dark:hover:bg-slate-800'
                 }`}
               >
                 <span>{st.label}</span>
-                <span className="tabular-nums opacity-80">({stageCounts[st.id] || 0})</span>
+                <span className={`tabular-nums text-[11px] ${active ? 'text-white/90' : 'text-slate-500 dark:text-slate-400'}`}>
+                  ({stageCounts[st.id] || 0})
+                </span>
               </button>
             );
           })}
         </div>
+
+        {/* Collapsible Advanced Filters & Tools Drawer */}
+        {filtersOpen && (
+          <div className="pt-2.5 border-t border-[var(--ds-border)] dark:border-slate-800 space-y-3">
+            {/* Scope: Active / Cancelled / Archived */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  {id: 'active', label: 'Active Orders', count: scopeCounts.active + scopeCounts.cancelled},
+                  {id: 'cancelled', label: 'Cancelled', count: scopeCounts.cancelled},
+                  ...(isOwner
+                    ? [{id: 'archived' as const, label: 'Archived / Deleted', count: scopeCounts.archived}]
+                    : []),
+                ] as const
+              ).map((scope) => {
+                const active = archiveScope === scope.id;
+                return (
+                  <button
+                    key={scope.id}
+                    type="button"
+                    onClick={() => {
+                      setArchiveScope(scope.id);
+                      if (scope.id === 'cancelled') setStageFilter('cancelled');
+                      else if (stageFilter === 'cancelled') setStageFilter('all');
+                    }}
+                    className={`h-8 px-2.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 border transition cursor-pointer ${
+                      active
+                        ? 'bg-slate-900 text-white border-slate-900 dark:bg-blue-600 dark:border-blue-600'
+                        : 'bg-white dark:bg-slate-900 border-[var(--ds-border)] dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {scope.id === 'archived' && <Archive className="w-3.5 h-3.5" />}
+                    <span>{scope.label}</span>
+                    <span className="tabular-nums opacity-80">({scope.count})</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Source & Exception Filters */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  {id: 'all', label: 'All Sources'},
+                  {id: 'counter_app', label: 'Counter'},
+                  {id: 'pos_walkin', label: 'POS'},
+                  {id: 'waiter_app', label: 'Waiter'},
+                  {id: 'customer_web', label: 'Web'},
+                  {id: 'whatsapp', label: 'WhatsApp'},
+                  {id: 'phone_call', label: 'Phone'},
+                ] as const
+              ).map((tab) => {
+                const active = !onlyBumped && !onlyNeedsReview && channelFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setOnlyBumped(false);
+                      setOnlyNeedsReview(false);
+                      setChannelFilter(tab.id as 'all' | OrderChannel);
+                    }}
+                    className={`h-7 px-2.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer ${
+                      active
+                        ? 'bg-amber-600 text-white'
+                        : 'bg-stone-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span className="tabular-nums opacity-80">({channelCounts[tab.id] || 0})</span>
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => {
+                  setOnlyNeedsReview(false);
+                  setOnlyBumped((v) => !v);
+                }}
+                className={`h-7 px-2.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer ${
+                  onlyBumped
+                    ? 'bg-red-600 text-white'
+                    : 'bg-red-50 dark:bg-rose-500/15 text-red-700 dark:text-rose-200'
+                }`}
+              >
+                <AlertTriangle className="w-3 h-3" />
+                <span>BUMP ({bumpedCount})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOnlyBumped(false);
+                  setOnlyNeedsReview((v) => !v);
+                }}
+                className={`h-7 px-2.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer ${
+                  onlyNeedsReview
+                    ? 'bg-amber-600 text-white'
+                    : 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                }`}
+              >
+                <ShieldAlert className="w-3 h-3" />
+                <span>Review ({needsReviewCount})</span>
+              </button>
+            </div>
+
+            {/* Type, Date, and Legacy Tool */}
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={typeFilter}
+                onChange={(e) => setTypeFilter(e.target.value as 'all' | OrderType)}
+                className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-[var(--ds-border)] dark:border-slate-700 text-xs text-[var(--ds-text)] dark:text-slate-200"
+              >
+                <option value="all">All Order Types</option>
+                <option value="dine_in">Dine-In</option>
+                <option value="takeaway">Takeaway</option>
+                <option value="delivery">Delivery</option>
+              </select>
+              <select
+                value={dateFilter}
+                onChange={(e) => setDateFilter(e.target.value as 'all' | 'today' | 'yesterday' | 'last7' | 'custom')}
+                className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-[var(--ds-border)] dark:border-slate-700 text-xs text-[var(--ds-text)] dark:text-slate-200"
+              >
+                <option value="all">All Dates</option>
+                <option value="today">Today (PKT)</option>
+                <option value="yesterday">Yesterday (PKT)</option>
+                <option value="last7">Last 7 Days (PKT)</option>
+                <option value="custom">Pick Date (PKT)</option>
+              </select>
+              {dateFilter === 'custom' && (
+                <input
+                  type="date"
+                  value={customDateKey}
+                  onChange={(e) => setCustomDateKey(e.target.value)}
+                  className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-[var(--ds-border)] dark:border-slate-700 text-xs text-[var(--ds-text)] dark:text-slate-200"
+                />
+              )}
+              <button
+                type="button"
+                disabled={migratingLegacy}
+                onClick={async () => {
+                  setMigratingLegacy(true);
+                  try {
+                    await runLegacyOrdersMigration();
+                  } catch (err) {
+                    pushToast('error', err instanceof Error ? err.message : 'Legacy migration failed.');
+                  } finally {
+                    setMigratingLegacy(false);
+                  }
+                }}
+                className="h-8 px-3 rounded-lg bg-stone-100 dark:bg-slate-800 border border-[var(--ds-border)] dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+              >
+                {migratingLegacy ? 'Normalizing...' : 'Normalize Legacy Orders'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Orders Table & Mobile List */}

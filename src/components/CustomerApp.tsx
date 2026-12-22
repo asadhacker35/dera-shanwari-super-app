@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   ClipboardPaste,
   Clock,
@@ -429,9 +430,11 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
   const [modalSelectedExtras, setModalSelectedExtras] = useState<string[]>([]);
   const [modalQty, setModalQty] = useState<number>(1);
 
-  // Saved First-Time Address State (locked once saved, editable on demand)
+  // Saved First-Time Address State (collapsible in Cart, editable on demand)
   const [savedAddress, setSavedAddress] = useState<SavedCustomerAddress | null>(() => readSavedCustomerAddress());
   const [isEditingAddress, setIsEditingAddress] = useState<boolean>(() => !readSavedCustomerAddress());
+  const [addressPanelOpen, setAddressPanelOpen] = useState<boolean>(false);
+  const [paymentPanelOpen, setPaymentPanelOpen] = useState<boolean>(false);
   const [addrForm, setAddrForm] = useState<SavedCustomerAddress>(() => {
     const existing = readSavedCustomerAddress();
     return (
@@ -1395,6 +1398,49 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     };
   }, [qrRequestedTableId, qrDetectedTable, isOnline]);
 
+  // Unlock QR Dine-In: allow customers to freely shift tables or cancel dine-in at any time
+  const handleShiftDineInTable = useCallback(
+    (nextTableNum: string) => {
+      const clean = String(nextTableNum || '').trim();
+      if (!clean) return;
+      setDineInTable(clean);
+      setOrderType('dine_in');
+      if (qrDetectedTable || qrRequestedTableId) {
+        setQrRequestedTableId(null);
+        setQrDetectedTable(clean);
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('tableId');
+          url.searchParams.set('table', clean);
+          window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+        } catch {
+          // ignore URL history errors
+        }
+      }
+      showToast(`Switched to ${formatTableBadgeLabel(clean)}`);
+    },
+    [qrDetectedTable, qrRequestedTableId],
+  );
+
+  const handleCancelDineInQr = useCallback(() => {
+    setQrDetectedTable(null);
+    setQrRequestedTableId(null);
+    setVerifiedQrTable(null);
+    setQrTableLookupState('idle');
+    setQrTableError(null);
+    setOrderType('delivery');
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('table');
+      url.searchParams.delete('tableId');
+      const qs = url.searchParams.toString();
+      window.history.replaceState({}, '', `${url.pathname}${qs ? `?${qs}` : ''}${url.hash}`);
+    } catch {
+      // ignore URL history errors
+    }
+    showToast('Dine-In cancelled · Switched to Delivery');
+  }, []);
+
   const handlePlaceOrder = async () => {
     if (submitLockRef.current || submitting) return;
     setCheckoutError(null);
@@ -1427,18 +1473,21 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
 
     if (orderType !== 'dine_in') {
       if (!trimmedName) {
+        setAddressPanelOpen(true);
         setIsEditingAddress(true);
         setCheckoutError('Please enter your name.');
         return;
       }
       if (!trimmedPhone) {
+        setAddressPanelOpen(true);
         setIsEditingAddress(true);
         setCheckoutError('Please enter your mobile number.');
         return;
       }
       if (orderType === 'delivery' && !activeAddr.address.trim()) {
+        setAddressPanelOpen(true);
         setIsEditingAddress(true);
-        setCheckoutError('Please enter your delivery address or tap "Use Current Location".');
+        setCheckoutError('Please enter your delivery address or tap "Share Location".');
         return;
       }
     }
@@ -1449,6 +1498,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       !transactionId.trim() &&
       !paymentProofDataUrl
     ) {
+      setPaymentPanelOpen(true);
       setCheckoutError(
         `After sending ${formatPkr(grandTotalPkr)} via ${paymentMethod}, please paste the Transaction ID (TID) or attach your payment screenshot.`,
       );
@@ -2442,504 +2492,446 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
         </div>
       )}
 
-      {/* SAVED ADDRESS + DINE-IN TABLE SELECTOR + USE CURRENT LOCATION */}
-      <div className="rounded-3xl bg-gradient-to-br from-[#FFF8F2] to-[#F3FBF7] border border-stone-200/90 p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            {orderType === 'dine_in' ? (
-              <QrCode className="w-4 h-4 text-orange-600 shrink-0" />
-            ) : (
-              <MapPin className="w-4 h-4 text-orange-600 shrink-0" />
-            )}
-            <h3 className="text-sm font-bold text-stone-900">
-              {orderType === 'delivery'
-                ? 'Delivery Address'
-                : orderType === 'takeaway'
-                  ? 'Pickup Contact'
-                  : 'Dine-In Table'}
-            </h3>
-          </div>
-          {orderType !== 'dine_in' && savedAddress && !isEditingAddress && (
+      {/* DINE-IN TABLE (UNLOCKED: SHIFT TABLE + CANCEL DINE-IN) OR COLLAPSIBLE ADDRESS BUTTON */}
+      {orderType === 'dine_in' ? (
+        <div className="rounded-2xl bg-stone-50/90 border border-stone-200 p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-orange-600 text-white font-bold flex items-center justify-center shrink-0">
+                <QrCode className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold text-stone-900 truncate">
+                  Dine-In · {formatTableBadgeLabel(verifiedQrTable?.number || dineInTable)}
+                  {verifiedQrTable?.floorName ? ` (${verifiedQrTable.floorName})` : ''}
+                </div>
+                <div className="text-[11px] text-emerald-700 font-medium truncate">
+                  {verifiedQrTable?.status === 'occupied' && verifiedQrTable?.activeOrderId
+                    ? 'Active table bill · Adding to current bill'
+                    : 'Shift table anytime or cancel dine-in'}
+                </div>
+              </div>
+            </div>
             <button
               type="button"
-              onClick={() => {
-                setAddrForm(savedAddress);
-                setIsEditingAddress(true);
-              }}
-              className="px-3 py-1.5 rounded-full bg-white border border-stone-200 hover:border-orange-300 text-xs font-bold text-stone-800 inline-flex items-center gap-1 shadow-xs cursor-pointer"
+              onClick={handleCancelDineInQr}
+              data-testid="cart-cancel-dinein-btn"
+              className="h-8 px-2.5 rounded-xl bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
             >
-              <Edit3 className="w-3.5 h-3.5 text-orange-600" />
-              <span>Edit</span>
+              <X className="w-3.5 h-3.5" />
+              <span>Cancel Dine-In</span>
             </button>
-          )}
-        </div>
+          </div>
 
-        {/* Dine-In Table & Guest Count Selector (Locked when scanned via QR; Guest Count always required & synced to Admin) */}
-        {orderType === 'dine_in' && (
-          <div className="space-y-2.5">
-            {qrDetectedTable && qrTableLookupState === 'invalid' ? (
-              <div className="rounded-2xl bg-rose-50 border border-rose-300 p-3 text-xs text-rose-700 flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                <div>
-                  <div className="font-bold">Invalid Table QR Code</div>
-                  <p className="mt-0.5">{qrTableError}</p>
-                </div>
-              </div>
-            ) : (
-              <div className="rounded-2xl bg-white border border-orange-200 p-3 flex items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-9 h-9 rounded-xl bg-orange-600 text-white font-extrabold flex items-center justify-center shrink-0">
-                    {qrDetectedTable ? <Lock className="w-4 h-4" /> : <QrCode className="w-4 h-4" />}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="font-extrabold text-stone-900 truncate">
-                      Dine-in · {formatTableBadgeLabel(verifiedQrTable?.number || dineInTable)}
-                      {verifiedQrTable?.floorName ? ` (${verifiedQrTable.floorName})` : ''}
-                    </div>
-                    <div className="text-[11px] text-emerald-700 font-semibold">
-                      {qrDetectedTable
-                        ? verifiedQrTable?.status === 'occupied' && verifiedQrTable?.activeOrderId
-                          ? 'Active table bill · New items will be added to your current bill'
-                          : 'Verified & locked via Table QR'
-                        : 'Selected for Dine-In'}
-                    </div>
-                  </div>
-                </div>
-                {!qrDetectedTable && (
-                  <select
-                    value={dineInTable}
-                    onChange={(e) => setDineInTable(e.target.value)}
-                    aria-label="Select Dining Table"
-                    className="min-h-[38px] px-2.5 rounded-xl bg-stone-50 border border-stone-200 text-stone-900 font-bold"
-                  >
-                    {tableOptions.map((num) => (
-                      <option key={num} value={num}>
-                        {formatTableBadgeLabel(num)}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
-            )}
-
-            {/* Total Guests (آدمیوں کی تعداد) — Automatically synced to Admin Occupied Table */}
-            <div className="rounded-2xl bg-white border border-stone-200 p-3 space-y-2 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 font-bold text-stone-900">
-                  <Users className="w-4 h-4 text-orange-600 shrink-0" />
-                  <span>Total Guests · کتنے آدمی ہیں؟</span>
-                </div>
-                <div className="inline-flex items-center gap-1.5 bg-stone-100 rounded-xl p-1">
-                  <button
-                    type="button"
-                    onClick={() => setDineInGuests((g) => Math.max(1, g - 1))}
-                    aria-label="Decrease guests"
-                    className="w-7 h-7 rounded-lg bg-white border border-stone-200 flex items-center justify-center text-stone-800 font-bold cursor-pointer"
-                  >
-                    <Minus className="w-3.5 h-3.5" />
-                  </button>
-                  <span className="min-w-[28px] text-center font-extrabold text-sm text-stone-950 tabular-nums">
-                    {dineInGuests}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setDineInGuests((g) => Math.min(40, g + 1))}
-                    aria-label="Increase guests"
-                    className="w-7 h-7 rounded-lg bg-stone-900 text-white flex items-center justify-center font-bold cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-              <div className="grid grid-cols-5 sm:grid-cols-8 gap-1.5">
-                {[1, 2, 3, 4, 5, 6, 8, 10].map((cnt) => (
-                  <button
-                    key={cnt}
-                    type="button"
-                    onClick={() => setDineInGuests(cnt)}
-                    className={`min-h-[34px] rounded-xl border text-xs font-extrabold tabular-nums transition cursor-pointer ${
-                      dineInGuests === cnt
-                        ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
-                        : 'bg-stone-50 border-stone-200 text-stone-700 hover:border-orange-300'
-                    }`}
-                  >
-                    {cnt}
-                  </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white border border-stone-200 p-2.5 text-xs">
+            <label className="flex items-center gap-2 font-semibold text-stone-700">
+              <span>Shift Table:</span>
+              <select
+                value={verifiedQrTable?.number || dineInTable}
+                onChange={(e) => handleShiftDineInTable(e.target.value)}
+                aria-label="Select Dining Table"
+                data-testid="cart-shift-table-select"
+                className="h-8 px-2.5 rounded-lg bg-stone-50 border border-stone-200 text-stone-900 font-bold cursor-pointer"
+              >
+                {tableOptions.map((num) => (
+                  <option key={num} value={num}>
+                    {formatTableBadgeLabel(num)}
+                  </option>
                 ))}
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5 px-1 text-[11px] font-semibold text-emerald-700">
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-              <span>No name or phone required — order goes straight to your table.</span>
+              </select>
+            </label>
+
+            <div className="inline-flex items-center gap-1.5">
+              <Users className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+              <span className="text-[11px] font-semibold text-stone-600">Guests:</span>
+              <button
+                type="button"
+                onClick={() => setDineInGuests((g) => Math.max(1, g - 1))}
+                aria-label="Decrease guests"
+                className="w-7 h-7 rounded-lg bg-stone-100 border border-stone-200 flex items-center justify-center text-stone-800 font-bold cursor-pointer"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <span className="min-w-[24px] text-center font-extrabold text-xs text-stone-950 tabular-nums">
+                {dineInGuests}
+              </span>
+              <button
+                type="button"
+                onClick={() => setDineInGuests((g) => Math.min(40, g + 1))}
+                aria-label="Increase guests"
+                className="w-7 h-7 rounded-lg bg-stone-900 text-white flex items-center justify-center font-bold cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
-        )}
 
-        {/* Locked Saved View / Contact Form — Delivery & Takeaway only (Dine-In needs no name/phone) */}
-        {orderType !== 'dine_in' && (savedAddress && !isEditingAddress ? (
-          <div className="rounded-2xl bg-white/95 border border-emerald-200/80 p-3.5 space-y-2 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-bold text-stone-900 text-sm">
-                {savedAddress.name} · {savedAddress.label}
+          <div className="flex items-center gap-1.5 px-1 text-[11px] font-medium text-emerald-700">
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <span>No name or phone required — order goes straight to your table.</span>
+          </div>
+        </div>
+      ) : (
+        <div className="rounded-2xl bg-white border border-stone-200 overflow-hidden">
+          <button
+            type="button"
+            data-testid="cart-address-toggle"
+            aria-expanded={addressPanelOpen}
+            onClick={() => {
+              setAddressPanelOpen((open) => {
+                const next = !open;
+                if (next && !savedAddress) setIsEditingAddress(true);
+                return next;
+              });
+            }}
+            className="w-full px-3.5 py-3 flex items-center justify-between gap-2.5 text-left hover:bg-stone-50 transition cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center shrink-0">
+                <MapPin className="w-4 h-4" />
               </span>
-              <span className="text-emerald-700 font-semibold flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Saved</span>
-              </span>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-stone-900">
+                  {orderType === 'delivery' ? 'Address' : 'Pickup Contact'}
+                </div>
+                <div className="text-[11px] text-stone-500 truncate">
+                  {savedAddress
+                    ? `${savedAddress.name} · ${
+                        orderType === 'delivery'
+                          ? savedAddress.address || savedAddress.label
+                          : savedAddress.phone
+                      }`
+                    : 'Tap to add address & GPS pin'}
+                </div>
+              </div>
             </div>
-            <div className="font-mono text-stone-600">{savedAddress.phone}</div>
-            {orderType === 'delivery' && (
-              <>
-                <p className="text-stone-700 leading-relaxed">{savedAddress.address}</p>
-                {savedAddress.instructions && (
-                  <p className="text-stone-500">Landmark: {savedAddress.instructions}</p>
-                )}
-                {isValidLatLng(savedAddress.lat, savedAddress.lng) ? (
-                  <div className="space-y-1.5 pt-1 border-t border-stone-100">
-                    <LocationShareControls
-                      lat={savedAddress.lat}
-                      lng={savedAddress.lng}
-                      mapUrl={savedAddress.mapUrl}
-                      accuracyMeters={savedAddress.locationAccuracyMeters}
-                      timestamp={savedAddress.locationCapturedAt || savedAddress.updatedAt}
-                      label="Delivery GPS Pin (Optional)"
-                      trackingStatus={savedAddress.liveLocationEnabled ? 'live_tracking' : 'single_snapshot'}
-                      onFeedback={(msg) => showToast(msg)}
-                      testIdPrefix="customer-saved-location"
-                    />
-                    <div className="flex items-center justify-between gap-2">
+            <ChevronDown
+              className={`w-4 h-4 text-stone-500 shrink-0 transition-transform ${
+                addressPanelOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {addressPanelOpen && (
+            <div className="px-3.5 pb-3.5 pt-2 border-t border-stone-100 space-y-2.5 text-xs">
+              {savedAddress && !isEditingAddress ? (
+                <div className="rounded-xl bg-stone-50 border border-stone-200 p-3 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="font-bold text-stone-900 text-xs">
+                        {savedAddress.name} · {savedAddress.label}
+                      </div>
+                      <div className="font-mono text-[11px] text-stone-600">{savedAddress.phone}</div>
+                      {orderType === 'delivery' && (
+                        <p className="text-stone-700 leading-relaxed pt-0.5">{savedAddress.address}</p>
+                      )}
+                      {orderType === 'delivery' && savedAddress.instructions && (
+                        <p className="text-stone-500 text-[11px]">Landmark: {savedAddress.instructions}</p>
+                      )}
+                      {orderType === 'delivery' && isValidLatLng(savedAddress.lat, savedAddress.lng) && (
+                        <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 pt-0.5">
+                          <Crosshair className="w-3 h-3" />
+                          <span>GPS Pin Saved</span>
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="cart-address-edit-btn"
+                      onClick={() => {
+                        setAddrForm(savedAddress);
+                        setIsEditingAddress(true);
+                      }}
+                      className="h-8 px-3 rounded-lg bg-white border border-stone-200 hover:border-orange-300 text-xs font-bold text-stone-800 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5 text-orange-600" />
+                      <span>Edit</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {orderType === 'delivery' && (
+                    <div className="space-y-2">
                       <button
                         type="button"
                         onClick={handleUseCurrentLocation}
                         disabled={locatingGps}
                         data-testid="customer-share-location-btn"
-                        className="text-[11px] font-bold text-emerald-700 hover:text-emerald-800 cursor-pointer disabled:opacity-60"
+                        className="w-full min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-70"
                       >
-                        {locatingGps ? 'Refreshing GPS...' : 'Share Location Again'}
+                        {locatingGps ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Pinning your GPS location...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Crosshair className="w-4 h-4" />
+                            <span>Pin Current Location (GPS)</span>
+                          </>
+                        )}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleClearGpsLocation()}
-                        className="text-[11px] font-bold text-rose-600 hover:text-rose-700 cursor-pointer"
-                      >
-                        Clear GPS
-                      </button>
+                      {gpsStatusMsg && (
+                        <p
+                          data-testid="customer-gps-status"
+                          className={`text-[11px] px-1 font-medium ${
+                            gpsStatusMsg.type === 'ok' ? 'text-emerald-700' : 'text-rose-600'
+                          }`}
+                        >
+                          {gpsStatusMsg.text}
+                        </p>
+                      )}
+                      {isValidLatLng(addrForm.lat, addrForm.lng) && (
+                        <div className="space-y-1.5">
+                          <LocationShareControls
+                            lat={addrForm.lat}
+                            lng={addrForm.lng}
+                            mapUrl={addrForm.mapUrl}
+                            accuracyMeters={addrForm.locationAccuracyMeters}
+                            timestamp={addrForm.locationCapturedAt || addrForm.updatedAt}
+                            label="Pinned Delivery Location"
+                            trackingStatus={addrForm.liveLocationEnabled ? 'live_tracking' : 'single_snapshot'}
+                            onFeedback={(msg) => showToast(msg)}
+                            testIdPrefix="customer-checkout-location"
+                          />
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => void handleClearGpsLocation()}
+                              className="text-[11px] font-bold text-rose-600 hover:text-rose-700 cursor-pointer"
+                            >
+                              Clear GPS
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={addrForm.name}
+                      onChange={(e) => setAddrForm({...addrForm, name: e.target.value})}
+                      placeholder="Your Full Name *"
+                      className="w-full min-h-[40px] px-3 rounded-xl bg-stone-50 border border-stone-200 text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-orange-400"
+                    />
+                    <input
+                      type="tel"
+                      value={addrForm.phone}
+                      onChange={(e) => setAddrForm({...addrForm, phone: e.target.value})}
+                      placeholder="Mobile (03XXXXXXXXX) *"
+                      className="w-full min-h-[40px] px-3 rounded-xl bg-stone-50 border border-stone-200 text-stone-900 font-mono placeholder:text-stone-400 focus:outline-none focus:border-orange-400"
+                    />
                   </div>
-                ) : (
-                  <div className="pt-1 border-t border-stone-100 space-y-1.5">
+
+                  {orderType === 'delivery' && (
+                    <>
+                      <div className="flex items-center gap-1.5">
+                        {(['Home', 'Office', 'Other'] as const).map((lbl) => (
+                          <button
+                            key={lbl}
+                            type="button"
+                            onClick={() => setAddrForm({...addrForm, label: lbl})}
+                            className={`px-3 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer ${
+                              addrForm.label === lbl
+                                ? 'bg-stone-900 text-white'
+                                : 'bg-stone-50 border border-stone-200 text-stone-600'
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={addrForm.address}
+                        onChange={(e) => setAddrForm({...addrForm, address: e.target.value})}
+                        placeholder="House #, Street, Area *"
+                        className="w-full px-3 py-2 rounded-xl bg-stone-50 border border-stone-200 text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-orange-400"
+                      />
+                      <input
+                        type="text"
+                        value={addrForm.instructions}
+                        onChange={(e) => setAddrForm({...addrForm, instructions: e.target.value})}
+                        placeholder="Nearby landmark (optional)"
+                        className="w-full min-h-[38px] px-3 rounded-xl bg-stone-50 border border-stone-200 text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-orange-400"
+                      />
+                    </>
+                  )}
+
+                  <div className="flex gap-2">
                     <button
                       type="button"
-                      onClick={handleUseCurrentLocation}
-                      disabled={locatingGps}
-                      data-testid="customer-share-location-btn"
-                      className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-70"
+                      onClick={handleSaveAddressForm}
+                      className="flex-1 min-h-[38px] rounded-xl bg-stone-900 hover:bg-stone-800 text-white font-bold cursor-pointer"
                     >
-                      {locatingGps ? (
+                      Save Address
+                    </button>
+                    {savedAddress && (
+                      <button
+                        type="button"
+                        onClick={() => setIsEditingAddress(false)}
+                        className="px-4 min-h-[38px] rounded-xl bg-white border border-stone-200 text-stone-700 font-semibold cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* COLLAPSIBLE PAYMENT BUTTON (EXPANDS TO SELECT COD / EASYPAISA / JAZZCASH / BANK TRANSFER) */}
+      <div className="rounded-2xl bg-white border border-stone-200 overflow-hidden">
+        <button
+          type="button"
+          data-testid="cart-payment-toggle"
+          aria-expanded={paymentPanelOpen}
+          onClick={() => setPaymentPanelOpen((v) => !v)}
+          className="w-full px-3.5 py-3 flex items-center justify-between gap-2.5 text-left hover:bg-stone-50 transition cursor-pointer"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center shrink-0">
+              <Wallet className="w-4 h-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-stone-900">Payment Method</div>
+              <div className="text-[11px] text-stone-500 truncate">
+                {paymentMethod === 'Cash on Delivery'
+                  ? orderType === 'delivery'
+                    ? 'Cash on Delivery'
+                    : 'Pay at Counter'
+                  : paymentMethod}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-xs font-extrabold font-mono text-orange-600 tabular-nums">
+              {formatPkr(grandTotalPkr)}
+            </span>
+            <ChevronDown
+              className={`w-4 h-4 text-stone-500 transition-transform ${
+                paymentPanelOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </div>
+        </button>
+
+        {paymentPanelOpen && (
+          <div className="px-3.5 pb-3.5 pt-2.5 border-t border-stone-100 space-y-3">
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              {(
+                [
+                  {
+                    id: 'Cash on Delivery' as PaymentChoice,
+                    title: orderType === 'delivery' ? 'Cash on Delivery' : 'Pay at Counter',
+                    sub: orderType === 'delivery' ? 'Pay Rider' : 'Cash / Table',
+                  },
+                  {id: 'EasyPaisa' as PaymentChoice, title: 'EasyPaisa', sub: 'Verify Proof'},
+                  {id: 'JazzCash' as PaymentChoice, title: 'JazzCash', sub: 'Verify Proof'},
+                  {id: 'Bank Transfer' as PaymentChoice, title: 'Bank Transfer', sub: 'Verify Proof'},
+                ]
+              ).map((pm) => {
+                const active = paymentMethod === pm.id;
+                return (
+                  <button
+                    key={pm.id}
+                    type="button"
+                    onClick={() => setPaymentMethod(pm.id)}
+                    className={`min-h-[46px] px-2.5 py-2 rounded-xl border font-bold text-center leading-tight transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
+                      active
+                        ? pm.id === 'EasyPaisa'
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : pm.id === 'JazzCash'
+                            ? 'bg-rose-600 text-white border-rose-600'
+                            : pm.id === 'Bank Transfer'
+                              ? 'bg-amber-600 text-white border-amber-600'
+                              : 'bg-stone-900 text-white border-stone-900'
+                        : 'bg-stone-50 border-stone-200 text-stone-700 hover:border-stone-300'
+                    }`}
+                  >
+                    <span>{pm.title}</span>
+                    <span className={`text-[10px] font-medium ${active ? 'opacity-90' : 'text-stone-500'}`}>
+                      {pm.sub}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeWallet && (
+              <div
+                className={`rounded-xl p-3 space-y-2.5 border ${
+                  activeWallet.provider === 'EasyPaisa'
+                    ? 'bg-emerald-50/70 border-emerald-200'
+                    : activeWallet.provider === 'Bank Transfer'
+                      ? 'bg-amber-50/70 border-amber-200'
+                      : 'bg-rose-50/70 border-rose-200'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-stone-600">
+                      Send {formatPkr(grandTotalPkr)} to {activeWallet.provider}
+                    </div>
+                    <div className="text-xs font-bold text-stone-800 truncate">{activeWallet.title}</div>
+                    <div className="text-sm font-bold font-mono text-stone-950 tracking-wide">
+                      {activeWallet.number || 'Ask counter for wallet #'}
+                    </div>
+                  </div>
+                  {activeWallet.number && (
+                    <button
+                      type="button"
+                      onClick={() => handleCopyWalletNumber(activeWallet.number, activeWallet.provider)}
+                      className="shrink-0 h-9 px-3 rounded-lg bg-white border border-stone-200 text-xs font-bold text-stone-900 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      {copiedWallet === activeWallet.provider ? (
                         <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>Requesting GPS permission...</span>
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          <span className="text-emerald-700">Copied</span>
                         </>
                       ) : (
                         <>
-                          <Crosshair className="w-3.5 h-3.5" />
-                          <span>Share Location (Optional GPS Pin)</span>
+                          <Copy className="w-3.5 h-3.5 text-stone-600" />
+                          <span>Copy</span>
                         </>
                       )}
                     </button>
-                    {gpsStatusMsg && (
-                      <p
-                        data-testid="customer-gps-status"
-                        className={`text-[11px] px-1 font-medium ${
-                          gpsStatusMsg.type === 'ok' ? 'text-emerald-700' : 'text-rose-600'
-                        }`}
-                      >
-                        {gpsStatusMsg.text}
-                      </p>
-                    )}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        ) : (
-          <div className="space-y-2.5 text-xs">
-            {/* Main GPS Share Location Button (Optional — manual address always works too) */}
-            {orderType === 'delivery' && (
-              <div className="space-y-2">
-                <button
-                  type="button"
-                  onClick={handleUseCurrentLocation}
-                  disabled={locatingGps}
-                  data-testid="customer-share-location-btn"
-                  className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition cursor-pointer disabled:opacity-70"
-                >
-                  {locatingGps ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Getting your current GPS location...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Crosshair className="w-4 h-4" />
-                      <span>Share Location (Optional GPS Pin)</span>
-                    </>
                   )}
-                </button>
-                {gpsStatusMsg && (
-                  <p
-                    data-testid="customer-gps-status"
-                    className={`text-[11px] px-2 font-medium ${
-                      gpsStatusMsg.type === 'ok' ? 'text-emerald-700' : 'text-rose-600'
-                    }`}
+                </div>
+
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={transactionId}
+                    onChange={(e) => setTransactionId(e.target.value)}
+                    placeholder="Paste Transaction ID (TID)"
+                    className="flex-1 min-w-0 h-10 px-3 rounded-lg bg-white border border-stone-200 text-xs font-mono text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handlePasteTid}
+                    className="px-3 h-10 rounded-lg bg-white border border-stone-200 text-xs font-bold text-stone-800 inline-flex items-center gap-1 shrink-0 cursor-pointer"
                   >
-                    {gpsStatusMsg.text}
-                  </p>
-                )}
-                {isValidLatLng(addrForm.lat, addrForm.lng) && (
-                  <div className="space-y-1.5">
-                    <LocationShareControls
-                      lat={addrForm.lat}
-                      lng={addrForm.lng}
-                      mapUrl={addrForm.mapUrl}
-                      accuracyMeters={addrForm.locationAccuracyMeters}
-                      timestamp={addrForm.locationCapturedAt || addrForm.updatedAt}
-                      label="Captured Delivery Location"
-                      trackingStatus={addrForm.liveLocationEnabled ? 'live_tracking' : 'single_snapshot'}
-                      onFeedback={(msg) => showToast(msg)}
-                      testIdPrefix="customer-checkout-location"
-                    />
-                    <div className="flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => void handleClearGpsLocation()}
-                        className="text-[11px] font-bold text-rose-600 hover:text-rose-700 cursor-pointer"
-                      >
-                        Remove GPS Pin
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <input
-                type="text"
-                value={addrForm.name}
-                onChange={(e) => setAddrForm({...addrForm, name: e.target.value})}
-                placeholder="Your Full Name *"
-                className="w-full min-h-[42px] px-3 rounded-xl bg-white border border-stone-200 text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-orange-400"
-              />
-              <input
-                type="tel"
-                value={addrForm.phone}
-                onChange={(e) => setAddrForm({...addrForm, phone: e.target.value})}
-                placeholder="Mobile (03XXXXXXXXX) *"
-                className="w-full min-h-[42px] px-3 rounded-xl bg-white border border-stone-200 text-stone-900 font-mono placeholder:text-stone-400 focus:outline-none focus:border-orange-400"
-              />
-            </div>
-
-            {orderType === 'delivery' && (
-              <>
-                <div className="flex items-center gap-1.5">
-                  {(['Home', 'Office', 'Other'] as const).map((lbl) => (
-                    <button
-                      key={lbl}
-                      type="button"
-                      onClick={() => setAddrForm({...addrForm, label: lbl})}
-                      className={`px-3 py-1.5 rounded-full text-[11px] font-semibold transition cursor-pointer ${
-                        addrForm.label === lbl
-                          ? 'bg-stone-900 text-white'
-                          : 'bg-white border border-stone-200 text-stone-600'
-                      }`}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
+                    <ClipboardPaste className="w-3.5 h-3.5" />
+                    <span>Paste</span>
+                  </button>
                 </div>
-                <textarea
-                  rows={2}
-                  value={addrForm.address}
-                  onChange={(e) => setAddrForm({...addrForm, address: e.target.value})}
-                  placeholder="House #, Street, Sector / Area (or tap Use Current Location) *"
-                  className="w-full px-3 py-2 rounded-xl bg-white border border-stone-200 text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-orange-400"
-                />
-                <input
-                  type="text"
-                  value={addrForm.instructions}
-                  onChange={(e) => setAddrForm({...addrForm, instructions: e.target.value})}
-                  placeholder="Nearby landmark or delivery note (optional)"
-                  className="w-full min-h-[40px] px-3 rounded-xl bg-white border border-stone-200 text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-orange-400"
-                />
-              </>
-            )}
 
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={handleSaveAddressForm}
-                className="flex-1 min-h-[40px] rounded-xl bg-stone-900 hover:bg-stone-800 text-white font-bold cursor-pointer"
-              >
-                Save Address
-              </button>
-              {savedAddress && (
-                <button
-                  type="button"
-                  onClick={() => setIsEditingAddress(false)}
-                  className="px-4 min-h-[40px] rounded-xl bg-white border border-stone-200 text-stone-700 font-semibold cursor-pointer"
-                >
-                  Cancel
-                </button>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* LARGE, CLEAR PAYMENT INFORMATION PANEL */}
-      <div className="rounded-3xl bg-white border-2 border-stone-200 p-4 sm:p-5 space-y-3.5 shadow-sm">
-        <div className="flex items-center justify-between gap-2 border-b border-stone-200 pb-3">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-orange-100 text-orange-700 flex items-center justify-center shrink-0">
-              <Wallet className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="text-sm font-extrabold text-stone-950">Payment Information</h3>
-              <p className="text-[11px] text-stone-500">Choose how you would like to pay</p>
-            </div>
-          </div>
-          <div className="text-right">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-stone-500">Total Payable</div>
-            <div className="text-lg sm:text-xl font-black text-orange-600 font-mono tabular-nums">
-              {formatPkr(grandTotalPkr)}
-            </div>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-          {(
-            [
-              {
-                id: 'Cash on Delivery' as PaymentChoice,
-                title: orderType === 'delivery' ? 'Cash on Delivery' : 'Pay at Counter',
-                sub: orderType === 'delivery' ? 'Pay Rider' : 'Cash / Table',
-              },
-              {id: 'EasyPaisa' as PaymentChoice, title: 'EasyPaisa', sub: 'Manual Verify'},
-              {id: 'JazzCash' as PaymentChoice, title: 'JazzCash', sub: 'Manual Verify'},
-              {id: 'Bank Transfer' as PaymentChoice, title: 'Bank Transfer', sub: 'Manual Verify'},
-            ]
-          ).map((pm) => {
-            const active = paymentMethod === pm.id;
-            return (
-              <button
-                key={pm.id}
-                type="button"
-                onClick={() => setPaymentMethod(pm.id)}
-                className={`min-h-[54px] px-2 py-2 rounded-2xl border-2 font-bold text-center leading-tight transition cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
-                  active
-                    ? pm.id === 'EasyPaisa'
-                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                      : pm.id === 'JazzCash'
-                        ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
-                        : pm.id === 'Bank Transfer'
-                          ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
-                          : 'bg-stone-900 text-white border-stone-900 shadow-sm'
-                    : 'bg-stone-50 border-stone-200 text-stone-700 hover:border-stone-300'
-                }`}
-              >
-                <span>{pm.title}</span>
-                <span className={`text-[10px] font-semibold ${active ? 'opacity-90' : 'text-stone-500'}`}>
-                  {pm.sub}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* EasyPaisa / JazzCash / Bank Transfer Wallet Number + Copy + TID Paste + Attach Screenshot */}
-        {activeWallet && (
-          <div
-            className={`rounded-2xl p-4 space-y-3 border-2 ${
-              activeWallet.provider === 'EasyPaisa'
-                ? 'bg-gradient-to-br from-emerald-50 to-teal-50/70 border-emerald-200'
-                : activeWallet.provider === 'Bank Transfer'
-                  ? 'bg-gradient-to-br from-amber-50 to-orange-50/70 border-amber-200'
-                  : 'bg-gradient-to-br from-rose-50 to-orange-50/70 border-rose-200'
-            }`}
-          >
-            <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-2.5 py-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-              <span>Manual Verification: Order is marked Paid only after Admin verifies your TID / screenshot.</span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-[11px] font-semibold text-stone-600">
-                  Send {formatPkr(grandTotalPkr)} to {activeWallet.provider}
-                </div>
-                <div className="text-xs font-bold text-stone-800 truncate">{activeWallet.title}</div>
-                <div className="text-base font-bold font-mono text-stone-950 tracking-wide mt-0.5">
-                  {activeWallet.number || 'Ask counter for wallet #'}
-                </div>
-              </div>
-              {activeWallet.number && (
-                <button
-                  type="button"
-                  onClick={() => handleCopyWalletNumber(activeWallet.number, activeWallet.provider)}
-                  className="shrink-0 min-h-[40px] px-3.5 rounded-xl bg-white border border-stone-200 hover:border-stone-400 text-xs font-bold text-stone-900 inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
-                >
-                  {copiedWallet === activeWallet.provider ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-600" />
-                      <span className="text-emerald-700">Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5 text-stone-600" />
-                      <span>Copy #</span>
-                    </>
-                  )}
-                </button>
-              )}
-            </div>
-
-            {/* Paste Transaction ID */}
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold text-stone-700 block">
-                Transaction ID (TID) After Payment
-              </label>
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  value={transactionId}
-                  onChange={(e) => setTransactionId(e.target.value)}
-                  placeholder="Paste TID e.g. 24891038492"
-                  className="flex-1 min-w-0 min-h-[42px] px-3 rounded-xl bg-white border border-stone-200 text-xs font-mono text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-emerald-500"
-                />
-                <button
-                  type="button"
-                  onClick={handlePasteTid}
-                  className="px-3 min-h-[42px] rounded-xl bg-white border border-stone-200 hover:border-stone-400 text-xs font-bold text-stone-800 inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                >
-                  <ClipboardPaste className="w-3.5 h-3.5" />
-                  <span>Paste</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Attach Payment Screenshot Image */}
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-semibold text-stone-700 block">
-                Attach Payment Screenshot
-              </label>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                onChange={handleSelectProofFile}
-                className="hidden"
-              />
-              {paymentProofDataUrl ? (
+                <div className="space-y-1.5">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleSelectProofFile}
+                    className="hidden"
+                  />
+                  {paymentProofDataUrl ? (
                 <div className="rounded-2xl bg-white border border-stone-200 p-2.5 flex items-center gap-3">
                   <img
                     src={paymentProofDataUrl}
@@ -2991,8 +2983,10 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                     </>
                   )}
                 </button>
-              )}
-            </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -3222,45 +3216,75 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
           </div>
         )}
 
-        {/* Compact QR Table Strip (Shown only when scanned from a Table QR Code) */}
+        {/* Compact Unlocked QR Dine-In Strip (Shift Table anytime or Cancel Dine-In) */}
         {qrDetectedTable && view !== 'track' && view !== 'settings' && (
           qrTableLookupState === 'invalid' ? (
-            <div className="rounded-xl bg-rose-50 border border-rose-300 text-rose-800 px-3.5 py-2.5 text-xs flex items-center gap-2.5">
-              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-              <span className="font-semibold">Invalid Table QR: {qrTableError}</span>
+            <div className="rounded-xl bg-rose-50 border border-rose-300 text-rose-800 px-3.5 py-2.5 text-xs flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span className="font-semibold truncate">Invalid Table QR: {qrTableError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleCancelDineInQr}
+                className="h-7 px-2.5 rounded-lg bg-white border border-rose-200 text-rose-700 font-bold text-[11px] shrink-0 cursor-pointer"
+              >
+                Cancel
+              </button>
             </div>
           ) : (
-            <div className="rounded-xl bg-stone-900 text-white px-3.5 py-2 flex items-center justify-between gap-2 shadow-xs">
+            <div className="rounded-xl bg-stone-900 text-white px-3 py-2 flex flex-wrap items-center justify-between gap-2 shadow-xs">
               <div className="flex items-center gap-2 min-w-0">
-                <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <span className="text-xs font-bold truncate">
-                  {formatTableBadgeLabel(verifiedQrTable?.number || dineInTable)}
-                  {verifiedQrTable?.floorName ? ` · ${verifiedQrTable.floorName}` : ''}
-                </span>
+                <QrCode className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <select
+                  value={verifiedQrTable?.number || dineInTable}
+                  onChange={(e) => handleShiftDineInTable(e.target.value)}
+                  aria-label="Shift Dine-In Table"
+                  data-testid="qr-strip-shift-table"
+                  className="h-7 px-2 rounded-lg bg-white/15 border border-white/20 text-white text-xs font-bold cursor-pointer focus:outline-none"
+                >
+                  {tableOptions.map((num) => (
+                    <option key={num} value={num} className="text-stone-900 bg-white">
+                      {formatTableBadgeLabel(num)}
+                    </option>
+                  ))}
+                </select>
                 <span className="text-[11px] text-emerald-300 font-medium hidden sm:inline">
                   {verifiedQrTable?.status === 'occupied' && verifiedQrTable?.activeOrderId
-                    ? '· Adding to active bill'
+                    ? '· Active bill'
                     : '· Dine-In'}
                 </span>
               </div>
-              <div className="inline-flex items-center gap-1.5 shrink-0 text-xs font-semibold">
-                <Users className="w-3.5 h-3.5 text-stone-400" />
+              <div className="flex items-center gap-2 shrink-0 text-xs font-semibold">
+                <div className="inline-flex items-center gap-1">
+                  <Users className="w-3.5 h-3.5 text-stone-400" />
+                  <button
+                    type="button"
+                    onClick={() => setDineInGuests((g) => Math.max(1, g - 1))}
+                    aria-label="Decrease guest count"
+                    className="w-6 h-6 rounded-md bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
+                  >
+                    <Minus className="w-3 h-3" />
+                  </button>
+                  <span className="min-w-[1.25rem] text-center tabular-nums">{dineInGuests}</span>
+                  <button
+                    type="button"
+                    onClick={() => setDineInGuests((g) => Math.min(40, g + 1))}
+                    aria-label="Increase guest count"
+                    className="w-6 h-6 rounded-md bg-orange-600 hover:bg-orange-500 flex items-center justify-center cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                  </button>
+                </div>
                 <button
                   type="button"
-                  onClick={() => setDineInGuests((g) => Math.max(1, g - 1))}
-                  aria-label="Decrease guest count"
-                  className="w-6 h-6 rounded-md bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
+                  onClick={handleCancelDineInQr}
+                  data-testid="qr-strip-cancel-dinein"
+                  aria-label="Cancel Dine-In"
+                  className="h-7 px-2 rounded-lg bg-white/10 hover:bg-rose-600/80 text-white/90 hover:text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition"
                 >
-                  <Minus className="w-3 h-3" />
-                </button>
-                <span className="min-w-[1.25rem] text-center tabular-nums">{dineInGuests}</span>
-                <button
-                  type="button"
-                  onClick={() => setDineInGuests((g) => Math.min(40, g + 1))}
-                  aria-label="Increase guest count"
-                  className="w-6 h-6 rounded-md bg-orange-600 hover:bg-orange-500 flex items-center justify-center cursor-pointer"
-                >
-                  <Plus className="w-3 h-3" />
+                  <X className="w-3 h-3" />
+                  <span>Cancel</span>
                 </button>
               </div>
             </div>

@@ -632,6 +632,112 @@ export function createFirestoreAgentStorage(deps: FirebaseAgentDeps): AgentStora
       }
     },
 
+    async updateOrderStatusTx({orderId, targetStatus, actorEmail, note}) {
+      const nowIso = new Date().toISOString();
+      try {
+        const updatedOrder = await runTransaction(db, async (tx) => {
+          const orderRef = doc(db, 'orders', orderId);
+          const snap = await tx.get(orderRef);
+          if (!snap.exists()) {
+            throw new Error('Order not found in Firestore.');
+          }
+          const ord = snap.data() as OrderRecord;
+          const patch: Record<string, unknown> = {
+            status: targetStatus,
+            updatedAt: nowIso,
+          };
+          if (targetStatus === 'preparing' && !ord.preparationStartedAt) {
+            patch.preparationStartedAt = nowIso;
+          }
+          if (targetStatus === 'ready') {
+            patch.readyAt = nowIso;
+          }
+          if (targetStatus === 'served') {
+            patch.servedAt = nowIso;
+            patch.tableStatusAfterServe = 'served';
+          }
+          if (targetStatus === 'completed') {
+            patch.completedAt = nowIso;
+          }
+          tx.update(orderRef, patch);
+
+          tx.set(
+            doc(db, 'publicOrderTracking', orderId),
+            stripUndefined({
+              orderId,
+              orderNumber: ord.orderNumber,
+              status: targetStatus,
+              orderType: ord.orderType,
+              tableLabel: ord.tableLabel,
+              updatedAt: nowIso,
+            }),
+            {merge: true},
+          );
+
+          tx.set(doc(db, `orders/${orderId}/events`, `evt_ai_status_${Date.now()}`), {
+            action: 'ai_status_updated',
+            fromStatus: ord.status,
+            toStatus: targetStatus,
+            note: note || `Updated to ${targetStatus} via AI Agent`,
+            actorEmail,
+            createdAt: nowIso,
+          });
+
+          return {...ord, ...patch} as OrderRecord;
+        });
+        return {ok: true, order: updatedOrder};
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Order status update failed.',
+        };
+      }
+    },
+
+    async verifyOrderPaymentTx({orderId, paymentMethod, tid, actorEmail, note}) {
+      const nowIso = new Date().toISOString();
+      try {
+        const updatedOrder = await runTransaction(db, async (tx) => {
+          const orderRef = doc(db, 'orders', orderId);
+          const snap = await tx.get(orderRef);
+          if (!snap.exists()) {
+            throw new Error('Order not found in Firestore.');
+          }
+          const ord = snap.data() as OrderRecord;
+          const nextMethod = paymentMethod || ord.paymentMethod || 'EasyPaisa';
+          const patch: Record<string, unknown> = {
+            paymentStatus: 'paid',
+            paymentVerificationStatus: 'verified',
+            paymentMethod: nextMethod,
+            paidPkr: ord.totalPkr,
+            paymentVerifiedAt: nowIso,
+            paymentVerifiedBy: actorEmail,
+            updatedAt: nowIso,
+          };
+          if (tid) {
+            patch.transactionId = tid;
+          }
+          tx.update(orderRef, patch);
+
+          tx.set(doc(db, `orders/${orderId}/events`, `evt_ai_pay_${Date.now()}`), {
+            action: 'ai_payment_verified',
+            toStatus: ord.status,
+            note: note || `Payment verified (${nextMethod}${tid ? ` · TID ${tid}` : ''}) via AI Agent`,
+            actorEmail,
+            createdAt: nowIso,
+          });
+
+          return {...ord, ...patch} as OrderRecord;
+        });
+        return {ok: true, order: updatedOrder};
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Payment verification failed.',
+        };
+      }
+    },
+
     async writeAuditLog(log: AiActionLog) {
       await deps.safeSetDoc('aiActionLogs', log.id, stripUndefined(log as unknown as Record<string, unknown>));
     },

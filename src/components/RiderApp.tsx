@@ -30,6 +30,7 @@ import {
   Trash2,
   Truck,
   User as UserIcon,
+  Volume2,
   Wifi,
   WifiOff,
   X,
@@ -78,6 +79,8 @@ import {
   getRiderPaymentDisplay,
 } from '../lib/riderDeliveryFlow';
 import {NotificationSettingsPanel} from './NotificationSettingsPanel';
+import {AlertSoundPickerModal} from './AlertSoundPickerModal';
+import {playConfiguredAlertSound} from '../lib/alertSounds';
 import {
   createOutboxRecord,
   listOutboxItems,
@@ -146,28 +149,7 @@ function isTerminalStatus(status: RiderAssignment['status']): boolean {
 }
 
 function playRiderChime() {
-  try {
-    const AudioCtx = window.AudioContext || (window as unknown as {webkitAudioContext: typeof AudioContext}).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const playTone = (freq: number, start: number, duration: number) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, ctx.currentTime + start);
-      gain.gain.setValueAtTime(0.25, ctx.currentTime + start);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + start + duration);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(ctx.currentTime + start);
-      osc.stop(ctx.currentTime + start + duration);
-    };
-    playTone(784, 0, 0.22);
-    playTone(1046.5, 0.24, 0.32);
-    playTone(1318.5, 0.56, 0.4);
-  } catch {
-    // ignore autoplay restriction
-  }
+  playConfiguredAlertSound({portal: 'rider', kind: 'rider_dispatch'});
 }
 
 export const RiderApp: React.FC<RiderAppProps> = ({
@@ -213,6 +195,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   const [toast, setToast] = useState<{type: 'success' | 'error' | 'info'; text: string} | null>(null);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [notificationsModalOpen, setNotificationsModalOpen] = useState(false);
+  const [soundPickerOpen, setSoundPickerOpen] = useState(false);
   const [confirmDeleteProfile, setConfirmDeleteProfile] = useState(false);
   const [isDeletingProfile, setIsDeletingProfile] = useState(false);
 
@@ -1479,16 +1462,25 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid="rider-bell-sound-btn"
+              onClick={() => setSoundPickerOpen(true)}
+              title="Custom Dispatch Bell Sound (10 High-Frequency Bells)"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl border border-amber-400/50 bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            </button>
             <ThemeToggleButton
               defaultMode="light"
-              className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0 transition-colors"
+              className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0 transition-colors"
             />
             <button
               type="button"
               onClick={() => void flushRiderOutbox(true)}
               title={riderLastSyncError || riderSyncBadge.label}
-              className={`h-9 px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 cursor-pointer ${riderSyncBadge.cls}`}
+              className={`h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0 ${riderSyncBadge.cls}`}
             >
               {riderSyncing ? (
                 <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
@@ -1505,16 +1497,16 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               data-testid="rider-notifications-btn"
               onClick={() => setNotificationsModalOpen(true)}
               title="Push Notification Settings & Status"
-              className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer ${
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl border flex items-center justify-center cursor-pointer shrink-0 ${
                 notifPerm === 'granted' && fcmStatus === 'active'
-                  ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
-                  : 'bg-amber-500/20 border-amber-400/50 text-amber-300'
+                  ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-amber-500/20 border-amber-400/50 text-amber-700 dark:text-amber-300'
               }`}
             >
               {notifPerm === 'granted' && fcmStatus === 'active' ? (
-                <BellRing className="w-4 h-4" />
+                <BellRing className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               ) : (
-                <Bell className="w-4 h-4" />
+                <Bell className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               )}
             </button>
 
@@ -1522,14 +1514,15 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               type="button"
               disabled={busyAction === 'online'}
               onClick={() => void handleToggleOnline()}
-              className={`px-3 h-9 rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer border ${
+              className={`px-2 sm:px-3 h-8 sm:h-9 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center gap-1 cursor-pointer border shrink-0 ${
                 profile.isOnline
                   ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                  : 'bg-slate-800 text-slate-300 border-slate-700'
+                  : 'bg-slate-800 text-slate-200 border-slate-700'
               }`}
             >
-              <Power className="w-3.5 h-3.5" />
-              <span>{profile.isOnline ? 'ONLINE' : 'OFFLINE'}</span>
+              <Power className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">{profile.isOnline ? 'ONLINE' : 'OFFLINE'}</span>
+              <span className="sm:hidden">{profile.isOnline ? 'ON' : 'OFF'}</span>
             </button>
 
             <button
@@ -1539,16 +1532,16 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 setConfirmDeleteProfile(false);
               }}
               title="Rider Profile & Account"
-              className="w-9 h-9 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 hover:text-emerald-400 flex items-center justify-center cursor-pointer"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 hover:text-emerald-400 flex items-center justify-center cursor-pointer shrink-0"
             >
-              <UserIcon className="w-4 h-4" />
+              <UserIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
 
             <button
               type="button"
               onClick={() => void handleManualSignOut()}
               title="Sign Out"
-              className="w-9 h-9 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 hover:text-rose-300 flex items-center justify-center cursor-pointer"
+              className="hidden sm:flex w-9 h-9 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 hover:text-rose-300 items-center justify-center cursor-pointer shrink-0"
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -2419,6 +2412,13 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           </div>
         </div>
       )}
+
+      {/* Custom 10-Sound Rider Dispatch Bell Picker */}
+      <AlertSoundPickerModal
+        portal="rider"
+        open={soundPickerOpen}
+        onClose={() => setSoundPickerOpen(false)}
+      />
     </div>
   );
 };

@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRightLeft,
+  Bell,
   CheckCircle2,
   ChefHat,
   ChevronDown,
@@ -63,6 +64,7 @@ import {hasStaffPermission} from '../lib/staffRoles';
 import {getTableActiveOrder, isTableCurrentlyOccupied} from '../lib/counterOperations';
 import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
 import {PortalSyncHistoryModal} from './PortalSyncHistoryModal';
+import {AlertSoundPickerModal} from './AlertSoundPickerModal';
 import {
   StaffActionButton,
   StaffEmptyState,
@@ -228,6 +230,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
 
   const [syncHistoryOpen, setSyncHistoryOpen] = useState(false);
   const [pendingBumpCount, setPendingBumpCount] = useState<number>(() => readWaiterBumpQueue().length);
+  const [soundPickerOpen, setSoundPickerOpen] = useState<boolean>(false);
 
   const flushWaiterBumpQueue = React.useCallback(async () => {
     const queue = readWaiterBumpQueue();
@@ -1399,10 +1402,19 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid="waiter-bell-sound-btn"
+              onClick={() => setSoundPickerOpen(true)}
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-400/50 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/25 flex items-center justify-center shrink-0 cursor-pointer"
+              title="Custom Order Notification Sound (10 Bells)"
+            >
+              <Bell className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            </button>
             <ThemeToggleButton
               defaultMode="light"
-              className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0 transition-colors"
+              className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0 transition-colors"
             />
             {!isInstalled && (isInstallable || isIOS) && (
               <button
@@ -1414,27 +1426,27 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                     setShowIOSInstall(true);
                   }
                 }}
-                className="h-9 px-2.5 rounded-xl bg-cyan-50 dark:bg-cyan-500/15 border border-cyan-500/40 text-cyan-800 dark:text-cyan-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl bg-cyan-50 dark:bg-cyan-500/15 border border-cyan-500/40 text-cyan-800 dark:text-cyan-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
                 title="Install Waiter App for instant offline launch"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span className="hidden min-[380px]:inline">Install</span>
+                <span className="hidden sm:inline">Install</span>
               </button>
             )}
             <button
               type="button"
               onClick={() => void openPrinterModal()}
-              className="h-9 px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-cyan-500 text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+              className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-cyan-500 text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
               title="RawBT Printer Settings & Test Print"
             >
               <Settings2 className="w-3.5 h-3.5 text-teal-700 dark:text-cyan-300" />
-              <span>{paperWidth}</span>
+              <span className="hidden sm:inline">{paperWidth}</span>
             </button>
             <button
               type="button"
               data-testid="waiter-sync-history-btn"
               onClick={() => setSyncHistoryOpen(true)}
-              className={`h-9 px-2.5 rounded-xl border flex items-center justify-center gap-1 shrink-0 text-[11px] font-bold cursor-pointer ${waiterSyncBadge.cls}`}
+              className={`h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl border flex items-center justify-center gap-1 shrink-0 text-[11px] font-bold cursor-pointer ${waiterSyncBadge.cls}`}
               title={lastSyncError || `${waiterSyncBadge.label} — View Waiter Sync & Print History`}
             >
               {isSyncing ? (
@@ -1444,7 +1456,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               ) : (
                 <WifiOff className="w-3.5 h-3.5" />
               )}
-              <span className="hidden min-[400px]:inline">
+              <span className="hidden sm:inline">
                 {pendingSyncCount + pendingBumpCount > 0
                   ? `${waiterSyncBadge.label}`
                   : 'Sync History'}
@@ -1456,7 +1468,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                 setConfirmDeleteAccount(false);
                 setProfileModalOpen(true);
               }}
-              className="h-9 px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-cyan-500 text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+              className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-cyan-500 text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
               title="Waiter Profile & Account"
             >
               <User className="w-3.5 h-3.5 text-teal-700 dark:text-cyan-300" />
@@ -1465,10 +1477,10 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             <button
               type="button"
               onClick={() => void logout()}
-              className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-300 flex items-center justify-center shrink-0 cursor-pointer"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-300 flex items-center justify-center shrink-0 cursor-pointer"
               title="Sign Out"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
           </div>
         </header>
@@ -2974,6 +2986,12 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             pushToast('warning', 'Order record is not loaded locally for reprint.');
           }
         }}
+      />
+      {/* Custom 10-Sound Waiter Order Alert Picker */}
+      <AlertSoundPickerModal
+        portal="waiter"
+        open={soundPickerOpen}
+        onClose={() => setSoundPickerOpen(false)}
       />
     </div>
   );

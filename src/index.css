@@ -265,6 +265,47 @@ html:not(.dark) .admin-surface .dark-banner .text-slate-200,
 html:not(.dark) .admin-surface .dark-banner .text-slate-300 {
   color: #E4E4E7;
 }
+/* Ensure active/solid dark & colored buttons ALWAYS keep white text in light mode */
+html:not(.dark) .admin-surface .bg-\[var\(--ds-text\)\],
+html:not(.dark) .admin-surface .bg-\[var\(--ds-primary\)\],
+html:not(.dark) .admin-surface .bg-stone-900,
+html:not(.dark) .admin-surface .bg-stone-950,
+html:not(.dark) .admin-surface .bg-neutral-900,
+html:not(.dark) .admin-surface .bg-black {
+  background-color: #0A0A0B;
+  color: #FFFFFF;
+}
+html:not(.dark) .admin-surface .bg-\[var\(--ds-text\)\] *,
+html:not(.dark) .admin-surface .bg-\[var\(--ds-primary\)\] *,
+html:not(.dark) .admin-surface .bg-stone-900 *,
+html:not(.dark) .admin-surface .bg-stone-950 *,
+html:not(.dark) .admin-surface .bg-black *,
+html:not(.dark) .admin-surface .bg-\[var\(--ds-danger\)\] *,
+html:not(.dark) .admin-surface .bg-\[var\(--ds-success\)\] *,
+html:not(.dark) .admin-surface .bg-\[var\(--ds-warning\)\] *,
+html:not(.dark) .admin-surface .bg-emerald-600 *,
+html:not(.dark) .admin-surface .bg-red-600 *,
+html:not(.dark) .admin-surface .bg-rose-600 *,
+html:not(.dark) .admin-surface .bg-orange-600 *,
+html:not(.dark) .admin-surface .bg-amber-600 *,
+html:not(.dark) .admin-surface .bg-indigo-600 * {
+  color: #FFFFFF;
+}
+html:not(.dark) .admin-surface .bg-\[var\(--ds-accent\)\].text-white,
+html:not(.dark) .admin-surface .bg-emerald-600.text-white,
+html:not(.dark) .admin-surface .bg-red-600.text-white,
+html:not(.dark) .admin-surface .bg-rose-600.text-white,
+html:not(.dark) .admin-surface .bg-orange-600.text-white,
+html:not(.dark) .admin-surface .bg-amber-600.text-white,
+html:not(.dark) .admin-surface .bg-indigo-600.text-white,
+html:not(.dark) .admin-surface .bg-slate-800.text-white,
+html:not(.dark) .admin-surface .bg-slate-900.text-white {
+  color: #FFFFFF;
+}
+html:not(.dark) .admin-surface .bg-slate-900.text-white,
+html:not(.dark) .admin-surface .bg-slate-800.text-white {
+  background-color: #0F172A;
+}
 
 /* Customer surface palette mapping — clean B&W + muted gold */
 .customer-surface {

@@ -1,17 +1,22 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  Bike,
   Bot,
   CheckCircle2,
-  ChefHat,
-  Clock,
+  CreditCard,
   FileText,
   History,
+  ImagePlus,
   Mic,
   MicOff,
+  MoreVertical,
   Printer,
+  Radio,
   RotateCcw,
   Send,
+  Settings2,
   ShieldCheck,
   Sparkles,
   Volume2,
@@ -23,6 +28,7 @@ import {
 import {auth} from '../firebase';
 import {useAdminData} from '../context/AdminDataContext';
 import {
+  classifyRiderLiveStatuses,
   CommandIdempotencyGuard,
   evaluateAgentActionPlan,
   executeAgentPlan,
@@ -67,6 +73,20 @@ interface SpeechRecognitionLike {
   stop: () => void;
 }
 
+interface PaymentVerifyResult {
+  provider: string;
+  amountPkr: number;
+  tid: string;
+  senderName?: string;
+  recipientAccount?: string;
+  timestampText?: string;
+  verdict: 'verified_match' | 'amount_mismatch' | 'unclear' | 'suspicious';
+  confidence: 'high' | 'medium' | 'low';
+  explanation: string;
+  matchedOrderId?: string;
+  matchedOrderNumber?: string;
+}
+
 interface AiChatMessage {
   id: string;
   role: 'user' | 'model';
@@ -74,24 +94,28 @@ interface AiChatMessage {
   interpretedIntent?: string;
   plan?: AgentPlan;
   executed?: ExecutedActionReceipt;
+  paymentCheck?: PaymentVerifyResult;
+  screenshotPreview?: string;
   undone?: boolean;
   resolved?: boolean;
 }
 
+type AiSubScreen = 'chat' | 'live' | 'verify_payment' | 'commands' | 'reports' | 'audit' | 'settings';
+
 const DEFAULT_OWNER_INSTRUCTIONS =
-  'Always reply concisely in the operator language (Urdu, Roman Urdu, or English). Use live menu prices and table data only. Confirm before settling unpaid bills or removing items.';
+  'Always reply concisely in the operator language (Urdu, Roman Urdu, or English). Use live menu prices, rider live status, and table data only. Confirm before settling unpaid bills or removing items.';
 
 const EXAMPLE_COMMANDS = [
-  'Table 2, three guests, one zinger burger.',
-  'Hello, table number 4 par do bande baithe hain. Ek zinger burger laga do aur kitchen ki parchi print kar do.',
-  'Table number 2 ko free kar do.',
-  'Table number 4 ka bill bana do aur print kar do.',
-  'Table 4 mein do aur zinger burger add kar do.',
-  'Table 4 ka status batao.',
-  'Zinger burger ki price kya hai?',
-  'Aaj ki total sale kitni hui?',
-  'Rider Ali ko order assign kar do.',
+  'Table 2 par 3 bande hain, 1 zinger burger laga do aur kitchen parchi print kar do.',
+  'Kaun sa rider abhi free hai aur kaun delivery par gaya hua hai?',
+  'Free rider ko pending delivery order assign kar do.',
+  'Pending EasyPaisa aur JazzCash payments dikhao.',
+  'Table 4 ka bill bana do aur print kar do.',
+  'Table 4 ko free kar do.',
   'Kitchen mein kaun se orders pending hain?',
+  'Aaj ki total sale kitni hui? Daily PDF report bana do.',
+  'Weekly report PDF download kar do.',
+  'Monthly report PDF bana do.',
 ];
 
 export const AiAgentView: React.FC = () => {
@@ -123,15 +147,18 @@ export const AiAgentView: React.FC = () => {
     pushToast,
   } = useAdminData();
 
+  const [subScreen, setSubScreen] = useState<AiSubScreen>('chat');
+  const [menuOpen, setMenuOpen] = useState(false);
   const [ownerInstructions, setOwnerInstructions] = useState(DEFAULT_OWNER_INSTRUCTIONS);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [verifyingImage, setVerifyingImage] = useState(false);
+  const [selectedOrderForVerify, setSelectedOrderForVerify] = useState('');
   const [listening, setListening] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [voiceLang, setVoiceLang] = useState<'ur-PK' | 'en-US'>('ur-PK');
   const [ttsEnabled, setTtsEnabled] = useState(true);
-  const [showAuditDrawer, setShowAuditDrawer] = useState(false);
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -139,6 +166,7 @@ export const AiAgentView: React.FC = () => {
   const audioChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const idempotencyGuardRef = useRef<CommandIdempotencyGuard>(new CommandIdempotencyGuard(60_000));
 
   const effectiveRole = adminProfile?.role || (isOwner ? 'owner' : 'cashier');
@@ -150,10 +178,10 @@ export const AiAgentView: React.FC = () => {
   const printerStatus: PrinterStatusInfo = useMemo(() => {
     const directHardwareReady = serialPrinterConnected || bridgeOnline;
     const modeLabel = serialPrinterConnected
-      ? `USB Connected (${serialPrinterName || 'Thermal'})`
+      ? `USB (${serialPrinterName || 'Thermal'})`
       : bridgeOnline
-        ? 'POS80 Bridge Online'
-        : 'Not Connected (Manual Print)';
+        ? 'POS80 Bridge'
+        : 'Manual Print';
     return {
       serialConnected: serialPrinterConnected,
       serialName: serialPrinterName,
@@ -181,6 +209,10 @@ export const AiAgentView: React.FC = () => {
     () => getKarachiDateKey(new Date(Date.now() - 6 * 86_400_000)),
     [],
   );
+  const monthCutoffKey = useMemo(
+    () => getKarachiDateKey(new Date(Date.now() - 29 * 86_400_000)),
+    [],
+  );
 
   const todayTableStats = useMemo(
     () => computeTablePeriodStats(tables, orders, todayKey, todayKey),
@@ -189,6 +221,31 @@ export const AiAgentView: React.FC = () => {
   const weekTableStats = useMemo(
     () => computeTablePeriodStats(tables, orders, weekCutoffKey, todayKey),
     [tables, orders, weekCutoffKey, todayKey],
+  );
+  const monthTableStats = useMemo(
+    () => computeTablePeriodStats(tables, orders, monthCutoffKey, todayKey),
+    [tables, orders, monthCutoffKey, todayKey],
+  );
+
+  const riderStatuses = useMemo(
+    () => classifyRiderLiveStatuses(riders, orders),
+    [riders, orders],
+  );
+
+  const pendingDigitalPayments = useMemo(
+    () =>
+      orders.filter((o) => {
+        if (o.status === 'cancelled') return false;
+        const pm = (o.paymentMethod || '').toLowerCase();
+        const isDigital =
+          pm.includes('easy') ||
+          pm.includes('jazz') ||
+          pm.includes('bank') ||
+          Boolean(o.paymentProofDataUrl) ||
+          Boolean(o.transactionId);
+        return isDigital && (o.paymentStatus !== 'paid' || o.paymentVerificationStatus === 'pending_verification');
+      }),
+    [orders],
   );
 
   const speakReply = useCallback(
@@ -224,6 +281,84 @@ export const AiAgentView: React.FC = () => {
       clearRecordTimer();
     };
   }, [clearRecordTimer]);
+
+  const exportQuickPdf = useCallback(
+    (mode: 'daily' | 'weekly' | 'monthly') => {
+      if (!roleCaps.canViewSalesAndReports) {
+        pushToast('error', `Permission denied: "${effectiveRole}" role cannot export sales reports.`);
+        return;
+      }
+      const startKey =
+        mode === 'monthly' ? monthCutoffKey : mode === 'weekly' ? weekCutoffKey : todayKey;
+      const filteredOrders = orders.filter((o) => {
+        const dk = getKarachiDateKey(o.createdAt ?? '');
+        return Boolean(dk) && dk >= startKey && dk <= todayKey;
+      });
+      const filteredExpenses = expenses.filter((e) => e.dateKey >= startKey && e.dateKey <= todayKey);
+      const filteredAttendance = attendance.filter((a) => a.dateKey >= startKey && a.dateKey <= todayKey);
+
+      const valid = filteredOrders.filter((o) => o.status !== 'cancelled');
+      const costMap = new Map(menuItems.map((m) => [m.id, m.costPricePkr]));
+      let cogs: number | null = valid.length > 0 ? 0 : null;
+      if (cogs !== null) {
+        for (const o of valid) {
+          for (const li of o.items) {
+            const c = costMap.get(li.itemId);
+            if (typeof c !== 'number') {
+              cogs = null;
+              break;
+            }
+            cogs += c * li.quantity;
+          }
+          if (cogs === null) break;
+        }
+      }
+
+      const titleMap = {
+        daily: 'DAILY OPERATIONS & 4-DEPT REPORT',
+        weekly: 'WEEKLY OPERATIONS & 4-DEPT REPORT',
+        monthly: 'MONTHLY OPERATIONS & 4-DEPT REPORT',
+      };
+
+      generateOperationsPdfReport({
+        title: titleMap[mode],
+        periodLabel: mode === 'daily' ? todayKey : `${startKey} to ${todayKey}`,
+        settings,
+        orders: filteredOrders,
+        expenses: filteredExpenses,
+        attendance: filteredAttendance,
+        inventory: inventoryItems,
+        movements: stockMovements,
+        estimatedCogsPkr: cogs,
+        menuItems,
+        tableStats:
+          mode === 'monthly'
+            ? monthTableStats
+            : mode === 'weekly'
+              ? weekTableStats
+              : todayTableStats,
+      });
+      pushToast('success', `${mode[0].toUpperCase() + mode.slice(1)} PDF report downloaded.`);
+    },
+    [
+      roleCaps.canViewSalesAndReports,
+      effectiveRole,
+      monthCutoffKey,
+      weekCutoffKey,
+      todayKey,
+      orders,
+      expenses,
+      attendance,
+      menuItems,
+      settings,
+      inventoryItems,
+      stockMovements,
+      monthTableStats,
+      weekTableStats,
+      todayTableStats,
+      pushToast,
+    ],
+  );
 
   const transcribeAudioBlob = async (blob: Blob, mimeType: string) => {
     setTranscribing(true);
@@ -305,9 +440,7 @@ export const AiAgentView: React.FC = () => {
           pushToast('warning', `Voice error: ${ev?.error || 'try speaking again'}`);
         }
       };
-      rec.onend = () => {
-        setListening(false);
-      };
+      rec.onend = () => setListening(false);
       recognitionRef.current = rec;
       rec.start();
       setListening(true);
@@ -345,11 +478,7 @@ export const AiAgentView: React.FC = () => {
     if (canRecord) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
+          audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true},
         });
         const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
           ? 'audio/webm;codecs=opus'
@@ -364,9 +493,7 @@ export const AiAgentView: React.FC = () => {
 
         audioChunksRef.current = [];
         recorder.ondataavailable = (ev) => {
-          if (ev.data && ev.data.size > 0) {
-            audioChunksRef.current.push(ev.data);
-          }
+          if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
         };
         recorder.onstop = () => {
           stream.getTracks().forEach((tr) => tr.stop());
@@ -385,62 +512,91 @@ export const AiAgentView: React.FC = () => {
         recorder.start(250);
         setListening(true);
         setRecordSeconds(0);
-        recordTimerRef.current = setInterval(() => {
-          setRecordSeconds((s) => s + 1);
-        }, 1000);
+        recordTimerRef.current = setInterval(() => setRecordSeconds((s) => s + 1), 1000);
         return;
       } catch {
-        // Fallback to browser SpeechRecognition
+        // Fallback to Web Speech
       }
     }
 
     startBrowserSpeechFallback();
   };
 
-  const exportQuickPdf = (mode: 'daily' | 'weekly') => {
-    if (!roleCaps.canViewSalesAndReports) {
-      pushToast('error', `Permission denied: "${effectiveRole}" role cannot export sales reports.`);
-      return;
-    }
-    const startKey = mode === 'daily' ? todayKey : weekCutoffKey;
-    const filteredOrders = orders.filter((o) => {
-      const dk = getKarachiDateKey(o.createdAt ?? '');
-      return Boolean(dk) && dk >= startKey && dk <= todayKey;
-    });
-    const filteredExpenses = expenses.filter((e) => e.dateKey >= startKey && e.dateKey <= todayKey);
-    const filteredAttendance = attendance.filter((a) => a.dateKey >= startKey && a.dateKey <= todayKey);
+  const handlePaymentScreenshotUpload = async (file: File, orderIdOverride?: string) => {
+    if (!file) return;
+    setVerifyingImage(true);
+    setSubScreen('chat');
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read payment screenshot.'));
+        reader.readAsDataURL(file);
+      });
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      const targetOrder =
+        (orderIdOverride ? orders.find((o) => o.id === orderIdOverride) : undefined) ||
+        (selectedOrderForVerify ? orders.find((o) => o.id === selectedOrderForVerify) : undefined) ||
+        pendingDigitalPayments[0];
 
-    const valid = filteredOrders.filter((o) => o.status !== 'cancelled');
-    const costMap = new Map(menuItems.map((m) => [m.id, m.costPricePkr]));
-    let cogs: number | null = valid.length > 0 ? 0 : null;
-    if (cogs !== null) {
-      for (const o of valid) {
-        for (const li of o.items) {
-          const c = costMap.get(li.itemId);
-          if (typeof c !== 'number') {
-            cogs = null;
-            break;
-          }
-          cogs += c * li.quantity;
-        }
-        if (cogs === null) break;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `msg_${Date.now()}_img`,
+          role: 'user',
+          text: targetOrder
+            ? `Verify payment screenshot for #${targetOrder.orderNumber} (${formatPkr(targetOrder.totalPkr)})`
+            : 'Verify EasyPaisa / JazzCash / Bank payment screenshot',
+          screenshotPreview: dataUrl,
+        },
+      ]);
+
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) throw new Error('Sign in online to verify payment screenshots with AI.');
+
+      const res = await safeApiJsonFetch<PaymentVerifyResult>('/api/ai/verify-payment', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          imageBase64: base64,
+          mimeType: file.type || 'image/jpeg',
+          expectedAmountPkr: targetOrder?.totalPkr,
+          expectedAccount:
+            targetOrder?.paymentMethod?.toLowerCase().includes('jazz')
+              ? settings.jazzcashNumber
+              : settings.easypaisaNumber,
+          orderNumber: targetOrder?.orderNumber,
+        }),
+      });
+
+      if (!res.ok || !res.data) {
+        throw new Error(res.error || 'Could not analyze screenshot.');
       }
-    }
 
-    generateOperationsPdfReport({
-      title: mode === 'daily' ? 'DAILY OPERATIONS & 4-DEPT REPORT' : 'WEEKLY OPERATIONS & 4-DEPT REPORT',
-      periodLabel: mode === 'daily' ? todayKey : `${weekCutoffKey} to ${todayKey}`,
-      settings,
-      orders: filteredOrders,
-      expenses: filteredExpenses,
-      attendance: filteredAttendance,
-      inventory: inventoryItems,
-      movements: stockMovements,
-      estimatedCogsPkr: cogs,
-      menuItems,
-      tableStats: mode === 'daily' ? todayTableStats : weekTableStats,
-    });
-    pushToast('success', `${mode === 'daily' ? 'Daily' : 'Weekly'} PDF report downloaded.`);
+      const check: PaymentVerifyResult = {
+        ...res.data,
+        matchedOrderId: targetOrder?.id,
+        matchedOrderNumber: targetOrder?.orderNumber,
+      };
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `msg_${Date.now()}_payres`,
+          role: 'model',
+          text: check.explanation,
+          paymentCheck: check,
+        },
+      ]);
+      speakReply(check.explanation);
+      setTimeout(() => chatEndRef.current?.scrollIntoView({behavior: 'smooth'}), 80);
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Payment screenshot verification failed.');
+    } finally {
+      setVerifyingImage(false);
+    }
   };
 
   const runConfirmedPlan = async (
@@ -466,9 +622,7 @@ export const AiAgentView: React.FC = () => {
       });
 
       const readyPlan: AgentPlan =
-        evaluated.status === 'needs_confirmation'
-          ? {...evaluated, status: 'ready'}
-          : evaluated;
+        evaluated.status === 'needs_confirmation' ? {...evaluated, status: 'ready'} : evaluated;
 
       const executed = await executeAgentPlan(
         readyPlan,
@@ -491,6 +645,10 @@ export const AiAgentView: React.FC = () => {
         idempotencyGuardRef.current,
       );
 
+      if (executed.pdfExportRequest) {
+        exportQuickPdf(executed.pdfExportRequest.period);
+      }
+
       const summaryReply = `${executed.title} — ${executed.subtitle}`;
       setMessages((prev) =>
         prev
@@ -504,6 +662,7 @@ export const AiAgentView: React.FC = () => {
           }),
       );
       speakReply(summaryReply);
+      setTimeout(() => chatEndRef.current?.scrollIntoView({behavior: 'smooth'}), 80);
     } finally {
       setLoading(false);
     }
@@ -516,7 +675,7 @@ export const AiAgentView: React.FC = () => {
         .concat({
           id: `msg_${Date.now()}_cancel`,
           role: 'model',
-          text: 'Action cancelled. No changes were made to tables or orders.',
+          text: 'Action cancelled. No changes were made.',
         }),
     );
   };
@@ -530,9 +689,7 @@ export const AiAgentView: React.FC = () => {
         user?.email || adminProfile?.email || 'admin',
       );
       if (res.ok) {
-        if (receipt.idempotencyKey) {
-          idempotencyGuardRef.current.clear(receipt.idempotencyKey);
-        }
+        if (receipt.idempotencyKey) idempotencyGuardRef.current.clear(receipt.idempotencyKey);
         await storagePort.writeAuditLog({
           id: `ai_undo_${Date.now()}`,
           prompt: `UNDO: ${receipt.undo.label}`,
@@ -569,6 +726,7 @@ export const AiAgentView: React.FC = () => {
     const prompt = rawPrompt.trim();
     if (!prompt || loading) return;
 
+    setSubScreen('chat');
     setInput('');
     const userMsgId = `msg_${Date.now()}_u`;
     setMessages((prev) => [...prev, {id: userMsgId, role: 'user', text: prompt}]);
@@ -586,7 +744,7 @@ export const AiAgentView: React.FC = () => {
 
       if (isDeterministicFastPathEligible(localParsedAction) && localParsedAction) {
         chosenAction = localParsedAction;
-        interpretedIntent = `Fast-Path POS (${localParsedAction.type})`;
+        interpretedIntent = `Fast-Path (${localParsedAction.type})`;
       } else {
         const token = await auth.currentUser?.getIdToken().catch(() => undefined);
         const validOrders = orders.filter((o) => o.status !== 'cancelled');
@@ -648,13 +806,24 @@ export const AiAgentView: React.FC = () => {
             printerMode: printerStatus.modeLabel,
             menuCatalog,
             liveTables,
-            riders: riders.map((r) => ({
-              id: r.id,
-              name: r.name,
-              phone: r.phone,
-              status: r.status,
-              isOnline: r.isOnline,
-              activeOrderId: r.activeOrderId || null,
+            riders: riderStatuses.map((rs) => ({
+              id: rs.rider.id,
+              name: rs.rider.name,
+              phone: rs.rider.phone,
+              status: rs.rider.status,
+              liveState: rs.state,
+              liveStateLabel: rs.stateLabel,
+              isOnline: rs.rider.isOnline,
+              activeOrderNumber: rs.activeOrder?.orderNumber || null,
+            })),
+            pendingDigitalPayments: pendingDigitalPayments.slice(0, 15).map((o) => ({
+              id: o.id,
+              orderNumber: o.orderNumber,
+              paymentMethod: o.paymentMethod,
+              totalPkr: o.totalPkr,
+              tid: o.transactionId || null,
+              hasProof: Boolean(o.paymentProofDataUrl),
+              customerName: o.customerName,
             })),
             activeQueue: orders
               .filter((o) => ['new', 'pending', 'accepted', 'preparing', 'ready', 'dispatched'].includes(o.status))
@@ -742,7 +911,7 @@ export const AiAgentView: React.FC = () => {
           chosenAction = localParsedAction;
         } else {
           throw new Error(
-            'Offline or signed-out mode: use table, order, menu price, or report commands directly.',
+            'Offline or signed-out mode: use table, rider, payment, or report commands directly.',
           );
         }
       }
@@ -805,11 +974,15 @@ export const AiAgentView: React.FC = () => {
         idempotencyGuardRef.current,
       );
 
+      if (executed.pdfExportRequest) {
+        exportQuickPdf(executed.pdfExportRequest.period);
+      }
+
       const finalReply =
         executed.blocked || executed.denied || executed.duplicatePrevented
           ? `${executed.title}: ${executed.subtitle}`
           : finalAction.type === 'none'
-            ? aiReply || 'No action required.'
+            ? aiReply || 'Done.'
             : `${executed.title} (${executed.subtitle})${
                 typeof executed.totalPkr === 'number' ? ` · Total ${formatPkr(executed.totalPkr)}` : ''
               }`;
@@ -826,9 +999,7 @@ export const AiAgentView: React.FC = () => {
         },
       ]);
       speakReply(finalReply);
-      setTimeout(() => {
-        chatEndRef.current?.scrollIntoView({behavior: 'smooth'});
-      }, 80);
+      setTimeout(() => chatEndRef.current?.scrollIntoView({behavior: 'smooth'}), 80);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'AI Agent error.';
       pushToast('error', msg);
@@ -845,512 +1016,828 @@ export const AiAgentView: React.FC = () => {
   const occupiedCount = tables.filter(
     (t) => Boolean(resolveActiveOrderForTable(t, orders)) || t.status === 'occupied',
   ).length;
+  const freeRidersCount = riderStatuses.filter((rs) => rs.state === 'free').length;
 
-  return (
-    <div className="space-y-4">
-      {/* Operational Status Bar */}
-      <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs p-3 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/35 text-xs font-bold text-[#2563EB] dark:text-blue-300">
-            <Bot className="w-4 h-4 shrink-0" />
-            <span>Dera Shanwari AI Agent</span>
-          </div>
+  const subScreenTitles: Record<Exclude<AiSubScreen, 'chat'>, string> = {
+    live: 'Live Floor & Riders',
+    verify_payment: 'Verify Payment Screenshot',
+    commands: 'Quick Commands',
+    reports: 'Reports & PDF Export',
+    audit: `AI Audit Log (${aiActionLogs.length})`,
+    settings: 'Voice & Printer Settings',
+  };
 
-          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#F8FAFC] dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 text-[11px] font-semibold text-[#344054] dark:text-slate-200">
-            <ShieldCheck className="w-3.5 h-3.5 text-[#2563EB]" />
-            Role: <strong className="uppercase">{effectiveRole}</strong>
-          </span>
-
-          <span
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold ${
-              isOnline
-                ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-500/35 text-[#16A34A] dark:text-emerald-300'
-                : 'bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-500/35 text-[#D97706] dark:text-amber-300'
-            }`}
-          >
-            {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-            <span>{isOnline ? 'Firebase Live' : `Offline Queue (${pendingSyncCount})`}</span>
-          </span>
-
-          <button
-            type="button"
-            onClick={() => void connectDirectPrinter()}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition ${
-              printerStatus.directHardwareReady
-                ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-500/35 text-[#16A34A] dark:text-emerald-300'
-                : 'bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-500/35 text-[#D97706] dark:text-amber-300 hover:bg-amber-100'
-            }`}
-            title="Click to connect USB Serial or detect Local POS80 Bridge"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            <span>Printer: {printerStatus.modeLabel}</span>
-          </button>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              const next = !ttsEnabled;
-              setTtsEnabled(next);
-              if (!next && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-                window.speechSynthesis.cancel();
-              }
-            }}
-            className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition ${
-              ttsEnabled
-                ? 'bg-blue-50 dark:bg-blue-500/15 border-blue-200 dark:border-blue-500/35 text-[#2563EB] dark:text-blue-300'
-                : 'bg-[#F8FAFC] dark:bg-slate-800 border-[#E5E7EB] dark:border-slate-700 text-[#667085]'
-            }`}
-          >
-            {ttsEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-            <span>Voice Reply: {ttsEnabled ? 'ON' : 'Muted'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowAuditDrawer((v) => !v)}
-            className="h-8 px-2.5 rounded-lg bg-[#F8FAFC] dark:bg-slate-800 hover:bg-slate-100 border border-[#E5E7EB] dark:border-slate-700 text-[#172033] dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
-          >
-            <History className="w-3.5 h-3.5 text-[#2563EB]" />
-            <span>Audit Log ({aiActionLogs.length})</span>
-          </button>
-        </div>
-      </div>
-
-      {showAuditDrawer && (
-        <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs p-4 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-[#344054] dark:text-slate-200 flex items-center gap-1.5">
-              <History className="w-3.5 h-3.5 text-[#2563EB]" />
-              <span>AI Operations Audit Timeline (Append-Only)</span>
-            </h4>
+  // --- DEDICATED SUB-SCREENS (with clean Back button) ---
+  if (subScreen !== 'chat') {
+    return (
+      <div className="space-y-4">
+        <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
-              onClick={() => setShowAuditDrawer(false)}
-              className="text-xs text-[#667085] hover:text-[#172033] cursor-pointer"
+              onClick={() => setSubScreen('chat')}
+              className="h-9 px-3 rounded-lg bg-[var(--ds-surface-2)] hover:bg-[var(--ds-border)] text-[var(--ds-text)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
             >
-              Close
+              <ArrowLeft className="w-4 h-4" />
+              <span>Chat</span>
             </button>
+            <h2 className="text-sm font-bold text-[var(--ds-text)] truncate">
+              {subScreenTitles[subScreen]}
+            </h2>
           </div>
-          {aiActionLogs.length === 0 ? (
-            <p className="text-xs text-[#667085] py-3">No AI action audit records logged yet.</p>
-          ) : (
-            <div className="max-h-60 overflow-y-auto divide-y divide-[#E5E7EB] dark:divide-slate-800 text-xs">
-              {aiActionLogs.slice(0, 25).map((log) => (
-                <div key={log.id} className="py-2 flex flex-wrap items-start justify-between gap-2">
-                  <div className="space-y-0.5 min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
-                          log.resultStatus === 'blocked' || log.resultStatus === 'denied'
-                            ? 'bg-red-50 text-[#DC2626]'
-                            : log.resultStatus === 'undone'
-                              ? 'bg-amber-50 text-[#D97706]'
-                              : 'bg-emerald-50 text-[#16A34A]'
-                        }`}
-                      >
-                        {log.resultStatus || 'executed'}
-                      </span>
-                      <span className="font-semibold text-[#172033] dark:text-white truncate">
-                        {log.intent || log.actionType || 'query'}
-                      </span>
-                      <span className="text-[11px] text-[#667085]">
-                        by {log.actorEmail} ({log.actorRole || 'staff'})
-                      </span>
-                    </div>
-                    <div className="text-[#344054] dark:text-slate-300 truncate">
-                      Command: &ldquo;{log.prompt}&rdquo;
-                    </div>
-                    <div className="text-[11px] text-[#667085] dark:text-slate-400">
-                      Result: {log.responseSummary}
-                      {log.beforeState || log.afterState
-                        ? ` · [${log.beforeState || '—'} → ${log.afterState || '—'}]`
-                        : ''}
-                    </div>
-                  </div>
-                  <span className="text-[10px] text-[#667085] whitespace-nowrap">
-                    {formatKarachiTime(log.createdAt)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* Left: Live Tables, Exports, Ready Commands */}
-        <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs p-4 space-y-3.5 overflow-hidden">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-bold text-[#172033] dark:text-white flex items-center gap-2 min-w-0">
-              <Sparkles className="w-4 h-4 text-[#2563EB] shrink-0" />
-              <span className="truncate">Live Floor &amp; Controls</span>
-            </h3>
-            <span className="text-[11px] font-bold text-[#2563EB] tabular-nums">
-              {occupiedCount}/{tables.length} Busy
-            </span>
-          </div>
-
-          <div className="rounded-lg bg-[#F8FAFC] dark:bg-slate-950/80 border border-[#E5E7EB] dark:border-slate-800 p-2.5 space-y-2">
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-              {tables.map((tb) => {
-                const active = resolveActiveOrderForTable(tb, orders);
-                const isOcc = Boolean(active) || tb.status === 'occupied';
-                return (
-                  <button
-                    key={tb.id}
-                    type="button"
-                    onClick={() =>
-                      setInput(
-                        isOcc
-                          ? `Table ${tb.number} ka status batao`
-                          : `Table number ${tb.number} par 2 bande baithe hain, ek zinger burger laga do aur kitchen ki parchi print kar do`,
-                      )
-                    }
-                    className={`px-2 py-1 rounded-md text-[10px] font-bold whitespace-nowrap shrink-0 border cursor-pointer tabular-nums ${
-                      isOcc
-                        ? 'bg-red-50 dark:bg-rose-500/20 border-red-200 dark:border-rose-400/50 text-[#DC2626] dark:text-rose-200'
-                        : 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-400/35 text-[#16A34A] dark:text-emerald-200'
-                    }`}
-                  >
-                    T{tb.number} {isOcc ? `· ${formatPkr(active?.totalPkr || 0)}` : '· Free'}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {roleCaps.canViewSalesAndReports && (
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => exportQuickPdf('daily')}
-                className="h-8 px-3 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
-              >
-                <FileText className="w-3.5 h-3.5 shrink-0" />
-                <span>Daily PDF</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => exportQuickPdf('weekly')}
-                className="h-8 px-3 rounded-lg bg-[#16A34A] hover:bg-emerald-700 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
-              >
-                <FileText className="w-3.5 h-3.5 shrink-0" />
-                <span>Weekly PDF</span>
-              </button>
-            </div>
-          )}
-
-          <div className="space-y-1.5">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-[#667085] dark:text-slate-400">
-              Voice &amp; Text Quick Commands
-            </div>
-            <div className="max-h-72 overflow-y-auto space-y-1.5 pe-0.5">
-              {EXAMPLE_COMMANDS.map((cmd) => (
-                <button
-                  key={cmd}
-                  type="button"
-                  onClick={() => setInput(cmd)}
-                  className="w-full text-left px-2.5 py-2 rounded-lg bg-[#F8FAFC] dark:bg-slate-950/90 hover:bg-blue-50/70 dark:hover:bg-slate-800 border border-[#E5E7EB] dark:border-slate-800 hover:border-blue-300 text-[11px] text-[#172033] dark:text-blue-200 cursor-pointer leading-snug break-words transition"
-                >
-                  {cmd}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <details className="text-xs text-[#667085] dark:text-slate-400">
-            <summary className="cursor-pointer font-semibold text-[#344054] dark:text-slate-300 hover:text-[#172033]">
-              Agent Operating Instructions
-            </summary>
-            <textarea
-              rows={3}
-              value={ownerInstructions}
-              onChange={(e) => setOwnerInstructions(e.target.value)}
-              className="mt-2 w-full px-3 py-2 rounded-lg bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-xs text-[#172033] dark:text-white"
-            />
-          </details>
+          <span className="text-[11px] font-semibold text-[var(--ds-muted)] shrink-0">
+            {isOnline ? 'Live' : `Offline (${pendingSyncCount})`}
+          </span>
         </div>
 
-        {/* Right: AI Command Workspace */}
-        <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs p-4 flex flex-col h-[580px] sm:h-[620px] overflow-hidden">
-          <div className="flex-1 overflow-y-auto space-y-3 pe-1">
-            {messages.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-center px-4 space-y-3">
-                <div className="w-14 h-14 rounded-2xl bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/35 text-[#2563EB] dark:text-blue-300 flex items-center justify-center">
-                  <Bot className="w-7 h-7" />
-                </div>
-                <div className="space-y-1 max-w-md">
-                  <div className="text-sm font-bold text-[#172033] dark:text-white">
-                    Urdu, Roman Urdu &amp; English POS Operations Agent
-                  </div>
-                  <p className="text-xs text-[#667085] dark:text-slate-400 leading-relaxed">
-                    Mic daba kar bolein ya command likhein. Clear POS, table, bill, aur kitchen commands instantly execute hoti hain, aur general management queries Gemini AI se handle hoti hain.
-                  </p>
-                </div>
+        {subScreen === 'live' && (
+          <div className="space-y-4">
+            {/* Live Riders Section */}
+            <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[var(--ds-text)] flex items-center gap-2">
+                  <Bike className="w-4 h-4 text-[var(--ds-accent)]" />
+                  <span>Live Riders Status</span>
+                </h3>
+                <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                  {freeRidersCount} Free / {riderStatuses.length} Total
+                </span>
               </div>
-            ) : (
-              messages.map((m) => (
-                <div
-                  key={m.id}
-                  className={`rounded-xl p-3.5 text-xs leading-relaxed space-y-2.5 border ${
-                    m.role === 'user'
-                      ? 'bg-blue-50 dark:bg-blue-500/15 border-blue-200 dark:border-blue-500/30 text-[#172033] dark:text-white ms-6 sm:ms-12'
-                      : 'bg-[#F8FAFC] dark:bg-slate-950/60 border-[#E5E7EB] dark:border-slate-800 text-[#172033] dark:text-slate-200 me-2 sm:me-10'
-                  }`}
-                >
-                  {m.interpretedIntent && m.role === 'model' && (
-                    <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-[#2563EB] dark:text-blue-300">
-                      <Clock className="w-3 h-3" />
-                      <span>Intent: {m.interpretedIntent}</span>
-                    </div>
-                  )}
-
-                  <div className="whitespace-pre-wrap break-words">{m.text}</div>
-
-                  {/* Interactive Preview / Confirmation / Disambiguation Card */}
-                  {m.plan &&
-                    (m.plan.status === 'needs_confirmation' ||
-                      m.plan.status === 'needs_clarification') &&
-                    !m.resolved && (
-                      <div className="rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-500/40 p-3 space-y-2.5">
-                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#D97706] uppercase">
-                          <AlertTriangle className="w-3.5 h-3.5" />
-                          <span>
-                            {m.plan.status === 'needs_clarification'
-                              ? 'Select Option to Continue'
-                              : 'Confirm Action Before Saving'}
-                          </span>
-                        </div>
-
-                        {m.plan.matchedLines.length > 0 && (
-                          <ul className="space-y-0.5 text-[11px] text-[#344054] dark:text-slate-300">
-                            {m.plan.matchedLines.map((li) => (
-                              <li key={li.lineId}>
-                                • {li.quantity}x {li.name} — {formatPkr(li.lineTotalPkr)}
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-
-                        {m.plan.clarificationChoices && m.plan.clarificationChoices.length > 0 ? (
-                          <div className="flex flex-wrap gap-1.5">
-                            {m.plan.clarificationChoices.map((ch, i) => (
-                              <button
-                                key={i}
-                                type="button"
-                                disabled={loading}
-                                onClick={() =>
-                                  void runConfirmedPlan(m.id, ch.patchedAction, ch.label)
-                                }
-                                className="px-2.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white text-[11px] font-semibold cursor-pointer transition text-left"
-                              >
-                                <div>{ch.label}</div>
-                                {ch.sublabel && (
-                                  <div className="text-[10px] text-blue-100">{ch.sublabel}</div>
-                                )}
-                              </button>
-                            ))}
-                            <button
-                              type="button"
-                              onClick={() => cancelPendingPlan(m.id)}
-                              className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#344054] text-[11px] font-semibold cursor-pointer"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="flex flex-wrap gap-2">
-                            <button
-                              type="button"
-                              disabled={loading}
-                              onClick={() =>
-                                void runConfirmedPlan(m.id, m.plan!.action, m.text)
-                              }
-                              className="h-8 px-3 rounded-lg bg-[#16A34A] hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Confirm &amp; Execute</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => cancelPendingPlan(m.id)}
-                              className="h-8 px-3 rounded-lg bg-slate-100 hover:bg-slate-200 text-[#344054] text-xs font-semibold cursor-pointer"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                  {/* Executed / Blocked / Denied Receipt Card */}
-                  {m.executed && (
+              {riderStatuses.length === 0 ? (
+                <p className="text-xs text-[var(--ds-muted)]">No riders registered yet.</p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {riderStatuses.map((rs) => (
                     <div
-                      className={`rounded-xl bg-white dark:bg-slate-900 border p-3 space-y-2 ${
-                        m.executed.blocked || m.executed.denied
-                          ? 'border-red-200 dark:border-rose-500/40'
-                          : 'border-emerald-200 dark:border-emerald-500/35'
-                      }`}
+                      key={rs.rider.id}
+                      className="rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-2)] p-3 flex items-center justify-between gap-2"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
-                            m.executed.blocked || m.executed.denied
-                              ? 'bg-red-50 text-[#DC2626]'
-                              : m.executed.duplicatePrevented
-                                ? 'bg-amber-50 text-[#D97706]'
-                                : 'bg-emerald-50 text-[#16A34A]'
-                          }`}
-                        >
-                          {m.executed.blocked || m.executed.denied ? (
-                            <XCircle className="w-3 h-3" />
-                          ) : (
-                            <CheckCircle2 className="w-3 h-3" />
-                          )}
-                          {m.executed.badge}
-                        </span>
-                        {typeof m.executed.totalPkr === 'number' && (
-                          <span className="text-xs font-bold font-mono text-[#2563EB] dark:text-blue-400 tabular-nums">
-                            {formatPkr(m.executed.totalPkr)}
-                          </span>
-                        )}
-                      </div>
-
-                      <div>
-                        <div className="text-xs font-bold text-[#172033] dark:text-white">
-                          {m.executed.title}
-                        </div>
-                        <div className="text-[11px] text-[#667085] dark:text-slate-400">
-                          {m.executed.subtitle}
-                        </div>
-                      </div>
-
-                      {m.executed.itemsSummary.length > 0 && (
-                        <ul className="space-y-0.5 text-[11px] text-[#344054] dark:text-slate-300 border-t border-[#E5E7EB] dark:border-slate-800 pt-2">
-                          {m.executed.itemsSummary.map((line, i) => (
-                            <li key={i} className="break-words">
-                              • {line}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-
-                      {m.executed.printOutcome && (
-                        <div
-                          className={`text-[11px] rounded-lg px-2.5 py-1.5 border ${
-                            m.executed.printOutcome.printerConnected
-                              ? 'bg-emerald-50 border-emerald-200 text-[#16A34A]'
-                              : 'bg-amber-50 border-amber-200 text-[#D97706]'
-                          }`}
-                        >
-                          Print Status: {m.executed.printOutcome.message}
-                        </div>
-                      )}
-
-                      {m.plan?.status === 'blocked' || m.executed.blocked ? (
-                        m.plan?.clarificationChoices &&
-                        m.plan.clarificationChoices.length > 0 &&
-                        !m.resolved ? (
-                          <div className="flex flex-wrap gap-2 pt-1">
-                            {m.plan.clarificationChoices.map((ch, idx) => (
-                              <button
-                                key={idx}
-                                type="button"
-                                onClick={() =>
-                                  void runConfirmedPlan(m.id, ch.patchedAction, ch.label)
-                                }
-                                className="h-8 px-3 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
-                              >
-                                {ch.label}
-                              </button>
-                            ))}
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-[var(--ds-text)] truncate">{rs.rider.name}</div>
+                        <div className="text-[11px] text-[var(--ds-muted)]">{rs.rider.phone}</div>
+                        {rs.activeOrder && (
+                          <div className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 mt-0.5 truncate">
+                            #{rs.activeOrder.orderNumber} · {formatPkr(rs.activeOrder.totalPkr)}
                           </div>
-                        ) : null
-                      ) : null}
-
-                      <div className="flex flex-wrap gap-2 pt-1">
-                        {m.executed.order && (
-                          <a
-                            href={`/?mode=counter&orderId=${encodeURIComponent(m.executed.order.id)}`}
-                            className="h-8 px-2.5 rounded-lg bg-[var(--ds-surface-2)] hover:opacity-85 border border-[var(--ds-border)] text-[var(--ds-text)] font-semibold text-[11px] inline-flex items-center gap-1.5"
-                          >
-                            <Printer className="w-3.5 h-3.5 shrink-0" />
-                            <span>Open in Counter to Print</span>
-                          </a>
                         )}
-
-                        {m.executed.undo && !m.undone && !m.executed.duplicatePrevented && (
+                      </div>
+                      <div className="flex flex-col items-end gap-1.5 shrink-0">
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                            rs.state === 'free'
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : rs.state === 'picked_up'
+                                ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                                : rs.state === 'assigned'
+                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                  : 'bg-slate-500/15 text-[var(--ds-muted)]'
+                          }`}
+                        >
+                          {rs.state === 'free'
+                            ? 'FREE'
+                            : rs.state === 'picked_up'
+                              ? 'ON DELIVERY'
+                              : rs.state === 'assigned'
+                                ? 'ASSIGNED'
+                                : 'OFFLINE'}
+                        </span>
+                        {rs.state === 'free' && (
                           <button
                             type="button"
-                            onClick={() => void handleUndo(m.id, m.executed!)}
-                            className="h-8 px-2.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[#D97706] font-semibold text-[11px] inline-flex items-center gap-1.5 cursor-pointer"
+                            onClick={() => void sendCommand(`Rider ${rs.rider.name} ko delivery order assign kar do`)}
+                            className="px-2.5 py-1 rounded-lg bg-[var(--ds-accent)] text-white text-[11px] font-bold cursor-pointer"
                           >
-                            <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                            <span>Undo</span>
+                            Assign Order
                           </button>
                         )}
                       </div>
                     </div>
-                  )}
+                  ))}
                 </div>
-              ))
-            )}
-            <div ref={chatEndRef} />
-          </div>
+              )}
+            </div>
 
-          {/* Voice + Text Command Bar */}
-          <form onSubmit={handleSend} className="pt-3 mt-3 border-t border-[#E5E7EB] dark:border-slate-800 space-y-2">
-            <div className="flex items-center justify-between gap-2 text-[11px] text-[#667085] dark:text-slate-400">
-              <span className={listening ? 'text-[#DC2626] font-bold' : transcribing ? 'text-[#2563EB] font-bold' : ''}>
-                {listening
-                  ? `Listening 0:${String(recordSeconds).padStart(2, '0')} — Tap red Mic to send`
-                  : transcribing
-                    ? 'Transcribing voice command...'
-                    : 'Tap Mic to speak or type command below'}
-              </span>
+            {/* Live Tables Section */}
+            <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-[var(--ds-text)]">Live Dining Tables</h3>
+                <span className="text-xs font-bold text-[var(--ds-accent)]">
+                  {occupiedCount}/{tables.length} Occupied
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                {tables.map((tb) => {
+                  const active = resolveActiveOrderForTable(tb, orders);
+                  const isOcc = Boolean(active) || tb.status === 'occupied';
+                  return (
+                    <button
+                      key={tb.id}
+                      type="button"
+                      onClick={() => {
+                        setInput(
+                          isOcc
+                            ? `Table ${tb.number} ka status batao`
+                            : `Table ${tb.number} par 2 bande hain, `,
+                        );
+                        setSubScreen('chat');
+                      }}
+                      className={`p-2.5 rounded-xl border text-left cursor-pointer transition ${
+                        isOcc
+                          ? 'bg-red-500/10 border-red-500/30 text-red-700 dark:text-red-300'
+                          : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">Table {tb.number}</div>
+                      <div className="text-[11px] mt-0.5 tabular-nums">
+                        {isOcc ? formatPkr(active?.totalPkr || 0) : 'Free'}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Pending Digital Payments */}
+            <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-[var(--ds-text)] flex items-center gap-2">
+                  <CreditCard className="w-4 h-4 text-[var(--ds-accent)]" />
+                  <span>Pending EasyPaisa / JazzCash / Bank ({pendingDigitalPayments.length})</span>
+                </h3>
+              </div>
+              {pendingDigitalPayments.length === 0 ? (
+                <p className="text-xs text-[var(--ds-muted)]">All digital payments are verified.</p>
+              ) : (
+                <div className="space-y-2">
+                  {pendingDigitalPayments.slice(0, 8).map((o) => (
+                    <div
+                      key={o.id}
+                      className="rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface-2)] p-3 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[var(--ds-text)]">
+                          #{o.orderNumber} · {o.paymentMethod} · {formatPkr(o.totalPkr)}
+                        </div>
+                        <div className="text-[11px] text-[var(--ds-muted)]">
+                          {o.customerName}
+                          {o.transactionId ? ` · TID: ${o.transactionId}` : ''}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void sendCommand(`Approve ${o.paymentMethod} payment for ${o.orderNumber}`)}
+                        className="h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Approve Paid
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {subScreen === 'verify_payment' && (
+          <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-4 space-y-4">
+            <div>
+              <h3 className="text-sm font-bold text-[var(--ds-text)]">
+                AI EasyPaisa / JazzCash / Bank Screenshot Verifier
+              </h3>
+              <p className="text-xs text-[var(--ds-muted)] mt-1">
+                Select an unpaid digital order (optional) and upload the customer receipt screenshot. AI reads amount, TID, and account match automatically.
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-[var(--ds-text)]">Match Against Order</label>
+              <select
+                value={selectedOrderForVerify}
+                onChange={(e) => setSelectedOrderForVerify(e.target.value)}
+                className="w-full h-10 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] px-3 text-xs text-[var(--ds-text)]"
+              >
+                <option value="">Auto-match latest pending online order</option>
+                {pendingDigitalPayments.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    #{o.orderNumber} · {o.paymentMethod} · {formatPkr(o.totalPkr)} ({o.customerName})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={verifyingImage}
+              className="w-full h-12 rounded-xl bg-[var(--ds-accent)] text-white font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              <ImagePlus className="w-4 h-4" />
+              <span>{verifyingImage ? 'Analyzing Screenshot...' : 'Upload Payment Screenshot'}</span>
+            </button>
+          </div>
+        )}
+
+        {subScreen === 'commands' && (
+          <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-4 space-y-2">
+            <p className="text-xs text-[var(--ds-muted)] mb-2">
+              Tap any Urdu, Roman Urdu, or English command to run it immediately:
+            </p>
+            {EXAMPLE_COMMANDS.map((cmd) => (
+              <button
+                key={cmd}
+                type="button"
+                onClick={() => void sendCommand(cmd)}
+                className="w-full text-left px-3.5 py-2.5 rounded-xl bg-[var(--ds-surface-2)] hover:bg-[var(--ds-border)] border border-[var(--ds-border)] text-xs font-medium text-[var(--ds-text)] cursor-pointer transition"
+              >
+                {cmd}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {subScreen === 'reports' && (
+          <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-4 space-y-3">
+            <h3 className="text-sm font-bold text-[var(--ds-text)]">One-Tap Operations &amp; Sales PDF</h3>
+            {!roleCaps.canViewSalesAndReports ? (
+              <p className="text-xs text-red-600 dark:text-red-400">
+                Financial &amp; PDF reports are locked to Super Admin only.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => exportQuickPdf('daily')}
+                  className="h-12 px-4 rounded-xl bg-blue-600 text-white font-bold text-xs inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>Daily Report PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportQuickPdf('weekly')}
+                  className="h-12 px-4 rounded-xl bg-emerald-600 text-white font-bold text-xs inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>Weekly Report PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportQuickPdf('monthly')}
+                  className="h-12 px-4 rounded-xl bg-slate-900 dark:bg-slate-700 text-white font-bold text-xs inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>Monthly Report PDF</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {subScreen === 'audit' && (
+          <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-4 space-y-2.5">
+            {aiActionLogs.length === 0 ? (
+              <p className="text-xs text-[var(--ds-muted)] py-4 text-center">No AI actions logged yet.</p>
+            ) : (
+              <div className="divide-y divide-[var(--ds-border)] text-xs">
+                {aiActionLogs.slice(0, 30).map((log) => (
+                  <div key={log.id} className="py-2.5 flex items-start justify-between gap-2">
+                    <div className="space-y-0.5 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--ds-surface-2)] text-[10px] font-bold uppercase text-[var(--ds-text)]">
+                          {log.resultStatus || 'executed'}
+                        </span>
+                        <span className="font-bold text-[var(--ds-text)] truncate">
+                          {log.intent || log.actionType || 'query'}
+                        </span>
+                      </div>
+                      <div className="text-[var(--ds-muted)] truncate">&ldquo;{log.prompt}&rdquo;</div>
+                      <div className="text-[11px] text-[var(--ds-muted)]">{log.responseSummary}</div>
+                    </div>
+                    <span className="text-[10px] text-[var(--ds-muted)] whitespace-nowrap">
+                      {formatKarachiTime(log.createdAt)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {subScreen === 'settings' && (
+          <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-[var(--ds-text)]">Thermal Printer</div>
+                <div className="text-[11px] text-[var(--ds-muted)]">{printerStatus.modeLabel}</div>
+              </div>
               <button
                 type="button"
-                onClick={() => setVoiceLang((v) => (v === 'ur-PK' ? 'en-US' : 'ur-PK'))}
-                className="px-2 py-0.5 rounded-md bg-[#F8FAFC] dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 text-[#2563EB] dark:text-blue-300 font-semibold cursor-pointer shrink-0"
+                onClick={() => void connectDirectPrinter()}
+                className="h-9 px-3 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-xs font-bold text-[var(--ds-text)] inline-flex items-center gap-1.5 cursor-pointer"
               >
-                Mic Lang: {voiceLang === 'ur-PK' ? 'Urdu / Mix' : 'English'}
+                <Printer className="w-3.5 h-3.5" />
+                <span>Connect Printer</span>
               </button>
             </div>
-            <div className="flex gap-2 items-center">
-              <button
-                type="button"
-                disabled={transcribing || loading}
-                onClick={() => void toggleVoiceCommand()}
-                title={listening ? 'Stop & send voice command' : 'Record voice command'}
-                className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 cursor-pointer transition disabled:opacity-50 ${
-                  listening
-                    ? 'bg-[#DC2626] text-white border-[#DC2626] animate-pulse'
-                    : 'bg-blue-50 dark:bg-slate-800 hover:bg-blue-100 text-[#2563EB] dark:text-blue-300 border-blue-200 dark:border-slate-700'
-                }`}
-              >
-                {listening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-              </button>
-              <input
-                type="text"
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder="e.g. Table 2, three guests, one zinger burger"
-                className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-xs text-[#172033] dark:text-white focus:border-[#2563EB] focus:outline-none"
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--ds-border)]">
+              <div>
+                <div className="text-xs font-bold text-[var(--ds-text)]">Voice Language &amp; Spoken Reply</div>
+                <div className="text-[11px] text-[var(--ds-muted)]">Urdu / Roman Urdu / English</div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVoiceLang((v) => (v === 'ur-PK' ? 'en-US' : 'ur-PK'))}
+                  className="h-9 px-3 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-xs font-bold text-[var(--ds-text)] cursor-pointer"
+                >
+                  {voiceLang === 'ur-PK' ? 'Urdu / Roman' : 'English'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !ttsEnabled;
+                    setTtsEnabled(next);
+                    if (!next && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                      window.speechSynthesis.cancel();
+                    }
+                  }}
+                  className="h-9 px-3 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-xs font-bold text-[var(--ds-text)] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {ttsEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                  <span>{ttsEnabled ? 'Voice ON' : 'Muted'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 pt-2 border-t border-[var(--ds-border)]">
+              <label className="text-xs font-bold text-[var(--ds-text)]">Owner Instructions</label>
+              <textarea
+                rows={3}
+                value={ownerInstructions}
+                onChange={(e) => setOwnerInstructions(e.target.value)}
+                className="w-full rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] p-2.5 text-xs text-[var(--ds-text)] focus:outline-none focus:ring-2 focus:ring-[var(--ds-accent)]/30"
               />
-              <button
-                type="submit"
-                disabled={loading || transcribing || !input.trim()}
-                className="h-11 px-4 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0 transition"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>{loading ? '...' : 'Run'}</span>
-              </button>
             </div>
-          </form>
+
+            <div className="text-[11px] text-[var(--ds-muted)] flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-[var(--ds-accent)]" />
+              <span>
+                Active Role: <strong className="uppercase">{effectiveRole}</strong> ·{' '}
+                {isOnline ? 'Firebase Synced' : `Offline Queue (${pendingSyncCount})`}
+              </span>
+            </div>
+          </div>
+        )}
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            if (f) void handlePaymentScreenshotUpload(f);
+          }}
+        />
+      </div>
+    );
+  }
+
+  // --- MAIN CLEAN FULL-HEIGHT CHATBOT SCREEN ---
+  return (
+    <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-2xl shadow-xs flex flex-col h-[calc(100vh-148px)] min-h-[500px] overflow-hidden relative">
+      {/* Compact Header: Title + Live Button + Three Dots Menu */}
+      <div className="px-3.5 py-2.5 border-b border-[var(--ds-border)] flex items-center justify-between gap-2 bg-[var(--ds-surface)] shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-xl bg-[var(--ds-accent)]/15 text-[var(--ds-accent)] flex items-center justify-center shrink-0">
+            <Bot className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-sm font-bold text-[var(--ds-text)] truncate">AI Operations Agent</div>
+            <div className="text-[11px] text-[var(--ds-muted)] flex items-center gap-1.5 truncate">
+              {isOnline ? (
+                <Wifi className="w-3 h-3 text-emerald-500 shrink-0" />
+              ) : (
+                <WifiOff className="w-3 h-3 text-amber-500 shrink-0" />
+              )}
+              <span>
+                {occupiedCount} Busy · {freeRidersCount} Free Riders
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            data-testid="ai-open-live-btn"
+            onClick={() => {
+              setMenuOpen(false);
+              setSubScreen('live');
+            }}
+            className="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+          >
+            <Radio className="w-3.5 h-3.5" />
+            <span>Live</span>
+          </button>
+
+          <div className="relative">
+            <button
+              type="button"
+              data-testid="ai-more-menu-btn"
+              aria-label="Open AI Agent menu"
+              onClick={() => setMenuOpen((v) => !v)}
+              className="w-9 h-9 rounded-xl bg-[var(--ds-surface-2)] hover:bg-[var(--ds-border)] border border-[var(--ds-border)] text-[var(--ds-text)] flex items-center justify-center cursor-pointer transition"
+            >
+              <MoreVertical className="w-4 h-4" />
+            </button>
+
+            {menuOpen && (
+              <>
+                <div className="fixed inset-0 z-20" onClick={() => setMenuOpen(false)} />
+                <div className="absolute right-0 mt-1.5 w-56 rounded-xl bg-[var(--ds-surface)] border border-[var(--ds-border)] shadow-xl z-30 py-1.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setSubScreen('live');
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-[var(--ds-surface-2)] text-[var(--ds-text)] font-semibold flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Radio className="w-4 h-4 text-emerald-500" />
+                    <span>Live Floor &amp; Riders</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setSubScreen('verify_payment');
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-[var(--ds-surface-2)] text-[var(--ds-text)] font-semibold flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <CreditCard className="w-4 h-4 text-blue-500" />
+                    <span>Verify Payment Screenshot</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setSubScreen('commands');
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-[var(--ds-surface-2)] text-[var(--ds-text)] font-semibold flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4 text-amber-500" />
+                    <span>Quick Commands</span>
+                  </button>
+                  {roleCaps.canViewSalesAndReports && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setSubScreen('reports');
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left hover:bg-[var(--ds-surface-2)] text-[var(--ds-text)] font-semibold flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <FileText className="w-4 h-4 text-emerald-600" />
+                      <span>Reports &amp; PDF Export</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setSubScreen('audit');
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-[var(--ds-surface-2)] text-[var(--ds-text)] font-semibold flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <History className="w-4 h-4 text-[var(--ds-muted)]" />
+                    <span>AI Audit History ({aiActionLogs.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setSubScreen('settings');
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-[var(--ds-surface-2)] text-[var(--ds-text)] font-semibold flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Settings2 className="w-4 h-4 text-[var(--ds-muted)]" />
+                    <span>Voice &amp; Printer Settings</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
+
+      {/* Chat Messages Area */}
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
+        {messages.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto py-8 space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-[var(--ds-accent)]/12 text-[var(--ds-accent)] flex items-center justify-center">
+              <Bot className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="text-base font-bold text-[var(--ds-text)]">Dera Shanwari AI Assistant</h3>
+              <p className="text-xs text-[var(--ds-muted)] mt-1">
+                Speak or type in Urdu, Roman Urdu, or English — place orders, print kitchen slips, assign free riders, verify EasyPaisa/JazzCash screenshots, or export PDF reports.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full">
+              {[
+                'Kaun sa rider abhi free hai?',
+                'Pending EasyPaisa payments dikhao',
+                'Table 2 par 2 bande, 1 zinger burger laga do',
+                roleCaps.canViewSalesAndReports ? 'Aaj ki report PDF bana do' : 'Kitchen queue dikhao',
+              ].map((starter) => (
+                <button
+                  key={starter}
+                  type="button"
+                  onClick={() => void sendCommand(starter)}
+                  className="px-3 py-2.5 rounded-xl bg-[var(--ds-surface-2)] hover:bg-[var(--ds-border)] border border-[var(--ds-border)] text-left text-xs font-semibold text-[var(--ds-text)] cursor-pointer transition"
+                >
+                  {starter}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          messages.map((m) => (
+            <div key={m.id} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+              <div
+                className={`max-w-[92%] sm:max-w-[82%] rounded-2xl px-3.5 py-2.5 text-xs space-y-2 ${
+                  m.role === 'user'
+                    ? 'bg-[var(--ds-accent)] text-white'
+                    : 'bg-[var(--ds-surface-2)] text-[var(--ds-text)] border border-[var(--ds-border)]'
+                }`}
+              >
+                {m.screenshotPreview && (
+                  <img
+                    src={m.screenshotPreview}
+                    alt="Uploaded payment proof"
+                    className="max-h-44 rounded-lg border border-white/20 object-contain"
+                  />
+                )}
+                <p className="whitespace-pre-wrap leading-relaxed font-medium">{m.text}</p>
+
+                {/* Payment Screenshot Verification Card */}
+                {m.paymentCheck && (
+                  <div className="rounded-xl bg-[var(--ds-surface)] border border-[var(--ds-border)] p-3 space-y-2 text-[var(--ds-text)]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                          m.paymentCheck.verdict === 'verified_match'
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : m.paymentCheck.verdict === 'amount_mismatch'
+                              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                              : 'bg-red-500/15 text-red-700 dark:text-red-300'
+                        }`}
+                      >
+                        {m.paymentCheck.verdict.replace('_', ' ')}
+                      </span>
+                      <span className="text-[11px] font-bold tabular-nums">
+                        {formatPkr(m.paymentCheck.amountPkr)}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[var(--ds-muted)] space-y-0.5">
+                      <div>Provider: {m.paymentCheck.provider}</div>
+                      {m.paymentCheck.tid && <div>TID: {m.paymentCheck.tid}</div>}
+                      {m.paymentCheck.senderName && <div>Sender: {m.paymentCheck.senderName}</div>}
+                    </div>
+                    {m.paymentCheck.matchedOrderId && !m.resolved && roleCaps.canSettleOrApprovePayment && (
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() =>
+                          void runConfirmedPlan(
+                            m.id,
+                            {
+                              type: 'verify_payment',
+                              paymentAction: 'approve',
+                              orderId: m.paymentCheck!.matchedOrderId,
+                              orderQuery: m.paymentCheck!.matchedOrderNumber,
+                              paymentMethod: m.paymentCheck!.provider,
+                              tid: m.paymentCheck!.tid,
+                            },
+                            `Approve payment for #${m.paymentCheck!.matchedOrderNumber}`,
+                          )
+                        }
+                        className="w-full h-9 rounded-lg bg-emerald-600 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>Approve &amp; Mark #{m.paymentCheck.matchedOrderNumber} Paid</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Pending Confirmation / Clarification */}
+                {m.plan && !m.resolved && (m.plan.status === 'needs_confirmation' || m.plan.status === 'needs_clarification') && (
+                  <div className="rounded-xl bg-[var(--ds-surface)] border border-[var(--ds-border)] p-2.5 space-y-2">
+                    {m.plan.clarificationChoices && m.plan.clarificationChoices.length > 0 ? (
+                      <div className="space-y-1.5">
+                        {m.plan.clarificationChoices.map((ch, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            disabled={loading}
+                            onClick={() => void runConfirmedPlan(m.id, ch.patchedAction, ch.label)}
+                            className="w-full text-left px-3 py-2 rounded-lg bg-[var(--ds-surface-2)] hover:bg-[var(--ds-border)] border border-[var(--ds-border)] cursor-pointer"
+                          >
+                            <div className="text-xs font-bold text-[var(--ds-text)]">{ch.label}</div>
+                            {ch.sublabel && <div className="text-[11px] text-[var(--ds-muted)]">{ch.sublabel}</div>}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => void runConfirmedPlan(m.id, m.plan!.action, m.text)}
+                          className="flex-1 h-9 rounded-lg bg-emerald-600 text-white text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Confirm</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => cancelPendingPlan(m.id)}
+                          className="h-9 px-3 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-xs font-bold text-[var(--ds-text)] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Cancel</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Executed Action Receipt Card */}
+                {m.executed && (
+                  <div className="rounded-xl bg-[var(--ds-surface)] border border-[var(--ds-border)] p-3 space-y-2 text-[var(--ds-text)]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                          m.executed.blocked || m.executed.denied
+                            ? 'bg-red-500/15 text-red-700 dark:text-red-300'
+                            : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        }`}
+                      >
+                        {m.executed.badge}
+                      </span>
+                      {typeof m.executed.totalPkr === 'number' && (
+                        <span className="text-xs font-extrabold tabular-nums">
+                          {formatPkr(m.executed.totalPkr)}
+                        </span>
+                      )}
+                    </div>
+                    {m.executed.itemsSummary.length > 0 && (
+                      <ul className="space-y-1 text-[11px] text-[var(--ds-muted)]">
+                        {m.executed.itemsSummary.map((line, i) => (
+                          <li key={i}>• {line}</li>
+                        ))}
+                      </ul>
+                    )}
+                    {m.executed.printOutcome && (
+                      <div className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 flex items-center gap-1.5">
+                        <Printer className="w-3.5 h-3.5 shrink-0" />
+                        <span>{m.executed.printOutcome.message}</span>
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {m.executed.pdfExportRequest && roleCaps.canViewSalesAndReports && (
+                        <button
+                          type="button"
+                          onClick={() => exportQuickPdf(m.executed!.pdfExportRequest!.period)}
+                          className="h-8 px-3 rounded-lg bg-blue-600 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>Download PDF Again</span>
+                        </button>
+                      )}
+                      {m.executed.order && (
+                        <a
+                          href={`?portal=counter&orderId=${encodeURIComponent(m.executed.order.id)}`}
+                          className="h-8 px-3 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-[var(--ds-text)] text-[11px] font-bold inline-flex items-center gap-1.5"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          <span>Open in Counter to Print</span>
+                        </a>
+                      )}
+                      {m.executed.undo && !m.undone && (
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => void handleUndo(m.id, m.executed!)}
+                          className="h-8 px-3 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-[var(--ds-text)] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Undo</span>
+                        </button>
+                      )}
+                    </div>
+                    {m.executed.blocked && m.plan?.clarificationChoices?.length ? (
+                      <div className="pt-1 space-y-1">
+                        {m.plan.clarificationChoices.map((ch, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            disabled={loading || m.resolved}
+                            onClick={() => void runConfirmedPlan(m.id, ch.patchedAction, ch.label)}
+                            className="w-full h-9 px-3 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            <span>{ch.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+            </div>
+          ))
+        )}
+
+        {(loading || transcribing || verifyingImage) && (
+          <div className="flex justify-start">
+            <div className="px-3.5 py-2 rounded-2xl bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-xs text-[var(--ds-muted)] font-semibold">
+              {transcribing
+                ? 'Transcribing voice...'
+                : verifyingImage
+                  ? 'Checking payment screenshot...'
+                  : 'Processing...'}
+            </div>
+          </div>
+        )}
+        <div ref={chatEndRef} />
+      </div>
+
+      {/* Hidden File Input for Payment Proof */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (f) void handlePaymentScreenshotUpload(f);
+        }}
+      />
+
+      {/* Sticky Bottom Composer */}
+      <form
+        onSubmit={handleSend}
+        className="p-2.5 border-t border-[var(--ds-border)] bg-[var(--ds-surface)] flex items-center gap-1.5 shrink-0"
+      >
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={loading || verifyingImage}
+          aria-label="Verify payment screenshot"
+          title="Upload EasyPaisa / JazzCash / Bank Screenshot"
+          className="w-10 h-10 rounded-xl bg-[var(--ds-surface-2)] hover:bg-[var(--ds-border)] border border-[var(--ds-border)] text-[var(--ds-text)] flex items-center justify-center shrink-0 cursor-pointer transition disabled:opacity-50"
+        >
+          <ImagePlus className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void toggleVoiceCommand()}
+          disabled={loading || transcribing}
+          aria-label={listening ? 'Stop voice recording' : 'Start voice command'}
+          className={`h-10 px-3 rounded-xl border font-bold text-xs inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer transition ${
+            listening
+              ? 'bg-red-600 border-red-600 text-white animate-pulse'
+              : 'bg-[var(--ds-surface-2)] hover:bg-[var(--ds-border)] border-[var(--ds-border)] text-[var(--ds-text)]'
+          }`}
+        >
+          {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+          {listening && <span className="tabular-nums">{recordSeconds}s</span>}
+        </button>
+
+        <input
+          type="text"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          placeholder="Urdu, Roman Urdu, or English command..."
+          className="flex-1 min-w-0 h-10 rounded-xl bg-[var(--ds-surface-2)] border border-[var(--ds-border)] px-3 text-xs text-[var(--ds-text)] placeholder:text-[var(--ds-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--ds-accent)]/30"
+        />
+
+        <button
+          type="submit"
+          disabled={!input.trim() || loading}
+          aria-label="Send command"
+          className="w-10 h-10 rounded-xl bg-[var(--ds-accent)] hover:opacity-95 text-white flex items-center justify-center shrink-0 cursor-pointer transition disabled:opacity-40"
+        >
+          <Send className="w-4 h-4" />
+        </button>
+      </form>
     </div>
   );
 };

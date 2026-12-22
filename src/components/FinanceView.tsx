@@ -1,9 +1,21 @@
 import React, {useMemo, useState} from 'react';
-import {Download, Plus, Trash2, Wallet} from 'lucide-react';
+import {
+  ArrowLeft,
+  ChevronRight,
+  Download,
+  History,
+  Plus,
+  Receipt,
+  Trash2,
+  Users,
+  Wallet,
+} from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
 import {formatKarachiTime, formatPkr, getKarachiDateKey} from '../lib/format';
 import {exportCsvFile} from '../lib/reports';
 import type {CashSession, ExpenseRecord} from '../types';
+
+type MoneySubScreen = 'home' | 'cash_drawer' | 'add_expense' | 'expenses_ledger' | 'khata' | 'history';
 
 export const FinanceView: React.FC = () => {
   const {
@@ -18,6 +30,8 @@ export const FinanceView: React.FC = () => {
     recordKhataOperation,
     pushToast,
   } = useAdminData();
+
+  const [activeScreen, setActiveScreen] = useState<MoneySubScreen>('home');
   const [khataAmountByCust, setKhataAmountByCust] = useState<Record<string, string>>({});
   const [khataBusyId, setKhataBusyId] = useState<string | null>(null);
 
@@ -33,12 +47,18 @@ export const FinanceView: React.FC = () => {
   const [cashNotes, setCashNotes] = useState('');
 
   const openSession = useMemo(() => cashSessions.find((c) => c.status === 'open') || null, [cashSessions]);
+  const closedSessions = useMemo(() => cashSessions.filter((c) => c.status === 'closed'), [cashSessions]);
 
   const todayKey = getKarachiDateKey();
   const todayCashSales = useMemo(
     () =>
       orders
-        .filter((o) => o.status !== 'cancelled' && o.paymentMethod === 'Cash' && getKarachiDateKey(o.createdAt ?? '') === todayKey)
+        .filter(
+          (o) =>
+            o.status !== 'cancelled' &&
+            o.paymentMethod === 'Cash' &&
+            getKarachiDateKey(o.createdAt ?? '') === todayKey,
+        )
         .reduce((s, o) => s + (o.paidPkr || o.totalPkr || 0), 0),
     [orders, todayKey],
   );
@@ -49,11 +69,7 @@ export const FinanceView: React.FC = () => {
         .reduce((s, e) => s + e.amountPkr, 0),
     [expenses, todayKey],
   );
-
-  const totalExpensesPkr = useMemo(
-    () => expenses.reduce((s, e) => s + e.amountPkr, 0),
-    [expenses],
-  );
+  const totalExpensesPkr = useMemo(() => expenses.reduce((s, e) => s + e.amountPkr, 0), [expenses]);
   const totalKhataPkr = useMemo(
     () => customers.reduce((s, c) => s + (c.khataBalancePkr || 0), 0),
     [customers],
@@ -83,6 +99,7 @@ export const FinanceView: React.FC = () => {
     setExpAmount('');
     setExpNotes('');
     pushToast('success', 'Expense logged.');
+    setActiveScreen('expenses_ledger');
   };
 
   const handleOpenCashDrawer = async () => {
@@ -158,276 +175,252 @@ export const FinanceView: React.FC = () => {
     }
   };
 
-  return (
-    <div className="space-y-4">
-      {/* Compact Finance KPIs */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs p-3.5">
-          <div className="text-[11px] font-medium text-[#667085] dark:text-slate-400">Today Cash Sales</div>
-          <div className="text-lg font-bold font-mono text-[#16A34A] dark:text-emerald-400 tabular-nums mt-0.5">
-            {formatPkr(todayCashSales)}
-          </div>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs p-3.5">
-          <div className="text-[11px] font-medium text-[#667085] dark:text-slate-400">Today Drawer Expenses</div>
-          <div className="text-lg font-bold font-mono text-[#DC2626] dark:text-rose-400 tabular-nums mt-0.5">
-            {formatPkr(todayCashExpenses)}
-          </div>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs p-3.5">
-          <div className="text-[11px] font-medium text-[#667085] dark:text-slate-400">All Logged Expenses</div>
-          <div className="text-lg font-bold font-mono text-[#D97706] dark:text-amber-400 tabular-nums mt-0.5">
-            {formatPkr(totalExpensesPkr)}
-          </div>
-        </div>
-        <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs p-3.5">
-          <div className="text-[11px] font-medium text-[#667085] dark:text-slate-400">Customer Khata Total</div>
-          <div className="text-lg font-bold font-mono text-[#2563EB] dark:text-blue-400 tabular-nums mt-0.5">
-            {formatPkr(totalKhataPkr)}
-          </div>
-        </div>
-      </div>
+  const screenTitles: Record<Exclude<MoneySubScreen, 'home'>, string> = {
+    cash_drawer: `Cash Drawer (${todayKey})`,
+    add_expense: 'Record Operational Expense',
+    expenses_ledger: `Expenses Ledger (${expenses.length})`,
+    khata: `Customer Khata Ledger (${customers.length})`,
+    history: `Closed Cash History (${closedSessions.length})`,
+  };
 
-      {/* Cash Drawer & Add Expense */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs p-4 space-y-3.5">
-          <h3 className="text-sm font-bold text-[#172033] dark:text-white flex items-center gap-2">
-            <Wallet className="w-4 h-4 text-[#2563EB]" />
-            <span>Cash Drawer Reconciliation ({todayKey})</span>
-          </h3>
-          {!openSession ? (
-            <div className="space-y-3 text-xs">
-              <p className="text-[#667085] dark:text-slate-400">
-                Open a cash drawer session at the start of your shift to track cash in and cash out.
-              </p>
-              <div className="flex gap-2">
-                <input
-                  type="number"
-                  value={openingCash}
-                  onChange={(e) => setOpeningCash(e.target.value)}
-                  placeholder="Opening cash PKR"
-                  className="flex-1 h-9 px-3 rounded-lg bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-[#172033] dark:text-white font-mono"
-                />
-                <button
-                  type="button"
-                  onClick={handleOpenCashDrawer}
-                  className="h-9 px-4 rounded-lg bg-[#16A34A] hover:bg-emerald-700 text-white font-semibold cursor-pointer transition"
-                >
-                  Open Drawer
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-3 text-xs">
-              <div className="rounded-xl bg-[#F8FAFC] dark:bg-slate-950/60 border border-[#E5E7EB] dark:border-slate-800 p-3 space-y-1.5 tabular-nums">
-                <div className="flex justify-between">
-                  <span className="text-[#667085] dark:text-slate-400">Opening Balance</span>
-                  <span className="font-mono font-semibold text-[#172033] dark:text-white">
-                    {formatPkr(openSession.openingBalancePkr)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#667085] dark:text-slate-400">Today Cash Sales (+)</span>
-                  <span className="font-mono font-semibold text-[#16A34A] dark:text-emerald-400">
-                    {formatPkr(todayCashSales)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#667085] dark:text-slate-400">Cash Drawer Expenses (-)</span>
-                  <span className="font-mono font-semibold text-[#DC2626] dark:text-rose-400">
-                    {formatPkr(todayCashExpenses)}
-                  </span>
-                </div>
-                <div className="flex justify-between font-bold border-t border-[#E5E7EB] dark:border-slate-800 pt-1.5">
-                  <span className="text-[#172033] dark:text-white">Expected Cash in Drawer</span>
-                  <span className="font-mono text-[#2563EB] dark:text-blue-400">
-                    {formatPkr(openSession.openingBalancePkr + todayCashSales - todayCashExpenses)}
-                  </span>
-                </div>
-              </div>
-              <div className="flex gap-2">
-                <input
-                  type="number"
-                  value={actualClosing}
-                  onChange={(e) => setActualClosing(e.target.value)}
-                  placeholder="Counted closing cash PKR"
-                  className="flex-1 h-9 px-3 rounded-lg bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-[#172033] dark:text-white font-mono"
-                />
-                <button
-                  type="button"
-                  onClick={handleCloseCashDrawer}
-                  className="h-9 px-4 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white font-semibold cursor-pointer transition"
-                >
-                  Close &amp; Reconcile
-                </button>
-              </div>
-              <input
-                type="text"
-                value={cashNotes}
-                onChange={(e) => setCashNotes(e.target.value)}
-                placeholder="Reconciliation notes (optional)"
-                className="w-full h-9 px-3 rounded-lg bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-[#172033] dark:text-white"
-              />
-            </div>
+  // --- SUB-SCREENS (Focused, clean, Back button) ---
+  if (activeScreen !== 'home') {
+    return (
+      <div className="space-y-4">
+        <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setActiveScreen('home')}
+              className="h-9 px-3 rounded-lg bg-[var(--ds-surface-2)] hover:bg-[var(--ds-border)] text-[var(--ds-text)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Money</span>
+            </button>
+            <h2 className="text-sm font-bold text-[var(--ds-text)] truncate">{screenTitles[activeScreen]}</h2>
+          </div>
+          {activeScreen === 'expenses_ledger' && (
+            <button
+              type="button"
+              onClick={() =>
+                exportCsvFile(
+                  'dera-shanwari-expenses.csv',
+                  ['Date', 'Category', 'Title', 'AmountPKR', 'Source', 'RecordedBy'],
+                  expenses.map((e) => [e.dateKey, e.category, e.title, e.amountPkr, e.paymentSource, e.actorEmail || '']),
+                )
+              }
+              className="h-8 px-3 rounded-lg bg-blue-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>CSV</span>
+            </button>
           )}
         </div>
 
-        <form
-          onSubmit={handleAddExpense}
-          className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs p-4 space-y-3"
-        >
-          <h3 className="text-sm font-bold text-[#172033] dark:text-white">Record Operational Expense</h3>
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            <select
-              value={expCat}
-              onChange={(e) => setExpCat(e.target.value)}
-              className="h-9 px-2.5 rounded-lg bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-[#172033] dark:text-white"
-            >
-              <option>Ingredients / Bazaar</option>
-              <option>Gas / Electricity / Fuel</option>
-              <option>Staff Advance / Meals</option>
-              <option>Packaging &amp; Supplies</option>
-              <option>Maintenance &amp; Rent</option>
-              <option>Other</option>
-            </select>
-            <select
-              value={expSource}
-              onChange={(e) => setExpSource(e.target.value)}
-              className="h-9 px-2.5 rounded-lg bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-[#172033] dark:text-white"
-            >
-              <option>Cash Drawer</option>
-              <option>Owner Wallet</option>
-              <option>Bank / JazzCash / EasyPaisa</option>
-            </select>
-            <input
-              type="text"
-              value={expTitle}
-              onChange={(e) => setExpTitle(e.target.value)}
-              placeholder="Expense description"
-              className="h-9 px-3 rounded-lg bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-[#172033] dark:text-white"
-              required
-            />
-            <input
-              type="number"
-              value={expAmount}
-              onChange={(e) => setExpAmount(e.target.value)}
-              placeholder="Amount PKR"
-              className="h-9 px-3 rounded-lg bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-[#172033] dark:text-white font-mono"
-              required
-            />
-            <input
-              type="date"
-              value={expDate}
-              onChange={(e) => setExpDate(e.target.value)}
-              className="h-9 px-3 rounded-lg bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-[#172033] dark:text-white"
-            />
-            <input
-              type="text"
-              value={expNotes}
-              onChange={(e) => setExpNotes(e.target.value)}
-              placeholder="Notes (optional)"
-              className="h-9 px-3 rounded-lg bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-[#172033] dark:text-white"
-            />
+        {activeScreen === 'cash_drawer' && (
+          <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-4 space-y-3.5">
+            {!openSession ? (
+              <div className="space-y-3 text-xs">
+                <p className="text-[var(--ds-muted)]">
+                  Open a cash drawer session at the start of your shift to track cash in and cash out.
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    value={openingCash}
+                    onChange={(e) => setOpeningCash(e.target.value)}
+                    placeholder="Opening cash PKR"
+                    className="flex-1 h-10 px-3 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-[var(--ds-text)] font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleOpenCashDrawer}
+                    className="h-10 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer transition"
+                  >
+                    Open Drawer
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3 text-xs">
+                <div className="rounded-xl bg-[var(--ds-surface-2)] border border-[var(--ds-border)] p-3.5 space-y-2 tabular-nums">
+                  <div className="flex justify-between">
+                    <span className="text-[var(--ds-muted)]">Opening Balance</span>
+                    <span className="font-mono font-bold text-[var(--ds-text)]">
+                      {formatPkr(openSession.openingBalancePkr)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[var(--ds-muted)]">Today Cash Sales (+)</span>
+                    <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                      {formatPkr(todayCashSales)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[var(--ds-muted)]">Cash Drawer Expenses (-)</span>
+                    <span className="font-mono font-bold text-red-600 dark:text-rose-400">
+                      {formatPkr(todayCashExpenses)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between font-bold border-t border-[var(--ds-border)] pt-2">
+                    <span className="text-[var(--ds-text)]">Expected Cash in Drawer</span>
+                    <span className="font-mono text-blue-600 dark:text-blue-400">
+                      {formatPkr(openSession.openingBalancePkr + todayCashSales - todayCashExpenses)}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    value={actualClosing}
+                    onChange={(e) => setActualClosing(e.target.value)}
+                    placeholder="Counted closing cash PKR"
+                    className="flex-1 h-10 px-3 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-[var(--ds-text)] font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCloseCashDrawer}
+                    className="h-10 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer transition"
+                  >
+                    Close &amp; Reconcile
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={cashNotes}
+                  onChange={(e) => setCashNotes(e.target.value)}
+                  placeholder="Reconciliation notes (optional)"
+                  className="w-full h-10 px-3 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-[var(--ds-text)]"
+                />
+              </div>
+            )}
           </div>
-          <button
-            type="submit"
-            className="w-full h-9 rounded-lg bg-[#D97706] hover:bg-amber-700 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Save Expense</span>
-          </button>
-        </form>
-      </div>
+        )}
 
-      {/* Expense Ledger */}
-      <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs overflow-hidden">
-        <div className="px-4 py-3 border-b border-[#E5E7EB] dark:border-slate-800 flex items-center justify-between">
-          <h3 className="text-sm font-bold text-[#172033] dark:text-white">Expenses Ledger ({expenses.length})</h3>
-          <button
-            type="button"
-            onClick={() =>
-              exportCsvFile(
-                'dera-shanwari-expenses.csv',
-                ['Date', 'Category', 'Title', 'AmountPKR', 'Source', 'RecordedBy'],
-                expenses.map((e) => [e.dateKey, e.category, e.title, e.amountPkr, e.paymentSource, e.actorEmail || '']),
-              )
-            }
-            className="h-8 px-3 rounded-lg bg-[#F8FAFC] dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 hover:bg-slate-100 text-xs font-semibold text-[#2563EB] dark:text-blue-300 inline-flex items-center gap-1.5 cursor-pointer"
+        {activeScreen === 'add_expense' && (
+          <form
+            onSubmit={handleAddExpense}
+            className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-4 space-y-3"
           >
-            <Download className="w-3.5 h-3.5" />
-            <span>Export CSV</span>
-          </button>
-        </div>
-        {expenses.length === 0 ? (
-          <div className="py-10 text-center text-xs text-[#667085] dark:text-slate-400">No expenses recorded yet.</div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="text-left text-[11px] font-semibold uppercase tracking-wider text-[#667085] dark:text-slate-400 border-b border-[#E5E7EB] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-800/60">
-                  <th className="py-2.5 px-4">Date</th>
-                  <th className="py-2.5 px-4">Category</th>
-                  <th className="py-2.5 px-4">Title</th>
-                  <th className="py-2.5 px-4">Source</th>
-                  <th className="py-2.5 px-4 text-right">Amount</th>
-                  <th className="py-2.5 px-4 text-right">Delete</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E5E7EB] dark:divide-slate-800">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              <select
+                value={expCat}
+                onChange={(e) => setExpCat(e.target.value)}
+                className="h-10 px-3 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-[var(--ds-text)]"
+              >
+                <option>Ingredients / Bazaar</option>
+                <option>Gas / Electricity / Fuel</option>
+                <option>Staff Advance / Meals</option>
+                <option>Packaging &amp; Supplies</option>
+                <option>Maintenance &amp; Rent</option>
+                <option>Other</option>
+              </select>
+              <select
+                value={expSource}
+                onChange={(e) => setExpSource(e.target.value)}
+                className="h-10 px-3 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-[var(--ds-text)]"
+              >
+                <option>Cash Drawer</option>
+                <option>Owner Wallet</option>
+                <option>Bank / JazzCash / EasyPaisa</option>
+              </select>
+              <input
+                type="text"
+                value={expTitle}
+                onChange={(e) => setExpTitle(e.target.value)}
+                placeholder="Expense description"
+                className="h-10 px-3 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-[var(--ds-text)]"
+                required
+              />
+              <input
+                type="number"
+                value={expAmount}
+                onChange={(e) => setExpAmount(e.target.value)}
+                placeholder="Amount PKR"
+                className="h-10 px-3 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-[var(--ds-text)] font-mono"
+                required
+              />
+              <input
+                type="date"
+                value={expDate}
+                onChange={(e) => setExpDate(e.target.value)}
+                className="h-10 px-3 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-[var(--ds-text)]"
+              />
+              <input
+                type="text"
+                value={expNotes}
+                onChange={(e) => setExpNotes(e.target.value)}
+                placeholder="Notes (optional)"
+                className="h-10 px-3 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-[var(--ds-text)]"
+              />
+            </div>
+            <button
+              type="submit"
+              className="w-full h-11 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Save Expense</span>
+            </button>
+          </form>
+        )}
+
+        {activeScreen === 'expenses_ledger' && (
+          <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl overflow-hidden">
+            {expenses.length === 0 ? (
+              <div className="py-10 text-center text-xs text-[var(--ds-muted)]">No expenses recorded yet.</div>
+            ) : (
+              <div className="divide-y divide-[var(--ds-border)]">
                 {expenses.map((exp) => (
-                  <tr key={exp.id} className="hover:bg-[#F8FAFC] dark:hover:bg-slate-800/40">
-                    <td className="py-2.5 px-4 font-mono text-[#667085] dark:text-slate-300">{exp.dateKey}</td>
-                    <td className="py-2.5 px-4 text-[#667085] dark:text-slate-300">{exp.category}</td>
-                    <td className="py-2.5 px-4 font-semibold text-[#172033] dark:text-white">{exp.title}</td>
-                    <td className="py-2.5 px-4 text-[#667085] dark:text-slate-400">{exp.paymentSource}</td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#D97706] dark:text-amber-400 font-bold">
-                      {formatPkr(exp.amountPkr)}
-                    </td>
-                    <td className="py-2.5 px-4 text-right">
+                  <div key={exp.id} className="p-3.5 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-bold text-[var(--ds-text)] truncate">{exp.title}</div>
+                      <div className="text-[11px] text-[var(--ds-muted)]">
+                        {exp.dateKey} · {exp.category} · {exp.paymentSource}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono font-bold text-amber-600 dark:text-amber-400 tabular-nums">
+                        {formatPkr(exp.amountPkr)}
+                      </span>
                       <button
                         type="button"
                         onClick={() => safeDeleteDoc('expenses', exp.id)}
-                        className="p-1.5 rounded-md text-[#667085] hover:text-[#DC2626] hover:bg-red-50 dark:hover:bg-rose-500/15 cursor-pointer"
+                        className="p-1.5 rounded-md text-[var(--ds-muted)] hover:text-red-600 cursor-pointer"
                         title="Delete expense"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
-                    </td>
-                  </tr>
+                    </div>
+                  </div>
                 ))}
-              </tbody>
-            </table>
+              </div>
+            )}
           </div>
         )}
-      </div>
 
-      {/* Customer Khata & Cash Session History */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs p-4 space-y-3">
-          <h3 className="text-sm font-bold text-[#172033] dark:text-white">Customer Directory &amp; Khata Ledger</h3>
-          {customers.length === 0 ? (
-            <p className="text-xs text-[#667085] dark:text-slate-400">
-              Customers attached during POS orders appear here automatically.
-            </p>
-          ) : (
-            <div className="space-y-2 max-h-64 overflow-y-auto text-xs">
-              {customers.map((c) => {
+        {activeScreen === 'khata' && (
+          <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-4 space-y-2.5">
+            {customers.length === 0 ? (
+              <p className="text-xs text-[var(--ds-muted)] py-6 text-center">
+                Customers attached during POS orders appear here automatically.
+              </p>
+            ) : (
+              customers.map((c) => {
                 const customAmt = Number(khataAmountByCust[c.id] || 0);
                 const isBusy = khataBusyId === c.id;
                 return (
                   <div
                     key={c.id}
-                    className="rounded-lg bg-[#F8FAFC] dark:bg-slate-950/60 border border-[#E5E7EB] dark:border-slate-800 p-3 space-y-2"
+                    className="rounded-xl bg-[var(--ds-surface-2)] border border-[var(--ds-border)] p-3 space-y-2 text-xs"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <div className="font-bold text-[#172033] dark:text-white">{c.name}</div>
-                        <div className="text-[#667085] dark:text-slate-400 font-mono text-[11px]">
+                      <div className="min-w-0">
+                        <div className="font-bold text-[var(--ds-text)] truncate">{c.name}</div>
+                        <div className="text-[var(--ds-muted)] font-mono text-[11px]">
                           {c.phone} · Orders: {c.totalOrders}
-                          {c.creditLimitPkr ? ` · Limit: ${formatPkr(c.creditLimitPkr)}` : ''}
                         </div>
                       </div>
-                      <span className="font-mono font-bold text-[#2563EB] dark:text-blue-400 tabular-nums">
+                      <span className="font-mono font-bold text-blue-600 dark:text-blue-400 tabular-nums shrink-0">
                         {formatPkr(c.khataBalancePkr || 0)}
                       </span>
                     </div>
@@ -437,14 +430,14 @@ export const FinanceView: React.FC = () => {
                         min={1}
                         value={khataAmountByCust[c.id] || ''}
                         onChange={(e) => setKhataAmountByCust((prev) => ({...prev, [c.id]: e.target.value}))}
-                        placeholder="Custom PKR"
-                        className="w-24 h-7 px-2 rounded-md bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-700 font-mono text-[11px] text-[#172033] dark:text-white"
+                        placeholder="PKR"
+                        className="w-24 h-8 px-2.5 rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] font-mono text-[11px] text-[var(--ds-text)]"
                       />
                       <button
                         type="button"
                         disabled={isBusy}
                         onClick={() => void adjustKhata(c, 'credit_charge', customAmt > 0 ? customAmt : 500)}
-                        className="h-7 px-2 rounded-md bg-amber-50 dark:bg-amber-500/20 border border-amber-200 dark:border-amber-500/40 text-[#B45309] dark:text-amber-200 font-semibold cursor-pointer disabled:opacity-50"
+                        className="h-8 px-2.5 rounded-lg bg-amber-500/15 text-amber-800 dark:text-amber-300 font-bold cursor-pointer disabled:opacity-50"
                       >
                         +{customAmt > 0 ? customAmt : 500} Charge
                       </button>
@@ -452,50 +445,136 @@ export const FinanceView: React.FC = () => {
                         type="button"
                         disabled={isBusy}
                         onClick={() => void adjustKhata(c, 'repayment', customAmt > 0 ? customAmt : 500)}
-                        className="h-7 px-2 rounded-md bg-emerald-50 dark:bg-emerald-500/20 border border-emerald-200 dark:border-emerald-500/40 text-[#16A34A] dark:text-emerald-300 font-semibold cursor-pointer disabled:opacity-50"
+                        className="h-8 px-2.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold cursor-pointer disabled:opacity-50"
                       >
                         -{customAmt > 0 ? customAmt : 500} Repay
                       </button>
                     </div>
                   </div>
                 );
-              })}
-            </div>
-          )}
-        </div>
+              })
+            )}
+          </div>
+        )}
 
-        <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs p-4 space-y-3">
-          <h3 className="text-sm font-bold text-[#172033] dark:text-white">Closed Cash Reconciliation History</h3>
-          <div className="space-y-2 max-h-64 overflow-y-auto text-xs">
-            {cashSessions
-              .filter((c) => c.status === 'closed')
-              .map((cs) => (
+        {activeScreen === 'history' && (
+          <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-4 space-y-2">
+            {closedSessions.length === 0 ? (
+              <p className="text-xs text-[var(--ds-muted)] py-6 text-center">No closed cash sessions yet.</p>
+            ) : (
+              closedSessions.map((cs) => (
                 <div
                   key={cs.id}
-                  className="rounded-lg bg-[#F8FAFC] dark:bg-slate-950/60 border border-[#E5E7EB] dark:border-slate-800 p-3 flex justify-between"
+                  className="rounded-xl bg-[var(--ds-surface-2)] border border-[var(--ds-border)] p-3 flex justify-between text-xs"
                 >
                   <div>
-                    <div className="font-semibold text-[#172033] dark:text-white">{formatKarachiTime(cs.closedAt)}</div>
-                    <div className="text-[#667085] dark:text-slate-400 text-[11px]">By {cs.openedBy}</div>
+                    <div className="font-bold text-[var(--ds-text)]">{formatKarachiTime(cs.closedAt)}</div>
+                    <div className="text-[var(--ds-muted)] text-[11px]">By {cs.openedBy}</div>
                   </div>
                   <div className="text-right font-mono tabular-nums">
-                    <div className="font-semibold text-[#172033] dark:text-white">
+                    <div className="font-bold text-[var(--ds-text)]">
                       Counted: {formatPkr(cs.actualClosingPkr || 0)}
                     </div>
-                    <div
-                      className={
-                        (cs.differencePkr || 0) === 0
-                          ? 'text-[#16A34A] font-semibold'
-                          : 'text-[#D97706] font-semibold'
-                      }
-                    >
+                    <div className={(cs.differencePkr || 0) === 0 ? 'text-emerald-600 font-bold' : 'text-amber-600 font-bold'}>
                       Diff: {formatPkr(cs.differencePkr || 0)}
                     </div>
                   </div>
                 </div>
-              ))}
+              ))
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // --- CLEAN MONEY HOME (4 KPIs + Screen Launchers) ---
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-3.5">
+          <div className="text-[11px] font-medium text-[var(--ds-muted)]">Today Cash Sales</div>
+          <div className="text-lg font-bold font-mono text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
+            {formatPkr(todayCashSales)}
           </div>
         </div>
+        <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-3.5">
+          <div className="text-[11px] font-medium text-[var(--ds-muted)]">Drawer Expenses</div>
+          <div className="text-lg font-bold font-mono text-red-600 dark:text-rose-400 tabular-nums mt-0.5">
+            {formatPkr(todayCashExpenses)}
+          </div>
+        </div>
+        <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-3.5">
+          <div className="text-[11px] font-medium text-[var(--ds-muted)]">Total Expenses</div>
+          <div className="text-lg font-bold font-mono text-amber-600 dark:text-amber-400 tabular-nums mt-0.5">
+            {formatPkr(totalExpensesPkr)}
+          </div>
+        </div>
+        <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-3.5">
+          <div className="text-[11px] font-medium text-[var(--ds-muted)]">Customer Khata</div>
+          <div className="text-lg font-bold font-mono text-blue-600 dark:text-blue-400 tabular-nums mt-0.5">
+            {formatPkr(totalKhataPkr)}
+          </div>
+        </div>
+      </div>
+
+      {/* Screen Launchers */}
+      <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-2xl divide-y divide-[var(--ds-border)] overflow-hidden">
+        {(
+          [
+            {
+              id: 'cash_drawer' as const,
+              title: 'Cash Drawer Reconciliation',
+              sub: openSession
+                ? `Open · Expected ${formatPkr(openSession.openingBalancePkr + todayCashSales - todayCashExpenses)}`
+                : 'Closed · Tap to open shift drawer',
+              icon: <Wallet className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+            },
+            {
+              id: 'add_expense' as const,
+              title: 'Record Expense',
+              sub: 'Log ingredients, fuel, staff advance, or utilities',
+              icon: <Plus className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
+            },
+            {
+              id: 'expenses_ledger' as const,
+              title: `Expenses Ledger & CSV (${expenses.length})`,
+              sub: `Total logged: ${formatPkr(totalExpensesPkr)}`,
+              icon: <Receipt className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
+            },
+            {
+              id: 'khata' as const,
+              title: `Customer Directory & Khata (${customers.length})`,
+              sub: `Outstanding Khata: ${formatPkr(totalKhataPkr)}`,
+              icon: <Users className="w-4 h-4 text-purple-600 dark:text-purple-400" />,
+            },
+            {
+              id: 'history' as const,
+              title: `Closed Cash History (${closedSessions.length})`,
+              sub: 'Review past shift cash counts & differences',
+              icon: <History className="w-4 h-4 text-slate-600 dark:text-slate-400" />,
+            },
+          ] as const
+        ).map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            data-testid={`money-open-${item.id}`}
+            onClick={() => setActiveScreen(item.id)}
+            className="w-full px-4 py-3.5 hover:bg-[var(--ds-surface-2)] flex items-center justify-between gap-3 text-left cursor-pointer transition"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-[var(--ds-surface-2)] flex items-center justify-center shrink-0">
+                {item.icon}
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-[var(--ds-text)] truncate">{item.title}</div>
+                <div className="text-xs text-[var(--ds-muted)] truncate">{item.sub}</div>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-[var(--ds-muted)] shrink-0" />
+          </button>
+        ))}
       </div>
     </div>
   );

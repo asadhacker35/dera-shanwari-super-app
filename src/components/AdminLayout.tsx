@@ -42,6 +42,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import {AlertSoundPickerModal} from './AlertSoundPickerModal';
 import {ReceiptPrintPreviewModal} from './ReceiptPrintPreviewModal';
 import {ReceiptScannerModal} from './ReceiptScannerModal';
 import {useAdminData} from '../context/AdminDataContext';
@@ -174,6 +175,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   );
   const bumpedIncompleteOrders = orders.filter((o) => o.bumpedIncomplete === true);
   const [dismissedPendingWebIds, setDismissedPendingWebIds] = useState<string[]>([]);
+  const [soundPickerOpen, setSoundPickerOpen] = useState(false);
   const activeOnlineOrderAlerts = (() => {
     const byId = new Map<string, (typeof orders)[number]>();
     for (const o of incomingWebAlerts) {
@@ -651,24 +653,18 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 <span className="sm:hidden">{syncPillMeta.shortLabel}</span>
               </button>
 
-              {/* System Notifications */}
+              {/* Custom Alert Bell & System Notifications */}
               <button
                 type="button"
-                onClick={async () => {
+                data-testid="admin-bell-sound-btn"
+                onClick={() => {
                   unlockAudio();
-                  const res = await enableSystemNotifications();
-                  if (res === 'unsupported') {
-                    pushToast(
-                      'info',
-                      'Browser pop-up alerts are restricted here; in-app order banners & sound chimes are active.',
-                    );
+                  setSoundPickerOpen(true);
+                  if (notificationPermission !== 'granted') {
+                    void enableSystemNotifications();
                   }
                 }}
-                title={
-                  notificationPermission === 'granted'
-                    ? 'OS Order Pop-Up Alerts Active'
-                    : 'Enable OS Order Pop-Up Alerts'
-                }
+                title="Custom Order Notification Sounds & Alerts"
                 className={`relative w-8 h-8 rounded-lg border flex items-center justify-center transition cursor-pointer shrink-0 ${
                   notificationPermission === 'granted'
                     ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
@@ -750,32 +746,22 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             </div>
           )}
 
-          {/* Active 20-Minute Kitchen Overdue Alarm Banner */}
+          {/* Compact Kitchen Overdue Alert Strip */}
           {activeAlarms.length > 0 && (
-            <div className="bg-red-50 dark:bg-rose-950/90 border-b border-red-200 dark:border-rose-500/40 px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 no-print">
-              <div className="flex items-center gap-2 text-xs text-red-900 dark:text-rose-100 min-w-0">
-                <AlertOctagon className="w-4 h-4 text-red-600 dark:text-rose-400 shrink-0" />
-                <div className="min-w-0">
-                  <span className="font-bold">Kitchen Overdue ({settings.prepTargetMinutes || 20}m+): </span>
-                  <span className="break-words">{activeAlarms.map((o) => o.orderNumber).join(', ')}</span>
-                </div>
+            <div className="bg-red-50 dark:bg-rose-950/90 border-b border-red-200 dark:border-rose-500/40 px-3 sm:px-5 py-1.5 flex items-center justify-between gap-2 no-print">
+              <div className="flex items-center gap-1.5 text-xs text-red-900 dark:text-rose-100 min-w-0">
+                <AlertOctagon className="w-3.5 h-3.5 text-red-600 dark:text-rose-400 shrink-0" />
+                <span className="font-bold truncate">
+                  Delayed ({settings.prepTargetMinutes || 20}m+): {activeAlarms.map((o) => o.orderNumber).join(', ')}
+                </span>
               </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => onSelectTab('kds')}
-                  className="h-7 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
-                >
-                  Open Kitchen
-                </button>
-                <button
-                  type="button"
-                  onClick={() => activeAlarms.forEach((o) => dismissKitchenAlarm(o.id))}
-                  className="h-7 px-2.5 rounded-lg bg-white dark:bg-rose-900/60 border border-red-200 dark:border-rose-700 text-red-800 dark:text-rose-200 text-xs font-medium cursor-pointer"
-                >
-                  Acknowledge
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => activeAlarms.forEach((o) => dismissKitchenAlarm(o.id))}
+                className="h-6 px-2 rounded-md bg-white dark:bg-rose-900/60 border border-red-200 dark:border-rose-700 text-red-800 dark:text-rose-200 text-[11px] font-semibold cursor-pointer shrink-0"
+              >
+                Dismiss
+              </button>
             </div>
           )}
 
@@ -900,9 +886,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                       role="tab"
                       aria-selected={subActive}
                       onClick={() => onSelectTab(sub.id)}
-                      className={`min-h-[38px] px-3 rounded-[var(--ds-radius-control)] text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition ${
+                      className={`min-h-[36px] px-3 rounded-[var(--ds-radius-control)] text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition ${
                         subActive
-                          ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)]'
+                          ? 'bg-amber-600 text-white dark:bg-blue-600 dark:text-white'
                           : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] hover:bg-[var(--ds-surface-elevated)]'
                       }`}
                     >
@@ -1018,6 +1004,12 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           settings={settings}
           onClose={closePrintPreview}
           onConfirmPrint={executeDirectPrint}
+        />
+
+        <AlertSoundPickerModal
+          portal="admin"
+          open={soundPickerOpen}
+          onClose={() => setSoundPickerOpen(false)}
         />
       </div>
     </AdminNavigationContext.Provider>

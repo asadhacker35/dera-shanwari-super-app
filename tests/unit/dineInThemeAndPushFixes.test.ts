@@ -279,7 +279,8 @@ test('QR Dine-In checkout requires no customer name and immediately marks table 
   // Static checks: CustomerApp hides Name/Phone/Address form during dine_in, and AdminDataContext auto-syncs tables
   const customerSrc = fs.readFileSync(path.join(rootDir, 'src/components/CustomerApp.tsx'), 'utf8');
   assert.ok(customerSrc.includes('No name or phone required — order goes straight to your table.'));
-  assert.ok(customerSrc.includes("{orderType !== 'dine_in' && (savedAddress && !isEditingAddress ? ("));
+  assert.ok(customerSrc.includes("{orderType === 'dine_in' ? ("));
+  assert.ok(customerSrc.includes('data-testid="cart-address-toggle"'));
 
   const adminCtxSrc = fs.readFileSync(path.join(rootDir, 'src/context/AdminDataContext.tsx'), 'utf8');
   assert.ok(adminCtxSrc.includes('syncedDineInTableKeysRef'));

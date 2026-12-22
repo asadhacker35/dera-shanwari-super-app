@@ -525,7 +525,7 @@ export function requireSuperAdmin(req: Request, res: Response, next: NextFunctio
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured in server environment variables.');
+    throw new Error('GEMINI_API_KEY is not configured in Settings > Secrets.');
   }
   return new GoogleGenAI({
     apiKey,
@@ -537,33 +537,49 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
+function getAudioAiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is not configured in Settings > Secrets.');
+  }
+  return new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
 const MANAGER_RESPONSE_SCHEMA = {
-  type: Type.OBJECT,
+  type: 'object',
   properties: {
     reply: {
-      type: Type.STRING,
-      description: 'Concise operational reply in operator language.',
+      type: 'string',
+      description: 'Concise operational reply in operator language (Urdu, Roman Urdu, or English).',
     },
     interpretedIntent: {
-      type: Type.STRING,
+      type: 'string',
       description: 'Short plain-English summary of understood operational intent.',
     },
     confidence: {
-      type: Type.STRING,
+      type: 'string',
       enum: ['high', 'medium', 'low'],
     },
     requiresConfirmation: {
-      type: Type.BOOLEAN,
+      type: 'boolean',
       description: 'True for financial settlements, occupied-table conflicts, item removals, rider assignments, or low confidence.',
     },
     confirmationPrompt: {
-      type: Type.STRING,
+      type: 'string',
     },
     action: {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
         type: {
-          type: Type.STRING,
+          type: 'string',
           enum: [
             'none',
             'get_table_status',
@@ -584,38 +600,51 @@ const MANAGER_RESPONSE_SCHEMA = {
             'get_rider_status',
             'assign_rider',
             'get_sales_report',
+            'generate_pdf_report',
             'get_inventory_status',
             'check_menu_price',
             'create_takeaway_order',
             'create_delivery_order',
+            'update_order_status',
+            'verify_payment',
           ],
         },
-        tableNumber: {type: Type.STRING},
-        targetTableNumber: {type: Type.STRING},
-        guestCount: {type: Type.INTEGER},
-        paymentMethod: {type: Type.STRING},
-        customerName: {type: Type.STRING},
-        customerPhone: {type: Type.STRING},
-        deliveryAddress: {type: Type.STRING},
-        riderName: {type: Type.STRING},
-        riderId: {type: Type.STRING},
-        orderQuery: {type: Type.STRING},
-        searchQuery: {type: Type.STRING},
-        dateRange: {type: Type.STRING, enum: ['today', 'week']},
+        tableNumber: {type: 'string'},
+        targetTableNumber: {type: 'string'},
+        guestCount: {type: 'integer'},
+        paymentMethod: {type: 'string'},
+        customerName: {type: 'string'},
+        customerPhone: {type: 'string'},
+        deliveryAddress: {type: 'string'},
+        riderName: {type: 'string'},
+        riderId: {type: 'string'},
+        orderQuery: {type: 'string'},
+        searchQuery: {type: 'string'},
+        targetStatus: {
+          type: 'string',
+          enum: ['preparing', 'ready', 'served', 'dispatched', 'completed', 'cancelled'],
+        },
+        paymentAction: {
+          type: 'string',
+          enum: ['list_pending', 'approve', 'reject'],
+        },
+        tid: {type: 'string'},
+        exportPdf: {type: 'boolean'},
+        dateRange: {type: 'string', enum: ['today', 'week', 'month']},
         printMode: {
-          type: Type.STRING,
+          type: 'string',
           enum: ['kitchen', 'customer', 'both', 'none'],
         },
-        notes: {type: Type.STRING},
+        notes: {type: 'string'},
         items: {
-          type: Type.ARRAY,
+          type: 'array',
           items: {
-            type: Type.OBJECT,
+            type: 'object',
             properties: {
-              menuItemId: {type: Type.STRING},
-              name: {type: Type.STRING},
-              variantName: {type: Type.STRING},
-              quantity: {type: Type.INTEGER},
+              menuItemId: {type: 'string'},
+              name: {type: 'string'},
+              variantName: {type: 'string'},
+              quantity: {type: 'integer'},
             },
             required: ['name', 'quantity'],
           },
@@ -625,6 +654,23 @@ const MANAGER_RESPONSE_SCHEMA = {
     },
   },
   required: ['reply', 'action'],
+};
+
+const PAYMENT_VERIFY_SCHEMA = {
+  type: 'object',
+  properties: {
+    verified: {type: 'boolean', description: 'True if screenshot looks like a genuine completed payment receipt matching expected details.'},
+    provider: {type: 'string', description: 'EasyPaisa, JazzCash, Bank Transfer, or Unknown'},
+    amountPkr: {type: 'number', description: 'Extracted transfer amount in PKR (0 if unreadable).'},
+    tid: {type: 'string', description: 'Transaction ID / Reference number extracted from receipt.'},
+    senderName: {type: 'string', description: 'Sender name or account number if visible.'},
+    recipientInfo: {type: 'string', description: 'Recipient name or mobile/account number if visible.'},
+    timestamp: {type: 'string', description: 'Transaction date and time from receipt if visible.'},
+    amountMatches: {type: 'boolean', description: 'True if extracted amount matches expectedAmountPkr (or no expected amount given).'},
+    confidence: {type: 'string', enum: ['high', 'medium', 'low']},
+    summary: {type: 'string', description: 'Short clear verification summary for the restaurant operator.'},
+  },
+  required: ['verified', 'provider', 'amountPkr', 'tid', 'amountMatches', 'confidence', 'summary'],
 };
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
@@ -1950,50 +1996,128 @@ app.post('/api/ai/transcribe', verifyFirebaseIdToken, async (req: Request, res: 
       return;
     }
 
-    const ai = getAiClient();
+    const audioAi = getAudioAiClient();
     const safeMime =
       typeof mimeType === 'string' && mimeType.startsWith('audio/')
         ? mimeType.split(';')[0]
         : 'audio/webm';
 
-    const audioPart = {
-      inlineData: {
-        mimeType: safeMime,
-        data: audioBase64,
-      },
-    };
-    const promptPart = {
-      text: `Transcribe this Dera Shanwari restaurant POS voice command accurately (${
-        languageHint === 'en-US' ? 'English' : 'Urdu, Roman Urdu, or English'
-      }). Preserve table numbers (convert spoken numbers like four/char/چار to digits like 4), seat/guest counts, rider names (e.g. Ali), and dish names like Zinger Burger, Chicken Karahi, Mutton Karahi, Plain Naan, Garlic Naan, Roghni Naan, Roti, Pizza, Shawarma, Cold Drink, Raita, Tea. Return ONLY the spoken transcript text with no extra commentary.`,
-    };
+    const promptText = `Transcribe this Dera Shanwari restaurant POS voice command accurately (${
+      languageHint === 'en-US' ? 'English' : 'Urdu, Roman Urdu, or English'
+    }). Preserve table numbers (convert spoken numbers like four/char/چار to digits like 4), seat/guest counts, order numbers (#DS-...), rider names (e.g. Asad, Ali), EasyPaisa/JazzCash references, and dish names like Zinger Burger, Chicken Karahi, Mutton Karahi, Plain Naan, Garlic Naan, Roghni Naan, Roti, Pizza, Shawarma, Cold Drink, Raita, Tea. Return ONLY the spoken transcript text with no extra commentary.`;
 
     let responseText = '';
     try {
-      const response = await withTimeout(
-        ai.models.generateContent({
+      const interaction = await withTimeout(
+        audioAi.interactions.create({
           model: 'gemini-3.5-transcribe',
-          contents: {parts: [audioPart, promptPart]},
+          input: [
+            {type: 'audio', data: audioBase64, mime_type: safeMime},
+            {type: 'text', text: promptText},
+          ],
+          store: false,
         }),
         14000,
         'Transcribe (gemini-3.5-transcribe)',
       );
-      responseText = (response.text ?? '').trim();
+      responseText = (interaction.output_text ?? '').trim();
     } catch {
-      const fbResponse = await withTimeout(
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: {parts: [audioPart, promptPart]},
+      const ai = getAiClient();
+      const fbInteraction = await withTimeout(
+        ai.interactions.create({
+          model: 'gemini-helium',
+          input: [
+            {type: 'audio', data: audioBase64, mime_type: safeMime},
+            {type: 'text', text: promptText},
+          ],
+          store: false,
         }),
         14000,
-        'Transcribe fallback (gemini-4-hydrogen)',
+        'Transcribe fallback (gemini-helium)',
       );
-      responseText = (fbResponse.text ?? '').trim();
+      responseText = (fbInteraction.output_text ?? '').trim();
     }
 
     res.json({text: responseText});
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to transcribe voice audio.';
+    res.status(500).json({error: message});
+  }
+});
+
+// ---------------------------------------------------------------------------
+// AI EasyPaisa / JazzCash / Bank Payment Proof Verification (/api/ai/verify-payment)
+// ---------------------------------------------------------------------------
+app.post('/api/ai/verify-payment', verifyFirebaseIdToken, async (req: Request, res: Response) => {
+  try {
+    const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
+    if (!verifiedUser.isOwner && !['manager', 'cashier'].includes(verifiedUser.role)) {
+      res.status(403).json({error: 'Only Admin, Manager, or Counter staff may verify payments.'});
+      return;
+    }
+
+    const {imageBase64, mimeType, expectedAmountPkr, orderNumber, paymentMethod, tid} = req.body as {
+      imageBase64?: string;
+      mimeType?: string;
+      expectedAmountPkr?: number;
+      orderNumber?: string;
+      paymentMethod?: string;
+      tid?: string;
+    };
+
+    if (!imageBase64 || typeof imageBase64 !== 'string') {
+      res.status(400).json({error: 'Payment screenshot image data is required.'});
+      return;
+    }
+
+    const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+    const safeMime =
+      typeof mimeType === 'string' && mimeType.startsWith('image/')
+        ? mimeType.split(';')[0]
+        : 'image/jpeg';
+
+    const promptText = [
+      'Analyze this Pakistani mobile wallet / bank transfer payment screenshot (EasyPaisa, JazzCash, SadaPay, NayaPay, Raast, or Bank Transfer) for Dera Shanwari Restaurant.',
+      'Extract exact amount in PKR, Transaction ID (TID/Ref), provider, sender name/account, recipient info, and date/time.',
+      expectedAmountPkr ? `Expected order amount: Rs ${Math.round(expectedAmountPkr)}.` : '',
+      orderNumber ? `Order number: ${String(orderNumber).slice(0, 40)}.` : '',
+      paymentMethod ? `Claimed method: ${String(paymentMethod).slice(0, 40)}.` : '',
+      tid ? `Customer submitted TID: ${String(tid).slice(0, 60)}.` : '',
+      'Be strict: set verified=true ONLY if this is a genuine completed transaction receipt (not pending/failed/unrelated photo) and amountMatches is true when expectedAmountPkr is provided.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const ai = getAiClient();
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: [
+          {type: 'image', mime_type: safeMime, data: cleanBase64},
+          {type: 'text', text: promptText},
+        ],
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: PAYMENT_VERIFY_SCHEMA,
+        },
+        generation_config: {thinking_level: 'low'},
+        store: false,
+      }),
+      18000,
+      'Gemini Payment Verification',
+    );
+
+    const rawText = (interaction.output_text ?? '').trim();
+    const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+    const parsed = JSON.parse(cleaned) as Record<string, unknown>;
+    res.json({
+      ...parsed,
+      checkedBy: verifiedUser.email,
+      checkedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to verify payment screenshot.';
     res.status(500).json({error: message});
   }
 });
@@ -2047,8 +2171,8 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
     }
 
     const systemInstruction = [
-      'You are the Dera Shanwari AI Operations Agent (Production Restaurant POS Controller).',
-      'You fluently understand Urdu script, Roman Urdu, and English, including mixed commands.',
+      'You are the Dera Shanwari Super-Fast AI Operations Agent (Full Production Restaurant POS Controller).',
+      'You fluently understand Urdu script, Roman Urdu, and English, including mixed voice commands.',
       'You NEVER invent prices, menu items, order totals, sales numbers, profit figures, or fake print/WhatsApp confirmations.',
       'You NEVER write to Firestore directly — you select one structured tool action validated by trusted POS transaction logic.',
       `Current authenticated operator: ${verifiedUser.email} (verified role: ${verifiedUser.role}).`,
@@ -2063,11 +2187,15 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
       '   - Shift table -> "shift_table", tableNumber, targetTableNumber, requiresConfirmation: true.',
       '   - FREE TABLE ONLY -> "free_table_only", tableNumber. NEVER auto-settle unpaid orders when operator only asked to free the table.',
       '   - BILL / SETTLE -> "calculate_bill", OR "settle_free_table" ONLY if they explicitly say clear/settle/paid/payment done (with requiresConfirmation: true).',
+      '   - ORDER STATUS + KITCHEN PRINT -> "update_order_status" with targetStatus ("preparing" | "ready" | "served" | "dispatched" | "completed" | "cancelled"), printMode ("kitchen" when asked to print to kitchen & set preparing), and orderQuery.',
+      '   - EASYPAISA / JAZZCASH / BANK PAYMENT VERIFY -> "verify_payment" with paymentAction ("list_pending" | "approve" | "reject"), orderQuery, paymentMethod, tid.',
+      '   - RIDER STATUS & SMART FREE RIDER ASSIGN -> "get_rider_status" (shows Free, Picked Up / On Delivery, and Offline riders) or "assign_rider" (riderName optional: omit riderName when user says "free rider ko assign kar do" so POS auto-selects a Free rider!).',
+      '   - FULL REPORTS & PDF -> "generate_pdf_report" (when user asks for PDF download, with dateRange: "today" | "week" | "month", exportPdf: true) or "get_sales_report".',
       '   - Price check -> "check_menu_price", searchQuery.',
-      '   - Table/KDS/Order/Rider/Inventory/Sales Queries -> "get_table_status", "list_tables", "get_kitchen_queue", "search_orders", "get_rider_status", "assign_rider", "get_sales_report", "get_inventory_status".',
+      '   - Table/KDS/Order/Inventory Queries -> "get_table_status", "list_tables", "get_kitchen_queue", "search_orders", "get_inventory_status".',
       '   - Takeaway / Delivery -> "create_takeaway_order" / "create_delivery_order".',
-      '4. ROLE RESTRICTION: Only the Master Super Admin may run "get_sales_report" or "get_inventory_status". For all non-owner staff, set action.type = "none" on financial/sales/inventory requests.',
-      '5. If verified role is "waiter" or "kitchen" and user asks for payment settlement/approval or freeing unpaid tables, set action.type = "none" and politely reply.',
+      '4. ROLE RESTRICTION: Only the Master Super Admin may run "get_sales_report", "generate_pdf_report", or "get_inventory_status". For all non-owner staff, set action.type = "none" on financial/sales/inventory requests.',
+      '5. If verified role is "waiter" or "kitchen" and user asks for payment settlement/verification or freeing unpaid tables, set action.type = "none" and politely reply.',
       '6. Reply concisely in the operator\'s language. Never claim printing or DB save already succeeded when confirmation is still required.',
       ownerInstructions ? `Owner Operating Context: ${ownerInstructions.slice(0, 1500)}` : '',
     ]
@@ -2095,20 +2223,23 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
       rawText = (await serverAuthTestHooks.aiGenerator(fullPrompt, systemInstruction)).trim();
     } else {
       const ai = getAiClient();
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: fullPrompt,
-          config: {
-            systemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema: MANAGER_RESPONSE_SCHEMA,
+      const interaction = await withTimeout(
+        ai.interactions.create({
+          model: 'gemini-helium',
+          input: fullPrompt,
+          system_instruction: systemInstruction,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: MANAGER_RESPONSE_SCHEMA,
           },
+          generation_config: {thinking_level: 'low'},
+          store: false,
         }),
         15000,
         'Gemini AI Manager',
       );
-      rawText = (response.text ?? '').trim();
+      rawText = (interaction.output_text ?? '').trim();
     }
 
     let parsed: {
@@ -2140,18 +2271,25 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
     }
 
     const actionType = String(parsed.action?.type || 'none');
-    if (!canViewFinancials && (actionType === 'get_sales_report' || actionType === 'get_inventory_status')) {
-      parsed.action = {type: 'none'};
-      parsed.requiresConfirmation = false;
-      parsed.reply = 'Financial sales reports and inventory valuations are exclusively restricted to the Super Admin.';
-    }
     if (
-      (verifiedUser.role === 'waiter' || verifiedUser.role === 'kitchen') &&
-      (actionType === 'settle_free_table' || actionType === 'free_table_only')
+      !canViewFinancials &&
+      (actionType === 'get_sales_report' ||
+        actionType === 'generate_pdf_report' ||
+        actionType === 'get_inventory_status')
     ) {
       parsed.action = {type: 'none'};
       parsed.requiresConfirmation = false;
-      parsed.reply = 'Only Counter or Super Admin may settle payments or release tables.';
+      parsed.reply = 'Financial sales reports, PDF exports, and inventory valuations are exclusively restricted to the Super Admin.';
+    }
+    if (
+      (verifiedUser.role === 'waiter' || verifiedUser.role === 'kitchen') &&
+      (actionType === 'settle_free_table' ||
+        actionType === 'free_table_only' ||
+        actionType === 'verify_payment')
+    ) {
+      parsed.action = {type: 'none'};
+      parsed.requiresConfirmation = false;
+      parsed.reply = 'Only Counter or Super Admin may settle/verify payments or release tables.';
     }
 
     res.json({
@@ -2196,11 +2334,13 @@ app.post('/api/ai/enrich-menu-item', verifyFirebaseIdToken, requireSuperAdmin, a
       .filter(Boolean)
       .join('\n');
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: prompt,
+      generation_config: {thinking_level: 'minimal'},
+      store: false,
     });
-    const description = (response.text ?? '').replace(/^["']|["']$/g, '').trim().slice(0, 220);
+    const description = (interaction.output_text ?? '').replace(/^["']|["']$/g, '').trim().slice(0, 220);
     res.json({description});
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to enrich dish.';

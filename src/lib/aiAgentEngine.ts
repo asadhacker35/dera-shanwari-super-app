@@ -36,7 +36,10 @@ export type AiActionType =
   | 'get_inventory_status'
   | 'check_menu_price'
   | 'create_takeaway_order'
-  | 'create_delivery_order';
+  | 'create_delivery_order'
+  | 'update_order_status'
+  | 'verify_payment'
+  | 'generate_pdf_report';
 
 export interface AiActionItemInput {
   menuItemId?: string;
@@ -60,7 +63,11 @@ export interface AiPosAction {
   orderId?: string;
   orderQuery?: string;
   searchQuery?: string;
-  dateRange?: 'today' | 'week';
+  dateRange?: 'today' | 'week' | 'month';
+  targetStatus?: 'preparing' | 'ready' | 'served' | 'dispatched' | 'completed' | 'cancelled';
+  paymentAction?: 'list_pending' | 'approve';
+  tid?: string;
+  exportPdf?: boolean;
   printMode?: 'kitchen' | 'customer' | 'both' | 'none';
   notes?: string;
   items?: AiActionItemInput[];
@@ -215,6 +222,58 @@ export interface ExecutedActionReceipt {
   denied?: boolean;
   undo?: UndoDescriptor;
   idempotencyKey?: string;
+  pdfExportRequest?: {
+    period: 'daily' | 'weekly' | 'monthly';
+  };
+}
+
+export type RiderLiveState = 'free' | 'picked_up' | 'assigned' | 'offline';
+
+export interface RiderLiveStatusSummary {
+  rider: RiderRecord;
+  state: RiderLiveState;
+  stateLabel: string;
+  activeOrder?: OrderRecord;
+}
+
+export function classifyRiderLiveStatuses(
+  riders: RiderRecord[],
+  orders: OrderRecord[],
+): RiderLiveStatusSummary[] {
+  const openDeliveryOrders = orders.filter(
+    (o) => !['completed', 'delivered', 'cancelled'].includes(o.status),
+  );
+  return riders.map((rider) => {
+    const activeOrder =
+      openDeliveryOrders.find((o) => o.riderId === rider.id) ||
+      (rider.activeOrderId ? openDeliveryOrders.find((o) => o.id === rider.activeOrderId) : undefined);
+
+    if (activeOrder) {
+      const pickedUp =
+        activeOrder.status === 'dispatched' ||
+        Boolean(activeOrder.dispatchedAt);
+      return {
+        rider,
+        state: pickedUp ? 'picked_up' : 'assigned',
+        stateLabel: pickedUp ? 'Picked Up · On Delivery' : 'Assigned · Picking Up',
+        activeOrder,
+      };
+    }
+
+    if (rider.isOnline) {
+      return {
+        rider,
+        state: 'free',
+        stateLabel: 'Free · Online',
+      };
+    }
+
+    return {
+      rider,
+      state: 'offline',
+      stateLabel: 'Offline',
+    };
+  });
 }
 
 export interface ClarificationChoice {
@@ -648,17 +707,67 @@ export function parseLocalPosCommand(
   // 1. Kitchen queue query
   if (
     /\b(kitchen|kds)\b/i.test(lower) &&
-    /\b(pending|queue|orders?|kaun|list|show|status|status_query|preparing)\b/i.test(lower) &&
+    /\b(pending|queue|orders?|kaun|list|show|status|status_query)\b/i.test(lower) &&
+    !/\b(bhejo|send|mark|start|ready|serve|print)\b/i.test(lower) &&
     !primaryTableNum
   ) {
     return {type: 'get_kitchen_queue'};
   }
 
+  // 1b. PDF Report generation ("aaj ki report pdf banao", "weekly pdf download", "monthly report pdf")
+  if (
+    /\b(pdf|download)\b/i.test(lower) &&
+    /\b(report|sale|sales|summary|profit|income|hisab|khata|operations)\b/i.test(lower) &&
+    !primaryTableNum
+  ) {
+    const dateRange: 'today' | 'week' | 'month' = /\b(month|monthly|mahina|mahine|30\s*days?)\b/i.test(lower)
+      ? 'month'
+      : /\b(week|weekly|hafta|hafte|7\s*days?)\b/i.test(lower)
+        ? 'week'
+        : 'today';
+    return {
+      type: 'generate_pdf_report',
+      dateRange,
+      exportPdf: true,
+    };
+  }
+
   // 2. Sales report query
-  if (/\b(sale|sales|revenue|income|kamai|earning|report|department)\b/i.test(lower) && !primaryTableNum) {
+  if (/\b(sale|sales|revenue|income|kamai|earning|report|department|profit|hisab)\b/i.test(lower) && !primaryTableNum) {
+    const dateRange: 'today' | 'week' | 'month' = /\b(month|monthly|mahina|mahine|30\s*days?)\b/i.test(lower)
+      ? 'month'
+      : /\b(week|weekly|hafta|hafte|7\s*days?)\b/i.test(lower)
+        ? 'week'
+        : 'today';
     return {
       type: 'get_sales_report',
-      dateRange: /\b(week|weekly|hafta|7\s*days?)\b/i.test(lower) ? 'week' : 'today',
+      dateRange,
+      exportPdf: /\bpdf\b/i.test(lower),
+    };
+  }
+
+  // 2b. Online Payment Verification (EasyPaisa / JazzCash / Bank Transfer)
+  const explicitOrderNumMatch = lower.match(/ds[-_\s]*\d{3,4}[-_\s]*\d{2,4}/i);
+  if (
+    (/\b(easypaisa|jazzcash|bank|tid|screenshot|payment|online\s*payment)\b/i.test(lower) &&
+      /\b(verify|approve|confirm|check|pending|unverified|paid|list|batao|dikhao|status_query)\b/i.test(lower)) &&
+    !primaryTableNum
+  ) {
+    const isApprove = /\b(approve|confirm|verify\s+kar|paid\s+kar|mark\s+paid)\b/i.test(lower) &&
+      !/\b(pending|list|kaun|unverified|dikhao|show)\b/i.test(lower);
+    const tidMatch = rawPrompt.match(/\b(?:tid|trx|ref)[:\s#-]*([a-z0-9]{5,24})\b/i);
+    return {
+      type: 'verify_payment',
+      paymentAction: isApprove ? 'approve' : 'list_pending',
+      paymentMethod: /easypaisa/i.test(lower)
+        ? 'EasyPaisa'
+        : /jazzcash/i.test(lower)
+          ? 'JazzCash'
+          : /bank/i.test(lower)
+            ? 'Bank Transfer'
+            : undefined,
+      orderQuery: explicitOrderNumMatch ? explicitOrderNumMatch[0] : undefined,
+      tid: tidMatch ? tidMatch[1] : undefined,
     };
   }
 
@@ -667,24 +776,91 @@ export function parseLocalPosCommand(
     return {type: 'get_inventory_status'};
   }
 
-  // 4. Rider assignment / rider status
-  if (/\brider\b/i.test(lower)) {
-    const riderNameMatch = lower.match(/rider\s+([a-z]+)/i);
-    const candidateName =
-      riderNameMatch && !['status', 'list', 'assign', 'ko', 'ka', 'order'].includes(riderNameMatch[1])
-        ? riderNameMatch[1]
-        : undefined;
-    const orderNumMatch = lower.match(/ds[-_\s]*\d{3,4}[-_\s]*\d{2,4}/i);
-    if (/\b(assign|send|deliver|bhejo)\b/i.test(lower)) {
+  // 4. Rider assignment / live rider status (Free vs On Delivery / Picked Up)
+  if (/\briders?\b/i.test(lower)) {
+    const riderStopWords = new Set([
+      'status',
+      'list',
+      'assign',
+      'ko',
+      'ka',
+      'ki',
+      'ke',
+      'order',
+      'free',
+      'online',
+      'offline',
+      'available',
+      'busy',
+      'delivery',
+      'kaun',
+      'kon',
+      'koi',
+      'bhi',
+      'all',
+      'sab',
+      'saray',
+      'hai',
+      'hain',
+      'kahan',
+      'send',
+      'bhejo',
+      'check',
+      'show',
+      'live',
+      'status_query',
+      'se',
+      'par',
+      'pe',
+      'mein',
+      'me',
+      'abhi',
+      'currently',
+      'is',
+      'are',
+      'which',
+      'who',
+    ]);
+    const afterMatch = lower.match(/\briders?\s+([a-z]{2,20})\b/i);
+    const beforeMatch = lower.match(/\b([a-z]{2,20})\s+riders?\b/i);
+    const candidateAfter = afterMatch && !riderStopWords.has(afterMatch[1]) ? afterMatch[1] : undefined;
+    const candidateBefore = beforeMatch && !riderStopWords.has(beforeMatch[1]) ? beforeMatch[1] : undefined;
+    const candidateName = candidateAfter || candidateBefore;
+
+    if (/\b(assign|send|deliver|bhejo|dispatch|de\s+do|laga\s+do)\b/i.test(lower)) {
       return {
         type: 'assign_rider',
         riderName: candidateName,
-        orderQuery: orderNumMatch ? orderNumMatch[0] : undefined,
+        orderQuery: explicitOrderNumMatch ? explicitOrderNumMatch[0] : undefined,
       };
     }
     return {
       type: 'get_rider_status',
       riderName: candidateName,
+    };
+  }
+
+  // 4b. Order lifecycle status transitions (Preparing + Kitchen print, Ready, Served, Completed, Cancelled)
+  if (
+    (explicitOrderNumMatch || primaryTableNum) &&
+    (/\b(ready|tayyar|taiyar|served|serve|preparing|cook|kitchen\s*mein\s*bhejo|send\s*to\s*kitchen|complete|completed|delivered)\b/i.test(lower) ||
+      (/\bcancel\b/i.test(lower) && Boolean(explicitOrderNumMatch))) &&
+    !/\b(add|aur|more|remove|hata|shift|move|bill|settle|free|khali)\b/i.test(lower)
+  ) {
+    let targetStatus: AiPosAction['targetStatus'];
+    if (/\b(cancel)\b/i.test(lower)) targetStatus = 'cancelled';
+    else if (/\b(served|serve)\b/i.test(lower)) targetStatus = 'served';
+    else if (/\b(ready|tayyar|taiyar)\b/i.test(lower)) targetStatus = 'ready';
+    else if (/\b(complete|completed|delivered)\b/i.test(lower)) targetStatus = 'completed';
+    else targetStatus = 'preparing';
+
+    return {
+      type: 'update_order_status',
+      tableNumber: primaryTableNum,
+      orderQuery: explicitOrderNumMatch ? explicitOrderNumMatch[0] : undefined,
+      targetStatus,
+      printMode:
+        targetStatus === 'preparing' || /\b(print|parchi|kot|kitchen)\b/i.test(lower) ? 'kitchen' : 'none',
     };
   }
 
@@ -871,8 +1047,12 @@ export function isDeterministicFastPathEligible(action: AiPosAction | null): boo
     'shift_table',
     'remove_items_from_table',
     'assign_rider',
+    'get_rider_status',
     'create_takeaway_order',
     'create_delivery_order',
+    'update_order_status',
+    'verify_payment',
+    'generate_pdf_report',
   ].includes(action.type);
 }
 
@@ -972,10 +1152,14 @@ export function evaluateAgentActionPlan(input: AgentEvaluationInput): AgentPlan 
     replyPreview: msg,
   });
 
-  if (action.type === 'get_sales_report' && !caps.canViewSalesAndReports) {
+  if ((action.type === 'get_sales_report' || action.type === 'generate_pdf_report') && !caps.canViewSalesAndReports) {
     return roleDeny(`Permission denied: role "${role}" cannot access sales or profit reports.`);
   }
-  if (action.type === 'settle_free_table' && !caps.canSettleOrApprovePayment) {
+  if (
+    (action.type === 'settle_free_table' ||
+      (action.type === 'verify_payment' && action.paymentAction === 'approve')) &&
+    !caps.canSettleOrApprovePayment
+  ) {
     return roleDeny(`Permission denied: role "${role}" cannot settle bills or approve payments.`);
   }
   if (action.type === 'assign_rider' && !caps.canAssignRider) {
@@ -1212,16 +1396,28 @@ export function evaluateAgentActionPlan(input: AgentEvaluationInput): AgentPlan 
     }
   }
 
-  // 6. Rider assignment resolution & multi-match disambiguation
+  // 6. Rider assignment resolution with LIVE Free / Picked Up / Offline awareness
   if (action.type === 'assign_rider') {
     const queryName = normalizeText(action.riderName || '');
     const approvedRiders = riders.filter((r) => r.status === 'approved');
     const riderPool = approvedRiders.length > 0 ? approvedRiders : riders;
-    const matchedRiders = action.riderId
-      ? riderPool.filter((r) => r.id === action.riderId)
+    const riderStatuses = classifyRiderLiveStatuses(riderPool, orders);
+
+    let matchedStatuses = action.riderId
+      ? riderStatuses.filter((rs) => rs.rider.id === action.riderId)
       : queryName
-        ? riderPool.filter((r) => normalizeText(r.name).includes(queryName))
-        : riderPool;
+        ? riderStatuses.filter((rs) => normalizeText(rs.rider.name).includes(queryName))
+        : riderStatuses;
+
+    // Smart auto-filter: if operator didn't name a specific rider, prefer FREE online riders first!
+    if (!action.riderId && !queryName) {
+      const freeOnly = matchedStatuses.filter((rs) => rs.state === 'free');
+      if (freeOnly.length > 0) {
+        matchedStatuses = freeOnly;
+      }
+    }
+
+    const matchedRiders = matchedStatuses.map((rs) => rs.rider);
 
     if (matchedRiders.length === 0) {
       const msg = queryName
@@ -1270,27 +1466,28 @@ export function evaluateAgentActionPlan(input: AgentEvaluationInput): AgentPlan 
       };
     }
 
-    if (matchedRiders.length > 1 || eligibleOrders.length > 1) {
+    if (matchedStatuses.length > 1 || eligibleOrders.length > 1) {
       const choices: ClarificationChoice[] = [];
-      for (const r of matchedRiders.slice(0, 3)) {
+      for (const rs of matchedStatuses.slice(0, 4)) {
         for (const o of eligibleOrders.slice(0, 2)) {
           choices.push({
-            label: `Assign ${r.name} -> #${o.orderNumber} (${formatPkr(o.totalPkr)})`,
+            label: `${rs.rider.name} (${rs.stateLabel}) -> #${o.orderNumber} (${formatPkr(o.totalPkr)})`,
             sublabel: `${o.customerName || 'Customer'} · ${o.deliveryAddress || 'Address check'}`,
             patchedAction: {
               ...action,
-              riderId: r.id,
-              riderName: r.name,
+              riderId: rs.rider.id,
+              riderName: rs.rider.name,
               orderId: o.id,
               orderQuery: o.orderNumber,
             },
           });
         }
       }
+      const freeCount = riderStatuses.filter((rs) => rs.state === 'free').length;
       const msg =
-        matchedRiders.length > 1
-          ? `Multiple riders matched "${action.riderName}". Select the exact rider & delivery order:`
-          : `Multiple delivery orders are waiting. Select which order to assign to ${matchedRiders[0].name}:`;
+        matchedStatuses.length > 1
+          ? `${freeCount} rider(s) free right now. Select rider & delivery order:`
+          : `Multiple delivery orders are waiting. Select which order to assign to ${matchedStatuses[0].rider.name}:`;
       return {
         status: 'needs_clarification',
         action,
@@ -1307,22 +1504,34 @@ export function evaluateAgentActionPlan(input: AgentEvaluationInput): AgentPlan 
       };
     }
 
-    // Exact 1 rider & 1 order — require confirmation unless already confirmed
+    // Exact 1 rider & 1 order — warn if chosen rider is already busy or offline!
+    const chosenSummary = matchedStatuses[0];
     const resolvedAction: AiPosAction = {
       ...action,
-      riderId: matchedRiders[0].id,
-      riderName: matchedRiders[0].name,
+      riderId: chosenSummary.rider.id,
+      riderName: chosenSummary.rider.name,
       orderId: eligibleOrders[0].id,
       orderQuery: eligibleOrders[0].orderNumber,
     };
+    const isBusyOrOffline = chosenSummary.state !== 'free';
+    const busyWarning =
+      chosenSummary.state === 'picked_up'
+        ? `Warning: ${chosenSummary.rider.name} is currently ON DELIVERY (#${chosenSummary.activeOrder?.orderNumber || 'active'}). Still assign #${eligibleOrders[0].orderNumber}?`
+        : chosenSummary.state === 'assigned'
+          ? `Warning: ${chosenSummary.rider.name} already has assigned order #${chosenSummary.activeOrder?.orderNumber || 'active'}. Still assign #${eligibleOrders[0].orderNumber}?`
+          : chosenSummary.state === 'offline'
+            ? `Warning: ${chosenSummary.rider.name} is currently OFFLINE. Still assign #${eligibleOrders[0].orderNumber}?`
+            : undefined;
+
     return {
-      status: requiresConfirmationFromModel ? 'needs_confirmation' : 'ready',
+      status: requiresConfirmationFromModel || (isBusyOrOffline && !action.riderId) ? 'needs_confirmation' : 'ready',
       action: resolvedAction,
-      interpretedIntent: `Assign Rider ${matchedRiders[0].name} to #${eligibleOrders[0].orderNumber}`,
+      interpretedIntent: `Assign Rider ${chosenSummary.rider.name} to #${eligibleOrders[0].orderNumber}`,
       confidence,
       confirmationPrompt:
+        busyWarning ||
         confirmationPromptFromModel ||
-        `Assign ${matchedRiders[0].name} (${matchedRiders[0].phone}) to #${eligibleOrders[0].orderNumber} (${formatPkr(
+        `Assign ${chosenSummary.rider.name} (${chosenSummary.stateLabel}) to #${eligibleOrders[0].orderNumber} (${formatPkr(
           eligibleOrders[0].totalPkr,
         )}) & notify rider?`,
       matchedLines: [],
@@ -1330,7 +1539,211 @@ export function evaluateAgentActionPlan(input: AgentEvaluationInput): AgentPlan 
       riderMatches: matchedRiders,
       orderMatches: eligibleOrders,
       idempotencyKey,
-      replyPreview: `Rider ${matchedRiders[0].name} -> #${eligibleOrders[0].orderNumber}`,
+      replyPreview: `Rider ${chosenSummary.rider.name} (${chosenSummary.stateLabel}) -> #${eligibleOrders[0].orderNumber}`,
+    };
+  }
+
+  // 6b. Update Order Status (Preparing + Kitchen KOT, Ready, Served, Completed, Cancelled)
+  if (action.type === 'update_order_status') {
+    const qOrder = normalizeText(action.orderQuery || '');
+    const matchedTable = action.tableNumber ? findTableByNumber(tables, action.tableNumber) : undefined;
+    const tableOrder = matchedTable ? resolveActiveOrderForTable(matchedTable, orders) : undefined;
+    const foundOrders = action.orderId
+      ? orders.filter((o) => o.id === action.orderId)
+      : tableOrder
+        ? [tableOrder]
+        : qOrder
+          ? orders.filter(
+              (o) =>
+                normalizeText(o.orderNumber).includes(qOrder) ||
+                normalizeText(o.customerName || '').includes(qOrder),
+            )
+          : orders.filter((o) => ['new', 'pending', 'accepted', 'preparing', 'ready'].includes(o.status));
+
+    if (foundOrders.length === 0) {
+      const msg = action.orderQuery
+        ? `Order "${action.orderQuery}" nahi mila.`
+        : 'No matching active order found to update.';
+      return {
+        status: 'blocked',
+        action,
+        interpretedIntent: 'Update Order Status',
+        confidence,
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+
+    if (foundOrders.length > 1) {
+      const choices: ClarificationChoice[] = foundOrders.slice(0, 4).map((o) => ({
+        label: `#${o.orderNumber} (${o.tableLabel || o.orderType}) -> ${(action.targetStatus || 'preparing').toUpperCase()}`,
+        sublabel: `${formatPkr(o.totalPkr)} · Currently ${o.status.toUpperCase()}`,
+        patchedAction: {
+          ...action,
+          orderId: o.id,
+          orderQuery: o.orderNumber,
+        },
+      }));
+      const msg = `Select which order to mark ${(action.targetStatus || 'preparing').toUpperCase()}:`;
+      return {
+        status: 'needs_clarification',
+        action,
+        interpretedIntent: 'Select Order to Update Status',
+        confidence: 'medium',
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: foundOrders,
+        clarificationChoices: choices,
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+
+    const targetOrd = foundOrders[0];
+    const nextStatus = action.targetStatus || 'preparing';
+    const resolvedAction: AiPosAction = {
+      ...action,
+      orderId: targetOrd.id,
+      orderQuery: targetOrd.orderNumber,
+      targetStatus: nextStatus,
+    };
+    if (nextStatus === 'cancelled') {
+      const msg = `Confirm cancelling order #${targetOrd.orderNumber} (${formatPkr(targetOrd.totalPkr)})?`;
+      return {
+        status: 'needs_confirmation',
+        action: resolvedAction,
+        interpretedIntent: `Cancel #${targetOrd.orderNumber}`,
+        confidence,
+        confirmationPrompt: msg,
+        activeOrder: targetOrd,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [targetOrd],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    return {
+      status: 'ready',
+      action: resolvedAction,
+      interpretedIntent: `Mark #${targetOrd.orderNumber} -> ${nextStatus.toUpperCase()}`,
+      confidence,
+      activeOrder: targetOrd,
+      matchedLines: [],
+      unmatchedItems: [],
+      riderMatches: [],
+      orderMatches: [targetOrd],
+      idempotencyKey,
+      replyPreview: `#${targetOrd.orderNumber} -> ${nextStatus.toUpperCase()}`,
+    };
+  }
+
+  // 6c. Verify Online Payment (EasyPaisa / JazzCash / Bank Transfer)
+  if (action.type === 'verify_payment') {
+    const onlinePending = orders.filter((o) => {
+      if (o.status === 'cancelled') return false;
+      const pm = (o.paymentMethod || '').toLowerCase();
+      const isDigital = pm.includes('easy') || pm.includes('jazz') || pm.includes('bank') || Boolean(o.paymentProofDataUrl) || Boolean(o.transactionId);
+      const isPending = o.paymentStatus !== 'paid' || o.paymentVerificationStatus === 'pending_verification';
+      return isDigital && isPending;
+    });
+
+    if (action.paymentAction === 'approve') {
+      const qOrder = normalizeText(action.orderQuery || '');
+      const candidates = action.orderId
+        ? orders.filter((o) => o.id === action.orderId)
+        : qOrder
+          ? orders.filter(
+              (o) =>
+                normalizeText(o.orderNumber).includes(qOrder) ||
+                normalizeText(o.customerName || '').includes(qOrder) ||
+                normalizeText(o.transactionId || '').includes(qOrder),
+            )
+          : onlinePending;
+
+      if (candidates.length === 0) {
+        const msg = 'No pending EasyPaisa / JazzCash / Bank payment order found to approve.';
+        return {
+          status: 'blocked',
+          action,
+          interpretedIntent: 'Verify Online Payment',
+          confidence,
+          reason: msg,
+          matchedLines: [],
+          unmatchedItems: [],
+          riderMatches: [],
+          orderMatches: [],
+          idempotencyKey,
+          replyPreview: msg,
+        };
+      }
+      if (candidates.length > 1) {
+        const choices: ClarificationChoice[] = candidates.slice(0, 4).map((o) => ({
+          label: `Approve #${o.orderNumber} (${formatPkr(o.totalPkr)} · ${o.paymentMethod})`,
+          sublabel: `${o.customerName}${o.transactionId ? ` · TID: ${o.transactionId}` : ''}`,
+          patchedAction: {
+            ...action,
+            orderId: o.id,
+            orderQuery: o.orderNumber,
+            paymentMethod: o.paymentMethod,
+          },
+        }));
+        const msg = 'Multiple pending digital payments found. Select order to approve:';
+        return {
+          status: 'needs_clarification',
+          action,
+          interpretedIntent: 'Select Payment Order to Approve',
+          confidence: 'medium',
+          reason: msg,
+          matchedLines: [],
+          unmatchedItems: [],
+          riderMatches: [],
+          orderMatches: candidates,
+          clarificationChoices: choices,
+          idempotencyKey,
+          replyPreview: msg,
+        };
+      }
+      const ord = candidates[0];
+      return {
+        status: 'ready',
+        action: {
+          ...action,
+          orderId: ord.id,
+          orderQuery: ord.orderNumber,
+          paymentMethod: action.paymentMethod || ord.paymentMethod,
+        },
+        interpretedIntent: `Approve ${ord.paymentMethod} Payment #${ord.orderNumber}`,
+        confidence,
+        activeOrder: ord,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [ord],
+        idempotencyKey,
+        replyPreview: `Approving ${formatPkr(ord.totalPkr)} for #${ord.orderNumber}`,
+      };
+    }
+
+    return {
+      status: 'ready',
+      action: {...action, paymentAction: 'list_pending'},
+      interpretedIntent: 'Pending EasyPaisa / JazzCash Payments',
+      confidence,
+      matchedLines: [],
+      unmatchedItems: [],
+      riderMatches: [],
+      orderMatches: onlinePending,
+      idempotencyKey,
+      replyPreview: `${onlinePending.length} pending online payment(s)`,
     };
   }
 
@@ -1473,6 +1886,21 @@ export interface AgentStoragePort {
 
   undoActionTx: (undo: UndoDescriptor, actorEmail: string) => Promise<{ok: boolean; message: string}>;
 
+  updateOrderStatusTx?: (params: {
+    orderId: string;
+    targetStatus: 'preparing' | 'ready' | 'served' | 'dispatched' | 'completed' | 'cancelled';
+    actorEmail: string;
+    note?: string;
+  }) => Promise<{ok: true; order: OrderRecord} | {ok: false; error: string}>;
+
+  verifyOrderPaymentTx?: (params: {
+    orderId: string;
+    paymentMethod?: string;
+    tid?: string;
+    actorEmail: string;
+    note?: string;
+  }) => Promise<{ok: true; order: OrderRecord} | {ok: false; error: string}>;
+
   writeAuditLog: (log: AiActionLog) => Promise<void>;
 }
 
@@ -1549,18 +1977,21 @@ export async function executeAgentPlan(
   }
 
   // Idempotency protection on state-mutating commands
-  const isMutating = ![
-    'none',
-    'get_table_status',
-    'list_tables',
-    'calculate_bill',
-    'get_kitchen_queue',
-    'search_orders',
-    'get_rider_status',
-    'get_sales_report',
-    'get_inventory_status',
-    'check_menu_price',
-  ].includes(plan.action.type);
+  const isMutating =
+    ![
+      'none',
+      'get_table_status',
+      'list_tables',
+      'calculate_bill',
+      'get_kitchen_queue',
+      'search_orders',
+      'get_rider_status',
+      'get_sales_report',
+      'generate_pdf_report',
+      'get_inventory_status',
+      'check_menu_price',
+    ].includes(plan.action.type) &&
+    !(plan.action.type === 'verify_payment' && plan.action.paymentAction !== 'approve');
 
   if (isMutating && idempotencyGuard) {
     const cached = idempotencyGuard.check(plan.idempotencyKey);
@@ -1705,17 +2136,21 @@ export async function executeAgentPlan(
 
   if (action.type === 'get_rider_status') {
     const q = normalizeText(action.riderName || '');
-    const list = q ? ctx.riders.filter((r) => normalizeText(r.name).includes(q)) : ctx.riders;
+    const summaries = classifyRiderLiveStatuses(ctx.riders, ctx.orders);
+    const list = q ? summaries.filter((s) => normalizeText(s.rider.name).includes(q)) : summaries;
+    const freeCount = list.filter((s) => s.state === 'free').length;
+    const onDeliveryCount = list.filter((s) => s.state === 'picked_up' || s.state === 'assigned').length;
+    const offlineCount = list.filter((s) => s.state === 'offline').length;
     return finishAndRecord({
-      badge: `RIDERS (${list.length})`,
-      title: 'Live Delivery Riders',
-      subtitle: `${list.filter((r) => r.isOnline).length} Online · ${list.length} Total`,
-      itemsSummary: list.map(
-        (r) =>
-          `${r.name} (${r.phone}) — ${r.isOnline ? 'ONLINE' : 'Offline'}${
-            r.activeOrderId ? ` · Active Order` : ' · Available'
-          }`,
-      ),
+      badge: `RIDERS · ${freeCount} FREE`,
+      title: q ? `Rider Status: ${list[0]?.rider.name || action.riderName}` : 'Live Delivery Riders',
+      subtitle: `${freeCount} Free · ${onDeliveryCount} On Delivery · ${offlineCount} Offline`,
+      itemsSummary: list.map((s) => {
+        const orderNote = s.activeOrder
+          ? ` → #${s.activeOrder.orderNumber} (${s.activeOrder.customerName || 'Customer'}, ${formatPkr(s.activeOrder.totalPkr)})`
+          : '';
+        return `${s.rider.name} (${s.rider.phone}) — ${s.stateLabel}${orderNote}`;
+      }),
     });
   }
 
@@ -1731,12 +2166,18 @@ export async function executeAgentPlan(
     });
   }
 
-  if (action.type === 'get_sales_report') {
+  if (action.type === 'get_sales_report' || action.type === 'generate_pdf_report') {
     const todayKey = getKarachiDateKey();
-    const startKey = action.dateRange === 'week' ? getKarachiDateKey(new Date(Date.now() - 6 * 86_400_000)) : todayKey;
+    const range = action.dateRange || 'today';
+    const startKey =
+      range === 'month'
+        ? getKarachiDateKey(new Date(Date.now() - 29 * 86_400_000))
+        : range === 'week'
+          ? getKarachiDateKey(new Date(Date.now() - 6 * 86_400_000))
+          : todayKey;
     const cycleStart = ctx.businessCycle?.effectiveStartIso;
     const periodOrders = ctx.orders.filter((o) => {
-      if (action.dateRange !== 'week' && cycleStart) {
+      if (range === 'today' && cycleStart) {
         return Boolean(o.createdAt) && o.createdAt >= cycleStart;
       }
       const dk = getKarachiDateKey(o.createdAt);
@@ -1767,11 +2208,24 @@ export async function executeAgentPlan(
       if (!hasAllCogs) break;
     }
 
+    const pdfPeriod: 'daily' | 'weekly' | 'monthly' =
+      range === 'month' ? 'monthly' : range === 'week' ? 'weekly' : 'daily';
+    const wantsPdf = action.type === 'generate_pdf_report' || Boolean(action.exportPdf);
+
     return finishAndRecord({
-      badge: action.dateRange === 'week' ? '7-DAY SALES REPORT' : 'TODAY BUSINESS DAY SALES',
+      badge: wantsPdf
+        ? `${pdfPeriod.toUpperCase()} PDF REPORT`
+        : range === 'month'
+          ? '30-DAY SALES REPORT'
+          : range === 'week'
+            ? '7-DAY SALES REPORT'
+            : 'TODAY BUSINESS DAY SALES',
       title: `Net Sales: ${formatPkr(summary.netSalesPkr)}`,
-      subtitle: `${summary.validOrdersCount} valid order(s) · ${summary.cancelledOrdersCount} cancelled`,
+      subtitle: `${summary.validOrdersCount} valid order(s) · ${summary.cancelledOrdersCount} cancelled${
+        wantsPdf ? ' · PDF ready' : ''
+      }`,
       totalPkr: summary.netSalesPkr,
+      pdfExportRequest: wantsPdf ? {period: pdfPeriod} : undefined,
       itemsSummary: [
         `Gross Item Sales: ${formatPkr(summary.grossSalesPkr)}`,
         `Paid Collected: ${formatPkr(paidTotal)} (${paidOrders.length} orders)`,
@@ -1784,6 +2238,121 @@ export async function executeAgentPlan(
           : 'Profit Note: Exact net profit unavailable (missing dish costPricePkr on menu items)',
       ],
     });
+  }
+
+  if (action.type === 'verify_payment') {
+    if (action.paymentAction === 'approve' && plan.activeOrder) {
+      if (!storage.verifyOrderPaymentTx) {
+        return finishAndRecord({
+          badge: 'UNSUPPORTED',
+          title: 'Payment Approval Unavailable',
+          subtitle: 'Storage handler does not support payment approval.',
+          itemsSummary: [],
+          blocked: true,
+        });
+      }
+      const txRes = await storage.verifyOrderPaymentTx({
+        orderId: plan.activeOrder.id,
+        paymentMethod: action.paymentMethod || plan.activeOrder.paymentMethod,
+        tid: action.tid || plan.activeOrder.transactionId,
+        actorEmail: ctx.actorEmail,
+        note: action.notes || 'Verified via AI Operations Agent',
+      });
+      if (!txRes.ok) {
+        return finishAndRecord({
+          badge: 'VERIFY FAILED',
+          title: `Could not verify #${plan.activeOrder.orderNumber}`,
+          subtitle: txRes.error,
+          itemsSummary: [],
+          blocked: true,
+        });
+      }
+      return finishAndRecord(
+        {
+          badge: 'PAYMENT VERIFIED',
+          title: `#${txRes.order.orderNumber} Marked Paid`,
+          subtitle: `${txRes.order.paymentMethod} · ${formatPkr(txRes.order.totalPkr)}${
+            txRes.order.transactionId ? ` · TID ${txRes.order.transactionId}` : ''
+          }`,
+          order: txRes.order,
+          totalPkr: txRes.order.totalPkr,
+          itemsSummary: [
+            `Customer: ${txRes.order.customerName}`,
+            `Method: ${txRes.order.paymentMethod}`,
+            `Amount: ${formatPkr(txRes.order.totalPkr)} · VERIFIED PAID`,
+          ],
+        },
+        `payment=${plan.activeOrder.paymentStatus}`,
+        `payment=paid,verified=true`,
+      );
+    }
+
+    const pendingList = plan.orderMatches;
+    return finishAndRecord({
+      badge: `ONLINE PAYMENTS (${pendingList.length})`,
+      title:
+        pendingList.length > 0
+          ? `${pendingList.length} Pending Digital Payment(s)`
+          : 'No Pending EasyPaisa / JazzCash Payments',
+      subtitle:
+        pendingList.length > 0
+          ? 'Upload screenshot or say "Approve #OrderNumber payment" to verify.'
+          : 'All online payments are verified.',
+      order: pendingList[0],
+      itemsSummary: pendingList.slice(0, 10).map(
+        (o) =>
+          `#${o.orderNumber} · ${o.paymentMethod} · ${formatPkr(o.totalPkr)} · ${o.customerName}${
+            o.transactionId ? ` · TID: ${o.transactionId}` : ''
+          }${o.paymentProofDataUrl ? ' · Screenshot Attached' : ''}`,
+      ),
+    });
+  }
+
+  if (action.type === 'update_order_status' && plan.activeOrder) {
+    if (!storage.updateOrderStatusTx) {
+      return finishAndRecord({
+        badge: 'UNSUPPORTED',
+        title: 'Status Update Unavailable',
+        subtitle: 'Storage handler does not support order status updates.',
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    const targetStatus = action.targetStatus || 'preparing';
+    const txRes = await storage.updateOrderStatusTx({
+      orderId: plan.activeOrder.id,
+      targetStatus,
+      actorEmail: ctx.actorEmail,
+      note: `Status updated to ${targetStatus} via AI Agent`,
+    });
+    if (!txRes.ok) {
+      return finishAndRecord({
+        badge: 'UPDATE FAILED',
+        title: `Could not update #${plan.activeOrder.orderNumber}`,
+        subtitle: txRes.error,
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    let printOutcome: PrintOutcome | undefined;
+    if (targetStatus === 'preparing' || action.printMode === 'kitchen') {
+      printOutcome = await storage.printOrder(txRes.order, 'kitchen');
+    }
+    return finishAndRecord(
+      {
+        badge: `ORDER ${targetStatus.toUpperCase()}`,
+        title: `#${txRes.order.orderNumber} → ${targetStatus.toUpperCase()}`,
+        subtitle: `${txRes.order.tableLabel || txRes.order.orderType.toUpperCase()}${
+          printOutcome ? ` · ${printOutcome.message}` : ''
+        }`,
+        order: txRes.order,
+        totalPkr: txRes.order.totalPkr,
+        printOutcome,
+        itemsSummary: txRes.order.items.map((l) => `${l.quantity}x ${l.name} — ${formatPkr(l.lineTotalPkr)}`),
+      },
+      `status=${plan.activeOrder.status}`,
+      `status=${targetStatus}`,
+    );
   }
 
   if (action.type === 'calculate_bill' && plan.table) {

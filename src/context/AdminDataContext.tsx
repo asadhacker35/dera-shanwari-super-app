@@ -39,6 +39,7 @@ import {
   OperationType,
 } from '../firebase';
 import {useOnlineStatus} from '../hooks/usePWA';
+import {playConfiguredAlertSound, type StaffAlertPortal} from '../lib/alertSounds';
 import {apiUrl} from '../lib/apiClient';
 import {
   buildDailyReportRecord,
@@ -942,19 +943,15 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         void ctx.resume();
       }
 
-      const pulses = kind === 'kitchen_overdue' ? [880, 1046, 880] : [660, 880];
-      pulses.forEach((freq, idx) => {
-        const start = ctx.currentTime + idx * 0.22;
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = kind === 'kitchen_overdue' ? 'sawtooth' : 'triangle';
-        osc.frequency.setValueAtTime(freq, start);
-        gain.gain.setValueAtTime(0.18, start);
-        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.19);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(start);
-        osc.stop(start + 0.2);
+      const modeParam =
+        typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('mode') : null;
+      const portal: StaffAlertPortal =
+        modeParam === 'counter' ? 'counter' : modeParam === 'waiter' ? 'waiter' : 'admin';
+
+      playConfiguredAlertSound({
+        portal,
+        kind,
+        ctx,
       });
       setAudioUnlocked(ctx.state === 'running');
     } catch {

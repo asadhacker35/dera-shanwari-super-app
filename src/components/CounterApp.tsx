@@ -9,6 +9,7 @@ import {
   LogOut,
   MapPin,
   Minus,
+  MoreVertical,
   Plus,
   Printer,
   RefreshCw,
@@ -19,6 +20,7 @@ import {
   Trash2,
   User,
   UtensilsCrossed,
+  Volume2,
   X,
 } from 'lucide-react';
 import {deleteUser} from 'firebase/auth';
@@ -98,6 +100,7 @@ import {LocationShareControls} from './LocationShareControls';
 import {OffersManagerView} from './OffersManagerView';
 import {CounterTablesPanel} from './CounterTablesPanel';
 import {WhatsAppOrderBotView} from './WhatsAppOrderBotView';
+import {AlertSoundPickerModal} from './AlertSoundPickerModal';
 import {PortalSyncHistoryModal} from './PortalSyncHistoryModal';
 import {NotificationSettingsPanel} from './NotificationSettingsPanel';
 import {patchSyncHistoryEntry, recordSyncHistoryEntry} from '../lib/offlineSyncEngine';
@@ -310,6 +313,8 @@ export const CounterApp: React.FC<{
   const [ordersStageTab, setOrdersStageTab] = useState<PipelineTab>('new');
   const [tablesModalOpen, setTablesModalOpen] = useState<boolean>(false);
   const [tableDetailId, setTableDetailId] = useState<string | null>(null);
+  const [soundPickerOpen, setSoundPickerOpen] = useState<boolean>(false);
+  const [mobileHeaderMenuOpen, setMobileHeaderMenuOpen] = useState<boolean>(false);
 
   const [bumpTarget, setBumpTarget] = useState<{
     tableLabel: string;
@@ -1848,19 +1853,19 @@ export const CounterApp: React.FC<{
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="relative flex items-center gap-1 sm:gap-1.5 shrink-0">
           {/* T Tables Button */}
           <button
             type="button"
             onClick={() => setTablesModalOpen(true)}
             title="Tables Grid & Kitchen Print"
-            className={`relative flex flex-col items-center justify-center min-w-[54px] h-[44px] px-2 rounded-lg border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors ${
+            className={`relative flex flex-col items-center justify-center min-w-[46px] sm:min-w-[54px] h-[42px] sm:h-[44px] px-1.5 sm:px-2 rounded-lg border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors ${
               activeTablesCount > 0
                 ? 'bg-teal-600 hover:bg-teal-700 border-teal-700 text-white shadow-sm'
                 : `${ui.surface} ${ui.border} hover:bg-slate-50 dark:hover:bg-slate-800`
             }`}
           >
-            <span className="text-[14px] font-bold leading-none">T</span>
+            <span className="text-[13px] sm:text-[14px] font-bold leading-none">T</span>
             <span
               className={`absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center border tabular-nums ${
                 activeTablesCount > 0
@@ -1878,38 +1883,56 @@ export const CounterApp: React.FC<{
             type="button"
             onClick={() => setOrdersModalOpen(true)}
             title="Orders Pipeline (Takeaway & Delivery)"
-            className={`relative flex flex-col items-center justify-center min-w-[52px] h-[44px] px-2 rounded-lg border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors ${ui.surface} ${ui.border} hover:bg-slate-50 dark:hover:bg-slate-800`}
+            className={`relative flex flex-col items-center justify-center min-w-[46px] sm:min-w-[52px] h-[42px] sm:h-[44px] px-1.5 sm:px-2 rounded-lg border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors ${ui.surface} ${ui.border} hover:bg-slate-50 dark:hover:bg-slate-800`}
           >
-            <FileText className="w-[17px] h-[17px]" />
+            <FileText className="w-[16px] h-[16px] sm:w-[17px] sm:h-[17px]" />
             <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-slate-900 dark:bg-teal-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
               {nonTableActiveCount}
             </span>
             <span>Orders</span>
           </button>
 
-          {/* WhatsApp Bot Import Tab */}
+          {/* Custom 10-Sound Alert Bell Picker (Visible on Mobile & Desktop) */}
+          <button
+            type="button"
+            data-testid="counter-bell-sound-btn"
+            onClick={() => {
+              unlockAudio();
+              setSoundPickerOpen(true);
+            }}
+            title="Custom Order Alert Sound (10 High-Frequency Bells)"
+            className={`relative flex flex-col items-center justify-center min-w-[44px] sm:min-w-[54px] h-[42px] sm:h-[44px] px-1.5 rounded-lg border text-[10px] font-bold gap-0.5 cursor-pointer transition ${
+              audioUnlocked
+                ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                : 'border-amber-500/55 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+            }`}
+          >
+            <Volume2 className="w-[16px] h-[16px] sm:w-[17px] sm:h-[17px]" />
+            <span>Bell</span>
+          </button>
+
+          {/* Desktop-only quick actions (hidden on < md so mobile header never clips) */}
           <button
             type="button"
             data-testid="counter-whatsapp-bot-tab"
             onClick={() => setWhatsappBotOpen(true)}
             title="WhatsApp Bot Order Import"
-            className={`relative flex flex-col items-center justify-center min-w-[66px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer transition ${
+            className={`hidden md:flex relative flex-col items-center justify-center min-w-[66px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer transition ${
               whatsappBotOpen
                 ? 'bg-emerald-600 border-emerald-700 text-white'
                 : 'border-emerald-600/45 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-500/25'
             }`}
           >
             <Bot className="w-[17px] h-[17px]" />
-            <span className="whitespace-nowrap">WhatsApp Bot</span>
+            <span className="whitespace-nowrap">WhatsApp</span>
           </button>
 
-          {/* Counter Sync History Button */}
           <button
             type="button"
             data-testid="counter-sync-history-btn"
             onClick={() => setSyncHistoryOpen(true)}
             title="Counter Sync & Print History"
-            className={`relative flex flex-col items-center justify-center min-w-[52px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer ${ui.surface} ${ui.border}`}
+            className={`hidden md:flex relative flex-col items-center justify-center min-w-[52px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer ${ui.surface} ${ui.border}`}
           >
             <History className="w-[17px] h-[17px]" />
             {pendingSyncCount > 0 && (
@@ -1920,7 +1943,6 @@ export const CounterApp: React.FC<{
             <span>Sync</span>
           </button>
 
-          {/* Start Shift / Push Alerts Status Button */}
           <button
             type="button"
             data-testid="counter-notifications-btn"
@@ -1936,7 +1958,7 @@ export const CounterApp: React.FC<{
                 ? 'Alerts: OK — click for notification settings'
                 : 'Sound blocked — click to Start shift and unlock alerts'
             }
-            className={`relative flex flex-col items-center justify-center min-w-[68px] h-[44px] px-2 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer transition ${
+            className={`hidden md:flex relative flex-col items-center justify-center min-w-[62px] h-[44px] px-2 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer transition ${
               audioUnlocked
                 ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                 : 'border-amber-500/55 bg-amber-500/15 text-amber-800 dark:text-amber-300'
@@ -1944,20 +1966,101 @@ export const CounterApp: React.FC<{
           >
             <Bell className="w-[17px] h-[17px]" />
             <span className="whitespace-nowrap">
-              {audioUnlocked ? 'Alerts: OK' : shiftStarted ? 'Sound blocked' : 'Start shift'}
+              {audioUnlocked ? 'Alerts' : shiftStarted ? 'Sound' : 'Shift'}
             </span>
           </button>
 
-          {/* Profile & Printer Button */}
           <button
             type="button"
             onClick={() => void openProfileModal()}
             title="Profile & Printer"
-            className={`relative flex flex-col items-center justify-center min-w-[52px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer ${ui.surface} ${ui.border}`}
+            className={`hidden md:flex relative flex-col items-center justify-center min-w-[52px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer ${ui.surface} ${ui.border}`}
           >
             <User className="w-[17px] h-[17px]" />
             <span>Profile</span>
           </button>
+
+          {/* Mobile Compact More Menu (houses WhatsApp, Sync, Push Alerts, Profile) */}
+          <button
+            type="button"
+            data-testid="counter-more-menu-btn"
+            onClick={() => setMobileHeaderMenuOpen((v) => !v)}
+            title="More Counter Options"
+            className={`md:hidden relative flex items-center justify-center w-[38px] h-[42px] rounded-lg border cursor-pointer ${ui.surface} ${ui.border}`}
+          >
+            <MoreVertical className="w-4 h-4" />
+            {pendingSyncCount > 0 && (
+              <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-400" />
+            )}
+          </button>
+
+          {mobileHeaderMenuOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-40 md:hidden"
+                onClick={() => setMobileHeaderMenuOpen(false)}
+              />
+              <div
+                className={`absolute right-0 top-[48px] z-50 md:hidden w-52 rounded-2xl border shadow-xl p-1.5 space-y-1 ${ui.modalBg} ${ui.border}`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileHeaderMenuOpen(false);
+                    setWhatsappBotOpen(true);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold hover:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                >
+                  <Bot className="w-4 h-4 shrink-0" />
+                  <span>WhatsApp Bot</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileHeaderMenuOpen(false);
+                    setSyncHistoryOpen(true);
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <History className="w-4 h-4 shrink-0" />
+                    <span>Sync & Print History</span>
+                  </span>
+                  {pendingSyncCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-extrabold">
+                      {pendingSyncCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileHeaderMenuOpen(false);
+                    if (!audioUnlocked && !shiftStarted) {
+                      void handleStartShift();
+                    } else {
+                      setNotificationsModalOpen(true);
+                    }
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Bell className="w-4 h-4 shrink-0" />
+                  <span>{audioUnlocked ? 'Push Notifications' : 'Start Shift & Alerts'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileHeaderMenuOpen(false);
+                    void openProfileModal();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <User className="w-4 h-4 shrink-0" />
+                  <span>Profile & Printer</span>
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </header>
 
@@ -3622,6 +3725,13 @@ export const CounterApp: React.FC<{
           </div>
         </div>
       )}
+
+      {/* CUSTOM 10-SOUND ORDER ALERT PICKER */}
+      <AlertSoundPickerModal
+        portal="counter"
+        open={soundPickerOpen}
+        onClose={() => setSoundPickerOpen(false)}
+      />
 
       {/* TOAST BANNER */}
       {toasts.length > 0 && (
