@@ -59,7 +59,6 @@ export function getOccupiedTablesForBumpStrip(
 ): BumpStripTableEntry[] {
   const entries: BumpStripTableEntry[] = [];
   for (const tbl of tables) {
-    if (tbl.status !== 'occupied') continue;
     const match = getTableActiveOrder(tbl, orders);
     if (!match) continue;
     entries.push({
@@ -303,5 +302,17 @@ export function getTableActiveOrder(
       return false;
     }) || null
   );
+}
+
+/**
+ * Returns true if a dining table is either explicitly marked occupied in Firestore
+ * OR currently linked to any active non-terminal dine-in order (e.g. a Customer QR order).
+ */
+export function isTableCurrentlyOccupied(
+  table: DiningTable | null | undefined,
+  orders: readonly OrderRecord[],
+): boolean {
+  if (!table) return false;
+  return table.status === 'occupied' || Boolean(getTableActiveOrder(table, orders));
 }
 

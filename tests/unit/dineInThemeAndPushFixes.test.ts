@@ -12,9 +12,10 @@ import {
 } from '../../src/lib/dineInTracking';
 import {isJsonPushApiResponse} from '../../src/lib/pushNotifications';
 import {isAllowedCorsOrigin} from '../../server';
-import {canPerformTableAction, resolveCounterStaffRecord} from '../../src/lib/tableOperations';
+import {canPerformTableAction, resolveCounterStaffRecord, resolveTableState} from '../../src/lib/tableOperations';
+import {getOccupiedTablesForBumpStrip, isTableCurrentlyOccupied} from '../../src/lib/counterOperations';
 import {isRecordActive, resolveEffectivePermissions} from '../../src/lib/staffRoles';
-import type {AuthorizedStaffEmail} from '../../src/types';
+import type {AuthorizedStaffEmail, DiningTable, OrderRecord} from '../../src/types';
 
 const rootDir = process.cwd();
 
@@ -213,4 +214,76 @@ test('non-owner Counter staff Gmail resolves live currentAuthRecord and can sett
   assert.ok(waiterSrc.includes('currentAuthRecord?.canReleaseTables === true'));
   assert.ok(waiterSrc.includes("hasStaffPermission(currentAuthRecord, 'releaseTables'"));
 });
+
+test('QR Dine-In checkout requires no customer name and immediately marks table occupied across Counter, Waiter, and Admin', () => {
+  const table8Free: DiningTable = {
+    id: 'table_8',
+    floorId: 'second_floor',
+    floorName: '2nd Floor',
+    number: '8',
+    label: 'Table 8',
+    shape: 'square',
+    seats: 4,
+    status: 'free',
+  };
+
+  const qrDineInOrder: OrderRecord = {
+    id: 'web_qr_table_8',
+    orderNumber: 'DS-8808',
+    channel: 'customer_web',
+    orderType: 'dine_in',
+    status: 'pending',
+    operationalState: 'NEW',
+    customerName: 'Table 8 Guest',
+    customerPhone: 'Table-8',
+    tableId: 'table_8',
+    tableLabel: 'Table 8',
+    guestCount: 3,
+    qrVerifiedTable: true,
+    items: [
+      {
+        lineId: 'l1',
+        itemId: 'm1',
+        name: 'Beef Kabab',
+        unitPricePkr: 900,
+        quantity: 1,
+        lineTotalPkr: 900,
+      },
+    ],
+    subtotalPkr: 900,
+    discountPkr: 0,
+    taxPkr: 0,
+    deliveryFeePkr: 0,
+    extraChargesPkr: 0,
+    totalPkr: 900,
+    paidPkr: 0,
+    paymentMethod: 'Cash',
+    paymentStatus: 'unpaid',
+    createdAt: '2026-12-22T11:00:00.000Z',
+    updatedAt: '2026-12-22T11:00:00.000Z',
+  };
+
+  // Even before Firestore tables/table_8 flips from 'free' to 'occupied', all resolvers treat it as OCCUPIED
+  assert.equal(isTableCurrentlyOccupied(table8Free, [qrDineInOrder]), true);
+  assert.equal(resolveTableState(table8Free, [qrDineInOrder]).visualStatus, 'occupied');
+  const bumpEntries = getOccupiedTablesForBumpStrip([table8Free], [qrDineInOrder]);
+  assert.equal(bumpEntries.length, 1);
+  assert.equal(bumpEntries[0].tableId, 'table_8');
+  assert.equal(bumpEntries[0].guestCount, 3);
+
+  // Once settled/completed, table is free again
+  const completedQrOrder: OrderRecord = {...qrDineInOrder, status: 'completed', operationalState: 'COMPLETED'};
+  assert.equal(isTableCurrentlyOccupied(table8Free, [completedQrOrder]), false);
+  assert.equal(getOccupiedTablesForBumpStrip([table8Free], [completedQrOrder]).length, 0);
+
+  // Static checks: CustomerApp hides Name/Phone/Address form during dine_in, and AdminDataContext auto-syncs tables
+  const customerSrc = fs.readFileSync(path.join(rootDir, 'src/components/CustomerApp.tsx'), 'utf8');
+  assert.ok(customerSrc.includes('No name or phone required — order goes straight to your table.'));
+  assert.ok(customerSrc.includes("{orderType !== 'dine_in' && (savedAddress && !isEditingAddress ? ("));
+
+  const adminCtxSrc = fs.readFileSync(path.join(rootDir, 'src/context/AdminDataContext.tsx'), 'utf8');
+  assert.ok(adminCtxSrc.includes('syncedDineInTableKeysRef'));
+  assert.ok(adminCtxSrc.includes('isAuthorizedAdmin || isCounterStaff || isWaiterStaff'));
+});
+
 

@@ -1541,7 +1541,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       totalPkr: grandTotalPkr,
       paidPkr: 0,
       paymentMethod: paymentMethodLabel,
-      paymentStatus: isDigitalProofProvided ? 'partial' : 'unpaid',
+      paymentStatus: isDigitalProofProvided ? 'verification_pending' : 'unpaid',
       paymentVerificationStatus,
       codCollectionStatus,
       notes: combinedNote.slice(0, 300),
@@ -1583,7 +1583,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       orderType,
       status: 'pending',
       paymentMethod: paymentMethodLabel,
-      paymentStatus: isDigitalProofProvided ? 'partial' : 'unpaid',
+      paymentStatus: isDigitalProofProvided ? 'verification_pending' : 'unpaid',
       paymentVerificationStatus,
       paidPkr: 0,
       totalPkr: grandTotalPkr,
@@ -2456,10 +2456,10 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                 ? 'Delivery Address'
                 : orderType === 'takeaway'
                   ? 'Pickup Contact'
-                  : 'Dine-In Table & Diner'}
+                  : 'Dine-In Table'}
             </h3>
           </div>
-          {savedAddress && !isEditingAddress && (
+          {orderType !== 'dine_in' && savedAddress && !isEditingAddress && (
             <button
               type="button"
               onClick={() => {
@@ -2568,11 +2568,15 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                 ))}
               </div>
             </div>
+            <div className="flex items-center gap-1.5 px-1 text-[11px] font-semibold text-emerald-700">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>No name or phone required — order goes straight to your table.</span>
+            </div>
           </div>
         )}
 
-        {/* Locked Saved View — customer doesn't need to change anything on repeat orders */}
-        {savedAddress && !isEditingAddress ? (
+        {/* Locked Saved View / Contact Form — Delivery & Takeaway only (Dine-In needs no name/phone) */}
+        {orderType !== 'dine_in' && (savedAddress && !isEditingAddress ? (
           <div className="rounded-2xl bg-white/95 border border-emerald-200/80 p-3.5 space-y-2 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="font-bold text-stone-900 text-sm">
@@ -2724,14 +2728,14 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                 type="text"
                 value={addrForm.name}
                 onChange={(e) => setAddrForm({...addrForm, name: e.target.value})}
-                placeholder={orderType === 'dine_in' ? 'Your Name (Optional)' : 'Your Full Name *'}
+                placeholder="Your Full Name *"
                 className="w-full min-h-[42px] px-3 rounded-xl bg-white border border-stone-200 text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-orange-400"
               />
               <input
                 type="tel"
                 value={addrForm.phone}
                 onChange={(e) => setAddrForm({...addrForm, phone: e.target.value})}
-                placeholder={orderType === 'dine_in' ? 'Mobile (Optional)' : 'Mobile (03XXXXXXXXX) *'}
+                placeholder="Mobile (03XXXXXXXXX) *"
                 className="w-full min-h-[42px] px-3 rounded-xl bg-white border border-stone-200 text-stone-900 font-mono placeholder:text-stone-400 focus:outline-none focus:border-orange-400"
               />
             </div>
@@ -2790,7 +2794,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
               )}
             </div>
           </div>
-        )}
+        ))}
       </div>
 
       {/* LARGE, CLEAR PAYMENT INFORMATION PANEL */}

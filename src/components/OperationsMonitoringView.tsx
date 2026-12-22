@@ -20,6 +20,7 @@ import {
 import {useAdminData} from '../context/AdminDataContext';
 import {formatKarachiTime, formatPkr, toSafeDate} from '../lib/format';
 import {resolveCounterBoardStage} from '../lib/orderStateMachine';
+import {isTableCurrentlyOccupied} from '../lib/counterOperations';
 import type {AdminTab, OrderRecord} from '../types';
 
 type MonitorSection = 'counter' | 'waiter' | 'rider' | 'kitchen_print' | 'payments';
@@ -171,7 +172,7 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
       .filter((o) => o.status !== 'cancelled')
       .reduce((s, o) => s + (Number(o.totalPkr) || 0), 0);
 
-    const occupiedTables = tables.filter((t) => t.status === 'occupied');
+    const occupiedTables = tables.filter((t) => isTableCurrentlyOccupied(t, orders));
     const waiterDevices = deviceSyncStates.filter((d) => d.appRole === 'waiter');
 
     const perWaiter = new Map<
@@ -240,7 +241,7 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
       waiterDevices,
       perWaiter: Array.from(perWaiter.values()).sort((a, b) => b.totalOrders - a.totalOrders),
     };
-  }, [scopedOrders, tables, deviceSyncStates, waiters]);
+  }, [scopedOrders, orders, tables, deviceSyncStates, waiters]);
 
   // Rider & Push Metrics
   const riderMetrics = useMemo(() => {

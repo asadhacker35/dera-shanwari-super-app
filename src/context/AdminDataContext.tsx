@@ -47,6 +47,7 @@ import {
   type BusinessCycleBounds,
 } from '../lib/businessDay';
 import {compareDateAsc, compareDateDesc, normalizePkPhone, toSafeDate, toSafeIsoString} from '../lib/format';
+import {getTableActiveOrder} from '../lib/counterOperations';
 import {buildMarkServedPatches} from '../lib/dineInTracking';
 import {
   applyDefaultCatalogVariants,
@@ -6998,6 +6999,53 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     pushToast,
     executeDirectPrint,
     safeSetDoc,
+  ]);
+
+  // Auto-mark matching dining tables as occupied in Firestore when a Customer QR / Web Dine-In
+  // order arrives (works even on static GitHub Pages deployments without a backend server).
+  const syncedDineInTableKeysRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const canOccupyTable = Boolean(
+      authReady &&
+        isOnline &&
+        user?.emailVerified &&
+        (isAuthorizedAdmin || isCounterStaff || isWaiterStaff),
+    );
+    if (!canOccupyTable || tables.length === 0 || orders.length === 0) return;
+
+    const nowIso = new Date().toISOString();
+    for (const tbl of tables) {
+      const liveOrder = getTableActiveOrder(tbl, orders);
+      if (!liveOrder) continue;
+      const orderDocId = resolveOrderDocId(liveOrder);
+      if (!orderDocId) continue;
+      const alreadySynced =
+        tbl.status === 'occupied' &&
+        (tbl.activeOrderId === orderDocId || tbl.activeOrderId === liveOrder.id);
+      if (alreadySynced) continue;
+
+      const syncKey = `${tbl.id}:${orderDocId}`;
+      if (syncedDineInTableKeysRef.current.has(syncKey)) continue;
+      syncedDineInTableKeysRef.current.add(syncKey);
+
+      void safeUpdateDoc('tables', tbl.id, {
+        status: 'occupied',
+        activeOrderId: orderDocId,
+        guestCount: liveOrder.guestCount || tbl.guestCount || 2,
+        occupiedSince: tbl.occupiedSince || liveOrder.createdAt || nowIso,
+        updatedAt: nowIso,
+      });
+    }
+  }, [
+    authReady,
+    isOnline,
+    user?.emailVerified,
+    isAuthorizedAdmin,
+    isCounterStaff,
+    isWaiterStaff,
+    tables,
+    orders,
+    safeUpdateDoc,
   ]);
 
   const seedInitialFloorsAndTables = useCallback(async () => {

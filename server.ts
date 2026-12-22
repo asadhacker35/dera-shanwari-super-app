@@ -260,6 +260,16 @@ export interface ServerAuthTestHooks {
     getExistingOrder?: (orderId: string) => Promise<Record<string, unknown> | null>;
     nextDailyOrderSequence: (dateKey: string) => Promise<number>;
     saveOrder: (orderId: string, orderDoc: Record<string, unknown>, trackingDoc: Record<string, unknown>) => Promise<void>;
+    markTableOccupied?: (
+      tableId: string,
+      patch: {
+        status: 'occupied';
+        activeOrderId: string;
+        guestCount: number;
+        occupiedSince: string;
+        updatedAt: string;
+      },
+    ) => Promise<void>;
   };
   verifyAppCheck?: (token: string) => Promise<boolean>;
 }
@@ -274,6 +284,7 @@ export function __resetServerAuthTestHooks() {
   serverAuthTestHooks = null;
   orderIdempotencyCache.clear();
   orderPhoneRateMap.clear();
+  rateWindowMap.clear();
 }
 
 async function lookupFirestoreDocWithToken(
@@ -1430,7 +1441,7 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
         : body.orderType === 'dine_in'
           ? 'dine_in'
           : 'delivery';
-    const customerName = String(body.customerName || '').trim().slice(0, 100);
+    const rawCustomerName = String(body.customerName || '').trim().slice(0, 100);
     const rawPhone = String(body.customerPhone || '').trim();
     const deliveryAddress = String(body.deliveryAddress || '').trim().slice(0, 350);
     const deliveryAddressLabel = String(body.deliveryAddressLabel || '').trim().slice(0, 40);
@@ -1442,19 +1453,35 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
     const paymentProofDataUrl =
       rawProof.startsWith('data:image/') && rawProof.length <= 450_000 ? rawProof : '';
 
-    if (!customerName || customerName.length < 2) {
-      res.status(400).json({ok: false, error: 'Customer name is required.'});
-      return;
-    }
-
     const safeTableIdForPhone = String(body.tableId || '')
       .trim()
       .replace(/[^a-zA-Z0-9_-]/g, '')
       .slice(0, 24);
+    const rawTableLabelForName = String(body.tableLabel || '').trim().slice(0, 40);
+    const dineInFallbackName = (
+      rawTableLabelForName
+        ? `${rawTableLabelForName} Guest`
+        : safeTableIdForPhone
+          ? `${safeTableIdForPhone.replace(/^table[_-]?/i, 'Table ')} Guest`
+          : 'Dine-In Guest'
+    ).slice(0, 100);
+    const customerName =
+      rawCustomerName.length >= 2
+        ? rawCustomerName
+        : orderType === 'dine_in'
+          ? dineInFallbackName
+          : rawCustomerName;
+
+    if (orderType !== 'dine_in' && (!customerName || customerName.length < 2)) {
+      res.status(400).json({ok: false, error: 'Customer name is required.'});
+      return;
+    }
+
     const isQrTableDineInPhone =
       orderType === 'dine_in' &&
-      (/^Table-[a-zA-Z0-9_-]{1,24}$/i.test(rawPhone) ||
-        (body.qrVerifiedTable === true && Boolean(safeTableIdForPhone) && !rawPhone));
+      (!rawPhone ||
+        /^Table-[a-zA-Z0-9_-]{1,24}$/i.test(rawPhone) ||
+        (body.qrVerifiedTable === true && Boolean(safeTableIdForPhone)));
     if (!isQrTableDineInPhone && !isValidPkPhone(rawPhone)) {
       res.status(400).json({ok: false, error: 'Enter a valid Pakistan mobile number (03XXXXXXXXX).'});
       return;
@@ -1465,7 +1492,7 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
     }
 
     const normalizedPhone = isQrTableDineInPhone
-      ? rawPhone || `Table-${safeTableIdForPhone}`
+      ? rawPhone || `Table-${safeTableIdForPhone || 'DineIn'}`
       : normalizePhoneDigits(rawPhone);
 
     const orderStore = serverAuthTestHooks?.orderStore;
@@ -1715,10 +1742,59 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
 
     if (orderStore) {
       await orderStore.saveOrder(safeClientOrderId, orderDoc, trackingDoc);
+      if (orderType === 'dine_in' && typeof orderDoc.tableId === 'string' && orderDoc.tableId && orderStore.markTableOccupied) {
+        await orderStore.markTableOccupied(orderDoc.tableId, {
+          status: 'occupied',
+          activeOrderId: safeClientOrderId,
+          guestCount: Number(orderDoc.guestCount) || 2,
+          occupiedSince: nowIso,
+          updatedAt: nowIso,
+        });
+      }
     } else {
       const batch = adminDb!.batch();
       batch.set(adminDb!.collection('orders').doc(safeClientOrderId), orderDoc, {merge: false});
       batch.set(adminDb!.collection('publicOrderTracking').doc(safeClientOrderId), trackingDoc, {merge: true});
+      if (orderType === 'dine_in') {
+        const rawTid = typeof orderDoc.tableId === 'string' ? orderDoc.tableId.trim() : '';
+        const safeTid = /^[a-zA-Z0-9_-]{1,60}$/.test(rawTid) ? rawTid : '';
+        if (safeTid) {
+          let targetTableRef = adminDb!.collection('tables').doc(safeTid);
+          let targetSnap = await targetTableRef.get().catch(() => null);
+          if (!targetSnap || !targetSnap.exists) {
+            const strippedNum = safeTid.replace(/^table[_-]?/i, '').trim();
+            if (strippedNum) {
+              const numQuery = await adminDb!
+                .collection('tables')
+                .where('number', '==', strippedNum)
+                .limit(1)
+                .get()
+                .catch(() => null);
+              if (numQuery && !numQuery.empty) {
+                targetTableRef = numQuery.docs[0].ref;
+                targetSnap = numQuery.docs[0];
+              }
+            }
+          }
+          if (targetSnap && targetSnap.exists) {
+            const existingData = (targetSnap.data() || {}) as Record<string, unknown>;
+            batch.set(
+              targetTableRef,
+              {
+                status: 'occupied',
+                activeOrderId: safeClientOrderId,
+                guestCount: Number(orderDoc.guestCount) || Number(existingData.guestCount) || 2,
+                occupiedSince:
+                  typeof existingData.occupiedSince === 'string' && existingData.occupiedSince
+                    ? existingData.occupiedSince
+                    : nowIso,
+                updatedAt: nowIso,
+              },
+              {merge: true},
+            );
+          }
+        }
+      }
       await batch.commit();
     }
 

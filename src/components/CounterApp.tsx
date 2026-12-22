@@ -515,9 +515,12 @@ export const CounterApp: React.FC<{
   const activeTablesCount = useMemo(
     () =>
       sortedTables.filter(
-        (t) => t.status === 'occupied' || (orderType === 'dine_in' && t.id === selectedTableId),
+        (t) =>
+          t.status === 'occupied' ||
+          Boolean(getTableActiveOrder(t, orders)) ||
+          (orderType === 'dine_in' && t.id === selectedTableId),
       ).length,
-    [sortedTables, orderType, selectedTableId],
+    [sortedTables, orders, orderType, selectedTableId],
   );
 
   const todayDateKey = getKarachiDateKey();

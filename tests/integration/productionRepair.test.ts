@@ -44,11 +44,13 @@ async function withLiveServer(fn: (baseUrl: string) => Promise<void>) {
 function makeOrderStoreFixture() {
   const orders = new Map<string, Record<string, unknown>>();
   const tracking = new Map<string, Record<string, unknown>>();
+  const occupiedTables = new Map<string, Record<string, unknown>>();
   let seq = 0;
 
   return {
     orders,
     tracking,
+    occupiedTables,
     getSequenceCount: () => seq,
     store: {
       getCatalog: async () => ({
@@ -96,6 +98,9 @@ function makeOrderStoreFixture() {
       saveOrder: async (orderId: string, orderDoc: Record<string, unknown>, trackingDoc: Record<string, unknown>) => {
         orders.set(orderId, orderDoc);
         tracking.set(orderId, trackingDoc);
+      },
+      markTableOccupied: async (tableId: string, patch: Record<string, unknown>) => {
+        occupiedTables.set(tableId, patch);
       },
     },
   };
@@ -292,6 +297,47 @@ test('Customer checkout rejects invalid/blocked phones, enforces per-phone rate 
       assert.equal(savedQr.tableId, 'table_5');
       assert.equal(savedQr.tableLabel, 'Table 5');
       assert.equal(savedQr.guestCount, 4);
+      assert.equal(fixture.occupiedTables.get('table_5')?.status, 'occupied');
+      assert.equal(fixture.occupiedTables.get('table_5')?.activeOrderId, 'ord_qr_table_5');
+
+      // QR Dine-In order with EMPTY name & EMPTY phone succeeds and marks Table 8 occupied
+      const namelessQrRes = await submitCustomerOrderToServer(
+        buildServerOrderCreatePayload({
+          clientOrderId: 'ord_qr_table_8_nameless',
+          orderType: 'dine_in',
+          customerName: '',
+          customerPhone: '',
+          tableId: 'table_8',
+          tableLabel: 'Table 8',
+          guestCount: 3,
+          qrVerifiedTable: true,
+          paymentMethod: 'Cash',
+          cartLines: [karahiLine],
+        }),
+        {endpointUrl},
+      );
+      if (!namelessQrRes.ok) assert.fail(`Expected nameless QR dine-in ok, got ${namelessQrRes.error}`);
+      assert.equal(fixture.orders.get('ord_qr_table_8_nameless')?.customerName, 'Table 8 Guest');
+      assert.equal(fixture.occupiedTables.get('table_8')?.status, 'occupied');
+      assert.equal(fixture.occupiedTables.get('table_8')?.activeOrderId, 'ord_qr_table_8_nameless');
+      assert.equal(fixture.occupiedTables.get('table_8')?.guestCount, 3);
+
+      // Delivery without customer name is STILL rejected with 400
+      const namelessDeliveryRes = await submitCustomerOrderToServer(
+        buildServerOrderCreatePayload({
+          clientOrderId: 'ord_delivery_nameless',
+          orderType: 'delivery',
+          customerName: '',
+          customerPhone: '03001234567',
+          deliveryAddress: 'Model Town DGK',
+          paymentMethod: 'Cash',
+          cartLines: [karahiLine],
+        }),
+        {endpointUrl},
+      );
+      assert.equal(namelessDeliveryRes.ok, false);
+      if (namelessDeliveryRes.ok) throw new Error('Expected failure');
+      assert.equal(namelessDeliveryRes.statusCode, 400);
 
       // Per-phone rate limiting: 5 orders allowed in window, 6th rejected with 429
       const ratePhone = '03112223334';

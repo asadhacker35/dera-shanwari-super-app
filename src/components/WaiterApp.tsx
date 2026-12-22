@@ -60,6 +60,7 @@ import {resolveOrderDocId} from '../lib/orderDocumentRef';
 import {getOrCreateDeviceId} from '../lib/orderStateMachine';
 import {computeOrderPaymentSummary} from '../lib/paymentLedger';
 import {hasStaffPermission} from '../lib/staffRoles';
+import {getTableActiveOrder, isTableCurrentlyOccupied} from '../lib/counterOperations';
 import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
 import {PortalSyncHistoryModal} from './PortalSyncHistoryModal';
 import {
@@ -566,16 +567,9 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
 
   const activeRunningOrder = useMemo(() => {
     if (!activeTable) return null;
-    return (
-      orders.find(
-        (o) =>
-          (o.tableId === activeTable.id || o.tableLabel === `Table ${activeTable.number}`) &&
-          o.orderType === 'dine_in' &&
-          o.status !== 'completed' &&
-          o.status !== 'cancelled' &&
-          o.paymentStatus !== 'paid',
-      ) || null
-    );
+    const matched = getTableActiveOrder(activeTable, orders);
+    if (!matched || matched.paymentStatus === 'paid') return null;
+    return matched;
   }, [orders, activeTable]);
 
   const availableTransferTargets = useMemo(
@@ -681,8 +675,8 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
   }, [printJobs]);
 
   const occupiedCount = useMemo(
-    () => selectableTables.filter((t) => t.status === 'occupied').length,
-    [selectableTables],
+    () => selectableTables.filter((t) => isTableCurrentlyOccupied(t, orders)).length,
+    [selectableTables, orders],
   );
 
   const visibleItems = useMemo(() => {
@@ -1804,12 +1798,12 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                       </span>
                       <span
                         className={`text-[10px] font-bold px-2 py-0.5 rounded-md border whitespace-nowrap ${
-                          activeTable?.status === 'occupied'
+                          isTableCurrentlyOccupied(activeTable, orders)
                             ? 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40'
                             : 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
                         }`}
                       >
-                        {activeTable?.status === 'occupied' ? 'Occupied' : 'Free'}
+                        {isTableCurrentlyOccupied(activeTable, orders) ? 'Occupied' : 'Free'}
                       </span>
                     </div>
                     <button
@@ -1903,7 +1897,8 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                 <div className="w-full min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                   {selectableTables.map((tb) => {
                     const isSelected = String(tb.number) === String(selectedTableNumber);
-                    const isOcc = tb.status === 'occupied';
+                    const liveOrder = getTableActiveOrder(tb, orders);
+                    const isOcc = tb.status === 'occupied' || Boolean(liveOrder);
                     return (
                       <button
                         key={tb.id}
@@ -1927,7 +1922,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                                 : 'text-emerald-700 dark:text-emerald-300'
                           }`}
                         >
-                          {isOcc ? `${tb.guestCount || tb.seats}g RED` : 'GREEN'}
+                          {isOcc ? `${liveOrder?.guestCount || tb.guestCount || tb.seats}g RED` : 'GREEN'}
                         </span>
                       </button>
                     );

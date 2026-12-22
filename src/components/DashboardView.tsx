@@ -27,6 +27,7 @@ import {formatKarachiTime, formatPkr, toSafeDate} from '../lib/format';
 import {getOfferStatusLabel} from '../lib/offers';
 import {resolveCounterBoardStage} from '../lib/orderStateMachine';
 import {computeAccurateDailyRevenue} from '../lib/revenueAccuracy';
+import {isTableCurrentlyOccupied} from '../lib/counterOperations';
 import type {AdminTab, OrderRecord} from '../types';
 
 interface DashboardViewProps {
@@ -134,7 +135,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
       .filter((a) => ['with_rider', 'submitted_by_rider', 'disputed'].includes(a.cashHandoverStatus || ''))
       .reduce((s, a) => s + (Number(a.collectedCashPkr ?? a.totalPkr) || 0), 0);
 
-    const occupiedTables = tables.filter((t) => t.status === 'occupied');
+    const occupiedTables = tables.filter((t) => isTableCurrentlyOccupied(t, orders));
     const onlineCounterDevices = deviceSyncStates.filter((d) => d.appRole === 'counter' && d.isOnline).length;
     const onlineWaiterDevices = deviceSyncStates.filter((d) => d.appRole === 'waiter' && d.isOnline).length;
     const onlineRiders = riders.filter((r) => r.isOnline).length;
