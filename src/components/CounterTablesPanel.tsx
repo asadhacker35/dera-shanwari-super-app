@@ -416,7 +416,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowOrphanPreview((v) => !v)}
-                  className="px-2 py-0.5 rounded-md bg-orange-500/20 border border-orange-500/50 text-orange-300 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                  className="px-2 py-0.5 rounded-md bg-orange-500/20 border border-orange-500/50 text-orange-800 dark:text-orange-300 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
                 >
                   <AlertTriangle className="w-3 h-3" />
                   <span>{orphanPlan.issues.length} issue{orphanPlan.issues.length > 1 ? 's' : ''}</span>
@@ -433,7 +433,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                 type="button"
                 disabled={busyAction}
                 onClick={() => (orphanPlan.issues.length > 0 ? setShowOrphanPreview(true) : void handleRepairOrphans())}
-                className="h-8 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                className="h-8 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-800 dark:text-amber-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
               >
                 <Wrench className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Fix table states</span>
@@ -828,9 +828,9 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
 
               {subMode === 'main' && activeState.visualStatus === 'orphan' && (
                 <div className="space-y-3">
-                  <div className="p-3.5 rounded-xl border border-orange-500/50 bg-orange-500/15 text-orange-100 space-y-1">
+                  <div className="p-3.5 rounded-xl border border-orange-500/50 bg-orange-500/15 text-orange-950 dark:text-orange-100 space-y-1">
                     <div className="font-extrabold flex items-center gap-1.5">
-                      <AlertTriangle className="w-4 h-4 text-orange-400" />
+                      <AlertTriangle className="w-4 h-4 text-orange-600 dark:text-orange-400" />
                       <span>Orphan Table State</span>
                     </div>
                     <p className="text-[11px] opacity-90">
@@ -1061,7 +1061,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => setSubMode('force_free')}
-                      className="w-full py-2 rounded-xl border border-red-500/40 text-red-400 hover:bg-red-500/10 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="w-full py-2 rounded-xl border border-red-500/40 text-red-700 dark:text-red-400 hover:bg-red-500/10 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>Force Free Table (Requires Reason)</span>
@@ -1375,12 +1375,12 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
               {/* Sub-mode: Force Free */}
               {subMode === 'force_free' && (
                 <div className="space-y-2.5">
-                  <div className="p-3 rounded-xl border border-red-500/50 bg-red-500/15 text-red-100">
+                  <div className="p-3 rounded-xl border border-red-500/50 bg-red-500/15 text-red-900 dark:text-red-100">
                     Force-freeing marks any active order as BUMPED/CANCELLED and records an immutable audit log.
                   </div>
                   <input value={forceReason} onChange={(e) => setForceReason(e.target.value)} placeholder="Mandatory reason (e.g. guests walked out, wrong table)" className={`w-full h-9 px-3 rounded-xl border ${cardCls}`} />
                   {activeState.activeOrder && activeState.activeOrder.paymentStatus !== 'paid' && (
-                    <label className="flex items-center gap-2 text-amber-300 font-bold cursor-pointer">
+                    <label className="flex items-center gap-2 text-amber-800 dark:text-amber-300 font-bold cursor-pointer">
                       <input type="checkbox" checked={ackUnpaid} onChange={(e) => setAckUnpaid(e.target.checked)} />
                       <span>I acknowledge unpaid balance of {formatPkr(activeState.activeOrder.totalPkr)}</span>
                     </label>

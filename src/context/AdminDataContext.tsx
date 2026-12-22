@@ -3170,6 +3170,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             return merged;
           });
           setLastSyncedAt(new Date().toISOString());
+          if (path === 'orders') {
+            setOrdersCacheStatus('synced');
+            setLastSyncError(null);
+          }
         },
         (err) => {
           const code = (err as {code?: string})?.code;
@@ -3179,11 +3183,16 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               err.message,
             );
             logFirestoreDiagnostic(OperationType.LIST, path, err);
+            if (path === 'orders') setOrdersCacheStatus('sync_failed');
             return;
           }
           if (code === 'unavailable' || code === 'cancelled') {
             console.warn(`Firestore listener (${path}) waiting for network:`, err.message);
             return;
+          }
+          if (path === 'orders') {
+            setOrdersCacheStatus('sync_failed');
+            setLastSyncError(formatStaffFriendlyError(err));
           }
           logFirestoreDiagnostic(OperationType.LIST, path, err);
           if (isFirestoreInternalError(err)) {
@@ -5816,17 +5825,19 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       const actorRole = adminProfile?.role || (isOwner ? 'owner' : 'counter');
       const deviceId = getOrCreateDeviceId();
 
+      const preSummary = computeOrderPaymentSummary(params.order);
       const validPayments = (params.payments || []).filter((p) => Number(p.amountPkr) > 0);
+      const isAlreadySettledCompletion =
+        Boolean(params.completeOrderAfter) && preSummary.remainingBalancePkr <= 0;
       if (validPayments.length > 0) {
         const val = validatePaymentEntries({order: params.order, payments: validPayments});
         if (!val.valid) {
           return {ok: false, message: val.error || 'Invalid payment entry.'};
         }
-      } else if (!params.moveRemainingToKhata) {
+      } else if (!params.moveRemainingToKhata && !isAlreadySettledCompletion) {
         return {ok: false, message: 'Enter at least one payment amount or move balance to Khata.'};
       }
 
-      const preSummary = computeOrderPaymentSummary(params.order);
       const collectingNowPkr = validPayments.reduce((s, p) => s + Math.round(Number(p.amountPkr) || 0), 0);
       const remainingAfterCashPkr = Math.max(0, preSummary.remainingBalancePkr - collectingNowPkr);
 

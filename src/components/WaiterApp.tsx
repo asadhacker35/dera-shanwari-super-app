@@ -59,6 +59,7 @@ import {recordOpsError} from '../lib/opsErrorLog';
 import {resolveOrderDocId} from '../lib/orderDocumentRef';
 import {getOrCreateDeviceId} from '../lib/orderStateMachine';
 import {computeOrderPaymentSummary} from '../lib/paymentLedger';
+import {hasStaffPermission} from '../lib/staffRoles';
 import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
 import {PortalSyncHistoryModal} from './PortalSyncHistoryModal';
 import {
@@ -149,6 +150,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     authReady,
     user,
     adminProfile,
+    currentAuthRecord,
     waiterProfile,
     waiterProfileLoaded,
     isApprovedWaiter,
@@ -180,7 +182,10 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
   } = useAdminData();
 
   const canReleaseOccupiedTables = Boolean(
-    adminProfile?.canReleaseTables === true || isAuthorizedAdmin,
+    isAuthorizedAdmin ||
+      adminProfile?.canReleaseTables === true ||
+      currentAuthRecord?.canReleaseTables === true ||
+      hasStaffPermission(currentAuthRecord, 'releaseTables', isAuthorizedAdmin, user?.uid),
   );
 
   const waiterSyncBadge = useMemo(() => {
@@ -336,6 +341,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         status: 'free',
         activeOrderId: '',
         guestCount: 0,
+        occupiedSince: '',
         serverName: '',
         updatedAt: new Date().toISOString(),
       });

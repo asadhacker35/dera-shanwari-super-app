@@ -414,7 +414,8 @@ export const StaffAccessView: React.FC = () => {
         permissions: {
           ...granularPerms,
           manageOffers: canManageOffersInput,
-          releaseTables: canReleaseTablesInput,
+          releaseTables: Boolean(canReleaseTablesInput || granularPerms.releaseTables),
+          forceFreeTable: Boolean(canReleaseTablesInput || granularPerms.forceFreeTable),
         },
         notes: notesInput.trim() || undefined,
       });
@@ -896,14 +897,22 @@ export const StaffAccessView: React.FC = () => {
                   Can Release Occupied Tables
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Explicit override allowing this staff account to force-release occupied tables.
+                  Allows Waiter or Staff accounts to force-release occupied tables (Counter, Cashier &amp; Manager have access by default).
                 </div>
               </div>
             </div>
             <input
               type="checkbox"
               checked={canReleaseTablesInput}
-              onChange={(e) => setCanReleaseTablesInput(e.target.checked)}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setCanReleaseTablesInput(checked);
+                setGranularPerms((prev) => ({
+                  ...prev,
+                  releaseTables: checked || prev.releaseTables,
+                  forceFreeTable: checked || prev.forceFreeTable,
+                }));
+              }}
               className="w-4 h-4 accent-amber-600 dark:accent-amber-500 shrink-0 cursor-pointer"
             />
           </label>

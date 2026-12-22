@@ -1,4 +1,5 @@
 import type {
+  AdminUser,
   AuthorizedStaffEmail,
   DiningTable,
   OrderLineItem,
@@ -325,9 +326,51 @@ export function computeMergedBillTotals(
 }
 
 /**
+ * Resolves the active staff authorization record for the logged-in Counter user.
+ * Non-owner Counter staff cannot list all authorizedEmails, so currentAuthRecord
+ * (their own live doc) is primary, with authorizedEmails and adminProfile fallbacks.
+ */
+export function resolveCounterStaffRecord(params: {
+  currentAuthRecord?: AuthorizedStaffEmail | null;
+  authorizedEmails?: readonly AuthorizedStaffEmail[] | null;
+  userEmail?: string | null;
+  adminProfile?: AdminUser | null;
+}): AuthorizedStaffEmail | null {
+  if (params.currentAuthRecord) {
+    return params.currentAuthRecord;
+  }
+  const emailLower = String(params.userEmail || '').trim().toLowerCase();
+  if (emailLower && Array.isArray(params.authorizedEmails)) {
+    const matched = params.authorizedEmails.find(
+      (e) => String(e.email || '').trim().toLowerCase() === emailLower,
+    );
+    if (matched) return matched;
+  }
+  if (params.adminProfile && params.adminProfile.active) {
+    return {
+      id: params.adminProfile.email || emailLower || params.adminProfile.uid,
+      email: params.adminProfile.email || emailLower,
+      name: params.adminProfile.name || 'Counter Staff',
+      role: params.adminProfile.role,
+      roles: params.adminProfile.roles,
+      canManageOffers: params.adminProfile.canManageOffers,
+      canReleaseTables: params.adminProfile.canReleaseTables,
+      status: 'active',
+      active: true,
+      uid: params.adminProfile.uid,
+      createdAt: params.adminProfile.createdAt || '',
+      createdBy: params.adminProfile.email || emailLower || 'system',
+      updatedAt: params.adminProfile.updatedAt || '',
+    };
+  }
+  return null;
+}
+
+/**
  * Authoritative permission matrix check for every table action.
  * Waiter can open, add items, mark served, edit guests, transfer, and print,
- * but CANNOT force-free, apply discounts, merge/split bills, or edit table meta.
+ * but CANNOT force-free, apply discounts, merge/split bills, or edit table meta
+ * unless explicitly granted releaseTables / canReleaseTables.
  */
 export function canPerformTableAction(
   record: AuthorizedStaffEmail | null | undefined,
@@ -335,10 +378,11 @@ export function canPerformTableAction(
   isOwner = false,
 ): boolean {
   if (isOwner) return true;
-  if (!record || !record.active || record.status !== 'active') return false;
+  if (!record || !record.active || (record.status && record.status !== 'active')) return false;
 
   const roles: StaffRoleOption[] = resolveEffectiveRoles(record);
   const isManager = roles.includes('owner') || roles.includes('manager');
+  const hasReleaseOverride = record.canReleaseTables === true;
 
   switch (action) {
     case 'open_order':
@@ -361,9 +405,13 @@ export function canPerformTableAction(
     case 'cleaning':
     case 'free_orphan':
     case 'repair_orphans':
-      return hasStaffPermission(record, 'releaseTables', isOwner) || isManager;
+      return hasReleaseOverride || hasStaffPermission(record, 'releaseTables', isOwner) || isManager;
     case 'force_free':
-      return hasStaffPermission(record, 'forceFreeTable', isOwner);
+      return (
+        hasReleaseOverride ||
+        hasStaffPermission(record, 'forceFreeTable', isOwner) ||
+        hasStaffPermission(record, 'releaseTables', isOwner)
+      );
     case 'edit_meta':
       return isManager || hasStaffPermission(record, 'managePos', isOwner);
     default:

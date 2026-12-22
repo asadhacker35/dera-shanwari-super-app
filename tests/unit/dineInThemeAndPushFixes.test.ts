@@ -12,6 +12,9 @@ import {
 } from '../../src/lib/dineInTracking';
 import {isJsonPushApiResponse} from '../../src/lib/pushNotifications';
 import {isAllowedCorsOrigin} from '../../server';
+import {canPerformTableAction, resolveCounterStaffRecord} from '../../src/lib/tableOperations';
+import {isRecordActive, resolveEffectivePermissions} from '../../src/lib/staffRoles';
+import type {AuthorizedStaffEmail} from '../../src/types';
 
 const rootDir = process.cwd();
 
@@ -133,3 +136,81 @@ test('CORS allows derashanwariss.cc.cd and pushNotifications detects static HTML
   assert.equal(isJsonPushApiResponse(htmlResp), false);
   assert.equal(isJsonPushApiResponse(jsonResp), true);
 });
+
+test('non-owner Counter staff Gmail resolves live currentAuthRecord and can settle/release occupied tables', () => {
+  const counterStaffDoc: AuthorizedStaffEmail = {
+    id: 'alihassan724466@gmail.com',
+    email: 'alihassan724466@gmail.com',
+    name: 'Azan ali',
+    role: 'counter',
+    roles: ['counter', 'waiter'],
+    canReleaseTables: true,
+    status: 'active',
+    active: true,
+    createdBy: 'derashanwariresturantfastfood@gmail.com',
+    createdAt: '2026-12-19T00:00:00.000Z',
+    updatedAt: '2026-12-22T00:00:00.000Z',
+  };
+
+  // Non-owner Counter staff do not receive the admin-only authorizedEmails[] collection list
+  const resolved = resolveCounterStaffRecord({
+    currentAuthRecord: counterStaffDoc,
+    authorizedEmails: [],
+    userEmail: 'alihassan724466@gmail.com',
+    adminProfile: null,
+  });
+  assert.ok(resolved);
+  assert.equal(canPerformTableAction(resolved, 'settle', false), true);
+  assert.equal(canPerformTableAction(resolved, 'force_free', false), true);
+  assert.equal(canPerformTableAction(resolved, 'free_orphan', false), true);
+  assert.equal(canPerformTableAction(resolved, 'repair_orphans', false), true);
+  assert.equal(canPerformTableAction(resolved, 'merge', false), true);
+  assert.equal(canPerformTableAction(resolved, 'split_bill', false), true);
+
+  // Even a Counter account WITHOUT explicit canReleaseTables override can settle & release tables
+  const plainCounter: AuthorizedStaffEmail = {
+    ...counterStaffDoc,
+    roles: ['counter'],
+    canReleaseTables: false,
+  };
+  assert.equal(canPerformTableAction(plainCounter, 'settle', false), true);
+  assert.equal(canPerformTableAction(plainCounter, 'force_free', false), true);
+  assert.equal(canPerformTableAction(plainCounter, 'free_orphan', false), true);
+
+  // Legacy active staff doc without explicit status field remains active
+  const legacyCounter = {...plainCounter, status: undefined as unknown as 'active'};
+  assert.equal(isRecordActive(legacyCounter), true);
+  assert.equal(canPerformTableAction(legacyCounter, 'settle', false), true);
+
+  // Standard Waiter without release override cannot settle or force-free,
+  // while Waiter WITH canReleaseTables=true gets releaseTables + forceFreeTable
+  const standardWaiter: AuthorizedStaffEmail = {
+    ...counterStaffDoc,
+    role: 'waiter',
+    roles: ['waiter'],
+    canReleaseTables: false,
+  };
+  assert.equal(canPerformTableAction(standardWaiter, 'settle', false), false);
+  assert.equal(canPerformTableAction(standardWaiter, 'force_free', false), false);
+  assert.equal(canPerformTableAction(standardWaiter, 'free_orphan', false), false);
+
+  const overrideWaiter: AuthorizedStaffEmail = {
+    ...standardWaiter,
+    canReleaseTables: true,
+  };
+  const perms = resolveEffectivePermissions(overrideWaiter, false);
+  assert.equal(perms.releaseTables, true);
+  assert.equal(perms.forceFreeTable, true);
+  assert.equal(canPerformTableAction(overrideWaiter, 'force_free', false), true);
+  assert.equal(canPerformTableAction(overrideWaiter, 'free_orphan', false), true);
+
+  // Verify CounterApp & WaiterApp wire currentAuthRecord rather than relying only on admin-only authorizedEmails
+  const counterSrc = fs.readFileSync(path.join(rootDir, 'src/components/CounterApp.tsx'), 'utf8');
+  assert.ok(counterSrc.includes('resolveCounterStaffRecord({'));
+  assert.ok(counterSrc.includes('currentAuthRecord,'));
+
+  const waiterSrc = fs.readFileSync(path.join(rootDir, 'src/components/WaiterApp.tsx'), 'utf8');
+  assert.ok(waiterSrc.includes('currentAuthRecord?.canReleaseTables === true'));
+  assert.ok(waiterSrc.includes("hasStaffPermission(currentAuthRecord, 'releaseTables'"));
+});
+

@@ -80,6 +80,7 @@ import {
 } from '../lib/rawbtPrint';
 import {resolveBestAvailableRider} from '../lib/orderFlowHardening';
 import {isValidLatLng, normalizeGoogleMapsUrl} from '../lib/locationSharing';
+import {resolveCounterStaffRecord} from '../lib/tableOperations';
 import {
   getSelectableDishOptions,
   resolveVariantPricePkr,
@@ -202,6 +203,7 @@ export const CounterApp: React.FC<{
     isAuthorizedAdmin,
     isCounterAuthorized,
     canManageOffers,
+    currentAuthRecord,
     authorizedEmails,
     authError,
     signInWithGoogle,
@@ -2369,11 +2371,12 @@ export const CounterApp: React.FC<{
         orders={orders}
         cartCount={cart.length}
         selectedTableId={selectedTableId}
-        staffRecord={
-          (user?.email
-            ? authorizedEmails.find((e) => e.email.toLowerCase() === user.email!.toLowerCase()) || null
-            : null)
-        }
+        staffRecord={resolveCounterStaffRecord({
+          currentAuthRecord,
+          authorizedEmails,
+          userEmail: user?.email,
+          adminProfile,
+        })}
         isOwner={Boolean(isOwner)}
         actorEmail={user?.email || adminProfile?.email || 'counter'}
         operatorName={operatorName}
@@ -2400,10 +2403,35 @@ export const CounterApp: React.FC<{
           await triggerSlipPrint(ord, type, duplicate);
         }}
         onSettleTable={async (tbl, ord, method, discountPkr) => {
-          const paySummary = computeOrderPaymentSummary(ord);
-          const due = Math.max(0, paySummary.remainingBalancePkr - Math.max(0, discountPkr - (ord.discountPkr || 0)));
+          const orderDocId = resolveOrderDocId(ord);
+          const cleanDiscount = Math.max(0, Math.round(Number(discountPkr) || 0));
+          const prevDiscount = Math.max(0, Math.round(Number(ord.discountPkr) || 0));
+          let effectiveOrder = ord;
+          if (cleanDiscount !== prevDiscount) {
+            const nextTotal = Math.max(
+              0,
+              (ord.subtotalPkr || 0) -
+                cleanDiscount +
+                (ord.taxPkr || 0) +
+                (ord.deliveryFeePkr || 0) +
+                (ord.extraChargesPkr || 0),
+            );
+            await safeUpdateDoc('orders', orderDocId, {
+              discountPkr: cleanDiscount,
+              totalPkr: nextTotal,
+              updatedBy: user?.email || adminProfile?.email || 'counter',
+              updatedAt: new Date().toISOString(),
+            });
+            effectiveOrder = {
+              ...ord,
+              discountPkr: cleanDiscount,
+              totalPkr: nextTotal,
+            };
+          }
+          const paySummary = computeOrderPaymentSummary(effectiveOrder);
+          const due = Math.max(0, paySummary.remainingBalancePkr);
           const res = await collectOrderPayment({
-            order: ord,
+            order: effectiveOrder,
             payments: due > 0 ? [{method, amountPkr: due}] : [],
             note: `Settled at Counter POS (${method})`,
             completeOrderAfter: true,
@@ -2413,6 +2441,7 @@ export const CounterApp: React.FC<{
             status: 'free',
             guestCount: 0,
             activeOrderId: '',
+            occupiedSince: '',
             serverName: '',
             updatedAt: new Date().toISOString(),
           });

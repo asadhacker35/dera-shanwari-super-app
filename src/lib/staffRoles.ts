@@ -80,7 +80,7 @@ export function isRecordActive(
   record?: Pick<AuthorizedStaffEmail, 'active' | 'status'> | null,
 ): boolean {
   if (!record) return false;
-  return record.active === true && record.status === 'active';
+  return record.active === true && (!record.status || record.status === 'active');
 }
 
 export function isRecordPending(
@@ -194,7 +194,7 @@ export function buildDefaultPermissionsForRoles(
     managePos: isManager || set.has('counter') || set.has('cashier'),
     manageTables: isManager || set.has('counter') || set.has('cashier') || isWaiter,
     releaseTables: Boolean(flags?.canReleaseTables) || isManager || set.has('counter') || set.has('cashier'),
-    forceFreeTable: isManager || set.has('counter') || set.has('cashier'),
+    forceFreeTable: Boolean(flags?.canReleaseTables) || isManager || set.has('counter') || set.has('cashier'),
     applyDiscount: isManager || set.has('counter') || set.has('cashier'),
     manageOffers: Boolean(flags?.canManageOffers) || isManager,
     manageMenu: isManager,
@@ -238,6 +238,7 @@ export function resolveEffectivePermissions(
   }
   if (record?.canReleaseTables === true) {
     defaults.releaseTables = true;
+    defaults.forceFreeTable = true;
   }
   return defaults;
 }

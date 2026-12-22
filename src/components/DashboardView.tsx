@@ -227,7 +227,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
   }, [isOnline, lastSyncError, metrics.bumpedCount, metrics.failedPrints]);
 
   const ordersSyncFailedEmpty = Boolean(
-    (lastSyncError || ordersCacheStatus === 'loading_initial') && nonDeletedOrders.length === 0,
+    (lastSyncError || ordersCacheStatus === 'sync_failed') && nonDeletedOrders.length === 0,
   );
   const tablesSyncFailedEmpty = Boolean(lastSyncError && tables.length === 0);
 
