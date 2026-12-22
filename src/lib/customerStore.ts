@@ -25,7 +25,8 @@ export interface LocalCustomerOrderSummary {
   paymentMethod: string;
   transactionId?: string;
   totalPkr: number;
-  status: OrderRecord['status'];
+  status: OrderRecord['status'] | 'served';
+  isServed?: boolean;
   items: OrderRecord['items'];
   deliveryAddress?: string;
   riderId?: string;
@@ -105,8 +106,8 @@ export function saveCustomerOrderToHistory(order: LocalCustomerOrderSummary): Lo
 
 export function updateLocalOrderStatus(
   orderId: string,
-  status: OrderRecord['status'],
-  extra?: {riderId?: string; riderName?: string},
+  status: OrderRecord['status'] | 'served',
+  extra?: {riderId?: string; riderName?: string; isServed?: boolean},
 ): LocalCustomerOrderSummary[] {
   const existing = readCustomerOrderHistory();
   const next = existing.map((o) =>
@@ -115,6 +116,7 @@ export function updateLocalOrderStatus(
           ...o,
           status,
           pendingSync: false,
+          ...(extra?.isServed !== undefined ? {isServed: extra.isServed} : {}),
           ...(extra?.riderId ? {riderId: extra.riderId} : {}),
           ...(extra?.riderName ? {riderName: extra.riderName} : {}),
         }

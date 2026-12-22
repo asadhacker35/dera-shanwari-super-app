@@ -21,7 +21,7 @@ const listeners = new Set<() => void>();
 
 function sanitizeMessage(raw: string): string {
   return String(raw || 'Operation failed.')
-    .replace(/sb_secret_[A-Za-z0-9_-]+/g, '[redacted]')
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[redacted-key]')
     .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[redacted-token]')
     .replace(/\bSELECT\b[\s\S]{0,120}\bFROM\b/gi, '[query-redacted]')
     .trim()
@@ -48,31 +48,43 @@ export function classifyOpsError(err: unknown): {step: OpsFailureStep; code: str
       message: sanitizeMessage(raw),
     };
   }
-  if (rawCode === '42501' || /row-level security|permission denied|insufficient_privilege|access denied/i.test(raw)) {
+  if (
+    rawCode === 'permission-denied' ||
+    /permission[- ]denied|missing or insufficient permissions|access denied/i.test(raw)
+  ) {
     return {
       step: 'RLS',
-      code: rawCode || '42501',
+      code: rawCode || 'permission-denied',
       message: sanitizeMessage(raw),
     };
   }
-  if (/jwt|not authenticated|session expired|unauthorized|auth/i.test(raw) || rawCode === 'PGRST301') {
+  if (
+    /jwt|not authenticated|session expired|unauthorized|auth/i.test(raw) ||
+    rawCode === 'unauthenticated'
+  ) {
     return {
       step: 'auth',
-      code: rawCode || 'AUTH_REQUIRED',
+      code: rawCode || 'unauthenticated',
       message: sanitizeMessage(raw),
     };
   }
-  if (/conflict|modified by another|version|duplicate|already exists/i.test(raw) || rawCode === '23505') {
+  if (
+    /conflict|modified by another|version|duplicate|already exists/i.test(raw) ||
+    rawCode === 'already-exists'
+  ) {
     return {
       step: 'conflict',
-      code: rawCode || 'CONFLICT',
+      code: rawCode || 'already-exists',
       message: sanitizeMessage(raw),
     };
   }
-  if (/failed to fetch|network|timeout|offline|err_connection|econn/i.test(raw)) {
+  if (
+    /failed to fetch|network|timeout|offline|err_connection|econn|unavailable/i.test(raw) ||
+    rawCode === 'unavailable'
+  ) {
     return {
       step: 'network',
-      code: rawCode || 'NETWORK_ERROR',
+      code: rawCode || 'unavailable',
       message: sanitizeMessage(raw),
     };
   }

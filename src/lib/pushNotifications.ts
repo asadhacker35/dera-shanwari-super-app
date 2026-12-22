@@ -47,6 +47,14 @@ export function isVapidKeyConfigured(): boolean {
   return Boolean((import.meta.env.VITE_FIREBASE_VAPID_KEY || '').trim());
 }
 
+export const STATIC_HOST_PUSH_API_MESSAGE =
+  'Push API backend is not connected on this static host. Configure VITE_API_BASE_URL (Express backend) and VITE_FIREBASE_VAPID_KEY in deployment settings for background FCM push.';
+
+export function isJsonPushApiResponse(resp: Pick<Response, 'headers'>): boolean {
+  const ct = (resp.headers?.get?.('content-type') || '').toLowerCase();
+  return ct.includes('application/json');
+}
+
 export function getLocalPushEnabledPreference(portal: ClientPushPortal): boolean {
   if (typeof window === 'undefined') return true;
   try {
@@ -170,6 +178,18 @@ export async function syncPortalPushRegistration(params: {
       }),
     });
 
+    if (!isJsonPushApiResponse(resp)) {
+      return {
+        ok: false,
+        permission,
+        tokenRegistered: false,
+        fcmToken: token,
+        tokenPreview: null,
+        fcmPushConfigured: false,
+        reason: STATIC_HOST_PUSH_API_MESSAGE,
+      };
+    }
+
     if (!resp.ok) {
       const errJson = (await resp.json().catch(() => ({}))) as {error?: string};
       return {
@@ -259,6 +279,9 @@ export async function setPortalPushEnabled(params: {
         permissionState: getNotificationPermissionState(),
       }),
     });
+    if (!isJsonPushApiResponse(resp)) {
+      return {ok: false, enabled: params.enabled, error: STATIC_HOST_PUSH_API_MESSAGE};
+    }
     if (!resp.ok) {
       const errJson = (await resp.json().catch(() => ({}))) as {error?: string};
       return {ok: false, enabled: params.enabled, error: errJson.error || `HTTP ${resp.status}`};
@@ -290,6 +313,24 @@ export async function fetchPortalPushStatus(params: {
         headers: {Authorization: `Bearer ${params.idToken}`},
       },
     );
+    if (!isJsonPushApiResponse(resp)) {
+      return {
+        portal: params.portal,
+        permission,
+        vapidConfigured,
+        fcmPushConfigured: false,
+        tokenRegistered: false,
+        enabled: getLocalPushEnabledPreference(params.portal),
+        tokenPreview: null,
+        activeDeviceCount: 0,
+        lastDeliveryStatus: 'none',
+        lastDeliveryAt: null,
+        lastDeliveryError: null,
+        reason: !vapidConfigured
+          ? 'VITE_FIREBASE_VAPID_KEY and VITE_API_BASE_URL must be configured in deployment settings to register FCM device tokens.'
+          : STATIC_HOST_PUSH_API_MESSAGE,
+      };
+    }
     if (!resp.ok) {
       const errJson = (await resp.json().catch(() => ({}))) as {error?: string};
       return {
@@ -382,6 +423,16 @@ export async function sendPortalTestPush(params: {
       },
       body: JSON.stringify({portal: params.portal}),
     });
+    if (!isJsonPushApiResponse(resp)) {
+      return {
+        ok: false,
+        delivered: false,
+        deliveryMode: 'backend_not_configured',
+        status: 'failed',
+        sentCount: 0,
+        reason: STATIC_HOST_PUSH_API_MESSAGE,
+      };
+    }
     const data = (await resp.json().catch(() => ({}))) as {
       ok?: boolean;
       delivered?: boolean;

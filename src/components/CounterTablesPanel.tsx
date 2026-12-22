@@ -375,15 +375,15 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
   const statusBadgeMeta = (st: TableVisualStatus) => {
     switch (st) {
       case 'free':
-        return {label: 'FREE', cls: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'};
+        return {label: 'FREE', cls: 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-400'};
       case 'occupied':
-        return {label: 'OCCUPIED', cls: 'bg-red-500/15 border-red-500/40 text-red-400'};
+        return {label: 'OCCUPIED', cls: 'bg-red-500/15 border-red-500/40 text-red-700 dark:text-red-400'};
       case 'reserved':
-        return {label: 'RESERVED', cls: 'bg-sky-500/15 border-sky-500/40 text-sky-400'};
+        return {label: 'RESERVED', cls: 'bg-sky-500/15 border-sky-500/40 text-sky-700 dark:text-sky-400'};
       case 'cleaning':
-        return {label: 'CLEANING', cls: 'bg-amber-500/15 border-amber-500/40 text-amber-400'};
+        return {label: 'CLEANING', cls: 'bg-amber-500/15 border-amber-500/40 text-amber-800 dark:text-amber-400'};
       case 'orphan':
-        return {label: 'ORPHAN', cls: 'bg-orange-500/20 border-orange-500/60 text-orange-300'};
+        return {label: 'ORPHAN', cls: 'bg-orange-500/20 border-orange-500/60 text-orange-800 dark:text-orange-300'};
     }
   };
 

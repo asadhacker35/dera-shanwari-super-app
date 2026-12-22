@@ -62,6 +62,10 @@ import {resolveDishDisplayImage, resolveDishFallbackImage} from '../lib/dishAsse
 import {generateIdempotentOrderId} from '../lib/offlineOutbox';
 import {normalizeOrderDoc} from '../lib/orderNormalizer';
 import {
+  buildKitchenPrintTrackingPatch,
+  buildMarkServedPatches,
+} from '../lib/dineInTracking';
+import {
   checkRawBtAvailability,
   dispatchRawBtPrint,
   dispatchRawBtTestPrint,
@@ -660,6 +664,14 @@ export const CounterApp: React.FC<{
     slipType: 'kitchen' | 'bill',
     explicitReprint = false,
   ) => {
+    const nowIso = new Date().toISOString();
+    const orderDocId = resolveOrderDocId(order);
+    const actor = user?.email || adminProfile?.email || 'counter';
+    const kitchenPromotion =
+      slipType === 'kitchen'
+        ? buildKitchenPrintTrackingPatch(order, orderDocId, nowIso)
+        : {shouldPromote: false, orderPatch: {}, trackingPatch: null};
+
     if (printMode === 'browser') {
       const formatted =
         slipType === 'kitchen'
@@ -673,15 +685,36 @@ export const CounterApp: React.FC<{
           // ignore
         }
       }, 120);
+      void safeUpdateDoc('orders', orderDocId, {
+        lastPrintedAt: nowIso,
+        ...(slipType === 'kitchen'
+          ? {
+              kitchenPrintCount: (order.kitchenPrintCount || 0) + 1,
+              kitchenPrintedAt: nowIso,
+              ...kitchenPromotion.orderPatch,
+            }
+          : {customerPrintCount: (order.customerPrintCount || 0) + 1}),
+        updatedAt: nowIso,
+      }).catch(() => {});
+      if (kitchenPromotion.shouldPromote && kitchenPromotion.trackingPatch) {
+        void safeSetDoc('publicOrderTracking', orderDocId, kitchenPromotion.trackingPatch).catch(() => {});
+        void safeSetDoc(`orders/${orderDocId}/events`, `evt_kot_prep_${Date.now()}`, {
+          action: 'kitchen_kot_preparing',
+          note: `Kitchen Parchi printed by ${actor} — status auto-updated to PREPARING`,
+          actorEmail: actor,
+          createdAt: nowIso,
+        }).catch(() => {});
+      }
       pushToast(
         'success',
-        `Opened browser print preview for #${order.orderNumber} (${slipType === 'kitchen' ? 'Kitchen Ticket' : 'Bill'}).`,
+        kitchenPromotion.shouldPromote
+          ? `Kitchen Parchi printed — #${order.orderNumber} updated to Preparing.`
+          : `Opened browser print preview for #${order.orderNumber} (${slipType === 'kitchen' ? 'Kitchen Ticket' : 'Bill'}).`,
       );
       return;
     }
 
     const jobType = slipType === 'kitchen' ? 'kitchen_ticket' : 'customer_receipt';
-    const actor = user?.email || adminProfile?.email || 'counter';
     const result = await dispatchRawBtPrint({
       order,
       settings,
@@ -694,6 +727,10 @@ export const CounterApp: React.FC<{
     });
 
     if (result.duplicateBlocked) {
+      if (kitchenPromotion.shouldPromote && kitchenPromotion.trackingPatch) {
+        void safeUpdateDoc('orders', orderDocId, kitchenPromotion.orderPatch).catch(() => {});
+        void safeSetDoc('publicOrderTracking', orderDocId, kitchenPromotion.trackingPatch).catch(() => {});
+      }
       pushToast(
         'info',
         `Already printed (${slipType === 'kitchen' ? 'KOT' : 'Bill'}) for rev #${order.orderRevision || 1}.`,
@@ -701,8 +738,6 @@ export const CounterApp: React.FC<{
       return;
     }
 
-    const nowIso = new Date().toISOString();
-    const orderDocId = resolveOrderDocId(order);
     void safeSetDoc('printJobs', result.job.id, result.job as unknown as Record<string, unknown>);
     void safeUpdateDoc('orders', orderDocId, {
       lastPrintJobId: result.job.id,
@@ -712,15 +747,28 @@ export const CounterApp: React.FC<{
         ? {
             kitchenPrintCount: (order.kitchenPrintCount || 0) + 1,
             kitchenPrintedAt: nowIso,
+            ...kitchenPromotion.orderPatch,
           }
         : {customerPrintCount: (order.customerPrintCount || 0) + 1}),
       updatedAt: nowIso,
     }).catch(() => {});
 
+    if (kitchenPromotion.shouldPromote && kitchenPromotion.trackingPatch) {
+      void safeSetDoc('publicOrderTracking', orderDocId, kitchenPromotion.trackingPatch).catch(() => {});
+      void safeSetDoc(`orders/${orderDocId}/events`, `evt_kot_prep_${Date.now()}`, {
+        action: 'kitchen_kot_preparing',
+        note: `Kitchen Parchi printed by ${actor} — status auto-updated to PREPARING`,
+        actorEmail: actor,
+        createdAt: nowIso,
+      }).catch(() => {});
+    }
+
     if (result.ok) {
       pushToast(
         'success',
-        `${result.honestStatus === 'sent_to_rawbt' ? 'Sent to RawBT' : 'Printed'}: #${order.orderNumber} (${slipType === 'kitchen' ? 'Kitchen Parchi' : 'Bill'}).`,
+        kitchenPromotion.shouldPromote
+          ? `${result.honestStatus === 'sent_to_rawbt' ? 'Sent to RawBT' : 'Printed'}: #${order.orderNumber} (Kitchen Parchi · Preparing).`
+          : `${result.honestStatus === 'sent_to_rawbt' ? 'Sent to RawBT' : 'Printed'}: #${order.orderNumber} (${slipType === 'kitchen' ? 'Kitchen Parchi' : 'Bill'}).`,
       );
     } else {
       pushToast('error', result.message || 'RawBT print failed — check printer connection.');
@@ -1729,7 +1777,7 @@ export const CounterApp: React.FC<{
         className={`sticky top-0 z-40 h-16 px-3.5 border-b flex items-center justify-between gap-2 ${ui.glass}`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-[38px] h-[38px] rounded-lg bg-[var(--ds-surface)] dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
+          <div className="w-[38px] h-[38px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
             <UtensilsCrossed className="w-[19px] h-[19px]" />
           </div>
           <div className="min-w-0">
@@ -1770,7 +1818,7 @@ export const CounterApp: React.FC<{
             title="Tables Grid & Kitchen Print"
             className={`relative flex flex-col items-center justify-center min-w-[54px] h-[44px] px-2 rounded-lg border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors ${
               activeTablesCount > 0
-                ? 'bg-[var(--ds-surface)] dark:bg-teal-600 border-transparent text-white'
+                ? 'bg-teal-600 hover:bg-teal-700 border-teal-700 text-white shadow-sm'
                 : `${ui.surface} ${ui.border} hover:bg-slate-50 dark:hover:bg-slate-800`
             }`}
           >
@@ -1778,7 +1826,7 @@ export const CounterApp: React.FC<{
             <span
               className={`absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center border tabular-nums ${
                 activeTablesCount > 0
-                  ? 'bg-teal-600 border-white text-white'
+                  ? 'bg-slate-900 dark:bg-white border-white dark:border-teal-700 text-white dark:text-teal-900'
                   : `${ui.elevated} ${ui.border}`
               }`}
             >
@@ -1795,7 +1843,7 @@ export const CounterApp: React.FC<{
             className={`relative flex flex-col items-center justify-center min-w-[52px] h-[44px] px-2 rounded-lg border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors ${ui.surface} ${ui.border} hover:bg-slate-50 dark:hover:bg-slate-800`}
           >
             <FileText className="w-[17px] h-[17px]" />
-            <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--ds-surface)] dark:bg-teal-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+            <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-slate-900 dark:bg-teal-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
               {nonTableActiveCount}
             </span>
             <span>Orders</span>
@@ -1809,8 +1857,8 @@ export const CounterApp: React.FC<{
             title="WhatsApp Bot Order Import"
             className={`relative flex flex-col items-center justify-center min-w-[66px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer transition ${
               whatsappBotOpen
-                ? 'bg-emerald-500 border-emerald-400 text-slate-950'
-                : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                ? 'bg-emerald-600 border-emerald-700 text-white'
+                : 'border-emerald-600/45 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-500/25'
             }`}
           >
             <Bot className="w-[17px] h-[17px]" />
@@ -2057,7 +2105,7 @@ export const CounterApp: React.FC<{
                       </span>
                     )}
                     {hasVariants && (
-                      <span className="absolute bottom-1.5 left-2 px-1.5 py-0.5 rounded-md bg-[var(--ds-surface)]/80 text-[var(--ds-surface-2)] text-[10px] font-bold">
+                      <span className="absolute bottom-1.5 left-2 px-1.5 py-0.5 rounded-md bg-slate-900/80 text-white text-[10px] font-bold">
                         {options.length} options
                       </span>
                     )}
@@ -2377,12 +2425,23 @@ export const CounterApp: React.FC<{
           setBumpNotes('');
         }}
         onMarkServed={async (tbl, ord) => {
-          await safeUpdateDoc('orders', resolveOrderDocId(ord), {
-            isServed: true,
-            servedAt: new Date().toISOString(),
-            servedBy: user?.email || operatorName,
-            updatedAt: new Date().toISOString(),
-          });
+          const nowIso = new Date().toISOString();
+          const orderDocId = resolveOrderDocId(ord);
+          const actorName = user?.email || operatorName;
+          const {orderPatch, trackingPatch} = buildMarkServedPatches(
+            ord,
+            orderDocId,
+            actorName,
+            nowIso,
+          );
+          await safeUpdateDoc('orders', orderDocId, orderPatch);
+          await safeSetDoc('publicOrderTracking', orderDocId, trackingPatch).catch(() => {});
+          await safeSetDoc(`orders/${orderDocId}/events`, `evt_served_${Date.now()}`, {
+            action: 'counter_marked_served',
+            note: `${tbl.label || `Table T${tbl.number}`} marked Served by ${actorName}`,
+            actorEmail: (user?.email || adminProfile?.email || '').toLowerCase(),
+            createdAt: nowIso,
+          }).catch(() => {});
           pushToast('success', `Marked ${tbl.label || `Table T${tbl.number}`} as served.`);
         }}
         onTransferTable={async (fromTbl, toTbl, ord) => {
@@ -3413,7 +3472,7 @@ export const CounterApp: React.FC<{
 
       {/* FULL-SCREEN WHATSAPP BOT ORDER IMPORT SCREEN */}
       {whatsappBotOpen && (
-        <div className="fixed inset-0 z-50 bg-[var(--ds-surface)] text-white overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-[var(--ds-surface)] text-[var(--ds-text)] overflow-y-auto">
           <WhatsAppOrderBotView
             embeddedInCounter
             onClose={() => setWhatsappBotOpen(false)}
@@ -3514,13 +3573,13 @@ export const CounterApp: React.FC<{
               onClick={() => dismissToast(toast.id)}
               className={`px-4 py-2 rounded-full border text-xs font-extrabold shadow-xl flex items-center gap-1.5 cursor-pointer ${
                 toast.type === 'error'
-                  ? 'bg-[var(--ds-danger-bg)] border-[var(--ds-danger)] text-white'
+                  ? 'bg-red-600 border-red-700 text-white'
                   : toast.type === 'warning'
-                    ? 'bg-[var(--ds-warning-bg)] border-[var(--ds-warning)] text-yellow-200'
-                    : 'bg-[var(--ds-surface)] border-[var(--ds-accent)] text-white'
+                    ? 'bg-amber-500 border-amber-600 text-slate-950'
+                    : 'bg-slate-900 dark:bg-slate-800 border-[var(--ds-accent)] text-white'
               }`}
             >
-              {toast.type === 'success' && <CheckCircle2 className="w-3.5 h-3.5 text-[var(--ds-success)]" />}
+              {toast.type === 'success' && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
               <span>{toast.text}</span>
             </button>
           ))}

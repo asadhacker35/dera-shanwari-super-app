@@ -47,6 +47,7 @@ import {
   type BusinessCycleBounds,
 } from '../lib/businessDay';
 import {compareDateAsc, compareDateDesc, normalizePkPhone, toSafeDate, toSafeIsoString} from '../lib/format';
+import {buildMarkServedPatches} from '../lib/dineInTracking';
 import {
   applyDefaultCatalogVariants,
   clearWorkspaceSnapshot,
@@ -2448,11 +2449,18 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             });
           }
           if (collectionName === 'orders' && clean.orderNumber && clean.status) {
+            const isDineInServed =
+              (clean.orderType || 'delivery') === 'dine_in' &&
+              clean.isServed === true &&
+              clean.status !== 'completed' &&
+              clean.status !== 'cancelled';
             const trackDoc = stripUndefined({
               id: docId,
               orderNumber: String(clean.orderNumber),
               orderType: clean.orderType || 'delivery',
-              status: clean.status,
+              status: isDineInServed ? 'served' : clean.status,
+              isServed: clean.isServed === true ? true : undefined,
+              servedAt: clean.servedAt,
               paymentMethod: clean.paymentMethod || 'Cash',
               paymentStatus: clean.paymentStatus || 'unpaid',
               paymentStateNormalized: clean.paymentStateNormalized,
@@ -2565,11 +2573,18 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           if (collectionName === 'orders') {
             const merged = {...(matchedOrder || {}), ...clean};
             if (merged.orderNumber && merged.status) {
+              const isDineInServed =
+                (merged.orderType || 'delivery') === 'dine_in' &&
+                merged.isServed === true &&
+                merged.status !== 'completed' &&
+                merged.status !== 'cancelled';
               const trackDoc = stripUndefined({
                 id: docId,
                 orderNumber: String(merged.orderNumber),
                 orderType: merged.orderType || 'delivery',
-                status: merged.status,
+                status: isDineInServed ? 'served' : merged.status,
+                isServed: merged.isServed === true ? true : undefined,
+                servedAt: merged.servedAt,
                 paymentMethod: merged.paymentMethod || 'Cash',
                 paymentStatus: merged.paymentStatus || 'unpaid',
                 paymentStateNormalized: merged.paymentStateNormalized,
@@ -6651,19 +6666,23 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     async (order: OrderRecord): Promise<{ok: boolean; message: string}> => {
       const orderDocId = resolveOrderDocId(order);
       if (!orderDocId) return {ok: false, message: 'Missing order ID.'};
-      if (order.status !== 'ready') {
-        return {ok: false, message: 'Only READY orders can be marked served.'};
+      if (order.status === 'completed' || order.status === 'cancelled') {
+        return {ok: false, message: 'Completed or cancelled orders cannot be marked served.'};
       }
       const nowIso = new Date().toISOString();
       const actorName = waiterProfile?.name || user?.email || adminProfile?.email || 'waiter';
       const actorEmail = (user?.email || adminProfile?.email || '').toLowerCase();
+      const {orderPatch, trackingPatch} = buildMarkServedPatches(
+        order,
+        orderDocId,
+        actorName,
+        nowIso,
+      );
       await safeUpdateDoc('orders', orderDocId, {
-        isServed: true,
-        servedAt: nowIso,
-        servedBy: actorName,
+        ...orderPatch,
         updatedBy: actorEmail || actorName,
-        updatedAt: nowIso,
       });
+      await safeSetDoc('publicOrderTracking', orderDocId, trackingPatch).catch(() => {});
       await safeSetDoc(`orders/${orderDocId}/events`, `evt_served_${Date.now()}`, {
         action: 'waiter_marked_served',
         note: `Table served by ${actorName}`,

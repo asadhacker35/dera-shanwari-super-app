@@ -127,6 +127,10 @@ import {
 } from '../lib/offers';
 import {canCustomerCancelOrder, getLocationFreshness} from '../lib/orderStateMachine';
 import {
+  DINE_IN_STATUS_STEPS,
+  resolveDineInTrackingStepIndex,
+} from '../lib/dineInTracking';
+import {
   getItemStartingPricePkr,
   getSelectableDishOptions,
   resolveVariantPricePkr,
@@ -888,6 +892,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
         setLiveTracking(data);
         setOrderHistory(
           updateLocalOrderStatus(activeTrackOrderId, data.status, {
+            isServed: data.isServed,
             riderId: data.riderId,
             riderName: data.riderName,
           }),
@@ -2088,13 +2093,23 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     [orderHistory, activeTrackOrderId],
   );
 
-  const trackedStatus: OrderRecord['status'] = liveTracking?.status || activeOrderSummary?.status || 'pending';
+  const isDineInTrackedOrder =
+    (liveTracking?.orderType || activeOrderSummary?.orderType) === 'dine_in';
+  const trackedStatus: OrderRecord['status'] | 'served' =
+    liveTracking?.status || activeOrderSummary?.status || 'pending';
+  const trackedIsServed = Boolean(liveTracking?.isServed || activeOrderSummary?.isServed || trackedStatus === 'served');
   const trackedStepIdx = useMemo(() => {
+    if (isDineInTrackedOrder) {
+      return resolveDineInTrackingStepIndex({
+        status: trackedStatus,
+        isServed: trackedIsServed,
+      });
+    }
     if (trackedStatus === 'accepted') return 0;
-    if (trackedStatus === 'completed') return 4;
+    if (trackedStatus === 'completed' || trackedStatus === 'served') return 4;
     const idx = STATUS_STEPS.findIndex((s) => s.key === trackedStatus);
     return idx >= 0 ? idx : 0;
-  }, [trackedStatus]);
+  }, [isDineInTrackedOrder, trackedStatus, trackedIsServed]);
 
   // Combine public + locally submitted reviews & compute dish ratings
   const allReviews = useMemo(() => {
@@ -3679,6 +3694,30 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                     <div className="rounded-2xl bg-rose-50 border border-rose-200 p-4 text-sm font-semibold text-rose-700">
                       This order was cancelled. Please contact {settings.phone || settings.officialWhatsApp || 'the restaurant'} for assistance.
                     </div>
+                  ) : isDineInTrackedOrder ? (
+                    <div className="grid grid-cols-3 gap-2" data-testid="dine-in-order-steps">
+                      {DINE_IN_STATUS_STEPS.map((st, idx) => {
+                        const done = idx <= trackedStepIdx;
+                        return (
+                          <div key={st.key} className="space-y-1.5 sm:space-y-2 text-center min-w-0">
+                            <div
+                              className={`h-2 sm:h-2.5 rounded-full transition-colors ${
+                                done
+                                  ? 'bg-gradient-to-r from-emerald-500 to-teal-500'
+                                  : 'bg-stone-200'
+                              }`}
+                            />
+                            <div
+                              className={`text-[10px] sm:text-[11px] font-bold leading-tight truncate ${
+                                done ? 'text-stone-900' : 'text-stone-400'
+                              }`}
+                            >
+                              {st.label}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   ) : (
                     <div className="grid grid-cols-5 gap-1 sm:gap-2">
                       {STATUS_STEPS.map((st, idx) => {
@@ -3706,7 +3745,9 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                   )}
 
                   {(() => {
-                    const cancelCheck = canCustomerCancelOrder(trackedStatus, activeOrderSummary.createdAt);
+                    const cancelStatus: OrderRecord['status'] =
+                      trackedStatus === 'served' ? 'completed' : trackedStatus;
+                    const cancelCheck = canCustomerCancelOrder(cancelStatus, activeOrderSummary.createdAt);
                     if (!cancelCheck.allowed) return null;
                     const mins = Math.floor(cancelCheck.remainingSeconds / 60);
                     const secs = String(cancelCheck.remainingSeconds % 60).padStart(2, '0');
@@ -3842,8 +3883,8 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
 
                   {/* Items Ordered */}
                   <div className="rounded-2xl bg-stone-50 p-4 space-y-2 text-sm">
-                    {activeOrderSummary.items.map((li) => (
-                      <div key={li.lineId} className="flex items-start justify-between gap-3 text-stone-800">
+                    {activeOrderSummary.items.map((li, idx) => (
+                      <div key={li.lineId || `${li.itemId || li.name}-${idx}`} className="flex items-start justify-between gap-3 text-stone-800">
                         <span className="min-w-0">
                           {li.quantity}× {li.name}
                         </span>

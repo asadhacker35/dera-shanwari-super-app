@@ -55,6 +55,8 @@ app.use(express.json({limit: '15mb'}));
 // CORS Policy (GitHub Pages + Local Dev + AI Studio)
 // ---------------------------------------------------------------------------
 const STATIC_ALLOWED_ORIGINS = new Set<string>([
+  'https://derashanwariss.cc.cd',
+  'https://www.derashanwariss.cc.cd',
   'https://dhacker35.github.io',
   'https://asadhacker35.github.io',
   'https://asadhacker770-png.github.io',

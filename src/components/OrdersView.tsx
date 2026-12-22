@@ -807,6 +807,11 @@ export const OrdersView: React.FC = () => {
                         <span className={`px-1.5 py-0.5 rounded border text-[10px] font-sans font-bold uppercase ${getStatusBadgeClass(o.status)}`}>
                           {resolveOrderDisplayStatusLabel(o)}
                         </span>
+                        {o.isServed && (
+                          <span className="rounded border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 text-[10px] font-sans font-bold uppercase">
+                            SERVED
+                          </span>
+                        )}
                         {o.bumpedIncomplete && (
                           <span className="rounded bg-red-100 text-[var(--ds-danger)] px-1.5 py-0.5 text-[10px] font-sans font-bold">
                             BUMPED
@@ -911,6 +916,11 @@ export const OrdersView: React.FC = () => {
                           <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${getStatusBadgeClass(o.status)}`}>
                             {resolveOrderDisplayStatusLabel(o)}
                           </span>
+                          {o.isServed && (
+                            <span className="px-1.5 py-0.5 rounded border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold uppercase">
+                              SERVED
+                            </span>
+                          )}
                           {o.needsAdminReview && (
                             <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-[var(--ds-warning)] dark:text-amber-200 text-[10px] font-bold uppercase">
                               Review
@@ -996,12 +1006,20 @@ export const OrdersView: React.FC = () => {
                   <span className="px-2 py-0.5 rounded-md bg-[var(--ds-surface-2)] dark:bg-slate-800 text-[var(--ds-text-muted)] dark:text-slate-300 text-[11px] font-medium">
                     {formatChannelLabel(selectedOrder.channel)}
                   </span>
+                  {selectedOrder.isServed && (
+                    <span className="px-2 py-0.5 rounded-md border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold uppercase">
+                      SERVED
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-[var(--ds-text-muted)] dark:text-slate-400 mt-0.5">
                   {String(selectedOrder.orderType || 'delivery').replace(/_/g, ' ').toUpperCase()}
                   {selectedOrder.tableLabel ? ` · ${selectedOrder.tableLabel}` : ''}
                   {selectedOrder.guestCount ? ` (${selectedOrder.guestCount} guests)` : ''} ·{' '}
                   {formatKarachiTime(selectedOrder.createdAt)}
+                  {selectedOrder.isServed && selectedOrder.servedAt
+                    ? ` · Served ${formatKarachiTime(selectedOrder.servedAt)}${selectedOrder.servedBy ? ` (${selectedOrder.servedBy})` : ''}`
+                    : ''}
                 </p>
               </div>
               <button

@@ -946,7 +946,9 @@ export interface PublicOrderTracking {
   id: string;
   orderNumber: string;
   orderType: OrderType;
-  status: OrderStatus;
+  status: OrderStatus | 'served';
+  isServed?: boolean;
+  servedAt?: string;
   paymentMethod: string;
   paymentStatus: 'unpaid' | 'partial' | 'paid' | 'refunded';
   paymentStateNormalized?: PaymentStatusNormalized;
