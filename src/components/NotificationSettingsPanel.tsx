@@ -31,10 +31,10 @@ interface NotificationSettingsPanelProps {
 
 const PORTAL_DESCRIPTIONS: Record<ClientPushPortal, string> = {
   admin: 'Owner Admin devices receive real FCM alerts for new orders and critical operational events.',
-  counter: 'Counter devices receive real FCM alerts when new Customer, WhatsApp, or Waiter orders arrive.',
-  waiter: 'Waiter devices receive real FCM alerts for assigned floor and table updates.',
-  rider: 'Rider devices receive real FCM alerts when a delivery is assigned (without payment or financial data).',
-  customer: 'Customer devices receive real FCM alerts when your order is accepted, prepared, and out for delivery.',
+  counter: 'Counter devices receive instant order alerts when new Customer, WhatsApp, or Waiter orders arrive.',
+  waiter: 'Waiter devices receive instant alerts for assigned floor and table updates.',
+  rider: 'Get instant sound & phone alerts when a new delivery is assigned to you.',
+  customer: 'Get instant updates when your order is accepted, prepared, and out for delivery.',
 };
 
 export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps> = ({
@@ -111,14 +111,20 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
       if (res.ok && res.tokenRegistered) {
         setFeedback({
           type: res.fcmPushConfigured ? 'success' : 'info',
-          message: res.fcmPushConfigured
-            ? 'Device FCM token registered and ready for background push notifications.'
-            : 'Device FCM token registered, waiting for push notification server credentials to be configured.',
+          message:
+            portal === 'admin'
+              ? res.fcmPushConfigured
+                ? 'Device FCM token registered and ready for background push notifications.'
+                : 'Device FCM token registered, waiting for push notification server credentials to be configured.'
+              : 'Alerts enabled for this phone. Keep notifications allowed for instant delivery updates.',
         });
       } else {
         setFeedback({
           type: 'error',
-          message: res.reason || 'Could not register FCM device token.',
+          message:
+            portal === 'admin'
+              ? res.reason || 'Could not register FCM device token.'
+              : 'In-app bell & sound alerts are active while the app is open. Ask the owner if you need closed-app alerts enabled.',
         });
       }
       await loadStatus();
@@ -201,6 +207,8 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
     return {label: 'No attempts yet', tone: mutedText};
   })();
 
+  const isFriendlyPortal = portal !== 'admin';
+
   const backgroundPushReady = Boolean(
     status?.permission === 'granted' &&
       status?.vapidConfigured &&
@@ -224,7 +232,9 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
           </div>
           <div className="min-w-0">
             <h3 className="text-sm font-extrabold tracking-tight">
-              Push Notifications (FCM) · {portal.charAt(0).toUpperCase() + portal.slice(1)}
+              {isFriendlyPortal
+                ? 'Order Alerts & Notifications'
+                : `Push Notifications (FCM) · ${portal.charAt(0).toUpperCase() + portal.slice(1)}`}
             </h3>
             <p className={`text-xs mt-0.5 ${mutedText}`}>{PORTAL_DESCRIPTIONS[portal]}</p>
           </div>
@@ -248,8 +258,8 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
       <div
         className={`rounded-xl px-3.5 py-2.5 text-xs border flex items-start gap-2.5 ${
           backgroundPushReady
-            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
-            : 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
+            ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-700 dark:text-emerald-200'
+            : 'bg-amber-500/15 border-amber-400/40 text-amber-800 dark:text-amber-200'
         }`}
       >
         {backgroundPushReady ? (
@@ -260,27 +270,37 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
         <div className="min-w-0">
           <p className="font-bold">
             {backgroundPushReady
-              ? 'Real background FCM push is configured and active for this device.'
-              : 'Background / closed-app FCM push is NOT active on this device yet.'}
+              ? isFriendlyPortal
+                ? 'Closed-app & instant alerts are ON for this phone.'
+                : 'Real background FCM push is configured and active for this device.'
+              : isFriendlyPortal
+                ? 'Closed-app alerts are not enabled yet.'
+                : 'Background / closed-app FCM push is NOT active on this device yet.'}
           </p>
-          {!backgroundPushReady && status?.reason && (
+          {!backgroundPushReady && !isFriendlyPortal && status?.reason && (
             <p className="mt-0.5 opacity-90">{status.reason}</p>
           )}
-          <p className="mt-0.5 opacity-80">
-            In-app sound/realtime alerts work only while open and are never counted as background push delivery.
+          <p className="mt-0.5 opacity-90">
+            {isFriendlyPortal
+              ? 'In-app bell & sound alerts work while the app is open. Ask the owner if you need closed-app alerts enabled.'
+              : 'In-app sound/realtime alerts work only while open and are never counted as background push delivery.'}
           </p>
         </div>
       </div>
 
-      {/* 5 Honest Diagnostic Status Rows */}
+      {/* Honest Status Rows */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
         <div className={`rounded-xl p-3 ${rowClass}`}>
-          <div className={`text-[11px] font-semibold ${mutedText}`}>Browser / OS Permission</div>
+          <div className={`text-[11px] font-semibold ${mutedText}`}>
+            {isFriendlyPortal ? 'Alert Status' : 'Browser / OS Permission'}
+          </div>
           <div className={`font-extrabold mt-0.5 ${permBadge.tone}`}>{permBadge.label}</div>
         </div>
 
         <div className={`rounded-xl p-3 ${rowClass}`}>
-          <div className={`text-[11px] font-semibold ${mutedText}`}>Device FCM Token</div>
+          <div className={`text-[11px] font-semibold ${mutedText}`}>
+            {isFriendlyPortal ? 'Phone Registration' : 'Device FCM Token'}
+          </div>
           <div
             className={`font-extrabold mt-0.5 flex items-center gap-1.5 ${
               status?.tokenRegistered
@@ -291,17 +311,23 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
             <Smartphone className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">
               {status?.tokenRegistered
-                ? `Registered (${status.tokenPreview || 'active'})`
-                : status?.vapidConfigured === false
-                  ? 'Not registered (VAPID key missing)'
-                  : 'Not registered'}
+                ? isFriendlyPortal
+                  ? 'Registered on this phone'
+                  : `Registered (${status.tokenPreview || 'active'})`
+                : isFriendlyPortal
+                  ? 'Not registered yet'
+                  : status?.vapidConfigured === false
+                    ? 'Not registered (VAPID key missing)'
+                    : 'Not registered'}
             </span>
           </div>
         </div>
 
         <div className={`rounded-xl p-3 ${rowClass} flex items-center justify-between gap-2`}>
           <div>
-            <div className={`text-[11px] font-semibold ${mutedText}`}>Notifications Enabled</div>
+            <div className={`text-[11px] font-semibold ${mutedText}`}>
+              {isFriendlyPortal ? 'Sound & Alerts' : 'Notifications Enabled'}
+            </div>
             <div className="font-extrabold mt-0.5">
               {status?.enabled ? 'Enabled' : 'Disabled / Muted'}
             </div>
@@ -323,7 +349,9 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
         </div>
 
         <div className={`rounded-xl p-3 ${rowClass}`}>
-          <div className={`text-[11px] font-semibold ${mutedText}`}>Backend FCM Server Key</div>
+          <div className={`text-[11px] font-semibold ${mutedText}`}>
+            {isFriendlyPortal ? 'Order Alert Service' : 'Backend FCM Server Key'}
+          </div>
           <div
             className={`font-extrabold mt-0.5 flex items-center gap-1.5 ${
               status?.fcmPushConfigured
@@ -334,12 +362,12 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
             {status?.fcmPushConfigured ? (
               <>
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                <span>Configured (FCM HTTP v1)</span>
+                <span>{isFriendlyPortal ? 'Ready' : 'Configured (FCM HTTP v1)'}</span>
               </>
             ) : (
               <>
                 <XCircle className="w-3.5 h-3.5 shrink-0" />
-                <span>Not configured on server</span>
+                <span>{isFriendlyPortal ? 'Pending owner setup' : 'Not configured on server'}</span>
               </>
             )}
           </div>
@@ -401,10 +429,14 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
         >
           <Bell className="w-3.5 h-3.5" />
           {busyAction === 'register'
-            ? 'Registering...'
+            ? 'Enabling...'
             : status?.tokenRegistered
-              ? 'Refresh Device Token'
-              : 'Enable & Register Device'}
+              ? isFriendlyPortal
+                ? 'Refresh Alerts'
+                : 'Refresh Device Token'
+              : isFriendlyPortal
+                ? 'Enable Alerts'
+                : 'Enable & Register Device'}
         </button>
 
         {portal === 'admin' && (

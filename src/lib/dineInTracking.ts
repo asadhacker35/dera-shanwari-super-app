@@ -12,13 +12,36 @@ export const DINE_IN_STATUS_STEPS: readonly DineInTrackingStep[] = [
 ] as const;
 
 export function shouldPromoteOrderToPreparingOnKitchenPrint(
-  order: Pick<OrderRecord, 'status' | 'operationalState'>,
+  order: Pick<OrderRecord, 'status' | 'operationalState' | 'readyAt' | 'dispatchedAt' | 'completedAt'>,
 ): boolean {
   const status = String(order.status || '').toLowerCase();
-  if (status === 'new' || status === 'pending' || status === 'accepted') {
-    return true;
+  if (
+    status === 'preparing' ||
+    status === 'ready' ||
+    status === 'dispatched' ||
+    status === 'out_for_delivery' ||
+    status === 'delivered' ||
+    status === 'completed' ||
+    status === 'cancelled'
+  ) {
+    return false;
   }
-  return order.operationalState === 'NEW' || order.operationalState === 'CONFIRMED';
+  const op = String(order.operationalState || '').toUpperCase();
+  if (
+    op === 'PREPARING' ||
+    op === 'READY' ||
+    op === 'DISPATCHED' ||
+    op === 'OUT_FOR_DELIVERY' ||
+    op === 'DELIVERED' ||
+    op === 'COMPLETED' ||
+    op === 'CANCELLED'
+  ) {
+    return false;
+  }
+  if (order.readyAt || order.dispatchedAt || order.completedAt) {
+    return false;
+  }
+  return status === 'new' || status === 'pending' || status === 'accepted' || op === 'NEW' || op === 'CONFIRMED';
 }
 
 export function buildKitchenPrintTrackingPatch(
@@ -37,6 +60,9 @@ export function buildKitchenPrintTrackingPatch(
     | 'guestCount'
     | 'preparationStartedAt'
     | 'acceptedAt'
+    | 'readyAt'
+    | 'dispatchedAt'
+    | 'completedAt'
   >,
   orderDocId: string,
   nowIso: string,

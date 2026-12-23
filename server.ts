@@ -2598,6 +2598,337 @@ server.listen(PORT, '127.0.0.1', () => {
   res.send(script);
 });
 
+// ---------------------------------------------------------------------------
+// Phone-Only Rider Authentication & Delivery Dispatch Proxy (No Google Needed)
+// ---------------------------------------------------------------------------
+const RIDER_SESSION_SECRET_KEY =
+  process.env.RIDER_SESSION_SECRET ||
+  process.env.SESSION_SECRET ||
+  crypto.randomBytes(32).toString('hex');
+
+function normalizePkRiderPhone(raw: unknown): string {
+  const digits = String(raw || '').replace(/\D+/g, '');
+  if (digits.startsWith('92') && digits.length === 12) return `0${digits.slice(2)}`;
+  if (digits.startsWith('3') && digits.length === 10) return `0${digits}`;
+  return digits;
+}
+
+function signRiderSessionToken(riderId: string, phone: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({riderId, phone, iat: Date.now()}),
+    'utf8',
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', RIDER_SESSION_SECRET_KEY)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyRiderSessionToken(token: string): {riderId: string; phone: string} | null {
+  try {
+    const parts = String(token || '').split('.');
+    if (parts.length !== 2) return null;
+    const [payload, sig] = parts;
+    const expected = crypto
+      .createHmac('sha256', RIDER_SESSION_SECRET_KEY)
+      .update(payload)
+      .digest('base64url');
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expected);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return null;
+    }
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      riderId?: string;
+      phone?: string;
+    };
+    if (!parsed.riderId || !parsed.phone) return null;
+    return {riderId: parsed.riderId, phone: parsed.phone};
+  } catch {
+    return null;
+  }
+}
+
+function extractRiderToken(req: Request): string {
+  const authHeader = String(req.headers.authorization || '');
+  if (authHeader.startsWith('Bearer ')) return authHeader.slice(7).trim();
+  const alt = String(req.headers['x-rider-session'] || '').trim();
+  return alt;
+}
+
+// Submit phone-only rider request or log right back in if already approved
+app.post('/api/rider/phone/request', async (req: Request, res: Response) => {
+  try {
+    const adminDb = getAdminFirestoreInstance();
+    if (!adminDb) {
+      res.status(503).json({
+        ok: false,
+        error: 'Server database connection is temporarily unavailable. Try again or sign in with Google.',
+      });
+      return;
+    }
+    const cleanName = String(req.body?.name || '').trim().slice(0, 120);
+    const cleanPhone = normalizePkRiderPhone(req.body?.phone);
+    const cleanVehicle = String(req.body?.vehicleType || 'Bike').trim().slice(0, 60) || 'Bike';
+    const cleanPlate = String(req.body?.plateNumber || '').trim().toUpperCase().slice(0, 40);
+
+    if (cleanPhone.length < 10 || cleanPhone.length > 13) {
+      res.status(400).json({ok: false, error: 'Enter a valid mobile number (e.g. 03001234567).'});
+      return;
+    }
+
+    const riderId = `rider_${cleanPhone}`;
+    const riderRef = adminDb.collection('riders').doc(riderId);
+    let snap = await riderRef.get();
+
+    // Also match an existing rider record created with the same phone number (any format)
+    if (!snap.exists) {
+      const byPhone = await adminDb.collection('riders').where('phone', '==', cleanPhone).limit(1).get();
+      if (!byPhone.empty) {
+        snap = byPhone.docs[0];
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    if (snap.exists) {
+      const existing = snap.data() as Record<string, unknown>;
+      const existingId = snap.id;
+      const status = String(existing.status || 'pending');
+      const updates: Record<string, unknown> = {
+        authMethod: 'phone',
+        updatedAt: nowIso,
+      };
+      if (cleanName) updates.name = cleanName;
+      if (cleanVehicle) updates.vehicleType = cleanVehicle;
+      if (cleanPlate) updates.plateNumber = cleanPlate;
+      if (status !== 'approved' && status !== 'suspended') {
+        updates.status = 'pending';
+      }
+      await adminDb.collection('riders').doc(existingId).set(updates, {merge: true});
+      const updated: Record<string, unknown> = {...existing, ...updates, id: existingId};
+      const sessionToken = signRiderSessionToken(existingId, cleanPhone);
+      res.json({
+        ok: true,
+        status: String(updated.status || 'pending'),
+        rider: updated,
+        riderSessionToken: sessionToken,
+      });
+      return;
+    }
+
+    if (!cleanName) {
+      res.status(400).json({ok: false, error: 'Please enter your full name.'});
+      return;
+    }
+    if (!cleanPlate) {
+      res.status(400).json({ok: false, error: 'Please enter your bike / scooter plate number.'});
+      return;
+    }
+
+    const newRider: Record<string, unknown> = {
+      id: riderId,
+      name: cleanName,
+      phone: cleanPhone,
+      vehicleType: cleanVehicle,
+      plateNumber: cleanPlate,
+      authMethod: 'phone',
+      status: 'pending',
+      isOnline: false,
+      totalDeliveries: 0,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await riderRef.set(newRider, {merge: true});
+    const sessionToken = signRiderSessionToken(riderId, cleanPhone);
+    res.json({
+      ok: true,
+      status: 'pending',
+      rider: newRider,
+      riderSessionToken: sessionToken,
+    });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to submit rider request.',
+    });
+  }
+});
+
+// Poll approval status & load live assigned deliveries for phone-authenticated rider
+app.get('/api/rider/phone/status', async (req: Request, res: Response) => {
+  try {
+    const token = extractRiderToken(req);
+    const verified = verifyRiderSessionToken(token);
+    if (!verified) {
+      res.status(401).json({ok: false, error: 'Rider session expired. Enter your phone number to reconnect.'});
+      return;
+    }
+    const adminDb = getAdminFirestoreInstance();
+    if (!adminDb) {
+      res.status(503).json({ok: false, error: 'Server database unavailable.'});
+      return;
+    }
+    const snap = await adminDb.collection('riders').doc(verified.riderId).get();
+    if (!snap.exists) {
+      res.status(404).json({ok: false, status: 'deleted', error: 'Rider account was removed by Admin.'});
+      return;
+    }
+    const rider: Record<string, unknown> = {id: snap.id, ...(snap.data() as Record<string, unknown>)};
+    const status = String(rider.status || 'pending');
+    let assignments: Record<string, unknown>[] = [];
+    if (status === 'approved') {
+      const aSnap = await adminDb
+        .collection('riderAssignments')
+        .where('riderId', '==', verified.riderId)
+        .limit(60)
+        .get();
+      assignments = aSnap.docs
+        .map((d) => ({id: d.id, ...(d.data() as Record<string, unknown>)}) as Record<string, unknown>)
+        .sort((a, b) => String(b.assignedAt || b.updatedAt || '').localeCompare(String(a.assignedAt || a.updatedAt || '')));
+    }
+    res.json({ok: true, status, rider, assignments});
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to check rider status.',
+    });
+  }
+});
+
+// Toggle online status & update live GPS for phone-authenticated rider
+app.post('/api/rider/phone/online', async (req: Request, res: Response) => {
+  try {
+    const verified = verifyRiderSessionToken(extractRiderToken(req));
+    if (!verified) {
+      res.status(401).json({ok: false, error: 'Unauthorized rider session.'});
+      return;
+    }
+    const adminDb = getAdminFirestoreInstance();
+    if (!adminDb) {
+      res.status(503).json({ok: false, error: 'Server database unavailable.'});
+      return;
+    }
+    const riderRef = adminDb.collection('riders').doc(verified.riderId);
+    const snap = await riderRef.get();
+    if (!snap.exists || String(snap.data()?.status) !== 'approved') {
+      res.status(403).json({ok: false, error: 'Rider account is not approved.'});
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const patch: Record<string, unknown> = {updatedAt: nowIso, lastSeenAt: nowIso};
+    if (typeof req.body?.isOnline === 'boolean') patch.isOnline = req.body.isOnline;
+    if (typeof req.body?.lat === 'number' && Number.isFinite(req.body.lat)) patch.lastLat = req.body.lat;
+    if (typeof req.body?.lng === 'number' && Number.isFinite(req.body.lng)) patch.lastLng = req.body.lng;
+    if (typeof req.body?.accuracy === 'number' && Number.isFinite(req.body.accuracy)) {
+      patch.locationAccuracyMeters = req.body.accuracy;
+    }
+    await riderRef.set(patch, {merge: true});
+    res.json({ok: true, patch});
+  } catch (err) {
+    res.status(500).json({ok: false, error: err instanceof Error ? err.message : 'Failed to update online state.'});
+  }
+});
+
+// Update assignment status for phone-authenticated rider (strict riderId ownership check)
+app.post('/api/rider/phone/assignment/:id', async (req: Request, res: Response) => {
+  try {
+    const verified = verifyRiderSessionToken(extractRiderToken(req));
+    if (!verified) {
+      res.status(401).json({ok: false, error: 'Unauthorized rider session.'});
+      return;
+    }
+    const adminDb = getAdminFirestoreInstance();
+    if (!adminDb) {
+      res.status(503).json({ok: false, error: 'Server database unavailable.'});
+      return;
+    }
+    const assignmentId = String(req.params.id || '').trim();
+    const nextStatus = String(req.body?.status || '').trim();
+    const ALLOWED = new Set(['accepted', 'picked_up', 'arrived_customer', 'delivered', 'delivery_failed']);
+    if (!assignmentId || !ALLOWED.has(nextStatus)) {
+      res.status(400).json({ok: false, error: 'Invalid assignment status transition.'});
+      return;
+    }
+    const riderSnap = await adminDb.collection('riders').doc(verified.riderId).get();
+    if (!riderSnap.exists || String(riderSnap.data()?.status) !== 'approved') {
+      res.status(403).json({ok: false, error: 'Rider account is not approved.'});
+      return;
+    }
+    const assignmentRef = adminDb.collection('riderAssignments').doc(assignmentId);
+    const aSnap = await assignmentRef.get();
+    if (!aSnap.exists) {
+      res.status(404).json({ok: false, error: 'Assignment not found.'});
+      return;
+    }
+    const assignment = aSnap.data() as Record<string, unknown>;
+    if (String(assignment.riderId || '') !== verified.riderId) {
+      res.status(403).json({ok: false, error: 'This delivery belongs to another rider.'});
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const aPatch: Record<string, unknown> = {status: nextStatus, updatedAt: nowIso};
+    const oPatch: Record<string, unknown> = {updatedAt: nowIso};
+    let publicStatus: string | undefined;
+
+    if (nextStatus === 'accepted') {
+      aPatch.acceptedAt = nowIso;
+      oPatch.riderAcceptedAt = nowIso;
+    } else if (nextStatus === 'picked_up') {
+      aPatch.pickedUpAt = nowIso;
+      oPatch.status = 'dispatched';
+      oPatch.operationalState = 'OUT_FOR_DELIVERY';
+      oPatch.dispatchedAt = nowIso;
+      publicStatus = 'dispatched';
+    } else if (nextStatus === 'arrived_customer') {
+      aPatch.arrivedAt = nowIso;
+      oPatch.status = 'dispatched';
+      publicStatus = 'dispatched';
+    } else if (nextStatus === 'delivered') {
+      aPatch.deliveredAt = nowIso;
+      const isOnlinePaid =
+        String(assignment.paymentStatus || '').toLowerCase() === 'paid' ||
+        Number(req.body?.totalPkr ?? assignment.totalPkr ?? 0) <= 0;
+      oPatch.status = isOnlinePaid ? 'completed' : 'delivered';
+      oPatch.operationalState = isOnlinePaid ? 'COMPLETED' : 'DELIVERED';
+      oPatch.deliveredAt = nowIso;
+      if (isOnlinePaid) oPatch.completedAt = nowIso;
+      else if (typeof req.body?.codCollectedPkr === 'number') {
+        aPatch.codCollectedPkr = req.body.codCollectedPkr;
+        aPatch.cashHandoverStatus = 'submitted_by_rider';
+        oPatch.codCollectedPkr = req.body.codCollectedPkr;
+        oPatch.codCollectionStatus = 'submitted_by_rider';
+      }
+      publicStatus = oPatch.status as string;
+      const prevCount = Number(riderSnap.data()?.totalDeliveries || 0);
+      await adminDb.collection('riders').doc(verified.riderId).set(
+        {totalDeliveries: prevCount + 1, updatedAt: nowIso},
+        {merge: true},
+      );
+    } else if (nextStatus === 'delivery_failed') {
+      const reason = String(req.body?.failureReason || 'Customer unreachable').trim().slice(0, 200);
+      aPatch.failureReason = reason;
+      oPatch.riderFailureReason = reason;
+      oPatch.needsAdminReview = true;
+    }
+
+    await assignmentRef.set(aPatch, {merge: true});
+    const orderId = String(assignment.orderId || '');
+    if (orderId) {
+      await adminDb.collection('orders').doc(orderId).set(oPatch, {merge: true}).catch(() => {});
+      if (publicStatus) {
+        await adminDb.collection('publicOrderTracking').doc(orderId).set(
+          {status: publicStatus, updatedAt: nowIso},
+          {merge: true},
+        ).catch(() => {});
+      }
+    }
+    res.json({ok: true, status: nextStatus, updatedAt: nowIso});
+  } catch (err) {
+    res.status(500).json({ok: false, error: err instanceof Error ? err.message : 'Unable to update delivery.'});
+  }
+});
+
 export async function startServer() {
   const httpServer = http.createServer(app);
 

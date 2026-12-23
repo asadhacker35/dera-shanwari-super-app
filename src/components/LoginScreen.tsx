@@ -31,7 +31,7 @@ export const LoginScreen: React.FC<{
     logout,
     settings,
   } = useAdminData();
-  const logoSrc = safeExternalUrl(settings.logoUrl);
+  const logoSrc = safeExternalUrl(settings.logoUrl) || './branding/admin/admin-icon-192.png';
 
   const envInfo = useMemo(() => {
     if (typeof window === 'undefined') {
@@ -105,81 +105,11 @@ export const LoginScreen: React.FC<{
     }
   };
 
+  const [helpOpen, setHelpOpen] = useState(false);
   const showUnauthorizedCard = !envInfo.isFile && domainAuthorized === false;
 
   const extraAlerts = (
     <div className="space-y-2.5">
-      {envInfo.isFile && (
-        <div className="rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/10 p-3.5 text-xs text-amber-900 dark:text-amber-100 space-y-2.5">
-          <div className="flex items-start gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0 mt-0.5" />
-            <div className="space-y-1 leading-relaxed">
-              <p className="font-semibold">Local file preview detected (file://)</p>
-              <p>
-                Google Sign-In cannot run from a local folder path. Open the live hosted Admin
-                website or try Explore Demo below.
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <a
-              href={LIVE_ADMIN_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 transition"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>Open Live Admin</span>
-            </a>
-            <button
-              type="button"
-              onClick={() => void copyValue(LIVE_ADMIN_URL, 'live-url')}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-white dark:bg-slate-900 text-amber-800 dark:text-amber-200 font-medium hover:bg-amber-100 dark:hover:bg-amber-500/15 transition cursor-pointer"
-            >
-              {copiedText === 'live-url' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copiedText === 'live-url' ? 'Copied' : 'Copy Live URL'}</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {showUnauthorizedCard && (
-        <div className="rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/10 p-3.5 text-xs text-amber-900 dark:text-amber-100 space-y-2.5">
-          <div className="flex items-start gap-2">
-            <Globe className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0 mt-0.5" />
-            <div className="space-y-1 leading-relaxed">
-              <p className="font-semibold">Domain not yet authorized in Firebase</p>
-              <p>
-                Add{' '}
-                <code className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-amber-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono">
-                  {envInfo.hostname}
-                </code>{' '}
-                in Firebase Console → Authentication → Settings → Authorized domains.
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => void copyValue(envInfo.hostname, 'domain')}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 transition cursor-pointer"
-            >
-              {copiedText === 'domain' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copiedText === 'domain' ? 'Domain Copied' : `Copy ${envInfo.hostname}`}</span>
-            </button>
-            <a
-              href={FIREBASE_AUTH_SETTINGS_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-white dark:bg-slate-900 text-amber-900 dark:text-amber-100 font-medium hover:bg-amber-100 transition"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>Firebase Auth Settings</span>
-            </a>
-          </div>
-        </div>
-      )}
-
       {user && !isOwner && (
         <div
           data-testid="admin-access-denied"
@@ -214,6 +144,95 @@ export const LoginScreen: React.FC<{
         <div className="rounded-lg border border-red-200 dark:border-red-500/35 bg-red-50 dark:bg-red-950/30 p-3.5 text-xs text-red-800 dark:text-red-200 flex items-start gap-2.5">
           <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
           <p className="leading-relaxed font-medium">{authError}</p>
+        </div>
+      )}
+
+      {(envInfo.isFile || showUnauthorizedCard || !envInfo.isFile) && (
+        <div className="rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] text-xs">
+          <button
+            type="button"
+            onClick={() => setHelpOpen((v) => !v)}
+            className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-medium text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] cursor-pointer"
+          >
+            <span>Need help signing in?</span>
+            <span>{helpOpen ? 'Hide' : 'Show'}</span>
+          </button>
+          {helpOpen && (
+            <div className="px-3 pb-3 pt-1 space-y-2.5 border-t border-[var(--ds-border)] text-[var(--ds-text-muted)]">
+              {envInfo.isFile && (
+                <div className="space-y-2">
+                  <p className="font-semibold text-[var(--ds-text)]">Local file preview detected (file://)</p>
+                  <p className="leading-relaxed">
+                    Google Sign-In cannot run from a local folder path. Open the live hosted Admin website.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <a
+                      href={LIVE_ADMIN_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--ds-primary)] text-[var(--ds-primary-text)] font-semibold"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Open Live Admin</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => void copyValue(LIVE_ADMIN_URL, 'live-url')}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] font-medium cursor-pointer"
+                    >
+                      {copiedText === 'live-url' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedText === 'live-url' ? 'Copied' : 'Copy Live URL'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {showUnauthorizedCard && (
+                <div className="space-y-2">
+                  <div className="flex items-start gap-2">
+                    <Globe className="w-4 h-4 text-[var(--ds-warning)] shrink-0 mt-0.5" />
+                    <p className="leading-relaxed">
+                      Add <code className="px-1 py-0.5 rounded bg-[var(--ds-surface)] border border-[var(--ds-border)] font-mono text-[var(--ds-text)]">{envInfo.hostname}</code> in Firebase Console → Authentication → Settings → Authorized domains.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void copyValue(envInfo.hostname, 'domain')}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] font-medium cursor-pointer"
+                    >
+                      {copiedText === 'domain' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedText === 'domain' ? 'Copied' : `Copy ${envInfo.hostname}`}</span>
+                    </button>
+                    <a
+                      href={FIREBASE_AUTH_SETTINGS_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] font-medium"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Firebase Auth Settings</span>
+                    </a>
+                  </div>
+                </div>
+              )}
+
+              {!envInfo.isFile && (
+                <div className="space-y-1.5">
+                  <p className="leading-relaxed">
+                    Sign in with the owner Google account (<span className="font-mono text-[var(--ds-text)]">{SUPER_ADMIN_EMAIL}</span>). If the popup is blocked on mobile, use redirect sign-in below.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void signInWithGoogleRedirect()}
+                    className="h-8 px-3 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] font-medium cursor-pointer"
+                  >
+                    Use redirect sign-in
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

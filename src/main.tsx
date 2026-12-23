@@ -1,5 +1,10 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import {
+  classifyMapsErrorMessage,
+  markGmpAuthFailed,
+  markGmpQuotaExceeded,
+} from './lib/mapsGuard';
 import './index.css';
 
 declare global {
@@ -15,23 +20,36 @@ const BUILD_VERSION = String(import.meta.env.VITE_BUILD_VERSION || 'dev');
 
 // Google Maps Platform auth & quota listeners (never conflate key errors with quota exhaustion)
 window.gm_authFailure = () => {
-  window.dispatchEvent(new CustomEvent('gmp-auth-error'));
+  markGmpAuthFailed();
 };
-const origConsoleError = console.error;
-console.error = (...args: unknown[]) => {
-  origConsoleError.apply(console, args);
-  const msg = args.map((a) => String(a)).join(' ');
-  if (
-    msg.includes('InvalidKeyMapError') ||
-    msg.includes('ApiNotActivatedMapError') ||
-    msg.includes('RefererNotAllowedMapError') ||
-    msg.includes('MissingKeyMapError')
-  ) {
-    window.dispatchEvent(new CustomEvent('gmp-auth-error'));
-  } else if (msg.includes('OverQuotaMapError') || msg.includes('QuotaExceededError')) {
-    window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-  }
-};
+if (!window.__GMP_ERROR_HOOKED__) {
+  window.__GMP_ERROR_HOOKED__ = true;
+  const origConsoleError = console.error;
+  console.error = (...args: unknown[]) => {
+    const msg = args
+      .map((a) => {
+        if (a instanceof Error) return `${a.message} ${a.stack || ''}`;
+        return String(a);
+      })
+      .join(' ');
+    const kind = classifyMapsErrorMessage(msg);
+    if (kind === 'auth') {
+      markGmpAuthFailed();
+    } else if (kind === 'quota') {
+      markGmpQuotaExceeded();
+    }
+    origConsoleError.apply(console, args);
+  };
+  window.addEventListener('error', (evt) => {
+    const stack = evt.error instanceof Error ? evt.error.stack || '' : '';
+    const kind = classifyMapsErrorMessage(`${evt.message || ''} ${stack}`, evt.filename || '');
+    if (kind === 'auth') {
+      markGmpAuthFailed();
+    } else if (kind === 'quota') {
+      markGmpQuotaExceeded();
+    }
+  });
+}
 
 // Build-version check: auto-clear cache once and reload if /version.json differs from loaded bundle
 async function checkBuildVersionOnce(): Promise<void> {

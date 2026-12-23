@@ -152,6 +152,50 @@ function playRiderChime() {
   playConfiguredAlertSound({portal: 'rider', kind: 'rider_dispatch'});
 }
 
+const RIDER_PHONE_SESSION_KEY = 'dera_rider_phone_session_v1';
+
+interface RiderPhoneSession {
+  riderId: string;
+  phone: string;
+  token: string;
+  rider: RiderRecord;
+}
+
+function readStoredRiderPhoneSession(): RiderPhoneSession | null {
+  try {
+    const raw = window.localStorage.getItem(RIDER_PHONE_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<RiderPhoneSession>;
+    if (
+      parsed &&
+      typeof parsed.riderId === 'string' &&
+      parsed.riderId.trim() &&
+      typeof parsed.phone === 'string' &&
+      typeof parsed.token === 'string' &&
+      parsed.token.trim() &&
+      parsed.rider &&
+      typeof parsed.rider === 'object'
+    ) {
+      return parsed as RiderPhoneSession;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function saveStoredRiderPhoneSession(session: RiderPhoneSession | null): void {
+  try {
+    if (!session) {
+      window.localStorage.removeItem(RIDER_PHONE_SESSION_KEY);
+    } else {
+      window.localStorage.setItem(RIDER_PHONE_SESSION_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export const RiderApp: React.FC<RiderAppProps> = ({
   onExploreDemo,
   onBackToCustomer,
@@ -164,30 +208,25 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
   const [profile, setProfile] = useState<RiderRecord | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
+  const [phoneSession, setPhoneSession] = useState<RiderPhoneSession | null>(() =>
+    readStoredRiderPhoneSession(),
+  );
+  const [phoneStatusChecked, setPhoneStatusChecked] = useState<boolean>(false);
+  const [phoneFormName, setPhoneFormName] = useState('');
+  const [phoneFormNumber, setPhoneFormNumber] = useState('');
+  const [phoneFormVehicle, setPhoneFormVehicle] = useState('Bike');
+  const [phoneFormPlate, setPhoneFormPlate] = useState('');
+  const [phoneBusy, setPhoneBusy] = useState(false);
+  const [phoneError, setPhoneError] = useState('');
+
   const [fastRiderOk] = useState<boolean>(() =>
     Boolean(auth.currentUser && readValidFastSessionMarker('rider', auth.currentUser.uid)),
   );
   const [assignments, setAssignments] = useState<RiderAssignment[]>([]);
 
-  useEffect(() => {
-    if (!authReady) return;
-    if (!user) {
-      clearFastSessionMarker('rider');
-      return;
-    }
-    if (profileLoaded && user.email) {
-      if (profile?.status === 'approved' || isPrimaryOwnerEmail(user.email)) {
-        saveFastSessionMarker({
-          uid: user.uid,
-          email: user.email,
-          role: 'rider',
-          portal: 'rider',
-        });
-      } else {
-        clearFastSessionMarker('rider');
-      }
-    }
-  }, [authReady, profileLoaded, user, profile?.status]);
+  const isPhoneMode = Boolean(!user && phoneSession);
+  const activeRiderId = user ? user.uid : (phoneSession?.riderId || '');
+  const effectiveProfile = user ? profile : (phoneSession?.rider || null);
 
   const [activeTab, setActiveTab] = useState<RiderTab>('orders');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -240,6 +279,50 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     getNotificationPermissionState(),
   );
 
+  const riderEffectiveRoles = useMemo(
+    () => (gmailAuthEntry ? resolveEffectiveRoles(gmailAuthEntry) : []),
+    [gmailAuthEntry],
+  );
+  const isGmailPreAuthorizedRider = Boolean(
+    user &&
+      gmailAuthEntry &&
+      gmailAuthEntry.active === true &&
+      gmailAuthEntry.status === 'active' &&
+      (riderEffectiveRoles.includes('rider') || riderEffectiveRoles.includes('owner')),
+  );
+  const isEffectiveApproved = Boolean(
+    effectiveProfile?.status === 'approved' ||
+      (user?.email && isPrimaryOwnerEmail(user.email)) ||
+      isGmailPreAuthorizedRider,
+  );
+
+  // Persist fast session marker & self-heal stale rider status doc when Gmail RBAC is already active
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      if (!phoneSession) clearFastSessionMarker('rider');
+      return;
+    }
+    if (profileLoaded && user.email) {
+      if (isEffectiveApproved) {
+        saveFastSessionMarker({
+          uid: user.uid,
+          email: user.email,
+          role: 'rider',
+          portal: 'rider',
+        });
+        if (profile && profile.status !== 'approved' && isGmailPreAuthorizedRider) {
+          void updateDoc(doc(db, 'riders', user.uid), {
+            status: 'approved',
+            updatedAt: new Date().toISOString(),
+          }).catch(() => {});
+        }
+      } else {
+        clearFastSessionMarker('rider');
+      }
+    }
+  }, [authReady, isEffectiveApproved, isGmailPreAuthorizedRider, phoneSession, profile, profileLoaded, user]);
+
   const seenAssignmentIdsRef = useRef<Set<string>>(new Set());
   const initialAssignmentsLoadedRef = useRef(false);
   const lastGpsPushMsRef = useRef(0);
@@ -250,6 +333,68 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   const showToast = useCallback((type: 'success' | 'error' | 'info', text: string) => {
     setToast({type, text});
   }, []);
+
+  // Poll server proxy for phone-only riders (auto-unlocks on approval & fetches live assignments)
+  const refreshPhoneRiderStatus = useCallback(
+    async (sessionOverride?: RiderPhoneSession) => {
+      const target = sessionOverride ?? phoneSession;
+      if (!target || user) return;
+      try {
+        const res = await fetch('/api/rider/phone/status', {
+          headers: {Authorization: `Bearer ${target.token}`},
+        });
+        if (res.status === 401 || res.status === 404) {
+          const data = (await res.json().catch(() => ({}))) as {error?: string};
+          saveStoredRiderPhoneSession(null);
+          setPhoneSession(null);
+          setAssignments([]);
+          setPhoneError(data.error || 'Session expired. Enter your phone number again.');
+          setPhoneStatusChecked(true);
+          return;
+        }
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          status?: string;
+          rider?: RiderRecord;
+          assignments?: RiderAssignment[];
+        };
+        if (res.ok && data.ok && data.rider) {
+          const nextStatus = data.rider.status || (data.status as RiderRecord['status']) || 'pending';
+          const updatedSession: RiderPhoneSession = {
+            ...target,
+            rider: {...target.rider, ...data.rider, status: nextStatus},
+          };
+          const prevStatus = target.rider.status;
+          setPhoneSession(updatedSession);
+          saveStoredRiderPhoneSession(updatedSession);
+          setRiderHasSyncedOnce(true);
+          setRiderLastSyncError(null);
+          if (Array.isArray(data.assignments)) {
+            setAssignments(data.assignments);
+          }
+          if (prevStatus !== 'approved' && nextStatus === 'approved') {
+            playRiderChime();
+            showToast('success', 'Approved! Welcome back — ready for deliveries.');
+          }
+        }
+      } catch {
+        // Keep current cached phone session while offline
+      } finally {
+        setPhoneStatusChecked(true);
+      }
+    },
+    [phoneSession, showToast, user],
+  );
+
+  useEffect(() => {
+    if (!isPhoneMode || !phoneSession) return;
+    void refreshPhoneRiderStatus(phoneSession);
+    const intervalMs = phoneSession.rider.status === 'approved' ? 10_000 : 4_000;
+    const id = window.setInterval(() => {
+      void refreshPhoneRiderStatus(phoneSession);
+    }, intervalMs);
+    return () => window.clearInterval(id);
+  }, [isPhoneMode, phoneSession?.token, phoneSession?.rider?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const refreshRiderPendingCount = useCallback(async () => {
     const items = await listOutboxItems('rider');
@@ -506,7 +651,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   }, [user]);
 
   useEffect(() => {
-    if (!user || !profile || profile.status !== 'approved') return;
+    if (!user || !profile || !isEffectiveApproved) return;
     const q = query(collection(db, 'riderAssignments'), where('riderId', '==', profile.id));
     return onSnapshot(
       q,
@@ -521,11 +666,11 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         recordOpsError('rider_assignments_listen', err);
       },
     );
-  }, [user, profile?.id, profile?.status]);
+  }, [user, profile?.id, isEffectiveApproved]);
 
   // Sync Web Push FCM token when approved via authenticated server registry
   const syncRiderFcmDevice = useCallback(async () => {
-    if (!user || !profile || profile.status !== 'approved') return;
+    if (!user || !profile || !isEffectiveApproved) return;
     if (getNotificationPermissionState() !== 'granted') return;
     try {
       const idToken = await user.getIdToken();
@@ -542,18 +687,18 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     } catch {
       setFcmStatus('fallback');
     }
-  }, [user, profile]);
+  }, [user, profile, isEffectiveApproved]);
 
   useEffect(() => {
     if (!user || !profile) return;
-    if (profile.status === 'suspended') {
+    if (profile.status === 'suspended' && !isEffectiveApproved) {
       void user
         .getIdToken()
         .then((idToken) => unregisterPortalPush({idToken, portal: 'rider'}))
         .catch(() => {});
       return;
     }
-    if (profile.status !== 'approved') return;
+    if (!isEffectiveApproved) return;
     if (notifPerm === 'granted') {
       void syncRiderFcmDevice();
     }
@@ -567,11 +712,12 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       cancelled = true;
       unsub?.();
     };
-  }, [user, profile, notifPerm, syncRiderFcmDevice]);
+  }, [user, profile, isEffectiveApproved, notifPerm, syncRiderFcmDevice]);
 
   // Hydrate cached rider assignments locally for offline continuity (live feed comes from Firebase Firestore realtime)
   useEffect(() => {
-    if (!user || !profile || profile.status !== 'approved') {
+    if (isPhoneMode) return;
+    if (!user || !profile || !isEffectiveApproved) {
       setAssignments([]);
       initialAssignmentsLoadedRef.current = false;
       seenAssignmentIdsRef.current.clear();
@@ -590,11 +736,11 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [user, profile]);
+  }, [user, profile, isEffectiveApproved, isPhoneMode]);
 
   const ownAssignments = useMemo(
-    () => (user ? assignments.filter((a) => a.riderId === user.uid) : []),
-    [assignments, user],
+    () => (activeRiderId ? assignments.filter((a) => a.riderId === activeRiderId) : []),
+    [assignments, activeRiderId],
   );
 
   const activeAssignments = useMemo(
@@ -649,7 +795,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       mode: LocationShareMode = 'single_snapshot',
       capturedAtIso?: string,
     ) => {
-      if (!user || !profile || profile.status !== 'approved') return;
+      if (!effectiveProfile || !isEffectiveApproved) return;
       if (!isValidLatLng(lat, lng)) return;
       const nowMs = Date.now();
       if (!force && nowMs - lastGpsPushMsRef.current < 9_000) return;
@@ -665,7 +811,19 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       setLocationMode(mode === 'live_tracking' ? 'live_tracking' : 'single_snapshot');
 
       try {
-        await updateDoc(doc(db, 'riders', profile.id), {
+        if (isPhoneMode && phoneSession) {
+          await fetch('/api/rider/phone/online', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${phoneSession.token}`,
+            },
+            body: JSON.stringify({lat, lng, accuracy: roundedAccuracy}),
+          });
+          return;
+        }
+        if (!user) return;
+        await updateDoc(doc(db, 'riders', effectiveProfile.id), {
           lastLat: lat,
           lastLng: lng,
           lastAccuracy: roundedAccuracy,
@@ -684,7 +842,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         recordOpsError('rider_gps_update', err);
       }
     },
-    [user, profile],
+    [effectiveProfile, isEffectiveApproved, isPhoneMode, phoneSession, user],
   );
 
   // Explicit 1-tap Share Location (single snapshot — never silently triggers live tracking)
@@ -729,7 +887,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       showToast('info', 'Live location sharing stopped.');
       return;
     }
-    if (!user || !profile || profile.status !== 'approved') return;
+    if (!effectiveProfile || !isEffectiveApproved) return;
     if (activeAssignments.length === 0) {
       showToast('info', 'Accept a delivery order before starting continuous live delivery tracking (or tap Share Location for a single pin).');
       return;
@@ -761,11 +919,11 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     setIsLiveSharing(true);
     setLocationMode('live_tracking');
     showToast('success', 'Live delivery tracking started. Sharing will auto-stop when delivery completes.');
-  }, [activeAssignments.length, isLiveSharing, profile, pushLiveGpsCoords, showToast, user]);
+  }, [activeAssignments.length, effectiveProfile, isEffectiveApproved, isLiveSharing, pushLiveGpsCoords, showToast]);
 
   // Consent-based Live GPS watcher — runs ONLY when Rider explicitly starts live sharing
   useEffect(() => {
-    if (!user || !profile || profile.status !== 'approved' || !isLiveSharing) {
+    if (!effectiveProfile || !isEffectiveApproved || !isLiveSharing) {
       if (gpsStatus === 'watching') setGpsStatus('idle');
       return;
     }
@@ -858,7 +1016,72 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     }
   };
 
+  const handlePhoneRiderSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPhoneError('');
+    const cleanPhone = normalizePkPhone(phoneFormNumber.trim());
+    if (cleanPhone.length < 10) {
+      setPhoneError('Enter a valid mobile number (e.g. 0300-1234567).');
+      return;
+    }
+    setPhoneBusy(true);
+    try {
+      const res = await fetch('/api/rider/phone/request', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          name: phoneFormName.trim(),
+          phone: cleanPhone,
+          vehicleType: phoneFormVehicle.trim() || 'Bike',
+          plateNumber: phoneFormPlate.trim().toUpperCase(),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        status?: string;
+        rider?: RiderRecord;
+        riderSessionToken?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.rider || !data.riderSessionToken) {
+        setPhoneError(data.error || 'Could not submit request. Please check details and try again.');
+        return;
+      }
+      const nextSession: RiderPhoneSession = {
+        riderId: data.rider.id,
+        phone: data.rider.phone || cleanPhone,
+        token: data.riderSessionToken,
+        rider: {
+          ...data.rider,
+          status: (data.status as RiderRecord['status']) || data.rider.status || 'pending',
+        },
+      };
+      saveStoredRiderPhoneSession(nextSession);
+      setPhoneSession(nextSession);
+      setPhoneStatusChecked(true);
+      if (nextSession.rider.status === 'approved') {
+        playRiderChime();
+        showToast('success', `Welcome back, ${nextSession.rider.name}! Ready for deliveries.`);
+        void refreshPhoneRiderStatus(nextSession);
+      } else {
+        showToast('success', 'Request sent to Admin! Once approved, this screen opens automatically.');
+      }
+    } catch (err) {
+      setPhoneError(err instanceof Error ? err.message : 'Network error. Check internet and try again.');
+    } finally {
+      setPhoneBusy(false);
+    }
+  };
+
   const handleManualSignOut = async () => {
+    if (isPhoneMode) {
+      saveStoredRiderPhoneSession(null);
+      setPhoneSession(null);
+      setAssignments([]);
+      setSelectedId(null);
+      clearFastSessionMarker('rider');
+      return;
+    }
     const idToken = await user?.getIdToken().catch(() => null);
     if (idToken) {
       await unregisterPortalPush({idToken, portal: 'rider'}).catch(() => {});
@@ -919,17 +1142,39 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   };
 
   const handleToggleOnline = async () => {
-    if (!user || !profile || profile.status !== 'approved') return;
+    if (!effectiveProfile || !isEffectiveApproved) return;
     setBusyAction('online');
     try {
-      const next = !profile.isOnline;
+      const next = !effectiveProfile.isOnline;
       const nowIso = new Date().toISOString();
-      await updateDoc(doc(db, 'riders', profile.id), {
-        isOnline: next,
-        lastSeenAt: nowIso,
-        updatedAt: nowIso,
-      });
-      setProfile((prev) => (prev ? {...prev, isOnline: next, lastSeenAt: nowIso} : prev));
+      if (isPhoneMode && phoneSession) {
+        const res = await fetch('/api/rider/phone/online', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${phoneSession.token}`,
+          },
+          body: JSON.stringify({isOnline: next}),
+        });
+        const data = (await res.json().catch(() => ({}))) as {ok?: boolean; error?: string};
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || 'Unable to update online status.');
+        }
+        const updatedSession: RiderPhoneSession = {
+          ...phoneSession,
+          rider: {...phoneSession.rider, isOnline: next, lastSeenAt: nowIso},
+        };
+        setPhoneSession(updatedSession);
+        saveStoredRiderPhoneSession(updatedSession);
+      } else {
+        if (!user) return;
+        await updateDoc(doc(db, 'riders', effectiveProfile.id), {
+          isOnline: next,
+          lastSeenAt: nowIso,
+          updatedAt: nowIso,
+        });
+        setProfile((prev) => (prev ? {...prev, isOnline: next, lastSeenAt: nowIso} : prev));
+      }
       showToast('success', next ? 'You are now ONLINE & sharing live GPS.' : 'You are now OFFLINE.');
       if (next && 'geolocation' in navigator) {
         navigator.geolocation.getCurrentPosition(
@@ -946,7 +1191,69 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     }
   };
 
+  const handlePhoneAssignmentAction = async (
+    assignment: RiderAssignment,
+    nextStatus: 'accepted' | 'picked_up' | 'arrived_customer' | 'delivered' | 'delivery_failed',
+    failureReason?: string,
+  ) => {
+    if (!phoneSession) return;
+    setBusyAction(`${assignment.id}_${nextStatus}`);
+    try {
+      const payInfo = getRiderPaymentDisplay(assignment);
+      const res = await fetch(`/api/rider/phone/assignment/${encodeURIComponent(assignment.id)}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${phoneSession.token}`,
+        },
+        body: JSON.stringify({
+          status: nextStatus,
+          ...(nextStatus === 'delivered' && payInfo.isCod ? {codCollectedPkr: payInfo.codAmountPkr} : {}),
+          ...(failureReason ? {failureReason} : {}),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {ok?: boolean; error?: string; updatedAt?: string};
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Could not update delivery status.');
+      }
+      const nowIso = data.updatedAt || new Date().toISOString();
+      setAssignments((prev) =>
+        prev.map((a) =>
+          a.id === assignment.id
+            ? {
+                ...a,
+                status: nextStatus === 'delivery_failed' ? 'failed' : nextStatus,
+                updatedAt: nowIso,
+                ...(failureReason ? {failureReason} : {}),
+              }
+            : a,
+        ),
+      );
+      setDeliveringTarget(null);
+      setFailingTarget(null);
+      showToast(
+        'success',
+        nextStatus === 'delivered'
+          ? payInfo.isCod
+            ? `COD Delivered! Submit Rs ${payInfo.codAmountPkr.toLocaleString('en-PK')} at Counter.`
+            : 'Online Paid order delivered!'
+          : nextStatus === 'picked_up'
+            ? 'Order picked up — now On The Way!'
+            : `Order updated: ${nextStatus.replace(/_/g, ' ')}`,
+      );
+      void refreshPhoneRiderStatus(phoneSession);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Unable to update delivery.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleAcceptAssignment = async (assignment: RiderAssignment) => {
+    if (isPhoneMode) {
+      await handlePhoneAssignmentAction(assignment, 'accepted');
+      return;
+    }
     if (!user || !profile) return;
     setBusyAction(`${assignment.id}_accepted`);
     const nowIso = new Date().toISOString();
@@ -973,6 +1280,11 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   };
 
   const handleDeclineAssignment = async (assignment: RiderAssignment, reason: string) => {
+    if (isPhoneMode) {
+      showToast('info', 'Call Counter / Admin to reassign this order.');
+      setDecliningTarget(null);
+      return;
+    }
     if (!user || !profile) return;
     const cleanReason = reason.trim();
     if (cleanReason.length < 3) {
@@ -1013,6 +1325,16 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     nextStatus: 'accepted' | 'arrived_restaurant' | 'picked_up' | 'arrived_customer' | 'delivered' | 'failed',
     options?: {failureReason?: string},
   ) => {
+    if (isPhoneMode) {
+      if (nextStatus === 'arrived_restaurant') {
+        await handlePhoneAssignmentAction(assignment, 'accepted');
+      } else if (nextStatus === 'failed') {
+        await handlePhoneAssignmentAction(assignment, 'delivery_failed', options?.failureReason);
+      } else {
+        await handlePhoneAssignmentAction(assignment, nextStatus);
+      }
+      return;
+    }
     if (!user || !profile) return;
     if (nextStatus === 'accepted') {
       await handleAcceptAssignment(assignment);
@@ -1215,65 +1537,184 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     );
   }
 
-  // Loading state (first login only)
-  if (!authReady) {
+  // Loading state (first login only, unless phone session already restored)
+  if (!authReady && !phoneSession) {
     return <StaffLoadingScreen label="Connecting Dera Shanwari Rider App..." />;
   }
 
-  // Sign-In screen (Unified Enterprise POS Shell + Explore Demo)
-  if (!user) {
+  // Phone-Only Primary Rider Login / Request Screen (NO Google Sign-In Required!)
+  if (!user && !phoneSession) {
     return (
-      <StaffLoginShell
-        portal="rider"
-        title="Dera Shanwari Rider"
-        logoSrc="./branding/rider/rider-icon-192.png"
-        signInLabel={authBusy ? 'Signing in...' : 'Sign in with Google'}
-        signInLoading={authBusy}
-        onSignIn={() => void handleGoogleLogin()}
-        onExploreDemo={onExploreDemo}
-        demoLabel="Try demo"
-        onBackToCustomer={onBackToCustomer || onOpenCustomerMenu}
-        extraAlerts={
-          authError ? (
-            <p role="alert" className="text-xs text-[var(--ds-danger)] text-center">
-              {authError}
+      <div className="min-h-screen bg-[var(--ds-bg)] text-[var(--ds-text)] flex flex-col items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-3xl bg-[var(--ds-surface)] border border-[var(--ds-border)] p-6 sm:p-7 space-y-5 shadow-xl">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <img
+                src="./branding/rider/rider-icon-192.png"
+                alt="Dera Shanwari Rider"
+                className="w-11 h-11 rounded-2xl object-cover border border-[var(--ds-border)] shrink-0"
+              />
+              <div className="min-w-0">
+                <h1 className="text-lg font-extrabold text-[var(--ds-text)] leading-tight">
+                  Dera Shanwari Rider
+                </h1>
+                <p className="text-xs text-[var(--ds-text-muted)]">
+                  Phone Number Login · No Google needed
+                </p>
+              </div>
+            </div>
+            <ThemeToggleButton
+              defaultMode="light"
+              className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer shrink-0"
+            />
+          </div>
+
+          <form onSubmit={(e) => void handlePhoneRiderSubmit(e)} className="space-y-3.5" data-testid="rider-phone-form">
+            <div>
+              <label htmlFor="rider-phone-name" className="text-xs font-semibold text-[var(--ds-text)] block mb-1">
+                Full Name
+              </label>
+              <input
+                id="rider-phone-name"
+                type="text"
+                value={phoneFormName}
+                onChange={(e) => setPhoneFormName(e.target.value)}
+                required
+                placeholder="e.g. Bilal Ahmed"
+                className="w-full h-11 px-3.5 rounded-xl bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-sm text-[var(--ds-text)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--ds-accent)]"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="rider-phone-number" className="text-xs font-semibold text-[var(--ds-text)] block mb-1">
+                Mobile / WhatsApp Number
+              </label>
+              <input
+                id="rider-phone-number"
+                type="tel"
+                value={phoneFormNumber}
+                onChange={(e) => setPhoneFormNumber(e.target.value)}
+                required
+                placeholder="0300-1234567"
+                className="w-full h-11 px-3.5 rounded-xl bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-sm font-mono text-[var(--ds-text)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--ds-accent)]"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="rider-phone-vehicle" className="text-xs font-semibold text-[var(--ds-text)] block mb-1">
+                  Vehicle
+                </label>
+                <select
+                  id="rider-phone-vehicle"
+                  value={phoneFormVehicle}
+                  onChange={(e) => setPhoneFormVehicle(e.target.value)}
+                  className="w-full h-11 px-3 rounded-xl bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-sm text-[var(--ds-text)] focus:outline-none focus:ring-2 focus:ring-[var(--ds-accent)]"
+                >
+                  <option value="Bike">Bike</option>
+                  <option value="Scooter">Scooter</option>
+                  <option value="Car">Car</option>
+                  <option value="Cycle">Cycle / E-Bike</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="rider-phone-plate" className="text-xs font-semibold text-[var(--ds-text)] block mb-1">
+                  Plate Number
+                </label>
+                <input
+                  id="rider-phone-plate"
+                  type="text"
+                  value={phoneFormPlate}
+                  onChange={(e) => setPhoneFormPlate(e.target.value)}
+                  required
+                  placeholder="RIW-4421"
+                  className="w-full h-11 px-3.5 rounded-xl bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-sm font-mono uppercase text-[var(--ds-text)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--ds-accent)]"
+                />
+              </div>
+            </div>
+
+            {phoneError && (
+              <p role="alert" className="rounded-xl border border-[var(--ds-danger)]/40 bg-[var(--ds-danger-bg)] px-3 py-2 text-xs font-medium text-[var(--ds-danger)]">
+                {phoneError}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              data-testid="rider-send-request-btn"
+              disabled={phoneBusy}
+              className="w-full h-12 rounded-xl bg-[var(--ds-primary)] hover:opacity-95 text-[var(--ds-primary-text)] font-bold text-sm cursor-pointer disabled:opacity-60 transition"
+            >
+              {phoneBusy ? 'Sending Request...' : 'Send Admin Request'}
+            </button>
+            <p className="text-[11px] text-center text-[var(--ds-text-muted)]">
+              Already approved by Admin? Enter the same phone number to sign right in.
             </p>
-          ) : undefined
-        }
-      />
+          </form>
+
+          <div className="pt-2 border-t border-[var(--ds-border)] space-y-2.5">
+            <button
+              type="button"
+              disabled={authBusy}
+              onClick={() => void handleGoogleLogin()}
+              className="w-full h-10 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] hover:opacity-90 text-[var(--ds-text)] font-semibold text-xs cursor-pointer disabled:opacity-60"
+            >
+              {authBusy ? 'Signing in...' : 'Or sign in with Google'}
+            </button>
+            {authError && (
+              <p role="alert" className="text-xs text-[var(--ds-danger)] text-center">
+                {authError}
+              </p>
+            )}
+            <div className="flex items-center justify-center gap-4 text-xs text-[var(--ds-text-muted)]">
+              {onExploreDemo && (
+                <button type="button" onClick={onExploreDemo} className="hover:text-[var(--ds-text)] underline cursor-pointer">
+                  Try demo
+                </button>
+              )}
+              {(onBackToCustomer || onOpenCustomerMenu) && (
+                <button
+                  type="button"
+                  onClick={onBackToCustomer || onOpenCustomerMenu}
+                  className="hover:text-[var(--ds-text)] underline cursor-pointer"
+                >
+                  Back to Menu
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
     );
   }
 
-  // Wait for profile fetch
-  if (!profileLoaded) {
+  // Wait for Google profile fetch (not needed for phone-only riders)
+  if (!isPhoneMode && !profileLoaded) {
     return <StaffLoadingScreen label="Loading your Rider profile..." />;
   }
 
-  // Registration screen (no riders/{uid} doc yet)
-  if (!profile) {
+  // Registration screen (Google user with no riders/{uid} doc yet AND not pre-authorized)
+  if (!isPhoneMode && user && !profile && !isEffectiveApproved) {
     const isOwner = Boolean(user.email && user.emailVerified && isPrimaryOwnerEmail(user.email));
     return (
-      <div className="min-h-screen bg-[var(--ds-surface)] text-slate-100 flex items-center justify-center p-4">
-        <div className="max-w-md w-full rounded-3xl bg-[var(--ds-surface)] border border-slate-800 p-6 space-y-5 shadow-2xl">
+      <div className="min-h-screen bg-[var(--ds-bg)] text-[var(--ds-text)] flex items-center justify-center p-4">
+        <div className="max-w-md w-full rounded-3xl bg-[var(--ds-surface)] border border-[var(--ds-border)] p-6 space-y-5 shadow-xl">
           <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
               <img
                 src="./branding/rider/rider-icon-192.png"
                 alt="Dera Rider"
-                className="w-10 h-10 rounded-2xl object-cover border border-emerald-400/35 bg-emerald-950 shrink-0"
+                className="w-10 h-10 rounded-2xl object-cover border border-[var(--ds-border)] shrink-0"
               />
-              <div>
-                <h1 className="text-lg font-black text-white">Rider Registration</h1>
-                <p className="text-xs text-slate-400 truncate max-w-[220px]">{user.email}</p>
+              <div className="min-w-0">
+                <h1 className="text-lg font-extrabold text-[var(--ds-text)]">Rider Registration</h1>
+                <p className="text-xs text-[var(--ds-text-muted)] truncate max-w-[220px]">{user.email}</p>
               </div>
             </div>
             <button
               type="button"
-              onClick={() => {
-                clearFastSessionMarker('rider');
-                void signOut(auth);
-              }}
-              className="p-2 rounded-xl bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+              onClick={() => void handleManualSignOut()}
+              className="p-2 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer"
               title="Sign Out"
             >
               <LogOut className="w-4 h-4" />
@@ -1282,45 +1723,46 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
           <form onSubmit={(e) => void handleRegisterRider(e, false)} className="space-y-3.5">
             <div>
-              <label className="text-xs font-semibold text-slate-300 block mb-1">Full Name</label>
+              <label className="text-xs font-semibold text-[var(--ds-text)] block mb-1">Full Name</label>
               <input
                 value={regName}
                 onChange={(e) => setRegName(e.target.value)}
                 required
                 placeholder="e.g. Bilal Ahmed"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white"
+                className="w-full h-11 px-3.5 rounded-xl bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-sm text-[var(--ds-text)]"
               />
             </div>
             <div>
-              <label className="text-xs font-semibold text-slate-300 block mb-1">Mobile / WhatsApp Number</label>
+              <label className="text-xs font-semibold text-[var(--ds-text)] block mb-1">Mobile / WhatsApp Number</label>
               <input
                 value={regPhone}
                 onChange={(e) => setRegPhone(e.target.value)}
                 required
                 placeholder="0300-1234567"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white"
+                className="w-full h-11 px-3.5 rounded-xl bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-sm font-mono text-[var(--ds-text)]"
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="text-xs font-semibold text-slate-300 block mb-1">Vehicle</label>
+                <label className="text-xs font-semibold text-[var(--ds-text)] block mb-1">Vehicle</label>
                 <select
                   value={regVehicle}
                   onChange={(e) => setRegVehicle(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white"
+                  className="w-full h-11 px-3 rounded-xl bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-sm text-[var(--ds-text)]"
                 >
                   <option value="Bike">Bike (CD-70 / 125)</option>
+                  <option value="Scooter">Scooter</option>
                   <option value="Car">Car</option>
                   <option value="Cycle">Cycle / E-Bike</option>
                 </select>
               </div>
               <div>
-                <label className="text-xs font-semibold text-slate-300 block mb-1">Plate Number</label>
+                <label className="text-xs font-semibold text-[var(--ds-text)] block mb-1">Plate Number</label>
                 <input
                   value={regPlate}
                   onChange={(e) => setRegPlate(e.target.value)}
                   placeholder="RIW-4421"
-                  className="w-full px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-white"
+                  className="w-full h-11 px-3.5 rounded-xl bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-sm font-mono uppercase text-[var(--ds-text)]"
                 />
               </div>
             </div>
@@ -1328,7 +1770,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             <button
               type="submit"
               disabled={busyAction === 'register'}
-              className="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-sm cursor-pointer disabled:opacity-50"
+              className="w-full h-12 rounded-xl bg-[var(--ds-primary)] hover:opacity-95 text-[var(--ds-primary-text)] font-bold text-sm cursor-pointer disabled:opacity-50"
             >
               {busyAction === 'register' ? 'Submitting...' : 'Register & Request Admin Approval'}
             </button>
@@ -1338,7 +1780,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 type="button"
                 disabled={busyAction === 'register'}
                 onClick={(e) => void handleRegisterRider(e, true)}
-                className="w-full py-2.5 rounded-2xl bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 font-bold text-xs cursor-pointer"
+                className="w-full py-2.5 rounded-xl border border-[var(--ds-accent)]/50 bg-[var(--ds-accent)]/15 text-[var(--ds-accent-text)] font-bold text-xs cursor-pointer"
               >
                 Admin Quick-Activate (Auto-Approve My Rider Profile)
               </button>
@@ -1346,7 +1788,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           </form>
 
           {toast && (
-            <div className="rounded-xl bg-slate-900 border border-slate-700 p-3 text-xs text-amber-200">
+            <div className="rounded-xl bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] p-3 text-xs text-[var(--ds-text)]">
               {toast.text}
             </div>
           )}
@@ -1355,30 +1797,59 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     );
   }
 
-  // Pending / Suspended screen
-  if (profile.status !== 'approved') {
+  // Fallback synthetic profile when a Gmail-authorized Rider signs in before creating riders/{uid}
+  const activeProfile: RiderRecord = effectiveProfile || {
+    id: activeRiderId || 'rider',
+    uid: user?.uid,
+    email: user?.email || undefined,
+    name: gmailAuthEntry?.name || user?.displayName || 'Authorized Rider',
+    phone: '',
+    vehicleType: 'Bike',
+    plateNumber: '',
+    status: isEffectiveApproved ? 'approved' : 'pending',
+    isOnline: false,
+    totalDeliveries: 0,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  // Pending / Suspended screen (high contrast in both light & dark modes)
+  if (!isEffectiveApproved) {
+    const isSuspended = activeProfile.status === 'suspended';
     return (
-      <div className="min-h-screen bg-[var(--ds-surface)] text-slate-100 flex items-center justify-center p-4">
-        <div className="max-w-md w-full rounded-3xl bg-[var(--ds-surface)] border border-amber-500/30 p-6 sm:p-8 text-center space-y-4 shadow-2xl">
-          <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-400/35 flex items-center justify-center text-amber-300 mx-auto">
+      <div className="min-h-screen bg-[var(--ds-bg)] text-[var(--ds-text)] flex items-center justify-center p-4">
+        <div className="max-w-md w-full rounded-3xl bg-[var(--ds-surface)] border border-[var(--ds-border)] p-6 sm:p-8 text-center space-y-4 shadow-xl">
+          <div className="w-14 h-14 rounded-2xl bg-[var(--ds-warning-bg)] border border-[var(--ds-warning)]/40 flex items-center justify-center text-[var(--ds-warning)] mx-auto">
             <Clock className="w-7 h-7" />
           </div>
-          <h1 className="text-xl font-black text-white">
-            {profile.status === 'suspended' ? 'Account Suspended' : 'Waiting for Admin Approval'}
+          <h1 className="text-xl font-extrabold text-[var(--ds-text)]">
+            {isSuspended ? 'Account Paused' : 'Waiting for Admin Approval'}
           </h1>
-          <p className="text-xs text-slate-300 leading-relaxed">
-            {profile.status === 'suspended'
+          <p className="text-sm text-[var(--ds-text-muted)] leading-relaxed">
+            {isSuspended
               ? 'Your rider access is currently paused. Please contact Dera Shanwari restaurant management.'
-              : `Assalam-o-Alaikum ${profile.name}! Your registration (${profile.phone}) is sent. Once Admin taps Approve in Riders & Dispatch, this screen unlocks automatically.`}
+              : `Assalam-o-Alaikum ${activeProfile.name}! Your request (${activeProfile.phone || activeProfile.email || 'Rider'}${activeProfile.plateNumber ? ` · ${activeProfile.plateNumber}` : ''}) has been sent. Once Admin taps Approve in Staff Access or Riders, this screen unlocks automatically.`}
           </p>
-          <div className="flex items-center justify-center gap-3 pt-2">
+          {!isSuspended && isPhoneMode && (
+            <p className="text-xs font-medium text-[var(--ds-text-muted)]">
+              {phoneStatusChecked ? 'Auto-checking approval every few seconds...' : 'Checking approval status...'}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+            {isPhoneMode && !isSuspended && (
+              <button
+                type="button"
+                onClick={() => void refreshPhoneRiderStatus()}
+                className="px-4 h-10 rounded-xl bg-[var(--ds-primary)] text-[var(--ds-primary-text)] text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Check Now</span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => {
-                clearFastSessionMarker('rider');
-                void signOut(auth);
-              }}
-              className="px-4 py-2 rounded-xl bg-slate-800 text-slate-200 text-xs font-semibold cursor-pointer"
+              onClick={() => void handleManualSignOut()}
+              className="px-4 h-10 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] text-xs font-semibold cursor-pointer"
             >
               Sign Out
             </button>
@@ -1388,174 +1859,109 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     );
   }
 
-  // Approved Rider Workspace (Unified Enterprise POS Canvas & Header)
+  // Approved Rider Workspace (High-Contrast Neon Glassy Cockpit)
   return (
-    <div className="staff-portal-root min-h-screen bg-[var(--ds-bg)] text-[var(--ds-text)] pb-20">
-      {/* One-time background alerts checklist + compact status chip */}
-      <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3 space-y-2">
-        <div className="flex justify-end">
-          <AlertsStatusChip
-            state={resolveAlertsChipState(notifPerm, fcmStatus === 'active')}
-            onClick={() => setNotificationsModalOpen(true)}
-          />
-        </div>
-        <PushSetupChecklist
-          portal="rider"
-          onPermissionUpdated={(next) => setNotifPerm(next)}
-        />
-      </div>
-
-      {/* Top App Bar */}
-      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[var(--ds-surface)]/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 sm:px-5 py-3">
-        <div className="max-w-3xl mx-auto flex items-center justify-between gap-2">
+    <div
+      className="min-h-screen bg-[#060913] text-white pb-20 relative overflow-x-hidden"
+      style={{
+        backgroundImage:
+          'radial-gradient(ellipse 80% 45% at 15% 0%, rgba(16,185,129,0.16), transparent 60%), radial-gradient(ellipse 70% 40% at 90% 5%, rgba(34,211,238,0.15), transparent 60%)',
+      }}
+    >
+      {/* Clean Decluttered Neon Glass Header */}
+      <header className="sticky top-0 z-30 bg-[#060913]/85 backdrop-blur-xl border-b border-cyan-400/20 px-3 sm:px-5 py-3 shadow-[0_4px_24px_rgba(0,0,0,0.45)]">
+        <div className="max-w-3xl mx-auto flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
-            <img
-              src="./branding/rider/rider-icon-192.png"
-              alt="Dera Rider"
-              className="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-[var(--ds-surface)] shrink-0"
-            />
+            <div className="relative shrink-0">
+              <img
+                src="./branding/rider/rider-icon-192.png"
+                alt="Dera Rider"
+                className="w-10 h-10 rounded-xl object-cover border border-emerald-400/50 bg-slate-900 shadow-[0_0_16px_rgba(16,185,129,0.28)]"
+              />
+              <span
+                className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[#060913] ${
+                  activeProfile.isOnline
+                    ? 'bg-emerald-400 shadow-[0_0_10px_#34d399]'
+                    : 'bg-slate-500'
+                }`}
+              />
+            </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="font-bold text-sm text-slate-900 dark:text-white truncate">
-                  {profile.name}
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="font-extrabold text-sm sm:text-base text-white truncate">
+                  {activeProfile.name}
                 </span>
-                <StaffStatusIndicator
-                  label={profile.isOnline ? 'ONLINE' : 'OFFLINE'}
-                  tone={profile.isOnline ? 'success' : 'neutral'}
-                />
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-black tracking-wider border shrink-0 ${
+                    activeProfile.isOnline
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/60 shadow-[0_0_12px_rgba(16,185,129,0.3)]'
+                      : 'bg-slate-800/90 text-slate-300 border-slate-600'
+                  }`}
+                >
+                  {activeProfile.isOnline ? 'ONLINE' : 'OFFLINE'}
+                </span>
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                {(() => {
-                  const fresh = getLocationFreshness(liveCoords?.updatedAt ?? profile.lastSeenAt);
-                  return (
-                    <>
-                      <span
-                        className={`w-2 h-2 rounded-full ${
-                          locationMode === 'error' || gpsStatus === 'error'
-                            ? 'bg-red-500'
-                            : isLiveSharing
-                              ? 'bg-emerald-600'
-                              : locationMode === 'single_snapshot'
-                                ? 'bg-teal-600'
-                                : locationMode === 'stopped'
-                                  ? 'bg-slate-400'
-                                  : fresh.status === 'live'
-                                    ? 'bg-emerald-600'
-                                    : 'bg-slate-400'
-                        }`}
-                      />
-                      <span>
-                        {locationMode === 'error' || gpsStatus === 'error'
-                          ? 'GPS Error / Permission Denied'
-                          : isLiveSharing
-                            ? `Live Tracking Active (${fresh.label})`
-                            : locationMode === 'single_snapshot'
-                              ? `Snapshot Shared (${fresh.label})`
-                              : locationMode === 'stopped'
-                                ? 'Location Sharing Stopped'
-                                : 'Location Not Shared Yet'}
-                      </span>
-                    </>
-                  );
-                })()}
+              <div className="text-[11px] font-medium text-cyan-200/80 flex items-center gap-1.5 truncate">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    locationMode === 'error' || gpsStatus === 'error'
+                      ? 'bg-rose-400'
+                      : isLiveSharing
+                        ? 'bg-emerald-400 animate-pulse'
+                        : 'bg-cyan-400/60'
+                  }`}
+                />
+                <span className="truncate">
+                  {locationMode === 'error' || gpsStatus === 'error'
+                    ? 'GPS permission needed'
+                    : isLiveSharing
+                      ? 'Live GPS Sharing ON'
+                      : activeProfile.plateNumber
+                        ? `${activeProfile.vehicleType || 'Bike'} · ${activeProfile.plateNumber}`
+                        : 'Ready for deliveries'}
+                </span>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-            <button
-              type="button"
-              data-testid="rider-bell-sound-btn"
-              onClick={() => setSoundPickerOpen(true)}
-              title="Custom Dispatch Bell Sound (10 High-Frequency Bells)"
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl border border-amber-400/50 bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center cursor-pointer shrink-0"
-            >
-              <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-            </button>
-            <ThemeToggleButton
-              defaultMode="light"
-              className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0 transition-colors"
-            />
-            <button
-              type="button"
-              onClick={() => void flushRiderOutbox(true)}
-              title={riderLastSyncError || riderSyncBadge.label}
-              className={`h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0 ${riderSyncBadge.cls}`}
-            >
-              {riderSyncing ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-              ) : isOnlineNet ? (
-                <Wifi className="w-3.5 h-3.5 shrink-0" />
-              ) : (
-                <WifiOff className="w-3.5 h-3.5 shrink-0" />
-              )}
-              <span className="hidden sm:inline">{riderSyncBadge.label}</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="rider-notifications-btn"
-              onClick={() => setNotificationsModalOpen(true)}
-              title="Push Notification Settings & Status"
-              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl border flex items-center justify-center cursor-pointer shrink-0 ${
-                notifPerm === 'granted' && fcmStatus === 'active'
-                  ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-amber-500/20 border-amber-400/50 text-amber-700 dark:text-amber-300'
-              }`}
-            >
-              {notifPerm === 'granted' && fcmStatus === 'active' ? (
-                <BellRing className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-              ) : (
-                <Bell className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-              )}
-            </button>
-
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               disabled={busyAction === 'online'}
               onClick={() => void handleToggleOnline()}
-              className={`px-2 sm:px-3 h-8 sm:h-9 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center gap-1 cursor-pointer border shrink-0 ${
-                profile.isOnline
-                  ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                  : 'bg-slate-800 text-slate-200 border-slate-700'
+              className={`px-3.5 h-10 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer border transition shrink-0 ${
+                activeProfile.isOnline
+                  ? 'bg-emerald-400 text-slate-950 border-emerald-300 shadow-[0_0_20px_rgba(52,211,153,0.5)] hover:bg-emerald-300'
+                  : 'bg-slate-900/90 text-white border-slate-600 hover:border-emerald-400/60'
               }`}
             >
-              <Power className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline">{profile.isOnline ? 'ONLINE' : 'OFFLINE'}</span>
-              <span className="sm:hidden">{profile.isOnline ? 'ON' : 'OFF'}</span>
+              <Power className="w-4 h-4 shrink-0" />
+              <span>{activeProfile.isOnline ? 'ON' : 'OFF'}</span>
             </button>
 
             <button
               type="button"
+              data-testid="rider-profile-menu-btn"
               onClick={() => {
                 setProfileModalOpen(true);
                 setConfirmDeleteProfile(false);
               }}
-              title="Rider Profile & Account"
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 hover:text-emerald-400 flex items-center justify-center cursor-pointer shrink-0"
+              title="Rider Profile, Bell Sound & Settings"
+              className="w-10 h-10 rounded-xl bg-slate-900/90 border border-cyan-400/40 text-cyan-300 hover:bg-cyan-500/15 hover:border-cyan-300 flex items-center justify-center cursor-pointer shrink-0 shadow-[0_0_14px_rgba(34,211,238,0.18)]"
             >
-              <UserIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleManualSignOut()}
-              title="Sign Out"
-              className="hidden sm:flex w-9 h-9 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 hover:text-rose-300 items-center justify-center cursor-pointer shrink-0"
-            >
-              <LogOut className="w-4 h-4" />
+              <UserIcon className="w-4 h-4" />
             </button>
           </div>
         </div>
       </header>
 
-      {/* Offline / Pending Sync / Sync Failed Banner */}
+      {/* Offline / Pending Sync Banner */}
       {!isOnlineNet ? (
         <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3">
-          <div className="rounded-2xl bg-amber-500/20 border border-amber-400/50 px-4 py-2.5 text-xs text-amber-100 flex items-center gap-2 font-semibold">
+          <div className="rounded-2xl bg-amber-950/75 backdrop-blur-xl border border-amber-400/60 px-4 py-2.5 text-xs text-amber-100 flex items-center gap-2 font-semibold shadow-[0_0_18px_rgba(251,191,36,0.15)]">
             <WifiOff className="w-4 h-4 text-amber-300 shrink-0" />
             <span>
-              Offline Mode — Delivery status updates are queued locally in IndexedDB ({riderPendingSyncCount} pending) and auto-sync when online.
+              Offline Mode — {riderPendingSyncCount} update(s) saved safely and will sync when back online.
             </span>
           </div>
         </div>
@@ -1570,16 +1976,16 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         </div>
       ) : riderPendingSyncCount > 0 ? (
         <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3">
-          <div className="rounded-2xl bg-amber-500/15 border border-amber-400/40 px-4 py-2.5 text-xs text-amber-100 flex items-center justify-between gap-2 font-semibold">
+          <div className="rounded-2xl bg-amber-950/65 backdrop-blur-xl border border-amber-400/50 px-4 py-2.5 text-xs text-amber-100 flex items-center justify-between gap-2 font-semibold">
             <span>
               {riderSyncing
-                ? `Syncing ${riderPendingSyncCount} queued delivery/cash event(s)...`
-                : `${riderPendingSyncCount} delivery/cash event(s) pending sync.`}
+                ? `Syncing ${riderPendingSyncCount} update(s)...`
+                : `${riderPendingSyncCount} update(s) waiting to sync.`}
             </span>
             <button
               type="button"
               onClick={() => void flushRiderOutbox(true)}
-              className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 text-[11px] font-bold shrink-0 cursor-pointer"
+              className="px-3 py-1 rounded-lg bg-amber-400 text-slate-950 text-[11px] font-black shrink-0 cursor-pointer"
             >
               Sync Now
             </button>
@@ -1591,12 +1997,12 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       {toast && (
         <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3">
           <div
-            className={`rounded-2xl px-4 py-3 text-xs font-semibold border ${
+            className={`rounded-2xl px-4 py-3 text-xs font-bold border backdrop-blur-xl ${
               toast.type === 'error'
-                ? 'bg-rose-500/15 border-rose-500/40 text-rose-100'
+                ? 'bg-rose-950/80 border-rose-400/60 text-rose-100'
                 : toast.type === 'success'
-                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-100'
-                  : 'bg-cyan-500/15 border-cyan-500/40 text-cyan-100'
+                  ? 'bg-emerald-950/80 border-emerald-400/60 text-emerald-100'
+                  : 'bg-cyan-950/80 border-cyan-400/60 text-cyan-100'
             }`}
           >
             {toast.text}
@@ -1604,61 +2010,58 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         </div>
       )}
 
-      {/* Notification prompt & honest Android background reliability notice */}
-      {notifPerm !== 'granted' && notifPerm !== 'unsupported' ? (
+      {/* Clean High-Contrast Notification Prompt (No developer jargon) */}
+      {notifPerm !== 'granted' && notifPerm !== 'unsupported' && (
         <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3">
           <button
             type="button"
             onClick={() => void handleEnableNotifications()}
-            className="w-full rounded-2xl bg-amber-500/15 border border-amber-400/40 px-4 py-3 text-left flex items-center justify-between gap-3 cursor-pointer"
+            className="w-full rounded-2xl bg-amber-950/70 backdrop-blur-xl border border-amber-400/60 px-4 py-3 text-left flex items-center justify-between gap-3 cursor-pointer shadow-[0_0_20px_rgba(251,191,36,0.18)] hover:border-amber-300 transition"
           >
-            <div className="flex items-center gap-2.5 text-xs text-amber-100">
-              <BellRing className="w-4 h-4 text-amber-300 shrink-0" />
-              <span>
-                <strong>Enable Instant Order Push Alerts:</strong> Tap here so new assignments alert you with sound. On Android, disable battery optimization for reliable background delivery.
-              </span>
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/50 flex items-center justify-center shrink-0">
+                <BellRing className="w-4 h-4 text-amber-300" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold text-white">Enable Order Sound Alerts</div>
+                <div className="text-[11px] text-amber-100/90 leading-snug">
+                  Tap Enable so new deliveries ring loudly on your phone.
+                </div>
+              </div>
             </div>
-            <span className="px-3 py-1 rounded-xl bg-amber-400 text-slate-950 text-[11px] font-black shrink-0">
+            <span className="px-3.5 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-black shrink-0 shadow-[0_0_16px_rgba(251,191,36,0.4)]">
               Enable
             </span>
           </button>
         </div>
-      ) : fcmStatus === 'fallback' ? (
-        <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3">
-          <button
-            type="button"
-            onClick={() => setNotificationsModalOpen(true)}
-            className="w-full text-left rounded-xl bg-slate-900/80 border border-slate-700 hover:border-amber-400/50 px-3.5 py-2 text-[11px] text-slate-300 flex items-center justify-between gap-2 cursor-pointer"
-          >
-            <span>
-              Background FCM push is not active yet (check VAPID key / backend FCM setup). Tap to inspect Notification Settings.
-            </span>
-            <span className="text-amber-300 font-bold shrink-0">Settings</span>
-          </button>
-        </div>
-      ) : null}
+      )}
 
       {/* Main Content */}
       <main className="max-w-3xl mx-auto px-3 sm:px-5 py-4 space-y-4">
-        {/* Top Summary Strip + Tabs */}
-        <div className="grid grid-cols-2 gap-2.5">
+        {/* Neon Glass Tab Cards */}
+        <div className="grid grid-cols-2 gap-3">
           <button
             type="button"
             onClick={() => {
               setActiveTab('orders');
               setSelectedId(null);
             }}
-            className={`p-3.5 rounded-2xl border text-left transition cursor-pointer ${
+            className={`p-4 rounded-2xl border backdrop-blur-xl text-left transition cursor-pointer ${
               activeTab === 'orders'
-                ? 'bg-emerald-500/15 border-emerald-400/50 text-white'
-                : 'bg-slate-900/70 border-slate-800 text-slate-300'
+                ? 'bg-emerald-950/60 border-emerald-400/80 shadow-[0_0_28px_rgba(16,185,129,0.28)]'
+                : 'bg-slate-900/75 border-slate-700/70 hover:border-emerald-400/40'
             }`}
           >
-            <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>Active Deliveries</span>
-              <Truck className="w-4 h-4 text-emerald-400" />
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-emerald-200">Active Deliveries</span>
+              <Truck className="w-4 h-4 text-emerald-300 shrink-0" />
             </div>
-            <div className="text-2xl font-black text-white mt-1 tabular-nums">{activeAssignments.length}</div>
+            <div className="text-3xl font-black text-white mt-1.5 tabular-nums leading-none">
+              {activeAssignments.length}
+            </div>
+            <div className="text-[11px] font-medium text-emerald-200/75 mt-1">
+              {activeAssignments.length === 1 ? '1 order assigned' : `${activeAssignments.length} orders live`}
+            </div>
           </button>
 
           <button
@@ -1667,84 +2070,95 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               setActiveTab('history');
               setSelectedId(null);
             }}
-            className={`p-3.5 rounded-2xl border text-left transition cursor-pointer ${
+            className={`p-4 rounded-2xl border backdrop-blur-xl text-left transition cursor-pointer ${
               activeTab === 'history'
-                ? 'bg-cyan-500/15 border-cyan-400/50 text-white'
-                : 'bg-slate-900/70 border-slate-800 text-slate-300'
+                ? 'bg-cyan-950/60 border-cyan-400/80 shadow-[0_0_28px_rgba(34,211,238,0.28)]'
+                : 'bg-slate-900/75 border-slate-700/70 hover:border-cyan-400/40'
             }`}
           >
-            <div className="flex items-center justify-between text-xs text-slate-400">
-              <span>Delivery History</span>
-              <Clock className="w-4 h-4 text-cyan-400" />
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-cyan-200">Delivery History</span>
+              <Clock className="w-4 h-4 text-cyan-300 shrink-0" />
             </div>
-            <div className="text-2xl font-black text-cyan-300 mt-1 tabular-nums">
+            <div className="text-3xl font-black text-cyan-300 mt-1.5 tabular-nums leading-none">
               {completedDeliveryCount}
             </div>
-            <div className="text-[11px] text-slate-400">
+            <div className="text-[11px] font-medium text-cyan-100/75 mt-1">
               {recentHistory.length} total recorded
             </div>
           </button>
         </div>
 
-        {/* Explicit Rider Location Sharing Control Card (Never silent — consent required) */}
-        <div className="rounded-2xl bg-[var(--ds-surface)] border border-[var(--ds-border)] p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        {/* Single Clean Location Sharing ON/OFF Neon Glass Card */}
+        <div className="rounded-2xl bg-slate-900/80 backdrop-blur-xl border border-cyan-400/30 p-4 space-y-3 shadow-[0_8px_32px_rgba(0,0,0,0.35)]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className="text-xs font-semibold uppercase tracking-wider text-[var(--ds-accent-text)] dark:text-[var(--ds-accent-text)]">
-                Location Sharing
+              <div className="flex items-center gap-2">
+                <span
+                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                    isLiveSharing
+                      ? 'bg-emerald-400 shadow-[0_0_12px_#34d399] animate-pulse'
+                      : locationMode === 'error' || gpsStatus === 'error'
+                        ? 'bg-rose-400'
+                        : 'bg-slate-500'
+                  }`}
+                />
+                <span className="text-xs font-black uppercase tracking-wider text-white">
+                  {isLiveSharing ? 'GPS Live Sharing: ON' : 'Location Sharing: OFF'}
+                </span>
               </div>
-              <div className="text-[11px] text-[var(--ds-text-muted)]">
+              <div className="text-[11px] text-slate-300 mt-0.5">
                 {isLiveSharing
-                  ? 'Live coordinates updating. Stops automatically when delivery completes.'
+                  ? 'Sharing live position with Counter & Customer.'
                   : locationMode === 'single_snapshot'
-                    ? 'Single snapshot shared.'
-                    : locationMode === 'stopped'
-                      ? 'Location sharing stopped.'
-                      : 'Tap Share location to send your current position.'}
+                    ? 'Current pin sent. Turn Live ON while riding.'
+                    : 'Tap START LIVE or Send Pin when heading out.'}
               </div>
             </div>
+
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 disabled={locatingOnce}
                 onClick={() => void handleShareCurrentLocationOnce()}
                 data-testid="rider-share-location-btn"
-                className="min-h-[40px] px-3.5 rounded-lg bg-[var(--ds-primary)] hover:opacity-90 text-[var(--ds-primary-text)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                className="min-h-[42px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
-                <MapPin className="w-3.5 h-3.5 text-[var(--ds-accent-text)]" />
-                <span>{locatingOnce ? 'Locating...' : 'Share location'}</span>
+                <MapPin className="w-3.5 h-3.5 text-cyan-300" />
+                <span>{locatingOnce ? 'Pinning...' : 'Send Pin'}</span>
               </button>
+
               <button
                 type="button"
                 disabled={locatingOnce}
                 onClick={() => void handleToggleLiveLocationSharing()}
                 data-testid="rider-live-toggle-btn"
-                className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer border disabled:opacity-60 ${
+                className={`min-h-[42px] px-4 rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer border transition disabled:opacity-60 ${
                   isLiveSharing
-                    ? 'bg-[var(--ds-danger)]/10 hover:bg-[var(--ds-danger)]/20 border-[var(--ds-danger)]/40 text-[var(--ds-danger)]'
-                    : 'bg-[var(--ds-surface-2)] hover:opacity-90 border-[var(--ds-border)] text-[var(--ds-text)]'
+                    ? 'bg-emerald-400 text-slate-950 border-emerald-300 shadow-[0_0_20px_rgba(52,211,153,0.45)]'
+                    : 'bg-cyan-500/20 text-cyan-200 border-cyan-400/70 hover:bg-cyan-500/30 shadow-[0_0_16px_rgba(34,211,238,0.25)]'
                 }`}
               >
                 <Navigation className="w-3.5 h-3.5" />
-                <span>{isLiveSharing ? 'Stop live' : 'Live'}</span>
+                <span>{isLiveSharing ? 'LIVE ON' : 'START LIVE'}</span>
               </button>
             </div>
           </div>
 
           {locationErrorMsg && (
-            <div className="rounded-xl bg-rose-500/15 border border-rose-500/40 px-3 py-2 text-xs text-rose-200 font-medium">
+            <div className="rounded-xl bg-rose-950/70 border border-rose-400/50 px-3 py-2 text-xs text-rose-100 font-semibold">
               {locationErrorMsg}
             </div>
           )}
 
-          {isValidLatLng(liveCoords?.lat ?? profile.lastLat, liveCoords?.lng ?? profile.lastLng) && (
+          {isValidLatLng(liveCoords?.lat ?? activeProfile.lastLat, liveCoords?.lng ?? activeProfile.lastLng) && (
             <LocationShareControls
               theme="dark"
-              lat={liveCoords?.lat ?? profile.lastLat}
-              lng={liveCoords?.lng ?? profile.lastLng}
-              accuracyMeters={liveCoords?.accuracy ?? profile.locationAccuracyMeters}
-              timestamp={liveCoords?.updatedAt ?? profile.lastSeenAt}
-              label="Rider Current Delivery Location"
+              lat={liveCoords?.lat ?? activeProfile.lastLat}
+              lng={liveCoords?.lng ?? activeProfile.lastLng}
+              accuracyMeters={liveCoords?.accuracy ?? activeProfile.locationAccuracyMeters}
+              timestamp={liveCoords?.updatedAt ?? activeProfile.lastSeenAt}
+              label="Rider Current Location"
               orderNumber={selectedAssignment?.orderNumber || activeAssignments[0]?.orderNumber}
               trackingStatus={
                 isLiveSharing
@@ -1765,16 +2179,16 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             <button
               type="button"
               onClick={() => setSelectedId(null)}
-              className="inline-flex items-center gap-1.5 text-xs font-bold text-cyan-300 hover:text-cyan-200 cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-slate-900/80 border border-cyan-400/30 text-xs font-bold text-cyan-300 hover:border-cyan-300 cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
-              <span>Back to All Deliveries</span>
+              <span>Back to Deliveries</span>
             </button>
 
-            <div className="rounded-3xl bg-[var(--ds-surface)] border border-slate-800 p-4 sm:p-5 space-y-4">
+            <div className="rounded-3xl bg-slate-900/80 backdrop-blur-xl border border-emerald-400/35 p-4 sm:p-5 space-y-4 shadow-[0_12px_36px_rgba(0,0,0,0.45)]">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
-                  <div className="text-xs font-bold uppercase tracking-wider text-emerald-400">
+                  <div className="text-xs font-mono font-black uppercase tracking-wider text-emerald-300">
                     {selectedAssignment.orderNumber || selectedAssignment.orderId}
                   </div>
                   <h2 className="text-xl font-black text-white mt-0.5">
@@ -1782,25 +2196,23 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                       ? selectedAssignment.customerName || 'Customer'
                       : 'Pickup from Dera Shanwari'}
                   </h2>
-                  <div className="text-xs text-slate-400">
+                  <div className="text-xs text-slate-300">
                     Assigned {formatKarachiTime(selectedAssignment.assignedAt || selectedAssignment.updatedAt)}
                   </div>
                 </div>
-                <div className="text-right">
-                  <span className="inline-block px-2.5 py-1 rounded-full text-[11px] font-bold uppercase bg-cyan-500/20 text-cyan-200 border border-cyan-400/40">
-                    {String(selectedAssignment.status || 'assigned').replace(/_/g, ' ')}
-                  </span>
-                </div>
+                <span className="inline-block px-3 py-1 rounded-full text-[11px] font-black uppercase bg-cyan-500/20 text-cyan-200 border border-cyan-400/60 shadow-[0_0_12px_rgba(34,211,238,0.25)]">
+                  {String(selectedAssignment.status || 'assigned').replace(/_/g, ' ')}
+                </span>
               </div>
 
               {isRiderAuthorizedForCustomerDetails(selectedAssignment.status) ? (
                 <>
-                  {/* 1-Tap Customer Contact Buttons (Unlocked only after Rider accepts order) */}
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {/* High-Contrast Road-Ready Contact & Google Maps Actions */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                     {selectedAssignment.customerPhone && (
                       <a
                         href={`tel:${normalizePkPhone(selectedAssignment.customerPhone)}`}
-                        className="py-3 px-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5"
+                        className="min-h-[48px] px-3 rounded-2xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-[0_0_18px_rgba(52,211,153,0.35)]"
                       >
                         <Phone className="w-4 h-4" />
                         <span>Call Customer</span>
@@ -1809,11 +2221,11 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                     {selectedAssignment.customerPhone && (
                       <a
                         href={`https://wa.me/${toWhatsAppNumber(selectedAssignment.customerPhone)}?text=${encodeURIComponent(
-                          `Assalam-o-Alaikum ${selectedAssignment.customerName || ''}, main Dera Shanwari rider ${profile.name} bol raha hun. Aap ka order ${selectedAssignment.orderNumber || ''} le kar aa raha hun.`,
+                          `Assalam-o-Alaikum ${selectedAssignment.customerName || ''}, main Dera Shanwari rider ${activeProfile.name} bol raha hun. Aap ka order ${selectedAssignment.orderNumber || ''} le kar aa raha hun.`,
                         )}`}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="py-3 px-3 rounded-2xl bg-green-600 hover:bg-green-500 text-white font-black text-xs flex items-center justify-center gap-1.5"
+                        className="min-h-[48px] px-3 rounded-2xl bg-green-500 hover:bg-green-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-[0_0_18px_rgba(34,197,94,0.35)]"
                       >
                         <MessageCircle className="w-4 h-4" />
                         <span>WhatsApp</span>
@@ -1827,7 +2239,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                         )}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="col-span-2 sm:col-span-1 py-3 px-3 rounded-2xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5"
+                        className="col-span-2 sm:col-span-1 min-h-[48px] px-3 rounded-2xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-[0_0_18px_rgba(34,211,238,0.38)]"
                       >
                         <Navigation className="w-4 h-4" />
                         <span>Open in Google Maps</span>
@@ -1836,17 +2248,17 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                     )}
                   </div>
 
-                  {/* Customer Delivery Address + Direct Google Maps / Share Controls */}
-                  <div className="rounded-2xl bg-slate-900/80 border border-slate-800 p-3.5 space-y-2.5 text-xs">
-                    <div className="flex items-start gap-2 text-slate-200">
-                      <MapPin className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
+                  {/* Delivery Address & Items */}
+                  <div className="rounded-2xl bg-slate-950/75 border border-slate-700/70 p-3.5 space-y-2.5 text-xs">
+                    <div className="flex items-start gap-2.5 text-white">
+                      <MapPin className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
                       <div>
                         <div className="font-bold text-white">Delivery Address</div>
-                        <div className="text-slate-300 mt-0.5">
-                          {selectedAssignment.deliveryAddress || 'See GPS Pin on Map below'}
+                        <div className="text-slate-200 mt-0.5">
+                          {selectedAssignment.deliveryAddress || 'Tap Open in Google Maps above'}
                         </div>
                         {selectedAssignment.deliveryInstructions && (
-                          <div className="text-amber-300 mt-1">
+                          <div className="text-amber-300 font-medium mt-1">
                             Note: {selectedAssignment.deliveryInstructions}
                           </div>
                         )}
@@ -1859,7 +2271,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                         compact
                         lat={selectedAssignment.deliveryLat}
                         lng={selectedAssignment.deliveryLng}
-                        label="Customer Delivery Location Pin"
+                        label="Customer Delivery Pin"
                         orderNumber={selectedAssignment.orderNumber}
                         whatsappPhone={selectedAssignment.customerPhone}
                         onFeedback={(msg) => showToast('info', msg)}
@@ -1868,24 +2280,24 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                     )}
 
                     {selectedAssignment.itemsSummary && (
-                      <div className="pt-2 border-t border-slate-800 flex items-start gap-2 text-slate-200">
-                        <Package className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+                      <div className="pt-2 border-t border-slate-800 flex items-start gap-2.5 text-white">
+                        <Package className="w-4 h-4 text-cyan-300 shrink-0 mt-0.5" />
                         <div>
                           <div className="font-bold text-white">Order Items</div>
-                          <div className="text-slate-300 mt-0.5">{selectedAssignment.itemsSummary}</div>
+                          <div className="text-slate-200 mt-0.5">{selectedAssignment.itemsSummary}</div>
                         </div>
                       </div>
                     )}
                   </div>
 
-                  {/* Live Google Map (Customer Delivery Pin + Shared Rider GPS) */}
+                  {/* Direct Google Maps GPS Pin Card (No Embedded Map) */}
                   <LiveDeliveryMap
                     theme="dark"
-                    riderLat={liveCoords?.lat ?? selectedAssignment.riderLat ?? profile.lastLat}
-                    riderLng={liveCoords?.lng ?? selectedAssignment.riderLng ?? profile.lastLng}
-                    riderName={profile.name}
+                    riderLat={liveCoords?.lat ?? selectedAssignment.riderLat ?? activeProfile.lastLat}
+                    riderLng={liveCoords?.lng ?? selectedAssignment.riderLng ?? activeProfile.lastLng}
+                    riderName={activeProfile.name}
                     riderLocationUpdatedAt={
-                      liveCoords?.updatedAt ?? selectedAssignment.riderLocationUpdatedAt ?? profile.lastSeenAt
+                      liveCoords?.updatedAt ?? selectedAssignment.riderLocationUpdatedAt ?? activeProfile.lastSeenAt
                     }
                     deliveryLat={selectedAssignment.deliveryLat}
                     deliveryLng={selectedAssignment.deliveryLng}
@@ -1893,18 +2305,17 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                   />
                 </>
               ) : (
-                <div className="rounded-2xl bg-[var(--ds-accent)]/30 border border-[var(--ds-accent)]/40 p-4 space-y-2 text-xs text-blue-100">
+                <div className="rounded-2xl bg-cyan-950/60 border border-cyan-400/40 p-4 space-y-2 text-xs text-cyan-50">
                   <div className="font-extrabold text-white flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4 text-[var(--ds-accent-text)]" />
-                    <span>Customer Phone &amp; Address Protected Until Accepted</span>
+                    <ShieldCheck className="w-4 h-4 text-cyan-300" />
+                    <span>Customer Details Unlock After Accept</span>
                   </div>
-                  <p className="text-slate-300 leading-relaxed">
-                    Tap <strong>1. Accept Order</strong> below to confirm pickup from Dera Shanwari
-                    Counter and unlock the customer&apos;s phone number, delivery address, and live GPS navigation.
+                  <p className="text-slate-200 leading-relaxed">
+                    Tap <strong>Accept &amp; Pick Up</strong> below to unlock the customer&apos;s phone number, address, and Google Maps pin.
                   </p>
                   {selectedAssignment.itemsSummary && (
-                    <div className="pt-2 border-t border-slate-700/70 text-slate-200">
-                      <span className="font-bold text-white">Items to Pick Up:</span>{' '}
+                    <div className="pt-2 border-t border-cyan-400/25 text-white">
+                      <span className="font-bold text-cyan-300">Items:</span>{' '}
                       {selectedAssignment.itemsSummary}
                     </div>
                   )}
@@ -1913,72 +2324,72 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
               {/* Step-by-Step Delivery Action Buttons */}
               {!isTerminalStatus(selectedAssignment.status) && (
-                <div className="space-y-2.5 pt-1">
-                  {/* Payment callout: exact COD amount or explicit online-paid notice */}
+                <div className="space-y-3 pt-1">
                   {(() => {
                     const payInfo = getRiderPaymentDisplay(selectedAssignment);
                     if (payInfo.isCod) {
                       return (
-                        <div className="rounded-[var(--ds-radius-card)] border border-[var(--ds-warning)]/40 bg-[var(--ds-warning-bg)] px-4 py-3 space-y-1">
+                        <div className="rounded-2xl border border-amber-400/60 bg-amber-950/55 px-4 py-3 space-y-1 shadow-[0_0_18px_rgba(251,191,36,0.16)]">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-[var(--ds-warning)]">
-                              Collect cash (COD)
+                            <span className="text-xs font-extrabold uppercase tracking-wide text-amber-300">
+                              Collect Cash (COD)
                             </span>
-                            <span className="text-xl font-bold text-[var(--ds-text)] tabular-nums">
+                            <span className="text-2xl font-black text-white tabular-nums">
                               Rs {payInfo.codAmountPkr.toLocaleString('en-PK')}
                             </span>
                           </div>
-                          <p className="text-[11px] text-[var(--ds-text-muted)]">
-                            Hand over collected cash to Counter after delivery.
+                          <p className="text-[11px] text-amber-100/90">
+                            Hand collected cash to Counter after delivery.
                           </p>
                         </div>
                       );
                     }
                     return (
-                      <div className="rounded-[var(--ds-radius-card)] border border-[var(--ds-success)]/45 bg-[var(--ds-success-bg)] px-4 py-3 text-center space-y-0.5">
-                        <div className="text-xs font-extrabold text-[var(--ds-success)] uppercase tracking-wide">
+                      <div className="rounded-2xl border border-emerald-400/60 bg-emerald-950/55 px-4 py-3 text-center space-y-0.5 shadow-[0_0_18px_rgba(16,185,129,0.18)]">
+                        <div className="text-xs font-black text-emerald-300 uppercase tracking-wide">
                           ONLINE PAID ({payInfo.methodLabel}) — DO NOT COLLECT CASH
                         </div>
-                        <div className="text-[11px] text-[var(--ds-text-muted)]">
-                          Deliver order only (Rs 0 to collect). Completes directly to Admin.
+                        <div className="text-[11px] text-emerald-100/90">
+                          Deliver order only (Rs 0 to collect).
                         </div>
                       </div>
                     );
                   })()}
 
-                  {/* 2-tap primary action button */}
-                  <div className="space-y-2">
-                    {selectedAssignment.status === 'picked_up' ||
-                    selectedAssignment.status === 'arrived_customer' ? (
-                      <button
-                        type="button"
-                        disabled={Boolean(busyAction)}
-                        onClick={() => setDeliveringTarget(selectedAssignment)}
-                        className="w-full min-h-[52px] rounded-[var(--ds-radius-control)] bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] font-semibold text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                      >
-                        <CheckCircle2 className="w-5 h-5" />
-                        <span>Mark Delivered</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={Boolean(busyAction)}
-                        onClick={() =>
-                          void handleTransitionStatus(selectedAssignment, 'picked_up')
-                        }
-                        className="w-full min-h-[52px] rounded-[var(--ds-radius-control)] bg-[var(--ds-primary)] text-[var(--ds-primary-text)] font-semibold text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                      >
-                        <Truck className="w-5 h-5" />
-                        <span>Accept &amp; Pick Up (On The Way)</span>
-                      </button>
-                    )}
-                  </div>
+                  {selectedAssignment.status === 'picked_up' ||
+                  selectedAssignment.status === 'arrived_customer' ? (
+                    <button
+                      type="button"
+                      disabled={Boolean(busyAction)}
+                      onClick={() => setDeliveringTarget(selectedAssignment)}
+                      className="w-full min-h-[54px] rounded-2xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 shadow-[0_0_24px_rgba(52,211,153,0.45)]"
+                    >
+                      <CheckCircle2 className="w-5 h-5" />
+                      <span>Mark Delivered</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={Boolean(busyAction)}
+                      onClick={() =>
+                        void handleTransitionStatus(selectedAssignment, 'picked_up')
+                      }
+                      className="w-full min-h-[54px] rounded-2xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 shadow-[0_0_24px_rgba(34,211,238,0.45)]"
+                    >
+                      <Truck className="w-5 h-5" />
+                      <span>Accept &amp; Pick Up (On The Way)</span>
+                    </button>
+                  )}
+
                   <div className="flex items-center justify-between gap-2 pt-1">
-                    <div className="text-xs text-[var(--ds-text-muted)] capitalize">
-                      Status: <span className="text-[var(--ds-text)] font-medium">{String(selectedAssignment.status || 'assigned').replace(/_/g, ' ')}</span>
+                    <div className="text-xs text-slate-300 capitalize">
+                      Status:{' '}
+                      <span className="text-white font-bold">
+                        {String(selectedAssignment.status || 'assigned').replace(/_/g, ' ')}
+                      </span>
                     </div>
                     <OverflowMenu
-                      label="Delivery actions"
+                      label="More"
                       items={[
                         ...(selectedAssignment.status === 'assigned'
                           ? [
@@ -2011,15 +2422,17 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             </div>
           </div>
         ) : activeTab === 'orders' ? (
-          /* ACTIVE DELIVERIES LIST (Delivery Records Only — Zero Financial Data) */
+          /* ACTIVE DELIVERIES LIST */
           <div className="space-y-3">
             {activeAssignments.length === 0 ? (
-              <div className="rounded-xl bg-[var(--ds-surface)] border border-slate-800">
-                <StaffEmptyState
-                  icon={<Truck className="w-5 h-5" />}
-                  title="No active deliveries right now"
-                  description="Keep your status ONLINE. As soon as Counter assigns a delivery, you will receive an alert with pickup and customer drop-off details."
-                />
+              <div className="rounded-3xl bg-slate-900/75 backdrop-blur-xl border border-slate-700/70 p-10 text-center space-y-2.5 shadow-[0_8px_30px_rgba(0,0,0,0.35)]">
+                <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 flex items-center justify-center mx-auto shadow-[0_0_18px_rgba(16,185,129,0.2)]">
+                  <Truck className="w-6 h-6" />
+                </div>
+                <div className="text-base font-extrabold text-white">No active deliveries right now</div>
+                <p className="text-xs text-slate-300 max-w-sm mx-auto leading-relaxed">
+                  Keep your status <strong className="text-emerald-300">ON</strong>. New assignments from Counter will appear here with sound alert.
+                </p>
               </div>
             ) : (
               activeAssignments.map((a) => {
@@ -2029,45 +2442,40 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                     key={a.id}
                     type="button"
                     onClick={() => setSelectedId(a.id)}
-                    className="w-full text-left rounded-xl bg-[var(--ds-surface)] hover:bg-slate-900 border border-slate-800 hover:border-emerald-500/50 p-4 space-y-2.5 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 cursor-pointer"
+                    className="w-full text-left rounded-2xl bg-slate-900/80 backdrop-blur-xl hover:bg-slate-800/90 border border-emerald-400/45 hover:border-emerald-300 p-4 space-y-2.5 transition cursor-pointer shadow-[0_0_24px_rgba(16,185,129,0.12)]"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <div className="flex items-center gap-2.5 flex-wrap">
-                          <span className="font-mono text-xs font-bold text-emerald-400 tabular-nums">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs font-black text-emerald-300 tabular-nums">
                             {a.orderNumber || a.orderId}
                           </span>
-                          <StaffStatusIndicator
-                            label={String(a.status || 'assigned').replace(/_/g, ' ')}
-                            tone={mapOrderStatusToTone(String(a.status || 'assigned'))}
-                          />
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-cyan-500/20 text-cyan-200 border border-cyan-400/50">
+                            {String(a.status || 'assigned').replace(/_/g, ' ')}
+                          </span>
                         </div>
-                        <div className="text-base font-black text-white mt-0.5">
+                        <div className="text-base font-black text-white mt-1">
                           {unlocked ? a.customerName || 'Customer' : 'Pickup · Dera Shanwari Counter'}
                         </div>
                       </div>
-                      <div className="text-right text-[11px] text-slate-400 font-mono">
+                      <div className="text-right text-[11px] text-slate-300 font-mono">
                         {formatKarachiTime(a.assignedAt || a.updatedAt)}
                       </div>
                     </div>
 
-                    <div className="flex items-start gap-2 text-xs text-slate-300">
-                      <MapPin className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" />
+                    <div className="flex items-start gap-2 text-xs text-slate-200">
+                      <MapPin className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
                       <span className="line-clamp-2">
                         {unlocked
-                          ? a.deliveryAddress || 'Tap to open Customer GPS Pin'
-                          : 'Accept delivery to unlock customer address, phone & GPS map'}
+                          ? a.deliveryAddress || 'Tap to open Customer Google Maps Pin'
+                          : 'Tap to accept pickup & unlock customer address'}
                       </span>
                     </div>
 
-                    <div className="flex items-center justify-between pt-1 text-xs font-bold text-emerald-300">
-                      <span>
-                        {unlocked
-                          ? 'Tap to view Live Map, Call & WhatsApp →'
-                          : 'Tap to Accept Delivery →'}
-                      </span>
+                    <div className="flex items-center justify-between pt-1 text-xs font-black text-emerald-300">
+                      <span>{unlocked ? 'Open Delivery →' : 'Accept & Pick Up →'}</span>
                       {unlocked && a.customerPhone && (
-                        <span className="text-slate-400 font-mono">{a.customerPhone}</span>
+                        <span className="text-cyan-200 font-mono">{a.customerPhone}</span>
                       )}
                     </div>
                   </button>
@@ -2076,59 +2484,57 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             )}
           </div>
         ) : (
-          /* DELIVERY HISTORY TAB (Delivery Records Only — Strictly No Financial Data) */
+          /* DELIVERY HISTORY TAB */
           <div className="space-y-3" data-testid="rider-delivery-history-tab">
-            <div className="rounded-2xl bg-[var(--ds-surface)] border border-slate-800 px-4 py-3 flex items-center justify-between text-xs">
+            <div className="rounded-2xl bg-slate-900/80 backdrop-blur-xl border border-cyan-400/35 px-4 py-3 flex items-center justify-between text-xs">
               <div>
-                <div className="font-bold text-white">Delivery History</div>
-                <div className="text-[11px] text-slate-400">
-                  Order ID, delivery address, timestamps &amp; delivery completion status
-                </div>
+                <div className="font-extrabold text-white">Delivery History</div>
+                <div className="text-[11px] text-slate-300">Completed &amp; past deliveries</div>
               </div>
-              <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 font-bold">
+              <span className="px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 font-black">
                 {completedDeliveryCount} Delivered
               </span>
             </div>
 
             {recentHistory.length === 0 ? (
-              <div className="rounded-3xl bg-[var(--ds-surface)] border border-slate-800 p-8 text-center text-xs text-slate-400">
-                No completed or past deliveries recorded yet.
+              <div className="rounded-3xl bg-slate-900/75 backdrop-blur-xl border border-slate-700/70 p-8 text-center text-xs text-slate-300">
+                No completed deliveries recorded yet.
               </div>
             ) : (
               <div className="space-y-2.5">
                 {recentHistory.map((h) => (
                   <div
                     key={h.id}
-                    className="rounded-2xl bg-[var(--ds-surface)] border border-slate-800 p-4 space-y-1.5 text-xs"
+                    className="rounded-2xl bg-slate-900/80 backdrop-blur-xl border border-slate-700/70 p-4 space-y-1.5 text-xs"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-mono font-bold text-white">{h.orderNumber || h.orderId}</span>
+                        <span className="font-mono font-black text-white">{h.orderNumber || h.orderId}</span>
                         <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase border ${
                             h.status === 'delivered'
-                              ? 'bg-emerald-500/15 text-emerald-300'
-                              : 'bg-rose-500/15 text-rose-300'
+                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50'
+                              : 'bg-rose-500/20 text-rose-300 border-rose-400/50'
                           }`}
                         >
                           {h.status}
                         </span>
                       </div>
-                      <span className="text-[11px] text-slate-400 font-mono">
+                      <span className="text-[11px] text-slate-300 font-mono">
                         {formatKarachiTime(h.deliveredAt || h.failedAt || h.declinedAt || h.updatedAt)}
                       </span>
                     </div>
                     {h.customerName && (
-                      <div className="text-slate-200 font-semibold">{h.customerName}</div>
+                      <div className="text-white font-bold">{h.customerName}</div>
                     )}
                     {h.deliveryAddress && (
-                      <div className="text-[11px] text-slate-400 flex items-start gap-1.5">
-                        <MapPin className="w-3.5 h-3.5 text-orange-400 shrink-0 mt-0.5" />
+                      <div className="text-[11px] text-slate-300 flex items-start gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-amber-300 shrink-0 mt-0.5" />
                         <span>{h.deliveryAddress}</span>
                       </div>
                     )}
                     {h.failureReason && (
-                      <div className="text-[11px] text-rose-300">Issue: {h.failureReason}</div>
+                      <div className="text-[11px] text-rose-300 font-semibold">Issue: {h.failureReason}</div>
                     )}
                   </div>
                 ))}
@@ -2138,34 +2544,30 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         )}
       </main>
 
-      {/* Confirm Delivery Modal (Clear COD vs Online Paid Notice) */}
+      {/* Confirm Delivery Modal */}
       {deliveringTarget && (() => {
         const payInfo = getRiderPaymentDisplay(deliveringTarget);
         return (
-          <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-            <div className="max-w-sm w-full rounded-3xl bg-[var(--ds-surface)] border border-slate-700 p-5 space-y-4">
+          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="max-w-sm w-full rounded-3xl bg-[#0B1220] border border-emerald-400/50 p-5 space-y-4 shadow-[0_0_40px_rgba(16,185,129,0.2)]">
               <h3 className="text-lg font-black text-white">Confirm Delivery</h3>
-              <p className="text-xs text-slate-300">
-                Mark order <strong>{deliveringTarget.orderNumber || deliveringTarget.orderId}</strong> for{' '}
-                <strong>{deliveringTarget.customerName || 'Customer'}</strong> as delivered?
+              <p className="text-xs text-slate-200">
+                Mark order <strong className="text-emerald-300">{deliveringTarget.orderNumber || deliveringTarget.orderId}</strong> for{' '}
+                <strong className="text-white">{deliveringTarget.customerName || 'Customer'}</strong> as delivered?
               </p>
               {payInfo.isCod ? (
-                <div className="rounded-xl bg-amber-500/15 border border-amber-400/40 p-3 text-xs text-amber-200 space-y-1">
+                <div className="rounded-xl bg-amber-950/60 border border-amber-400/60 p-3 text-xs text-amber-100 space-y-1">
                   <div className="font-black text-amber-300">
                     COD Cash Collected: Rs {payInfo.codAmountPkr.toLocaleString('en-PK')}
                   </div>
-                  <div>
-                    This order will appear in Counter&apos;s <strong>COD Cash Pending</strong> section until you hand over the cash at Counter.
-                  </div>
+                  <div>Hand over collected cash to Counter after returning.</div>
                 </div>
               ) : (
-                <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/35 p-3 text-xs text-emerald-200 space-y-1">
+                <div className="rounded-xl bg-emerald-950/60 border border-emerald-400/50 p-3 text-xs text-emerald-100 space-y-1">
                   <div className="font-black text-emerald-300">
-                    ONLINE PAID ({payInfo.methodLabel}) — Rs 0 Cash to Collect
+                    ONLINE PAID ({payInfo.methodLabel}) — Rs 0 Cash
                   </div>
-                  <div>
-                    Deliver order only. Order will complete immediately and record directly in Admin.
-                  </div>
+                  <div>Order will complete directly in Admin.</div>
                 </div>
               )}
 
@@ -2173,7 +2575,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 <button
                   type="button"
                   onClick={() => setDeliveringTarget(null)}
-                  className="flex-1 py-2.5 rounded-xl bg-slate-800 text-slate-200 text-xs font-bold cursor-pointer"
+                  className="flex-1 h-11 rounded-xl bg-slate-800 border border-slate-600 text-white text-xs font-bold cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -2181,7 +2583,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                   type="button"
                   disabled={Boolean(busyAction)}
                   onClick={() => void handleTransitionStatus(deliveringTarget, 'delivered')}
-                  className="flex-1 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black cursor-pointer disabled:opacity-50"
+                  className="flex-1 h-11 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-black cursor-pointer disabled:opacity-50"
                 >
                   {busyAction ? 'Saving...' : 'Confirm Delivered'}
                 </button>
@@ -2193,8 +2595,8 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
       {/* Report Issue Modal */}
       {failingTarget && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="max-w-sm w-full rounded-3xl bg-[var(--ds-surface)] border border-rose-500/40 p-5 space-y-4">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="max-w-sm w-full rounded-3xl bg-[#0B1220] border border-rose-400/50 p-5 space-y-4">
             <h3 className="text-lg font-black text-white">Report Delivery Issue</h3>
             <textarea
               value={failReason}
@@ -2207,7 +2609,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               <button
                 type="button"
                 onClick={() => setFailingTarget(null)}
-                className="flex-1 py-2.5 rounded-xl bg-slate-800 text-slate-200 text-xs font-bold cursor-pointer"
+                className="flex-1 h-11 rounded-xl bg-slate-800 border border-slate-600 text-white text-xs font-bold cursor-pointer"
               >
                 Cancel
               </button>
@@ -2219,7 +2621,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                     failureReason: failReason.trim(),
                   })
                 }
-                className="flex-1 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-black cursor-pointer disabled:opacity-50"
+                className="flex-1 h-11 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-black cursor-pointer disabled:opacity-50"
               >
                 Submit Issue
               </button>
@@ -2230,24 +2632,24 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
       {/* Decline Assignment Modal */}
       {decliningTarget && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="max-w-sm w-full rounded-3xl bg-[var(--ds-surface)] border border-rose-500/40 p-5 space-y-4">
-            <h3 className="text-lg font-black text-white">Decline Delivery Assignment</h3>
-            <p className="text-xs text-slate-300">
-              Order <strong>{decliningTarget.orderNumber}</strong> will return immediately to the Counter READY queue for reassignment.
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="max-w-sm w-full rounded-3xl bg-[#0B1220] border border-rose-400/50 p-5 space-y-4">
+            <h3 className="text-lg font-black text-white">Decline Assignment</h3>
+            <p className="text-xs text-slate-200">
+              Order <strong>{decliningTarget.orderNumber}</strong> will return to Counter for reassignment.
             </p>
             <textarea
               value={declineReason}
               onChange={(e) => setDeclineReason(e.target.value)}
               rows={3}
-              placeholder="Reason (e.g. Bike issue / Too far / Shift ended) *"
+              placeholder="Reason (e.g. Bike issue / Too far) *"
               className="w-full px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white"
             />
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setDecliningTarget(null)}
-                className="flex-1 py-2.5 rounded-xl bg-slate-800 text-slate-200 text-xs font-bold cursor-pointer"
+                className="flex-1 h-11 rounded-xl bg-slate-800 border border-slate-600 text-white text-xs font-bold cursor-pointer"
               >
                 Cancel
               </button>
@@ -2255,7 +2657,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 type="button"
                 disabled={Boolean(busyAction) || declineReason.trim().length < 3}
                 onClick={() => void handleDeclineAssignment(decliningTarget, declineReason)}
-                className="flex-1 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-black cursor-pointer disabled:opacity-50"
+                className="flex-1 h-11 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-black cursor-pointer disabled:opacity-50"
               >
                 Confirm Decline
               </button>
@@ -2264,14 +2666,28 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         </div>
       )}
 
-      {/* Rider Profile & Self-Service Account Deletion Modal */}
+      {/* Rider Profile, Bell Sound, Notifications & Controls Menu Modal */}
       {profileModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-[var(--ds-surface)] border border-slate-800 rounded-2xl p-5 space-y-4 shadow-2xl">
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+          onClick={() => {
+            setProfileModalOpen(false);
+            setConfirmDeleteProfile(false);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-[#0B1220] border border-cyan-400/40 rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-[0_0_40px_rgba(34,211,238,0.2)] max-h-[90vh] overflow-y-auto"
+          >
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <UserIcon className="w-5 h-5 text-emerald-400" />
-                <h3 className="text-base font-black text-white">Rider Profile</h3>
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-cyan-500/20 border border-cyan-400/50 flex items-center justify-center text-cyan-300">
+                  <UserIcon className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-white">{activeProfile.name}</h3>
+                  <div className="text-[11px] font-mono text-emerald-300">{activeProfile.phone}</div>
+                </div>
               </div>
               <button
                 type="button"
@@ -2279,46 +2695,103 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                   setProfileModalOpen(false);
                   setConfirmDeleteProfile(false);
                 }}
-                className="w-8 h-8 rounded-lg bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+                className="w-9 h-9 rounded-xl bg-slate-800 border border-slate-600 text-slate-200 hover:text-white flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-3.5 space-y-2 text-xs">
+            <div className="rounded-2xl bg-slate-900/80 border border-slate-700/70 p-3.5 space-y-2 text-xs">
               <div className="flex justify-between">
-                <span className="text-slate-400">Name:</span>
-                <span className="font-bold text-white">{profile.name}</span>
+                <span className="text-slate-300">Vehicle</span>
+                <span className="font-bold text-white">
+                  {activeProfile.vehicleType || 'Bike'} · {activeProfile.plateNumber || '—'}
+                </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-400">Phone:</span>
-                <span className="font-mono text-emerald-300">{profile.phone}</span>
+                <span className="text-slate-300">Account</span>
+                <span className="text-white">{user?.email || 'Phone Login'}</span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-slate-400">Email:</span>
-                <span className="text-slate-200">{user.email || '—'}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-400">Vehicle:</span>
-                <span className="text-slate-200">{profile.vehicleType || 'Bike'} · {profile.plateNumber || '—'}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-400">Status:</span>
-                <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-500/20 text-emerald-300">
-                  {profile.status}
+              <div className="flex justify-between items-center">
+                <span className="text-slate-300">Status</span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-500/20 border border-emerald-400/50 text-emerald-300">
+                  {activeProfile.status}
                 </span>
               </div>
             </div>
 
+            {/* Clean Quick Controls Inside Menu */}
+            <div className="space-y-2">
+              <button
+                type="button"
+                data-testid="rider-bell-sound-btn"
+                onClick={() => {
+                  setProfileModalOpen(false);
+                  setSoundPickerOpen(true);
+                }}
+                className="w-full h-12 px-4 rounded-2xl bg-slate-900/90 border border-amber-400/40 hover:border-amber-300 text-white font-bold text-xs flex items-center justify-between gap-2 cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Volume2 className="w-4 h-4 text-amber-300" />
+                  <span>Alert Bell Sound</span>
+                </span>
+                <span className="text-[11px] font-semibold text-amber-300">Choose</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="rider-notifications-btn"
+                onClick={() => {
+                  setProfileModalOpen(false);
+                  setNotificationsModalOpen(true);
+                }}
+                className="w-full h-12 px-4 rounded-2xl bg-slate-900/90 border border-cyan-400/40 hover:border-cyan-300 text-white font-bold text-xs flex items-center justify-between gap-2 cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  {notifPerm === 'granted' ? (
+                    <BellRing className="w-4 h-4 text-emerald-300" />
+                  ) : (
+                    <Bell className="w-4 h-4 text-cyan-300" />
+                  )}
+                  <span>Notifications</span>
+                </span>
+                <span
+                  className={`text-[11px] font-bold ${
+                    notifPerm === 'granted' ? 'text-emerald-300' : 'text-amber-300'
+                  }`}
+                >
+                  {notifPerm === 'granted' ? 'Active' : 'Setup'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void flushRiderOutbox(true)}
+                className="w-full h-12 px-4 rounded-2xl bg-slate-900/90 border border-slate-700 hover:border-emerald-400/50 text-white font-bold text-xs flex items-center justify-between gap-2 cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5">
+                  {riderSyncing ? (
+                    <RefreshCw className="w-4 h-4 text-cyan-300 animate-spin" />
+                  ) : isOnlineNet ? (
+                    <Wifi className="w-4 h-4 text-emerald-300" />
+                  ) : (
+                    <WifiOff className="w-4 h-4 text-amber-300" />
+                  )}
+                  <span>Sync Status</span>
+                </span>
+                <span className="text-[11px] font-semibold text-slate-300">{riderSyncBadge.label}</span>
+              </button>
+            </div>
+
             {!confirmDeleteProfile ? (
-              <div className="space-y-2 pt-1">
+              <div className="space-y-2 pt-2 border-t border-slate-800">
                 <button
                   type="button"
                   onClick={() => {
                     setProfileModalOpen(false);
                     void handleManualSignOut();
                   }}
-                  className="w-full h-10 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full h-11 rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <LogOut className="w-4 h-4" />
                   <span>Sign Out</span>
@@ -2326,23 +2799,23 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 <button
                   type="button"
                   onClick={() => setConfirmDeleteProfile(true)}
-                  className="w-full h-10 rounded-xl bg-rose-500/15 border border-rose-500/40 hover:bg-rose-500/25 text-rose-300 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full h-11 rounded-2xl bg-rose-950/60 border border-rose-400/50 hover:bg-rose-900/60 text-rose-200 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4" />
                   <span>Delete My Profile</span>
                 </button>
               </div>
             ) : (
-              <div className="rounded-xl bg-rose-950/40 border border-rose-500/50 p-3.5 space-y-3 text-xs">
-                <div className="font-bold text-rose-200">Permanently Delete Account?</div>
-                <p className="text-[11px] text-rose-300/80 leading-relaxed">
-                  This will permanently delete your rider document from Firestore, clear device push notifications, and remove your account from Dera Shanwari&apos;s delivery fleet immediately.
+              <div className="rounded-2xl bg-rose-950/70 border border-rose-400/60 p-3.5 space-y-3 text-xs">
+                <div className="font-bold text-rose-100">Permanently Delete Account?</div>
+                <p className="text-[11px] text-rose-200/90 leading-relaxed">
+                  This removes your rider account from Dera Shanwari immediately.
                 </p>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => setConfirmDeleteProfile(false)}
-                    className="h-9 rounded-xl bg-slate-800 text-slate-300 font-bold text-xs cursor-pointer"
+                    className="h-10 rounded-xl bg-slate-800 text-white font-bold text-xs cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -2352,19 +2825,23 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                     onClick={async () => {
                       setIsDeletingProfile(true);
                       try {
-                        const idToken = await user.getIdToken().catch(() => null);
-                        if (idToken) {
-                          await unregisterPortalPush({idToken, portal: 'rider'}).catch(() => {});
+                        if (user) {
+                          const idToken = await user.getIdToken().catch(() => null);
+                          if (idToken) {
+                            await unregisterPortalPush({idToken, portal: 'rider'}).catch(() => {});
+                          }
+                          await deleteUser(user).catch(() => {});
+                          await signOut(auth).catch(() => {});
                         }
-                        await deleteUser(user).catch(() => {});
+                        saveStoredRiderPhoneSession(null);
+                        setPhoneSession(null);
                         localStorage.clear();
-                        await signOut(auth).catch(() => {});
                       } catch (err) {
                         showToast('error', 'Failed to delete profile: ' + (err instanceof Error ? err.message : String(err)));
                         setIsDeletingProfile(false);
                       }
                     }}
-                    className="h-9 rounded-xl bg-[var(--ds-danger)] hover:bg-red-700 text-white font-extrabold text-xs cursor-pointer disabled:opacity-50"
+                    className="h-10 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs cursor-pointer disabled:opacity-50"
                   >
                     {isDeletingProfile ? 'Deleting...' : 'Confirm Delete'}
                   </button>
@@ -2376,24 +2853,24 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       )}
 
       {/* Rider Push Notification Settings Modal */}
-      {notificationsModalOpen && profile && (
+      {notificationsModalOpen && (profile || phoneSession) && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
           onClick={() => setNotificationsModalOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg max-h-[90vh] rounded-t-3xl sm:rounded-3xl bg-slate-950 border border-slate-800 flex flex-col overflow-hidden"
+            className="w-full max-w-lg max-h-[90vh] rounded-t-3xl sm:rounded-3xl bg-[#0B1220] border border-cyan-400/40 flex flex-col overflow-hidden"
           >
             <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-800">
               <div className="flex items-center gap-2 text-white">
-                <Bell className="w-4 h-4 text-amber-400" />
-                <h3 className="text-sm font-extrabold">Rider Notification Settings</h3>
+                <Bell className="w-4 h-4 text-amber-300" />
+                <h3 className="text-sm font-extrabold">Order Alerts</h3>
               </div>
               <button
                 type="button"
                 onClick={() => setNotificationsModalOpen(false)}
-                className="w-8 h-8 rounded-xl bg-slate-900 border border-slate-700 text-slate-300 flex items-center justify-center cursor-pointer"
+                className="w-8 h-8 rounded-xl bg-slate-900 border border-slate-700 text-slate-200 flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2401,7 +2878,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             <div className="p-4 overflow-y-auto flex-1">
               <NotificationSettingsPanel
                 portal="rider"
-                riderId={profile.id}
+                riderId={activeProfile.id}
                 theme="dark"
                 onStatusChange={(st) => {
                   setNotifPerm(st.permission);

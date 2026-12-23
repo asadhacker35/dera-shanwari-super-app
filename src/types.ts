@@ -1108,6 +1108,7 @@ export interface RiderRecord {
   lastSeenAt?: string;
   fcmToken?: string;
   totalDeliveries?: number;
+  authMethod?: 'google' | 'phone';
   createdAt?: string;
   updatedAt?: string;
 }

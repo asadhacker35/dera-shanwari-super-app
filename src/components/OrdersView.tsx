@@ -1204,9 +1204,9 @@ export const OrdersView: React.FC = () => {
                   <span className="font-mono tabular-nums shrink-0 font-semibold">{formatPkr(li.lineTotalPkr)}</span>
                 </div>
               ))}
-              <div className="border-t border-[var(--ds-border)] dark:border-slate-800 pt-2 flex justify-between text-sm font-bold text-[var(--ds-text)] dark:text-white tabular-nums">
-                <span>Total (Delivery {formatPkr(selectedOrder.deliveryFeePkr)}, Discount {formatPkr(selectedOrder.discountPkr || 0)})</span>
-                <span className="font-mono">{formatPkr(selectedOrder.totalPkr)}</span>
+              <div className="border-t border-[var(--ds-border)] dark:border-slate-800 pt-2 flex items-center justify-between gap-3 text-sm font-bold text-[var(--ds-text)] dark:text-white tabular-nums">
+                <span className="min-w-0">Total (Delivery {formatPkr(selectedOrder.deliveryFeePkr)}, Discount {formatPkr(selectedOrder.discountPkr || 0)})</span>
+                <span className="font-mono whitespace-nowrap shrink-0">{formatPkr(selectedOrder.totalPkr)}</span>
               </div>
             </div>
 
@@ -1302,8 +1302,17 @@ export const OrdersView: React.FC = () => {
                   <CreditCard className="w-4 h-4 text-[var(--ds-accent-text)]" />
                   <span>Payment: {selectedOrder.paymentMethod || 'Cash'}</span>
                 </div>
-                <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-[var(--ds-border)] dark:border-slate-700 font-bold uppercase text-[10px]">
-                  {selectedOrder.paymentStatus} · {(selectedOrder.paymentVerificationStatus || 'not_required').replace(/_/g, ' ')}
+                <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-[var(--ds-border)] dark:border-slate-700 font-bold uppercase text-[10px] whitespace-nowrap shrink-0">
+                  {(() => {
+                    const methodShort = String(selectedOrder.paymentMethod || 'Cash').toLowerCase().includes('cash on')
+                      ? 'COD'
+                      : String(selectedOrder.paymentMethod || 'Cash');
+                    const verif = selectedOrder.paymentVerificationStatus;
+                    if (verif && verif !== 'not_required') {
+                      return `${selectedOrder.paymentStatus} · ${verif.replace(/_/g, ' ')}`;
+                    }
+                    return `${methodShort} · ${selectedOrder.paymentStatus}`;
+                  })()}
                 </span>
               </div>
 

@@ -73,6 +73,7 @@ import {
   mapOrderStatusToTone,
 } from './staff-ui/StaffDesignSystem';
 import {StaffLoginShell} from './staff-ui/StaffLoginShell';
+import {PrinterSetupPanel} from './PrinterSetupPanel';
 import {ThemeToggleButton} from '../lib/theme';
 import {
   checkServerConnectivity,
@@ -418,7 +419,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
   const [rawbtTransport, setRawbtTransport] = useState<RawBtTransportMode>(() =>
     getRawBtTransportSetting(),
   );
-  const [testingPrint, setTestingPrint] = useState(false);
 
   // Sync waiter display name & pending request form from approved/pending profile
   useEffect(() => {
@@ -496,40 +496,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     setPrinterModalOpen(true);
     const st = await checkRawBtAvailability();
     setRawbtStatus(st);
-  };
-
-  const togglePaperWidth = () => {
-    const next = paperWidth === '80mm' ? '58mm' : '80mm';
-    setPaperWidth(next);
-    setPaperWidthSetting(next);
-    pushToast('info', `Printer width set to ${next}`);
-  };
-
-  const handleChangeRawbtTransport = (mode: RawBtTransportMode) => {
-    setRawbtTransport(mode);
-    setRawBtTransportSetting(mode);
-    pushToast(
-      'info',
-      mode === 'wifi'
-        ? 'RawBT mode: Wi-Fi Local (ws://localhost:40213/)'
-        : mode === 'bluetooth'
-          ? 'RawBT mode: Bluetooth / Android Intent'
-          : 'RawBT mode: Auto (Wi-Fi then Bluetooth)',
-    );
-  };
-
-  const handleRunTestPrint = async () => {
-    setTestingPrint(true);
-    try {
-      const res = await dispatchRawBtTestPrint({
-        paperWidth,
-        settings,
-        appLabel: 'Dera Waiter Terminal',
-      });
-      pushToast(res.ok ? 'success' : 'error', res.message);
-    } finally {
-      setTestingPrint(false);
-    }
   };
 
   // Merge configured tables + ensure at least Tables 1..15 are selectable
@@ -2676,7 +2642,12 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
-                    onClick={togglePaperWidth}
+                    onClick={() => {
+                      const next = paperWidth === '80mm' ? '58mm' : '80mm';
+                      setPaperWidth(next);
+                      setPaperWidthSetting(next);
+                      pushToast('info', `Printer width set to ${next}`);
+                    }}
                     className="h-8 px-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-[var(--ds-border)] text-[11px] font-bold text-[var(--ds-text)] hover:border-cyan-500 cursor-pointer"
                     title="Switch thermal paper width (58mm / 80mm)"
                   >
@@ -2747,69 +2718,28 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       {/* Waiter RawBT Printer Settings Modal */}
       {printerModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-3">
-          <div className="w-full max-w-sm bg-[var(--ds-surface)] border border-cyan-500/35 rounded-2xl p-4 space-y-3 shadow-2xl">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-2xl p-4 space-y-3 shadow-2xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-extrabold text-[var(--ds-text)]">Waiter RawBT Printer Setup</h3>
+              <h3 className="text-sm font-extrabold text-[var(--ds-text)]">Waiter Printer Setup</h3>
               <button
                 type="button"
+                aria-label="Close printer setup"
                 onClick={() => setPrinterModalOpen(false)}
-                className="w-8 h-8 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center cursor-pointer"
+                className="w-8 h-8 rounded-lg bg-[var(--ds-surface-elevated)] text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-900 border border-[var(--ds-border)] p-3 space-y-2.5 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-[var(--ds-text-muted)]">RawBT Bridge:</span>
-                <span className="font-bold text-teal-700 dark:text-cyan-300">
-                  {rawbtStatus ? rawbtStatus.summary : 'Checking...'}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-[var(--ds-text-muted)]">Thermal Width:</span>
-                <button
-                  type="button"
-                  onClick={togglePaperWidth}
-                  className="px-3 py-1 rounded-lg bg-cyan-500 dark:bg-cyan-400 text-white dark:text-slate-950 font-extrabold cursor-pointer"
-                >
-                  {paperWidth} (Switch)
-                </button>
-              </div>
-              <div className="space-y-1.5 pt-1 border-t border-[var(--ds-border)]">
-                <span className="text-[var(--ds-text-muted)] block">RawBT Transport Mode:</span>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      {id: 'auto', label: 'Auto'},
-                      {id: 'wifi', label: 'Wi-Fi 40213'},
-                      {id: 'bluetooth', label: 'Bluetooth'},
-                    ] as const
-                  ).map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => handleChangeRawbtTransport(m.id)}
-                      className={`py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer transition ${
-                        rawbtTransport === m.id
-                          ? 'bg-cyan-500 dark:bg-cyan-400 border-cyan-500 text-white dark:text-slate-950'
-                          : 'bg-white dark:bg-slate-950 border-[var(--ds-border)] text-slate-700 dark:text-slate-300 hover:border-cyan-500/60'
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              disabled={testingPrint}
-              onClick={() => void handleRunTestPrint()}
-              className="w-full h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 disabled:opacity-50 text-white dark:text-slate-950 font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Printer className="w-4 h-4" />
-              <span>{testingPrint ? 'Testing...' : `Send ${paperWidth} RawBT Test Print`}</span>
-            </button>
+            <PrinterSetupPanel
+              settings={settings}
+              appLabel="Dera Waiter Terminal"
+              rawbtStatus={rawbtStatus}
+              paperWidth={paperWidth}
+              onPaperWidthChange={(w) => setPaperWidth(w)}
+              rawbtTransport={rawbtTransport}
+              onRawbtTransportChange={(m) => setRawbtTransport(m)}
+              onToast={(type, msg) => pushToast(type, msg)}
+            />
           </div>
         </div>
       )}

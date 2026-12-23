@@ -1046,12 +1046,22 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                         disabled={busyAction}
                         onClick={() =>
                           void runAction('table_settle', async () => {
+                            if (!activeState.activeOrder) {
+                              await onLocalTableUpdate(activeState.table.id, {
+                                status: 'free',
+                                activeOrderId: undefined,
+                                occupiedSince: undefined,
+                              });
+                              pushToast('info', `${getTableDisplayLabel(activeState.table)} had no open order and has been freed.`);
+                              setActiveTableId(null);
+                              return;
+                            }
                             const disc = discountInput.trim() ? Math.max(0, Math.round(Number(discountInput) || 0)) : 0;
-                            await onSettleTable(activeState.table, activeState.activeOrder!, payMethod, disc);
+                            await onSettleTable(activeState.table, activeState.activeOrder, payMethod, disc);
                             setActiveTableId(null);
                           })
                         }
-                        className="py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black cursor-pointer disabled:opacity-60"
+                        className="py-2.5 rounded-xl bg-[var(--ds-success)] hover:opacity-90 text-white font-bold cursor-pointer disabled:opacity-60"
                       >
                         {busyAction ? 'Settling...' : 'Paid & Clear'}
                       </button>

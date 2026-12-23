@@ -4772,7 +4772,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         nowIso,
       } = params;
       const shouldHaveWaiter = isActive && roles.includes('waiter');
-      const shouldHaveRider = isActive && roles.includes('rider');
+      const shouldHaveRider = isActive && (roles.includes('rider') || roles.includes('owner'));
       const adminRole = toAdminRoleOrNull(roles);
       const shouldHaveAdminDoc = isActive && Boolean(adminRole) && (
         roles.includes('owner') || roles.includes('manager') || roles.includes('accountant') || roles.includes('counter') || roles.includes('cashier') || roles.includes('kitchen')
@@ -4834,15 +4834,14 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         if (existsInState || isOnline) {
           const snap = existsInState ? null : await getDoc(ref).catch(() => null);
           if (existsInState || snap?.exists()) {
-            await updateDoc(
-              ref,
-              stripUndefined({
-                name,
-                status: shouldHaveRider ? 'approved' : 'suspended',
-                isOnline: shouldHaveRider ? undefined : false,
-                updatedAt: nowIso,
-              }),
-            ).catch(() => {});
+            const riderPatch = stripUndefined({
+              name,
+              status: shouldHaveRider ? 'approved' : 'suspended',
+              isOnline: shouldHaveRider ? undefined : false,
+              updatedAt: nowIso,
+            });
+            await updateDoc(ref, riderPatch).catch(() => {});
+            applyOptimisticMutation('riders', rId, 'update', riderPatch);
           }
         }
       }
@@ -5251,17 +5250,48 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       sourceType?: 'waiter' | 'rider' | 'email';
     }) => {
       const emailKey = normalizeAuthorizedEmailKey(input.email);
-      await grantOrUpdateStaffEmail({
-        email: emailKey,
-        name: input.name,
-        role: pickPrimaryRole(input.roles, input.roles[0] || 'counter'),
-        roles: input.roles,
-        canManageOffers: input.canManageOffers,
-        canReleaseTables: input.canReleaseTables,
-        notes: input.notes || `Approved ${input.sourceType || 'staff'} request`,
-      });
+      const nowIso = new Date().toISOString();
+      const includesRider = input.sourceType === 'rider' || input.roles.includes('rider') || input.roles.includes('owner');
+
+      // 1. If there is a valid Gmail, authorize it in authorizedEmails
+      if (emailKey && isValidStaffEmailFormat(emailKey)) {
+        await grantOrUpdateStaffEmail({
+          email: emailKey,
+          name: input.name,
+          role: pickPrimaryRole(input.roles, input.roles[0] || 'counter'),
+          roles: input.roles,
+          canManageOffers: input.canManageOffers,
+          canReleaseTables: input.canReleaseTables,
+          notes: input.notes || `Approved ${input.sourceType || 'staff'} request`,
+        });
+      }
+
+      // 2. Always sync matching rider doc(s) to status: 'approved' so rider unlocks immediately!
+      if (includesRider && isOnline && canSyncCloud) {
+        const matchedIds = new Set<string>();
+        if (input.sourceType === 'rider' && input.sourceUid) {
+          matchedIds.add(input.sourceUid);
+        }
+        for (const r of riders) {
+          const rEmail = normalizeAuthorizedEmailKey(r.email || '');
+          if ((emailKey && rEmail && rEmail === emailKey) || (input.sourceUid && (r.id === input.sourceUid || r.uid === input.sourceUid))) {
+            matchedIds.add(r.id);
+          }
+        }
+        for (const riderDocId of matchedIds) {
+          await setDoc(
+            doc(db, 'riders', riderDocId),
+            {status: 'approved', updatedAt: nowIso},
+            {merge: true},
+          ).catch(() => {});
+          applyOptimisticMutation('riders', riderDocId, 'update', {status: 'approved', updatedAt: nowIso});
+        }
+      }
+      if (!emailKey && includesRider) {
+        pushToast('success', `Phone rider ${input.name} approved — they can now deliver orders!`);
+      }
     },
-    [grantOrUpdateStaffEmail],
+    [applyOptimisticMutation, canSyncCloud, grantOrUpdateStaffEmail, isOnline, pushToast, riders],
   );
 
   const rejectStaffRequest = useCallback(
@@ -5278,6 +5308,27 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       const emailKey = normalizeAuthorizedEmailKey(input.email);
       const nowIso = new Date().toISOString();
       const actorEmail = normalizeAuthorizedEmailKey(user?.email || adminProfile?.email || 'admin');
+
+      // Sync matching rider doc(s) to suspended so rejected request clears immediately
+      if (input.sourceType === 'rider' && isOnline && canSyncCloud) {
+        const matchedIds = new Set<string>();
+        if (input.sourceUid) matchedIds.add(input.sourceUid);
+        for (const r of riders) {
+          const rEmail = normalizeAuthorizedEmailKey(r.email || '');
+          if ((emailKey && rEmail && rEmail === emailKey) || (input.sourceUid && (r.id === input.sourceUid || r.uid === input.sourceUid))) {
+            matchedIds.add(r.id);
+          }
+        }
+        for (const riderDocId of matchedIds) {
+          await setDoc(
+            doc(db, 'riders', riderDocId),
+            {status: 'suspended', updatedAt: nowIso},
+            {merge: true},
+          ).catch(() => {});
+          applyOptimisticMutation('riders', riderDocId, 'update', {status: 'suspended', updatedAt: nowIso});
+        }
+      }
+
       if (emailKey && isValidStaffEmailFormat(emailKey) && !isPrimaryOwnerEmail(emailKey)) {
         const existing = authorizedEmails.find(
           (e) => e.id === emailKey || normalizeAuthorizedEmailKey(e.email) === emailKey,

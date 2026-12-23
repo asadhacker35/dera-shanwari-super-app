@@ -115,9 +115,10 @@ import {
   StaffLoadingScreen,
 } from './staff-ui/StaffDesignSystem';
 import {StaffLoginShell} from './staff-ui/StaffLoginShell';
+import {PrinterSetupPanel} from './PrinterSetupPanel';
 
 type ThemeMode = 'dark' | 'light';
-type PrintMode = 'rawbt' | 'browser';
+type PrintMode = 'rawbt' | 'wifi_lan_tcp' | 'browser';
 type PipelineTab = CounterPipelineStage | 'item_counts';
 type BusyPaymentMethod = 'Cash' | 'EasyPaisa' | 'JazzCash';
 
@@ -149,7 +150,7 @@ function readInitialTheme(): ThemeMode {
 function readInitialPrintMode(): PrintMode {
   try {
     const saved = localStorage.getItem(PRINT_MODE_STORAGE_KEY);
-    if (saved === 'browser' || saved === 'rawbt') return saved;
+    if (saved === 'browser' || saved === 'rawbt' || saved === 'wifi_lan_tcp') return saved;
   } catch {
     // ignore storage errors
   }
@@ -247,7 +248,6 @@ export const CounterApp: React.FC<{
   const [paperWidth, setPaperWidth] = useState<'58mm' | '80mm'>(() => getPaperWidthSetting());
   const [rawbtTransport, setRawbtTransport] = useState<RawBtTransportMode>(() => getRawBtTransportSetting());
   const [rawbtStatus, setRawbtStatus] = useState<RawBtAvailabilityStatus | null>(null);
-  const [testingPrint, setTestingPrint] = useState<boolean>(false);
   const [operatorName, setOperatorName] = useState<string>(readInitialCashierName);
   const [operatorDraft, setOperatorDraft] = useState<string>(readInitialCashierName);
   const [browserPrintText, setBrowserPrintText] = useState<string>('');
@@ -351,6 +351,18 @@ export const CounterApp: React.FC<{
   const [deletingAccount, setDeletingAccount] = useState<boolean>(false);
 
   const swipeTrackRef = useRef<HTMLDivElement | null>(null);
+
+  // Close More header menu on Escape key
+  useEffect(() => {
+    if (!mobileHeaderMenuOpen) return;
+    const onKeyDown = (evt: KeyboardEvent) => {
+      if (evt.key === 'Escape') {
+        setMobileHeaderMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileHeaderMenuOpen]);
 
   // Sync theme attribute on documentElement for consistent browser chrome
   useEffect(() => {
@@ -734,6 +746,7 @@ export const CounterApp: React.FC<{
       requestedByEmail: actor,
       deviceId: getOrCreateDeviceId(),
       explicitReprint,
+      connectionMode: printMode,
     });
 
     if (result.duplicateBlocked) {
@@ -1417,7 +1430,14 @@ export const CounterApp: React.FC<{
     } catch {
       // ignore
     }
-    pushToast('info', mode === 'rawbt' ? 'RawBT Direct printing enabled.' : 'Browser Print mode enabled.');
+    pushToast(
+      'info',
+      mode === 'rawbt'
+        ? 'RawBT Direct printing enabled.'
+        : mode === 'wifi_lan_tcp'
+          ? 'Wi-Fi LAN TCP printing enabled.'
+          : 'Browser Print fallback enabled.',
+    );
   };
 
   const handleSetPaperWidth = (width: '58mm' | '80mm') => {
@@ -1430,20 +1450,6 @@ export const CounterApp: React.FC<{
     setRawbtTransport(mode);
     setRawBtTransportSetting(mode);
     pushToast('info', `RawBT transport set to ${mode.toUpperCase()}.`);
-  };
-
-  const handleRunTestPrint = async () => {
-    setTestingPrint(true);
-    try {
-      const res = await dispatchRawBtTestPrint({
-        paperWidth,
-        settings,
-        appLabel: 'Dera Counter POS',
-      });
-      pushToast(res.ok ? 'success' : 'error', res.message);
-    } finally {
-      setTestingPrint(false);
-    }
   };
 
   const handleDeleteAccount = async () => {
@@ -1853,23 +1859,23 @@ export const CounterApp: React.FC<{
           </div>
         </div>
 
-        <div className="relative flex items-center gap-1 sm:gap-1.5 shrink-0">
+        <div className="relative flex items-center gap-1.5 shrink-0">
           {/* T Tables Button */}
           <button
             type="button"
             onClick={() => setTablesModalOpen(true)}
             title="Tables Grid & Kitchen Print"
-            className={`relative flex flex-col items-center justify-center min-w-[46px] sm:min-w-[54px] h-[42px] sm:h-[44px] px-1.5 sm:px-2 rounded-lg border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors ${
+            className={`relative flex flex-col items-center justify-center min-w-[50px] sm:min-w-[58px] h-[42px] sm:h-[44px] px-2 rounded-lg border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors whitespace-nowrap ${
               activeTablesCount > 0
-                ? 'bg-teal-600 hover:bg-teal-700 border-teal-700 text-white shadow-sm'
-                : `${ui.surface} ${ui.border} hover:bg-slate-50 dark:hover:bg-slate-800`
+                ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-[var(--ds-accent-ink)]'
+                : `${ui.surface} ${ui.border} hover:border-[var(--ds-accent)]`
             }`}
           >
-            <span className="text-[13px] sm:text-[14px] font-bold leading-none">T</span>
+            <span className="text-[13px] font-bold leading-none">T</span>
             <span
               className={`absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center border tabular-nums ${
                 activeTablesCount > 0
-                  ? 'bg-slate-900 dark:bg-white border-white dark:border-teal-700 text-white dark:text-teal-900'
+                  ? 'bg-[var(--ds-primary)] border-[var(--ds-surface)] text-[var(--ds-primary-text)]'
                   : `${ui.elevated} ${ui.border}`
               }`}
             >
@@ -1878,162 +1884,87 @@ export const CounterApp: React.FC<{
             <span>Tables</span>
           </button>
 
-          {/* Orders Pipeline Button (NON-TABLE orders only!) */}
+          {/* Orders Pipeline Button (NON-TABLE orders only) */}
           <button
             type="button"
             onClick={() => setOrdersModalOpen(true)}
             title="Orders Pipeline (Takeaway & Delivery)"
-            className={`relative flex flex-col items-center justify-center min-w-[46px] sm:min-w-[52px] h-[42px] sm:h-[44px] px-1.5 sm:px-2 rounded-lg border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors ${ui.surface} ${ui.border} hover:bg-slate-50 dark:hover:bg-slate-800`}
+            className={`relative flex flex-col items-center justify-center min-w-[50px] sm:min-w-[58px] h-[42px] sm:h-[44px] px-2 rounded-lg border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors whitespace-nowrap ${ui.surface} ${ui.border} hover:border-[var(--ds-accent)]`}
           >
-            <FileText className="w-[16px] h-[16px] sm:w-[17px] sm:h-[17px]" />
-            <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-slate-900 dark:bg-teal-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+            <FileText className="w-[16px] h-[16px]" />
+            <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--ds-primary)] text-[var(--ds-primary-text)] text-[10px] font-bold flex items-center justify-center tabular-nums">
               {nonTableActiveCount}
             </span>
             <span>Orders</span>
           </button>
 
-          {/* Custom 10-Sound Alert Bell Picker (Visible on Mobile & Desktop) */}
-          <button
-            type="button"
-            data-testid="counter-bell-sound-btn"
-            onClick={() => {
-              unlockAudio();
-              setSoundPickerOpen(true);
-            }}
-            title="Custom Order Alert Sound (10 High-Frequency Bells)"
-            className={`relative flex flex-col items-center justify-center min-w-[44px] sm:min-w-[54px] h-[42px] sm:h-[44px] px-1.5 rounded-lg border text-[10px] font-bold gap-0.5 cursor-pointer transition ${
-              audioUnlocked
-                ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                : 'border-amber-500/55 bg-amber-500/15 text-amber-800 dark:text-amber-300'
-            }`}
-          >
-            <Volume2 className="w-[16px] h-[16px] sm:w-[17px] sm:h-[17px]" />
-            <span>Bell</span>
-          </button>
-
-          {/* Desktop-only quick actions (hidden on < md so mobile header never clips) */}
-          <button
-            type="button"
-            data-testid="counter-whatsapp-bot-tab"
-            onClick={() => setWhatsappBotOpen(true)}
-            title="WhatsApp Bot Order Import"
-            className={`hidden md:flex relative flex-col items-center justify-center min-w-[66px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer transition ${
-              whatsappBotOpen
-                ? 'bg-emerald-600 border-emerald-700 text-white'
-                : 'border-emerald-600/45 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-500/25'
-            }`}
-          >
-            <Bot className="w-[17px] h-[17px]" />
-            <span className="whitespace-nowrap">WhatsApp</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="counter-sync-history-btn"
-            onClick={() => setSyncHistoryOpen(true)}
-            title="Counter Sync & Print History"
-            className={`hidden md:flex relative flex-col items-center justify-center min-w-[52px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer ${ui.surface} ${ui.border}`}
-          >
-            <History className="w-[17px] h-[17px]" />
-            {pendingSyncCount > 0 && (
-              <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-400 text-slate-950 text-[10px] font-extrabold flex items-center justify-center">
-                {pendingSyncCount}
-              </span>
-            )}
-            <span>Sync</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="counter-notifications-btn"
-            onClick={() => {
-              if (!audioUnlocked && !shiftStarted) {
-                void handleStartShift();
-              } else {
-                setNotificationsModalOpen(true);
-              }
-            }}
-            title={
-              audioUnlocked
-                ? 'Alerts: OK — click for notification settings'
-                : 'Sound blocked — click to Start shift and unlock alerts'
-            }
-            className={`hidden md:flex relative flex-col items-center justify-center min-w-[62px] h-[44px] px-2 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer transition ${
-              audioUnlocked
-                ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                : 'border-amber-500/55 bg-amber-500/15 text-amber-800 dark:text-amber-300'
-            }`}
-          >
-            <Bell className="w-[17px] h-[17px]" />
-            <span className="whitespace-nowrap">
-              {audioUnlocked ? 'Alerts' : shiftStarted ? 'Sound' : 'Shift'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void openProfileModal()}
-            title="Profile & Printer"
-            className={`hidden md:flex relative flex-col items-center justify-center min-w-[52px] h-[44px] px-1.5 rounded-[13px] border text-[10px] font-extrabold gap-0.5 cursor-pointer ${ui.surface} ${ui.border}`}
-          >
-            <User className="w-[17px] h-[17px]" />
-            <span>Profile</span>
-          </button>
-
-          {/* Mobile Compact More Menu (houses WhatsApp, Sync, Push Alerts, Profile) */}
+          {/* Unified More Menu (houses WhatsApp Bot, Sync History, Start Shift/Alerts, Alert Sound, Printer & Profile) */}
           <button
             type="button"
             data-testid="counter-more-menu-btn"
+            aria-label="More Counter Options"
+            aria-expanded={mobileHeaderMenuOpen}
             onClick={() => setMobileHeaderMenuOpen((v) => !v)}
             title="More Counter Options"
-            className={`md:hidden relative flex items-center justify-center w-[38px] h-[42px] rounded-lg border cursor-pointer ${ui.surface} ${ui.border}`}
+            className={`relative flex flex-col items-center justify-center min-w-[46px] h-[42px] sm:h-[44px] px-2 rounded-lg border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors whitespace-nowrap ${ui.surface} ${ui.border} hover:border-[var(--ds-accent)]`}
           >
-            <MoreVertical className="w-4 h-4" />
-            {pendingSyncCount > 0 && (
-              <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-400" />
+            <MoreVertical className="w-[16px] h-[16px]" />
+            <span>More</span>
+            {(!audioUnlocked || pendingSyncCount > 0) && (
+              <span
+                aria-hidden="true"
+                className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-[var(--ds-warning)] border border-[var(--ds-surface)]"
+              />
             )}
           </button>
 
           {mobileHeaderMenuOpen && (
             <>
               <div
-                className="fixed inset-0 z-40 md:hidden"
+                className="fixed inset-0 z-40"
                 onClick={() => setMobileHeaderMenuOpen(false)}
               />
               <div
-                className={`absolute right-0 top-[48px] z-50 md:hidden w-52 rounded-2xl border shadow-xl p-1.5 space-y-1 ${ui.modalBg} ${ui.border}`}
+                role="menu"
+                className={`absolute right-0 top-[50px] z-50 w-60 rounded-[var(--ds-radius-card)] border shadow-xl p-1.5 space-y-1 ${ui.modalBg} ${ui.border}`}
               >
                 <button
                   type="button"
+                  role="menuitem"
+                  data-testid="counter-whatsapp-bot-tab"
                   onClick={() => {
                     setMobileHeaderMenuOpen(false);
                     setWhatsappBotOpen(true);
                   }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold hover:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer"
                 >
-                  <Bot className="w-4 h-4 shrink-0" />
+                  <Bot className="w-4 h-4 shrink-0 text-[var(--ds-accent-text)]" />
                   <span>WhatsApp Bot</span>
                 </button>
                 <button
                   type="button"
+                  role="menuitem"
+                  data-testid="counter-sync-history-btn"
                   onClick={() => {
                     setMobileHeaderMenuOpen(false);
                     setSyncHistoryOpen(true);
                   }}
-                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer"
                 >
                   <span className="flex items-center gap-2.5">
-                    <History className="w-4 h-4 shrink-0" />
-                    <span>Sync & Print History</span>
+                    <History className="w-4 h-4 shrink-0 text-[var(--ds-text-muted)]" />
+                    <span>Sync history</span>
                   </span>
                   {pendingSyncCount > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-extrabold">
+                    <span className="px-1.5 py-0.5 rounded-full bg-[var(--ds-warning)] text-white text-[10px] font-bold tabular-nums">
                       {pendingSyncCount}
                     </span>
                   )}
                 </button>
                 <button
                   type="button"
+                  role="menuitem"
+                  data-testid="counter-notifications-btn"
                   onClick={() => {
                     setMobileHeaderMenuOpen(false);
                     if (!audioUnlocked && !shiftStarted) {
@@ -2042,21 +1973,43 @@ export const CounterApp: React.FC<{
                       setNotificationsModalOpen(true);
                     }
                   }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer"
                 >
-                  <Bell className="w-4 h-4 shrink-0" />
-                  <span>{audioUnlocked ? 'Push Notifications' : 'Start Shift & Alerts'}</span>
+                  <span className="flex items-center gap-2.5">
+                    <Bell className={`w-4 h-4 shrink-0 ${audioUnlocked ? 'text-[var(--ds-success)]' : 'text-[var(--ds-warning)]'}`} />
+                    <span>{audioUnlocked ? 'Alerts & Push' : 'Start shift / Alerts'}</span>
+                  </span>
+                  {!audioUnlocked && (
+                    <span className="w-2 h-2 rounded-full bg-[var(--ds-warning)] shrink-0" />
+                  )}
                 </button>
                 <button
                   type="button"
+                  role="menuitem"
+                  data-testid="counter-bell-sound-btn"
+                  onClick={() => {
+                    setMobileHeaderMenuOpen(false);
+                    unlockAudio();
+                    setSoundPickerOpen(true);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer"
+                >
+                  <Volume2 className="w-4 h-4 shrink-0 text-[var(--ds-accent-text)]" />
+                  <span>Alert Sound (10 Bells)</span>
+                </button>
+                <div className="my-1 border-t border-[var(--ds-border)]" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="counter-printer-profile-btn"
                   onClick={() => {
                     setMobileHeaderMenuOpen(false);
                     void openProfileModal();
                   }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer"
                 >
-                  <User className="w-4 h-4 shrink-0" />
-                  <span>Profile & Printer</span>
+                  <Printer className="w-4 h-4 shrink-0 text-[var(--ds-accent-text)]" />
+                  <span>Printer &amp; Profile</span>
                 </button>
               </div>
             </>
@@ -2116,29 +2069,27 @@ export const CounterApp: React.FC<{
               </button>
             )}
           </div>
-
-          <button
-            type="button"
-            onClick={() => setOrdersModalOpen(true)}
-            className="px-3.5 py-2.5 rounded-[15px] border border-[var(--ds-accent)]/50 bg-[var(--ds-accent)]/15 text-[var(--ds-accent-text)] text-xs font-extrabold whitespace-nowrap cursor-pointer"
-          >
-            Orders ({nonTableActiveCount})
-          </button>
         </div>
 
-        {/* 3-Column Channel Switcher Bar (Dine-In / Takeaway / Delivery — no WA button) */}
-        <div className="grid grid-cols-3 gap-2 mt-2.5">
+        {/* Clean Segmented Channel Switcher (Dine-In / Takeaway / Delivery) */}
+        <div
+          role="tablist"
+          aria-label="Order channel"
+          className={`grid grid-cols-3 gap-1 p-1 mt-2.5 rounded-[var(--ds-radius-control)] border ${ui.elevated} ${ui.border}`}
+        >
           {(['dine_in', 'takeaway', 'delivery'] as OrderType[]).map((mode) => {
             const active = orderType === mode;
             return (
               <button
                 key={mode}
                 type="button"
+                role="tab"
+                aria-selected={active}
                 onClick={() => setOrderType(mode)}
-                className={`py-2.5 px-2 rounded-[13px] border text-xs font-extrabold cursor-pointer transition ${
+                className={`py-2 px-2 rounded-md text-xs font-semibold cursor-pointer transition whitespace-nowrap ${
                   active
-                    ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white shadow-[0_4px_12px_rgba(249,115,22,0.28)]'
-                    : `${ui.surface} ${ui.border}`
+                    ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)]'
+                    : `${ui.muted} hover:text-[var(--ds-text)]`
                 }`}
               >
                 {orderTypeToLabel(mode)}
@@ -3318,115 +3269,47 @@ export const CounterApp: React.FC<{
                 </div>
               </div>
 
-              {/* Print Mode */}
-              <div>
-                <div className={`text-[11px] font-bold mb-1.5 ${ui.muted}`}>
-                  RawBT Thermal Printer Mode
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleSetPrintMode('rawbt')}
-                    className={`py-2 rounded-xl border text-xs font-extrabold cursor-pointer ${
-                      printMode === 'rawbt'
-                        ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
-                        : `${ui.surface} ${ui.border}`
-                    }`}
-                  >
-                    RawBT Direct
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSetPrintMode('browser')}
-                    className={`py-2 rounded-xl border text-xs font-extrabold cursor-pointer ${
-                      printMode === 'browser'
-                        ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
-                        : `${ui.surface} ${ui.border}`
-                    }`}
-                  >
-                    Browser Print
-                  </button>
-                </div>
-                {rawbtStatus && (
-                  <p className={`text-[10px] mt-1.5 ${rawbtStatus.rawbtInstalled ? 'text-[var(--ds-success)]' : 'text-[var(--ds-warning)]'}`}>
-                    {rawbtStatus.summary}
-                  </p>
-                )}
-              </div>
-
-              {/* RawBT Transport */}
-              <div>
-                <div className={`text-[11px] font-bold mb-1.5 ${ui.muted}`}>
-                  RawBT Connection Transport
-                </div>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['auto', 'wifi', 'bluetooth'] as RawBtTransportMode[]).map((mode) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => handleSetTransport(mode)}
-                      className={`py-2 rounded-xl border text-xs font-extrabold capitalize cursor-pointer ${
-                        rawbtTransport === mode
-                          ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
-                          : `${ui.surface} ${ui.border}`
-                      }`}
-                    >
-                      {mode}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Thermal Paper Width */}
-              <div>
-                <div className={`text-[11px] font-bold mb-1.5 ${ui.muted}`}>
-                  Thermal Paper Width
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {(['58mm', '80mm'] as const).map((w) => (
-                    <button
-                      key={w}
-                      type="button"
-                      onClick={() => handleSetPaperWidth(w)}
-                      className={`py-2 rounded-xl border text-xs font-extrabold cursor-pointer ${
-                        paperWidth === w
-                          ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
-                          : `${ui.surface} ${ui.border}`
-                      }`}
-                    >
-                      {w} Roll
-                    </button>
-                  ))}
-                </div>
-              </div>
+              {/* Unified RawBT-First Printer Setup Panel */}
+              <PrinterSetupPanel
+                settings={settings}
+                appLabel="Dera Counter POS"
+                rawbtStatus={rawbtStatus}
+                paperWidth={paperWidth}
+                onPaperWidthChange={handleSetPaperWidth}
+                connectionMode={printMode}
+                onConnectionModeChange={handleSetPrintMode}
+                rawbtTransport={rawbtTransport}
+                onRawbtTransportChange={handleSetTransport}
+                onToast={(type, message) => pushToast(type, message)}
+              />
 
               {/* Appearance Theme */}
               <div>
                 <div className={`text-[11px] font-bold mb-1.5 ${ui.muted}`}>
                   Appearance Theme
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-[var(--ds-radius-control)] border bg-[var(--ds-surface-elevated)] border-[var(--ds-border)]">
                   <button
                     type="button"
                     onClick={() => setThemeMode('dark')}
-                    className={`py-2 rounded-xl border text-xs font-extrabold cursor-pointer ${
+                    className={`py-2 rounded-md text-xs font-semibold cursor-pointer ${
                       themeMode === 'dark'
-                        ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
-                        : `${ui.surface} ${ui.border}`
+                        ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)]'
+                        : `${ui.muted} hover:text-[var(--ds-text)]`
                     }`}
                   >
-                    Dark Glass
+                    Dark
                   </button>
                   <button
                     type="button"
                     onClick={() => setThemeMode('light')}
-                    className={`py-2 rounded-xl border text-xs font-extrabold cursor-pointer ${
+                    className={`py-2 rounded-md text-xs font-semibold cursor-pointer ${
                       themeMode === 'light'
-                        ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
-                        : `${ui.surface} ${ui.border}`
+                        ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)]'
+                        : `${ui.muted} hover:text-[var(--ds-text)]`
                     }`}
                   >
-                    Light Glass
+                    Light
                   </button>
                 </div>
               </div>
@@ -3439,19 +3322,10 @@ export const CounterApp: React.FC<{
                     setProfileModalOpen(false);
                     setOffersModalOpen(true);
                   }}
-                  className={`w-full py-2.5 rounded-[13px] font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer ${ui.neutralBtn}`}
+                  className={`w-full py-2.5 rounded-[var(--ds-radius-control)] font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer ${ui.neutralBtn}`}
                 >
                   <Tag className="w-3.5 h-3.5 text-[var(--ds-accent-text)]" />
                   <span>{canManageOffers ? 'Manage Daily Offers' : 'View Daily Offers'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={testingPrint}
-                  onClick={() => void handleRunTestPrint()}
-                  className="w-full py-2.5 rounded-[13px] bg-[var(--ds-warning)] text-slate-950 font-extrabold text-xs shadow-[0_3px_0_var(--ds-warning)] disabled:opacity-60 cursor-pointer"
-                >
-                  {testingPrint ? 'Printing Test Slip...' : 'Test RawBT Printer'}
                 </button>
 
                 <button

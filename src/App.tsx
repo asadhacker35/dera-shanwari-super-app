@@ -110,6 +110,14 @@ function detectInitialMode(): AppMode {
     if (modeParam === 'admin' || path === '/admin' || path.endsWith('/admin')) {
       return 'admin';
     }
+    // Never redirect a customer scanning a Dine-In table QR code
+    const hasTableQrParam = Boolean(params.get('tableId') || params.get('table'));
+    if (!hasTableQrParam) {
+      const lastPortal = readLastUsedPortal();
+      if (lastPortal && lastPortal !== 'customer') {
+        return lastPortal;
+      }
+    }
   } catch {
     // ignore URL parsing errors
   }
@@ -199,6 +207,30 @@ export default function App() {
     if (last && last !== 'customer') {
       prefetchPortalOnIdle(last);
     }
+    // Keep address bar aligned when a staff portal was restored from localStorage
+    if (ENV_APP_MODE === 'dual' && appMode !== 'customer') {
+      try {
+        const url = new URL(window.location.href);
+        if (!url.searchParams.get('mode') && !url.searchParams.get('app')) {
+          const path = url.pathname.replace(/\/+$/, '').toLowerCase();
+          const alreadyHasPath =
+            path.endsWith('/admin') ||
+            path.endsWith('/counter') ||
+            path.endsWith('/waiter') ||
+            path.endsWith('/rider') ||
+            path.endsWith('/kitchen') ||
+            path.endsWith('/delivery') ||
+            path.endsWith('/table');
+          if (!alreadyHasPath) {
+            url.searchParams.set('mode', appMode);
+            window.history.replaceState({mode: appMode, demo: Boolean(demoPortal)}, '', url.pathname + url.search);
+          }
+        }
+      } catch {
+        // ignore URL errors
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -239,6 +271,7 @@ export default function App() {
     if (ENV_APP_MODE !== 'dual') return;
     setDemoPortal(null);
     setAppMode(nextMode);
+    saveLastUsedPortal(nextMode);
     syncBrowserUrl(nextMode, false);
   };
 

@@ -1,13 +1,37 @@
-import React, {useMemo, useState} from 'react';
-import {AlertTriangle, Download, Package, Plus, Trash2} from 'lucide-react';
+import React, {useEffect, useMemo, useState} from 'react';
+import {AlertTriangle, ChefHat, Download, FileText, Package, Play, Plus, Trash2} from 'lucide-react';
+import {doc, onSnapshot} from 'firebase/firestore';
+import {db} from '../firebase';
 import {useAdminData} from '../context/AdminDataContext';
-import {formatKarachiTime, formatPkr, sanitizeId} from '../lib/format';
+import {formatKarachiTime, formatPkr, getKarachiDateKey, sanitizeId} from '../lib/format';
 import {exportCsvFile} from '../lib/reports';
+import {
+  buildDailyStockConsumptionReport,
+  buildDailyStockPdfHtml,
+  buildMenuItemRecipeOptions,
+  buildOrderDeductionMarker,
+  computeOrderRecipeDeductions,
+  isOrderAlreadyDeducted,
+  type MenuRecipe,
+  type RecipeIngredientLine,
+  type RecipeUnit,
+} from '../lib/inventoryRecipeEngine';
 import type {InventoryItem, StockMovement} from '../types';
 
 export const InventoryView: React.FC = () => {
-  const {user, inventoryItems, stockMovements, suppliers, safeSetDoc, safeUpdateDoc, safeDeleteDoc, pushToast} =
-    useAdminData();
+  const {
+    user,
+    settings,
+    menuItems,
+    orders,
+    inventoryItems,
+    stockMovements,
+    suppliers,
+    safeSetDoc,
+    safeUpdateDoc,
+    safeDeleteDoc,
+    pushToast,
+  } = useAdminData();
 
   const [newName, setNewName] = useState('');
   const [newCat, setNewCat] = useState('Flour & Grains');
@@ -26,6 +50,32 @@ export const InventoryView: React.FC = () => {
   const [supPhone, setSupPhone] = useState('');
   const [supCat, setSupCat] = useState('');
 
+  // Recipe / BOM state persisted in restaurantSettings/menuRecipes
+  const [recipes, setRecipes] = useState<Record<string, MenuRecipe>>({});
+  const [selectedMenuId, setSelectedMenuId] = useState('');
+  const [recipeIngId, setRecipeIngId] = useState('');
+  const [recipeIngQty, setRecipeIngQty] = useState('');
+  const [recipeIngUnit, setRecipeIngUnit] = useState<RecipeUnit>('g');
+  const [autoDeducting, setAutoDeducting] = useState(false);
+
+  useEffect(() => {
+    return onSnapshot(
+      doc(db, 'restaurantSettings', 'menuRecipes'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as {recipes?: Record<string, MenuRecipe>};
+          if (data.recipes && typeof data.recipes === 'object') {
+            setRecipes(data.recipes);
+          }
+        }
+      },
+      () => {},
+    );
+  }, []);
+
+  const menuRecipeOptions = useMemo(() => buildMenuItemRecipeOptions(menuItems), [menuItems]);
+  const selectedRecipe = selectedMenuId ? recipes[selectedMenuId] || null : null;
+
   const lowStockItems = useMemo(
     () => inventoryItems.filter((i) => i.currentStock <= i.minThreshold),
     [inventoryItems],
@@ -35,6 +85,130 @@ export const InventoryView: React.FC = () => {
     () => inventoryItems.reduce((s, i) => s + Math.max(0, i.currentStock) * (i.costPerUnitPkr || 0), 0),
     [inventoryItems],
   );
+
+  const persistRecipes = async (nextRecipes: Record<string, MenuRecipe>) => {
+    const nowIso = new Date().toISOString();
+    setRecipes(nextRecipes);
+    await safeSetDoc('restaurantSettings', 'menuRecipes', {
+      recipes: nextRecipes,
+      updatedAt: nowIso,
+      updatedBy: user?.email || 'admin',
+    });
+  };
+
+  const handleAddRecipeIngredient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const menuOpt = menuRecipeOptions.find((m) => m.id === selectedMenuId);
+    const inv = inventoryItems.find((i) => i.id === recipeIngId);
+    const qty = Number(recipeIngQty);
+    if (!menuOpt || !inv || !Number.isFinite(qty) || qty <= 0) {
+      pushToast('warning', 'Select a menu item, ingredient, and positive quantity.');
+      return;
+    }
+    const existing = recipes[menuOpt.id];
+    const nextLine: RecipeIngredientLine = {
+      inventoryItemId: inv.id,
+      ingredientName: inv.name,
+      qtyPerUnit: qty,
+      unit: recipeIngUnit,
+    };
+    const filtered = (existing?.ingredients || []).filter((l) => l.inventoryItemId !== inv.id);
+    const updatedRecipe: MenuRecipe = {
+      menuItemId: menuOpt.id,
+      menuItemName: menuOpt.name,
+      ingredients: [...filtered, nextLine],
+      updatedAt: new Date().toISOString(),
+    };
+    await persistRecipes({...recipes, [menuOpt.id]: updatedRecipe});
+    setRecipeIngQty('');
+    pushToast('success', `Saved ${inv.name} (${qty} ${recipeIngUnit}) in ${menuOpt.name} recipe.`);
+  };
+
+  const handleRemoveRecipeIngredient = async (menuId: string, inventoryItemId: string) => {
+    const existing = recipes[menuId];
+    if (!existing) return;
+    const nextIngs = existing.ingredients.filter((l) => l.inventoryItemId !== inventoryItemId);
+    const nextRecipes = {...recipes};
+    if (nextIngs.length === 0) {
+      delete nextRecipes[menuId];
+    } else {
+      nextRecipes[menuId] = {...existing, ingredients: nextIngs, updatedAt: new Date().toISOString()};
+    }
+    await persistRecipes(nextRecipes);
+  };
+
+  const handleAutoDeductTodayOrders = async () => {
+    if (Object.keys(recipes).length === 0) {
+      pushToast('warning', 'Configure at least one menu recipe below first.');
+      return;
+    }
+    setAutoDeducting(true);
+    try {
+      const todayKey = getKarachiDateKey();
+      const stockMap = new Map(inventoryItems.map((i) => [i.id, Number(i.currentStock) || 0]));
+      let ordersDeducted = 0;
+      let linesWritten = 0;
+      const nowIso = new Date().toISOString();
+      for (const ord of orders) {
+        if (ord.status === 'cancelled') continue;
+        if (getKarachiDateKey(new Date(ord.createdAt)) !== todayKey) continue;
+        if (isOrderAlreadyDeducted(ord.id, stockMovements)) continue;
+        const deltas = computeOrderRecipeDeductions(ord, recipes, inventoryItems);
+        if (deltas.length === 0) continue;
+        for (const d of deltas) {
+          const prev = stockMap.get(d.inventoryItemId) ?? 0;
+          const next = Number((prev + d.deltaInStockUnit).toFixed(3));
+          stockMap.set(d.inventoryItemId, next);
+          await safeUpdateDoc('inventoryItems', d.inventoryItemId, {
+            currentStock: next,
+            updatedAt: nowIso,
+          });
+          await safeSetDoc('stockMovements', `mov_rec_${ord.id}_${d.inventoryItemId}`.slice(0, 90), {
+            inventoryItemId: d.inventoryItemId,
+            itemName: d.ingredientName,
+            type: 'consumption',
+            quantityDelta: d.deltaInStockUnit,
+            unitCostPkr: inventoryItems.find((i) => i.id === d.inventoryItemId)?.costPerUnitPkr || 0,
+            notes: `${buildOrderDeductionMarker(ord.id)} Order #${ord.orderNumber || ord.id} (${d.rawSummary})`,
+            actorEmail: user?.email || 'admin',
+            createdAt: nowIso,
+          });
+          linesWritten += 1;
+        }
+        ordersDeducted += 1;
+      }
+      if (ordersDeducted === 0) {
+        pushToast('info', 'All matching orders today are already deducted (no double-deduction).');
+      } else {
+        pushToast('success', `Auto-deducted ${linesWritten} ingredient entries from ${ordersDeducted} order(s).`);
+      }
+    } finally {
+      setAutoDeducting(false);
+    }
+  };
+
+  const handleOpenDailyStockPdf = () => {
+    const todayKey = getKarachiDateKey();
+    const report = buildDailyStockConsumptionReport({
+      dateKey: todayKey,
+      inventoryItems,
+      stockMovements,
+      orders,
+    });
+    const html = buildDailyStockPdfHtml(report, settings?.name || 'Dera Shanwari Restaurant');
+    const blob = new Blob([html], {type: 'text/html;charset=utf-8'});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.download = `dera-daily-stock-${todayKey}.html`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    pushToast('success', `Daily Stock & Consumption report ready for ${todayKey}. Open and tap Save as PDF / Print.`);
+  };
 
   const handleAddIngredient = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -142,6 +316,156 @@ export const InventoryView: React.FC = () => {
             {formatPkr(totalValuation)}
           </div>
         </div>
+      </div>
+
+      {/* Quick Actions: Auto-Deduct Today's Orders & Evening Daily Stock PDF Report */}
+      <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-0.5">
+          <div className="text-sm font-bold text-[#172033] dark:text-white flex items-center gap-2">
+            <ChefHat className="w-4 h-4 text-[#2563EB]" />
+            <span>Recipe Auto-Deduction &amp; Daily Stock Report</span>
+          </div>
+          <p className="text-xs text-[#667085] dark:text-slate-400">
+            {Object.keys(recipes).length} menu recipe(s) configured. Each order is deducted only once (never doubled).
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={autoDeducting}
+            data-testid="inventory-auto-deduct-btn"
+            onClick={() => void handleAutoDeductTodayOrders()}
+            className="h-9 px-3.5 rounded-lg bg-[#2563EB] hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Play className="w-3.5 h-3.5" />
+            <span>{autoDeducting ? 'Deducting...' : "Auto-Deduct Today's Orders"}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="inventory-daily-pdf-btn"
+            onClick={handleOpenDailyStockPdf}
+            className="h-9 px-3.5 rounded-lg bg-[#16A34A] hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Daily Stock PDF Report</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Menu Item Recipe / BOM Builder */}
+      <div className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-[#172033] dark:text-white flex items-center gap-2">
+            <ChefHat className="w-4 h-4 text-[#2563EB]" />
+            <span>Menu Item Recipe (BOM) Builder</span>
+          </h3>
+          <span className="text-[11px] text-[#667085] dark:text-slate-400">
+            Map exact grams / ml / pcs used per serving
+          </span>
+        </div>
+
+        <form onSubmit={handleAddRecipeIngredient} className="grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs">
+          <select
+            value={selectedMenuId}
+            onChange={(e) => setSelectedMenuId(e.target.value)}
+            className="sm:col-span-4 h-9 px-2.5 rounded-lg bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-[#172033] dark:text-white"
+            required
+          >
+            <option value="">Select menu item...</option>
+            {menuRecipeOptions.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name} {recipes[m.id] ? `(${recipes[m.id].ingredients.length} ing.)` : ''}
+              </option>
+            ))}
+          </select>
+          <select
+            value={recipeIngId}
+            onChange={(e) => setRecipeIngId(e.target.value)}
+            className="sm:col-span-3 h-9 px-2.5 rounded-lg bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-[#172033] dark:text-white"
+            required
+          >
+            <option value="">Select ingredient...</option>
+            {inventoryItems.map((i) => (
+              <option key={i.id} value={i.id}>
+                {i.name} ({i.unit})
+              </option>
+            ))}
+          </select>
+          <input
+            type="number"
+            step="0.01"
+            min="0.01"
+            value={recipeIngQty}
+            onChange={(e) => setRecipeIngQty(e.target.value)}
+            placeholder="Qty / item"
+            className="sm:col-span-2 h-9 px-2.5 rounded-lg bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-[#172033] dark:text-white"
+            required
+          />
+          <select
+            value={recipeIngUnit}
+            onChange={(e) => setRecipeIngUnit(e.target.value as RecipeUnit)}
+            className="sm:col-span-1 h-9 px-2 rounded-lg bg-[#F8FAFC] dark:bg-slate-950 border border-[#E5E7EB] dark:border-slate-700 text-[#172033] dark:text-white"
+          >
+            <option value="g">g</option>
+            <option value="kg">kg</option>
+            <option value="ml">ml</option>
+            <option value="ltr">ltr</option>
+            <option value="pcs">pcs</option>
+            <option value="pack">pack</option>
+          </select>
+          <button
+            type="submit"
+            className="sm:col-span-2 h-9 px-3 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add</span>
+          </button>
+        </form>
+
+        {selectedRecipe ? (
+          <div className="rounded-lg border border-[#E5E7EB] dark:border-slate-800 bg-[#F8FAFC] dark:bg-slate-950/60 p-3 space-y-2 text-xs">
+            <div className="font-bold text-[#172033] dark:text-white">
+              Recipe for {selectedRecipe.menuItemName}
+            </div>
+            <div className="divide-y divide-[#E5E7EB] dark:divide-slate-800">
+              {selectedRecipe.ingredients.map((line) => (
+                <div key={line.inventoryItemId} className="py-1.5 flex items-center justify-between gap-2">
+                  <span className="text-[#172033] dark:text-slate-200 font-medium">{line.ingredientName}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-bold text-[#2563EB] dark:text-blue-300">
+                      {line.qtyPerUnit} {line.unit}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${line.ingredientName} from recipe`}
+                      onClick={() => void handleRemoveRecipeIngredient(selectedRecipe.menuItemId, line.inventoryItemId)}
+                      className="p-1 text-[#667085] hover:text-[#DC2626] cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : Object.keys(recipes).length > 0 ? (
+          <div className="flex flex-wrap gap-1.5 text-[11px]">
+            {Object.values(recipes).map((r) => (
+              <button
+                key={r.menuItemId}
+                type="button"
+                onClick={() => setSelectedMenuId(r.menuItemId)}
+                className="px-2.5 py-1 rounded-md border border-[#E5E7EB] dark:border-slate-700 bg-[#F8FAFC] dark:bg-slate-800 text-[#172033] dark:text-slate-200 font-medium hover:border-[#2563EB] cursor-pointer"
+              >
+                {r.menuItemName} ({r.ingredients.length})
+              </button>
+            ))}
+          </div>
+        ) : (
+          <p className="text-xs text-[#667085] dark:text-slate-400">
+            Example: Select &ldquo;Chicken Pizza&rdquo;, add 150 g Chicken, 120 g Cheese, 200 g Maida.
+          </p>
+        )}
       </div>
 
       {/* Forms: Add Ingredient & Record Daily Stock Movement */}

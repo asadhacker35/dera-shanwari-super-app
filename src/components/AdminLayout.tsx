@@ -678,6 +678,22 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 )}
               </button>
 
+              {/* Quick Riders Management Button */}
+              <button
+                type="button"
+                data-testid="admin-header-riders-btn"
+                onClick={() => onSelectTab('riders')}
+                title="Manage Riders (Approve, Edit, Rename, Delete)"
+                className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap ${
+                  activeTab === 'riders'
+                    ? 'bg-[var(--ds-primary)] border-[var(--ds-primary)] text-[var(--ds-primary-text)]'
+                    : 'bg-white dark:bg-slate-800 border-stone-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-[var(--ds-accent)]'
+                }`}
+              >
+                <Truck className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Riders</span>
+              </button>
+
               {/* Receipt Scanner */}
               <button
                 type="button"

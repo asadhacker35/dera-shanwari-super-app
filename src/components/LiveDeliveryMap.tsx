@@ -1,10 +1,8 @@
-import React, {Suspense, useEffect, useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
 import {AlertTriangle, ExternalLink, MapPin, Navigation, Truck} from 'lucide-react';
 import {formatKarachiTime} from '../lib/format';
 import {buildGoogleMapsUrl} from '../lib/locationSharing';
 import {getLocationFreshness} from '../lib/orderStateMachine';
-
-const LazyMapCanvas = React.lazy(() => import('./LiveDeliveryMapCanvas'));
 
 export interface LiveDeliveryMapProps {
   riderLat?: number;
@@ -19,9 +17,6 @@ export interface LiveDeliveryMapProps {
   showNavigateButton?: boolean;
 }
 
-const MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
-const DEFAULT_CENTER = {lat: 33.6844, lng: 73.0479};
-
 function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
   const toRad = (deg: number) => (deg * Math.PI) / 180;
   const R = 6371;
@@ -34,6 +29,11 @@ function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): nu
   return R * c;
 }
 
+/**
+ * Clean GPS pin card with direct "Open in Google Maps" actions.
+ * Embedded interactive map canvases/iframes are intentionally omitted to avoid
+ * blank boxes, slow loads, and Google Maps JS API key errors inside portals.
+ */
 export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
   riderLat,
   riderLng,
@@ -42,7 +42,6 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
   deliveryLat,
   deliveryLng,
   deliveryLabel = 'Customer Delivery Location',
-  heightClass = 'h-[260px] sm:h-[300px]',
   showNavigateButton = true,
 }) => {
   const hasRider =
@@ -55,31 +54,6 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
     Number.isFinite(deliveryLat) &&
     typeof deliveryLng === 'number' &&
     Number.isFinite(deliveryLng);
-  const [mapsJsBlocked, setMapsJsBlocked] = useState(false);
-  const [mapsAuthError, setMapsAuthError] = useState(false);
-
-  useEffect(() => {
-    const onQuotaError = () => setMapsJsBlocked(true);
-    const onAuthError = () => {
-      setMapsAuthError(true);
-      setMapsJsBlocked(true);
-    };
-    window.addEventListener('gmp-quota-exceeded', onQuotaError);
-    window.addEventListener('gmp-auth-error', onAuthError);
-    return () => {
-      window.removeEventListener('gmp-quota-exceeded', onQuotaError);
-      window.removeEventListener('gmp-auth-error', onAuthError);
-    };
-  }, []);
-
-  const center = useMemo(() => {
-    if (hasRider && hasDelivery) {
-      return {lat: (riderLat! + deliveryLat!) / 2, lng: (riderLng! + deliveryLng!) / 2};
-    }
-    if (hasRider) return {lat: riderLat!, lng: riderLng!};
-    if (hasDelivery) return {lat: deliveryLat!, lng: deliveryLng!};
-    return DEFAULT_CENTER;
-  }, [hasRider, hasDelivery, riderLat, riderLng, deliveryLat, deliveryLng]);
 
   const distanceKm = useMemo(() => {
     if (!hasRider || !hasDelivery) return null;
@@ -94,7 +68,6 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
     () => (hasRider ? buildGoogleMapsUrl(riderLat!, riderLng!) : null),
     [hasRider, riderLat, riderLng],
   );
-  const navUrl = deliveryMapsUrl || riderMapsUrl;
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
@@ -108,9 +81,9 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
 
   if (!hasRider && !hasDelivery) {
     return (
-      <div className="rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] p-4 text-xs text-[var(--ds-text-muted)] flex items-center gap-3">
+      <div className="rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] p-3.5 text-xs text-[var(--ds-text-muted)] flex items-center gap-2.5">
         <MapPin className="w-4 h-4 shrink-0" />
-        <span>Waiting for shared GPS location from rider or delivery pin...</span>
+        <span>No GPS pin shared yet for this order.</span>
       </div>
     );
   }
@@ -128,7 +101,7 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
             <span className="inline-flex items-center gap-1 font-semibold text-[var(--ds-warning)]">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
               <span>
-                {riderName ? `${riderName} · Last Snapshot` : 'Last Snapshot'} ({gpsFreshness.label})
+                {riderName ? `${riderName} · Last Pin` : 'Last Pin'} ({gpsFreshness.label})
               </span>
             </span>
           )}
@@ -136,6 +109,9 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
             <span className="font-semibold text-[var(--ds-text-muted)]">
               {riderName ? `${riderName} · Pin` : 'Rider · Pin'}
             </span>
+          )}
+          {!hasRider && hasDelivery && (
+            <span className="font-semibold text-[var(--ds-text)]">Pinned Location</span>
           )}
           {distanceKm !== null && (
             <span className="tabular-nums text-[var(--ds-text)] font-medium">
@@ -146,91 +122,66 @@ export const LiveDeliveryMap: React.FC<LiveDeliveryMapProps> = ({
             <span className="tabular-nums">· {formatKarachiTime(riderLocationUpdatedAt)}</span>
           )}
         </div>
-
-        {showNavigateButton && navUrl && (
-          <a
-            href={navUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-[var(--ds-text)] text-xs font-medium hover:border-[var(--ds-accent)] shrink-0"
-          >
-            <Navigation className="w-3.5 h-3.5" />
-            <span>Open in Maps</span>
-            <ExternalLink className="w-3 h-3" />
-          </a>
-        )}
       </div>
 
-      {MAPS_API_KEY && !mapsJsBlocked ? (
-        <div className={`w-full ${heightClass} relative`}>
-          <Suspense
-            fallback={
-              <div className="w-full h-full flex items-center justify-center text-xs text-[var(--ds-text-muted)] bg-[var(--ds-surface-elevated)]">
-                Loading map...
-              </div>
-            }
-          >
-            <LazyMapCanvas
-              apiKey={MAPS_API_KEY}
-              center={center}
-              hasRider={hasRider}
-              riderLat={riderLat}
-              riderLng={riderLng}
-              riderName={riderName}
-              hasDelivery={hasDelivery}
-              deliveryLat={deliveryLat}
-              deliveryLng={deliveryLng}
-              deliveryLabel={deliveryLabel}
-            />
-          </Suspense>
-        </div>
-      ) : (
-        <div className="p-3.5 space-y-2.5 text-xs bg-[var(--ds-surface-elevated)] text-[var(--ds-text)]">
-          {mapsAuthError && (
-            <p className="text-[11px] text-[var(--ds-text-muted)]">
-              Interactive map unavailable — direct Google Maps links active.
-            </p>
-          )}
-          {hasRider && riderMapsUrl && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Truck className="w-4 h-4 shrink-0 text-[var(--ds-text-muted)]" />
-                <span className="font-mono tabular-nums truncate">
-                  {riderLat!.toFixed(5)}, {riderLng!.toFixed(5)}
-                </span>
-              </div>
-              <a
-                href={riderMapsUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 font-medium text-[var(--ds-text)] underline underline-offset-4 hover:text-[var(--ds-accent)]"
-              >
-                <span>Open in Maps</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
-            </div>
-          )}
-          {hasDelivery && deliveryMapsUrl && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <MapPin className="w-4 h-4 shrink-0 text-[var(--ds-accent)]" />
-                <span className="font-mono tabular-nums truncate">
+      <div className="p-3.5 space-y-2.5 text-xs bg-[var(--ds-surface-elevated)] text-[var(--ds-text)]">
+        {hasDelivery && deliveryMapsUrl && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-start gap-2 min-w-0">
+              <MapPin className="w-4 h-4 shrink-0 text-[var(--ds-accent)] mt-0.5" />
+              <div className="min-w-0">
+                <div className="font-semibold text-[var(--ds-text)] truncate">{deliveryLabel}</div>
+                <div className="font-mono text-[11px] text-[var(--ds-text-muted)] tabular-nums truncate">
                   {deliveryLat!.toFixed(5)}, {deliveryLng!.toFixed(5)}
-                </span>
+                </div>
               </div>
+            </div>
+            {showNavigateButton && (
               <a
                 href={deliveryMapsUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 font-medium text-[var(--ds-text)] underline underline-offset-4 hover:text-[var(--ds-accent)]"
+                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-[var(--ds-accent)] hover:opacity-90 text-white text-xs font-semibold shrink-0 whitespace-nowrap"
               >
-                <span>Open in Maps</span>
+                <Navigation className="w-3.5 h-3.5" />
+                <span>Open in Google Maps</span>
                 <ExternalLink className="w-3 h-3" />
               </a>
+            )}
+          </div>
+        )}
+
+        {hasRider && riderMapsUrl && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2.5 ${
+              hasDelivery ? 'pt-2.5 border-t border-[var(--ds-border)]' : ''
+            }`}
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <Truck className="w-4 h-4 shrink-0 text-[var(--ds-text-muted)] mt-0.5" />
+              <div className="min-w-0">
+                <div className="font-semibold text-[var(--ds-text)] truncate">
+                  {riderName ? `Rider: ${riderName}` : 'Rider GPS Pin'}
+                </div>
+                <div className="font-mono text-[11px] text-[var(--ds-text-muted)] tabular-nums truncate">
+                  {riderLat!.toFixed(5)}, {riderLng!.toFixed(5)}
+                </div>
+              </div>
             </div>
-          )}
-        </div>
-      )}
+            {showNavigateButton && (
+              <a
+                href={riderMapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] hover:border-[var(--ds-accent)] text-[var(--ds-text)] text-xs font-semibold shrink-0 whitespace-nowrap"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Open in Google Maps</span>
+              </a>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 };
