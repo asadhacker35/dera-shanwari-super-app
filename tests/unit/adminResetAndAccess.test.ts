@@ -11,7 +11,11 @@ import {
   matchAccountRiderIds,
   matchAccountWaiterIds,
 } from '../../src/lib/adminResetHelpers';
-import type {OrderRecord, RiderAssignment, RiderRecord, WaiterRecord} from '../../src/types';
+import {
+  mergePendingOfflineOpsIntoOrders,
+  mergePendingOfflineOpsIntoTables,
+} from '../../src/lib/offlinePosSession';
+import type {DiningTable, OrderRecord, RiderAssignment, RiderRecord, WaiterRecord} from '../../src/types';
 
 test('locks primary owner email strictly case-insensitively', () => {
   assert.equal(isLockedOwnerEmail(LOCKED_OWNER_EMAIL), true);
@@ -142,9 +146,82 @@ test('buckets orders and deliveries cleanly into Riders, Counter, and Waiters', 
   assert.equal(buckets.riderSummaries[0].codPendingPkr, 0);
 });
 
-test('Counter PWA manifest locks orientation to portrait instead of landscape', () => {
-  const manifestPath = path.resolve('public/manifests/counter.webmanifest');
-  const raw = fs.readFileSync(manifestPath, 'utf8');
-  const parsed = JSON.parse(raw) as {orientation?: string};
-  assert.equal(parsed.orientation, 'portrait');
+test('Counter and root PWA manifests lock orientation to portrait instead of landscape', () => {
+  const counterManifest = JSON.parse(
+    fs.readFileSync(path.resolve('public/manifests/counter.webmanifest'), 'utf8'),
+  ) as {orientation?: string; id?: string};
+  const rootManifest = JSON.parse(
+    fs.readFileSync(path.resolve('public/manifest.webmanifest'), 'utf8'),
+  ) as {orientation?: string};
+  assert.equal(counterManifest.orientation, 'portrait');
+  assert.equal(counterManifest.id, '/?mode=counter');
+  assert.equal(rootManifest.orientation, 'portrait');
+});
+
+test('offline payment_collect replay keeps settled orders completed and cleared tables free', () => {
+  const initialOrders: OrderRecord[] = [
+    {
+      id: 'ord_t3',
+      orderNumber: 'DS-301',
+      channel: 'counter_app',
+      orderType: 'dine_in',
+      tableId: 'tbl_3',
+      status: 'preparing',
+      items: [],
+      subtotalPkr: 1500,
+      discountPkr: 0,
+      taxPkr: 0,
+      deliveryFeePkr: 0,
+      extraChargesPkr: 0,
+      totalPkr: 1500,
+      paidPkr: 0,
+      paymentMethod: 'Cash',
+      paymentStatus: 'unpaid',
+      createdAt: '2026-12-23T08:00:00Z',
+      updatedAt: '2026-12-23T08:00:00Z',
+    },
+  ];
+  const initialTables: DiningTable[] = [
+    {
+      id: 'tbl_3',
+      number: '3',
+      label: 'Table 3',
+      floorId: 'main',
+      seats: 4,
+      shape: 'square',
+      status: 'occupied',
+      activeOrderId: 'ord_t3',
+      guestCount: 3,
+      occupiedSince: '2026-12-23T08:00:00Z',
+    },
+  ];
+  const queuedOps = [
+    {
+      id: 'op_pay_1',
+      idempotencyKey: 'paycollect:ord_t3:1',
+      collectionName: 'orders' as const,
+      docId: 'ord_t3',
+      action: 'payment_collect' as const,
+      payload: {
+        orderDocId: 'ord_t3',
+        completeOrderAfter: true,
+        tableId: 'tbl_3',
+        discountPkr: 100,
+        nowIso: '2026-12-23T08:05:00Z',
+      },
+      createdAt: '2026-12-23T08:05:00Z',
+      attempts: 0,
+    },
+  ];
+
+  const mergedOrders = mergePendingOfflineOpsIntoOrders(initialOrders, queuedOps);
+  const mergedTables = mergePendingOfflineOpsIntoTables(initialTables, queuedOps);
+
+  assert.equal(mergedOrders[0].status, 'completed');
+  assert.equal(mergedOrders[0].operationalState, 'COMPLETED');
+  assert.equal(mergedOrders[0].paymentStatus, 'paid');
+  assert.equal(mergedOrders[0].discountPkr, 100);
+  assert.equal(mergedTables[0].status, 'free');
+  assert.equal(mergedTables[0].activeOrderId, '');
+  assert.equal(mergedTables[0].guestCount, 0);
 });

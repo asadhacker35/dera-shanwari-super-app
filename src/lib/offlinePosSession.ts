@@ -89,6 +89,32 @@ export function mergePendingOfflineOpsIntoOrders(
       byId.delete(op.docId);
       continue;
     }
+    if (op.action === 'payment_collect' && op.payload) {
+      const p = op.payload as {
+        orderDocId?: string;
+        completeOrderAfter?: boolean;
+        discountPkr?: number;
+        nowIso?: string;
+      };
+      const targetId = p.orderDocId || op.docId;
+      const existing = byId.get(targetId);
+      if (existing && p.completeOrderAfter) {
+        byId.set(targetId, {
+          ...existing,
+          ...(typeof p.discountPkr === 'number' ? {discountPkr: p.discountPkr} : {}),
+          status: 'completed',
+          operationalState: 'COMPLETED',
+          paymentStatus: 'paid',
+          paymentState: 'PAID_COMPLETE',
+          paymentStateNormalized: 'PAID',
+          remainingBalancePkr: 0,
+          completedAt: existing.completedAt || p.nowIso || existing.updatedAt,
+          updatedAt: p.nowIso || existing.updatedAt,
+          pendingSync: true,
+        });
+      }
+      continue;
+    }
     if (!op.payload || (op.action !== 'set' && op.action !== 'update')) continue;
     const existing = byId.get(op.docId);
     if (existing) {
@@ -119,23 +145,48 @@ export function mergePendingOfflineOpsIntoOrders(
 
 /**
  * Replays pending IndexedDB offline table mutations into local state on cold start so
- * tables occupied offline remain visibly occupied across offline reloads.
+ * tables occupied or cleared offline stay accurate across reloads and snapshot refreshes.
  */
 export function mergePendingOfflineOpsIntoTables(
   currentTables: DiningTable[],
   ops: OfflineQueuedOp[],
 ): DiningTable[] {
-  const tableOps = ops
-    .filter((op) => op.collectionName === 'tables' && Boolean(op.docId))
+  const relevantOps = ops
+    .filter(
+      (op) =>
+        (op.collectionName === 'tables' && Boolean(op.docId)) ||
+        (op.collectionName === 'orders' &&
+          op.action === 'payment_collect' &&
+          Boolean((op.payload as {completeOrderAfter?: boolean; tableId?: string} | undefined)?.completeOrderAfter) &&
+          Boolean((op.payload as {tableId?: string} | undefined)?.tableId)),
+    )
     .sort(compareOpsAsc);
-  if (tableOps.length === 0) return currentTables;
+  if (relevantOps.length === 0) return currentTables;
 
   const byId = new Map<string, DiningTable>();
   for (const tbl of currentTables) {
     if (tbl?.id) byId.set(tbl.id, tbl);
   }
 
-  for (const op of tableOps) {
+  for (const op of relevantOps) {
+    if (op.collectionName === 'orders' && op.action === 'payment_collect' && op.payload) {
+      const p = op.payload as {tableId?: string; nowIso?: string};
+      const tId = String(p.tableId || '').trim();
+      const existing = tId ? byId.get(tId) : undefined;
+      if (existing) {
+        byId.set(tId, {
+          ...existing,
+          status: 'free',
+          activeOrderId: '',
+          guestCount: 0,
+          occupiedSince: '',
+          serverName: '',
+          updatedAt: p.nowIso || existing.updatedAt,
+          pendingSync: true,
+        } as DiningTable);
+      }
+      continue;
+    }
     if (op.action === 'delete') {
       byId.delete(op.docId);
       continue;

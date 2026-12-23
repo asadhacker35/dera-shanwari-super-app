@@ -57,6 +57,20 @@ export function resolveRoleManifest(role: ManifestRole): RoleManifestMeta {
   return ROLE_MANIFESTS[role] || ROLE_MANIFESTS.customer;
 }
 
+export function lockPortraitOrientation(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const orient = window.screen?.orientation as
+      | (ScreenOrientation & {lock?: (orientation: string) => Promise<void>})
+      | undefined;
+    if (orient && typeof orient.lock === 'function') {
+      void orient.lock('portrait').catch(() => {});
+    }
+  } catch {
+    // Ignore unsupported browsers / non-fullscreen restrictions
+  }
+}
+
 export function applyRoleManifest(role: ManifestRole, suffix = ''): RoleManifestMeta {
   const meta = resolveRoleManifest(role);
   if (typeof document === 'undefined') return meta;
@@ -79,6 +93,10 @@ export function applyRoleManifest(role: ManifestRole, suffix = ''): RoleManifest
 
   const appTitleMeta = document.querySelector('meta[name="apple-mobile-web-app-title"]');
   if (appTitleMeta) appTitleMeta.setAttribute('content', meta.title);
+
+  if (role === 'counter' || role === 'waiter' || role === 'rider' || role === 'kitchen') {
+    lockPortraitOrientation();
+  }
 
   return meta;
 }

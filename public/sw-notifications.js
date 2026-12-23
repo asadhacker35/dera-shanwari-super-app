@@ -1,5 +1,5 @@
 /* Dera Shanwari Offline-First PWA & Background Notification Service Worker (SINGLE SW) */
-const APP_CACHE_NAME = 'dera-offline-app-v13';
+const APP_CACHE_NAME = 'dera-offline-app-v14';
 const ASSET_CACHE_NAME = 'dera-hashed-assets-v1';
 const MEDIA_CACHE_NAME = 'dera-media-cache-v6';
 const KEEP_CACHES = new Set([APP_CACHE_NAME, ASSET_CACHE_NAME, MEDIA_CACHE_NAME]);
@@ -15,12 +15,6 @@ function getScopeUrl(relativePath) {
 const PRECACHE_PATHS = [
   './',
   './index.html',
-  './manifest.webmanifest',
-  './manifests/customer.webmanifest',
-  './manifests/counter.webmanifest',
-  './manifests/waiter.webmanifest',
-  './manifests/rider.webmanifest',
-  './manifests/admin.webmanifest',
   './pwa-192x192.png',
   './pwa-512x512.png',
   './apple-touch-icon.png',

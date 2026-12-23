@@ -739,6 +739,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const deletingOrderIdsRef = useRef<Set<string>>(new Set());
   const inFlightOrderWritesRef = useRef<Map<string, Promise<void>>>(new Map());
   const queuedDocKeysRef = useRef<Set<string>>(new Set());
+  const settledOrderGuardsRef = useRef<Map<string, number>>(new Map());
+  const freedTableGuardsRef = useRef<Map<string, {orderIds: Set<string>; expiresAt: number}>>(new Map());
 
   const [authReady, setAuthReady] = useState<boolean>(
     () => disableAutoPrint && hasCachedWaiterSession,
@@ -1873,6 +1875,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               customerDocId?: string;
               customerCreateSeed?: Record<string, unknown>;
               completeOrderAfter?: boolean;
+              tableId?: string;
+              discountPkr?: number;
               actor: string;
               nowIso: string;
             };
@@ -1880,9 +1884,43 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             await runTransaction(db, async (tx) => {
               const orderSnap = await tx.get(orderRef);
               if (!orderSnap.exists()) {
+                const fallbackTableId = String(p.tableId || '').trim();
+                if (p.completeOrderAfter && fallbackTableId) {
+                  const tRef = doc(db, 'tables', fallbackTableId);
+                  const tSnap = await tx.get(tRef);
+                  if (tSnap.exists()) {
+                    tx.update(tRef, {
+                      status: 'free',
+                      guestCount: 0,
+                      activeOrderId: '',
+                      occupiedSince: '',
+                      serverName: '',
+                      updatedAt: p.nowIso,
+                    });
+                  }
+                }
                 throw Object.assign(new Error('Order no longer exists for payment sync.'), {code: 'not-found'});
               }
-              const liveOrder = normalizeOrderDoc(orderSnap.id, orderSnap.data() as Record<string, unknown>);
+              const rawLiveOrder = normalizeOrderDoc(orderSnap.id, orderSnap.data() as Record<string, unknown>);
+              const cleanDisc =
+                typeof p.discountPkr === 'number' && Number.isFinite(p.discountPkr)
+                  ? Math.max(0, Math.round(p.discountPkr))
+                  : undefined;
+              const liveOrder: OrderRecord =
+                cleanDisc !== undefined
+                  ? {
+                      ...rawLiveOrder,
+                      discountPkr: cleanDisc,
+                      totalPkr: Math.max(
+                        0,
+                        (rawLiveOrder.subtotalPkr || 0) -
+                          cleanDisc +
+                          (rawLiveOrder.taxPkr || 0) +
+                          (rawLiveOrder.deliveryFeePkr || 0) +
+                          (rawLiveOrder.extraChargesPkr || 0),
+                      ),
+                    }
+                  : rawLiveOrder;
               const existingLedger = Array.isArray(liveOrder.paymentLedger) ? liveOrder.paymentLedger : [];
               const existingKeys = new Set(existingLedger.map((e) => e.idempotencyKey || e.id));
               const dedupedNew = (p.newEntries || []).filter(
@@ -1895,8 +1933,15 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
               let khataTxExists = false;
               let custSnapData: Record<string, unknown> | null = null;
+              let tableSnapExists = false;
               const khataRef = p.khataTx ? doc(db, 'khataTransactions', p.khataTx.id) : null;
               const custRef = p.customerDocId ? doc(db, 'customers', p.customerDocId) : null;
+              const txTableId = String(p.tableId || liveOrder.tableId || '').trim();
+              const shouldFreeTableInTx =
+                Boolean(p.completeOrderAfter) &&
+                Boolean(txTableId) &&
+                (liveOrder.orderType === 'dine_in' || Boolean(p.tableId));
+              const tableRef = shouldFreeTableInTx ? doc(db, 'tables', txTableId) : null;
               if (khataRef) {
                 const kSnap = await tx.get(khataRef);
                 khataTxExists = kSnap.exists();
@@ -1904,6 +1949,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               if (custRef) {
                 const cSnap = await tx.get(custRef);
                 custSnapData = cSnap.exists() ? (cSnap.data() as Record<string, unknown>) : null;
+              }
+              if (tableRef) {
+                const tSnap = await tx.get(tableRef);
+                tableSnapExists = tSnap.exists();
               }
 
               const addedCreditPkr = p.khataTx && !khataTxExists ? p.khataTx.amountPkr : 0;
@@ -1932,6 +1981,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                 liveOrder.orderType !== 'delivery';
 
               const orderPatch: Record<string, unknown> = stripUndefined({
+                ...(cleanDisc !== undefined
+                  ? {discountPkr: cleanDisc, totalPkr: liveOrder.totalPkr}
+                  : {}),
                 paidPkr: summary.totalValidPaidPkr,
                 remainingBalancePkr: summary.remainingBalancePkr,
                 creditTransferredPkr: nextCreditTotal,
@@ -1957,6 +2009,17 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               });
 
               tx.update(orderRef, orderPatch);
+
+              if (tableRef && tableSnapExists) {
+                tx.update(tableRef, {
+                  status: 'free',
+                  guestCount: 0,
+                  activeOrderId: '',
+                  occupiedSince: '',
+                  serverName: '',
+                  updatedAt: p.nowIso,
+                });
+              }
 
               if (khataRef && p.khataTx && !khataTxExists && custRef) {
                 const prevBal = custSnapData
@@ -3199,9 +3262,59 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       const u = onSnapshot(
         q,
         (snap) => {
+          const nowMs = Date.now();
+          if (path === 'orders' && settledOrderGuardsRef.current.size > 0) {
+            for (const [k, exp] of settledOrderGuardsRef.current) {
+              if (exp <= nowMs) settledOrderGuardsRef.current.delete(k);
+            }
+          }
+          if (path === 'tables' && freedTableGuardsRef.current.size > 0) {
+            for (const [k, entry] of freedTableGuardsRef.current) {
+              if (entry.expiresAt <= nowMs) freedTableGuardsRef.current.delete(k);
+            }
+          }
           const mapped = snap.docs.map((d) => {
             const raw = d.data() as Record<string, unknown>;
-            return mapper ? mapper(d.id, raw) : ({id: d.id, ...raw} as T);
+            const item = mapper ? mapper(d.id, raw) : ({id: d.id, ...raw} as T);
+            if (path === 'orders') {
+              const ord = item as unknown as OrderRecord;
+              const isGuarded =
+                settledOrderGuardsRef.current.has(d.id) ||
+                (ord.id && settledOrderGuardsRef.current.has(ord.id)) ||
+                (ord.firestoreDocId && settledOrderGuardsRef.current.has(ord.firestoreDocId));
+              if (isGuarded && ord.status !== 'completed' && ord.status !== 'cancelled') {
+                return {
+                  ...ord,
+                  status: 'completed',
+                  operationalState: 'COMPLETED',
+                  paymentStatus: 'paid',
+                  paymentState: 'PAID_COMPLETE',
+                  paymentStateNormalized: 'PAID',
+                  remainingBalancePkr: 0,
+                } as unknown as T;
+              }
+            } else if (path === 'tables') {
+              const tbl = item as unknown as DiningTable;
+              const guard = freedTableGuardsRef.current.get(d.id);
+              if (guard && tbl.status !== 'free') {
+                const refOrderId = String(tbl.activeOrderId || '').trim();
+                const isSameOrSettledOrder =
+                  !refOrderId ||
+                  guard.orderIds.has(refOrderId) ||
+                  settledOrderGuardsRef.current.has(refOrderId);
+                if (isSameOrSettledOrder) {
+                  return {
+                    ...tbl,
+                    status: 'free',
+                    guestCount: 0,
+                    activeOrderId: '',
+                    occupiedSince: '',
+                    serverName: '',
+                  } as unknown as T;
+                }
+              }
+            }
+            return item;
           });
           setter((prev) => {
             // Preserve ONLY genuinely queued offline ops or currently in-flight writes (never resurrect deleted/stale localStorage ghosts)
@@ -5482,11 +5595,23 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const patchLocalTables = useCallback(
     (patches: Array<{tableId: string; patch: Partial<DiningTable>}>) => {
       if (!patches || patches.length === 0) return;
+      const nowMs = Date.now();
       const byId = new Map(patches.map((p) => [String(p.tableId), p.patch]));
       setTables((prev) =>
         prev.map((tbl) => {
           const patch = byId.get(String(tbl.id));
-          return patch ? {...tbl, ...patch} : tbl;
+          if (!patch) return tbl;
+          if (patch.status === 'free') {
+            const guardIds = new Set<string>();
+            if (tbl.activeOrderId) guardIds.add(String(tbl.activeOrderId));
+            freedTableGuardsRef.current.set(String(tbl.id), {
+              orderIds: guardIds,
+              expiresAt: nowMs + 30_000,
+            });
+          } else if (patch.status === 'occupied' && patch.activeOrderId) {
+            freedTableGuardsRef.current.delete(String(tbl.id));
+          }
+          return {...tbl, ...patch};
         }),
       );
     },
@@ -6143,13 +6268,27 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           : {}),
       };
 
-      // Optimistic local state update
+      // Guard settled order + freed table so mid-flight snapshots can never flip the table back to occupied/red
+      if (Boolean(params.completeOrderAfter)) {
+        const guardUntil = Date.now() + 45_000;
+        settledOrderGuardsRef.current.set(orderDocId, guardUntil);
+        if (params.order.id) settledOrderGuardsRef.current.set(params.order.id, guardUntil);
+        if (params.order.firestoreDocId) settledOrderGuardsRef.current.set(params.order.firestoreDocId, guardUntil);
+        if (targetTableId) {
+          const orderIds = new Set<string>([orderDocId]);
+          if (params.order.id) orderIds.add(params.order.id);
+          if (params.order.firestoreDocId) orderIds.add(params.order.firestoreDocId);
+          freedTableGuardsRef.current.set(targetTableId, {orderIds, expiresAt: guardUntil});
+        }
+      }
+
+      // Optimistic local state update (pendingSync=true until cloud transaction commits)
       applyOptimisticMutation('orders', orderDocId, 'update', {
         ...optimisticOrder,
         ...(cleanDiscountPkr !== undefined
           ? {discountPkr: cleanDiscountPkr, totalPkr: effectiveInputOrder.totalPkr}
           : {}),
-        pendingSync: !isOnline || !canSyncCloud,
+        pendingSync: true,
       });
       if (Boolean(params.completeOrderAfter) && targetTableId) {
         applyOptimisticMutation('tables', targetTableId, 'update', {
@@ -6185,6 +6324,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         customerDocId: targetCustomerDocId,
         customerCreateSeed,
         completeOrderAfter: shouldComplete,
+        tableId: targetTableId || undefined,
+        discountPkr: cleanDiscountPkr,
         actor,
         nowIso,
       };
@@ -6418,6 +6559,18 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           } as OrderRecord;
         });
 
+        if (Boolean(params.completeOrderAfter)) {
+          const guardUntil = Date.now() + 45_000;
+          settledOrderGuardsRef.current.set(resolvedDocId, guardUntil);
+          settledOrderGuardsRef.current.set(orderDocId, guardUntil);
+          if (targetTableId) {
+            const existingGuard = freedTableGuardsRef.current.get(targetTableId);
+            const orderIds = existingGuard ? existingGuard.orderIds : new Set<string>();
+            orderIds.add(resolvedDocId);
+            orderIds.add(orderDocId);
+            freedTableGuardsRef.current.set(targetTableId, {orderIds, expiresAt: guardUntil});
+          }
+        }
         applyOptimisticMutation('orders', resolvedDocId, 'update', {
           ...committedOrder,
           pendingSync: false,
@@ -6493,6 +6646,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             message: `Order #${params.order.orderNumber} was already closed; table has been cleared.`,
           };
         }
+        settledOrderGuardsRef.current.delete(orderDocId);
+        if (params.order.id) settledOrderGuardsRef.current.delete(params.order.id);
+        if (params.order.firestoreDocId) settledOrderGuardsRef.current.delete(params.order.firestoreDocId);
+        if (targetTableId) freedTableGuardsRef.current.delete(targetTableId);
         return {ok: false, message: msg};
       }
     },

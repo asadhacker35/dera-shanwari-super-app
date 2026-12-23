@@ -1,4 +1,5 @@
 {
+  "id": "/?mode=counter",
   "name": "Dera Shanwari — Counter",
   "short_name": "DS Counter",
   "description": "Order queue, dispatch, tables, and thermal printing.",
