@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Clock,
   Crown,
@@ -17,6 +18,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Tag,
+  Trash2,
   UserCheck,
   UserPlus,
   UserX,
@@ -26,6 +28,11 @@ import {
 } from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
 import {isPrimaryOwnerEmail, PRIMARY_OWNER_EMAIL} from '../firebase';
+import {
+  deleteAllNonOwnerAccountsInFirestore,
+  deleteStaffAccountCompletely,
+} from '../lib/adminResetActions';
+import {filterNonOwnerAccountIds, LOCKED_OWNER_EMAIL} from '../lib/adminResetHelpers';
 import {compareDateDesc, formatKarachiTime} from '../lib/format';
 import {isValidStaffEmailFormat, normalizeAuthorizedEmailKey} from '../lib/orderStateMachine';
 import {
@@ -153,6 +160,10 @@ export const StaffAccessView: React.FC = () => {
   const [auditActionFilter, setAuditActionFilter] = useState<'all' | PermissionAuditLog['action']>('all');
 
   const [busyEmail, setBusyEmail] = useState<string | null>(null);
+  const [expandedEmailId, setExpandedEmailId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AuthorizedStaffEmail | null>(null);
+  const [showResetAllModal, setShowResetAllModal] = useState(false);
+  const [resettingAll, setResettingAll] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<AuthorizedStaffEmail | null>(null);
   const [revokeReason, setRevokeReason] = useState('');
   const [approvalRolesMap, setApprovalRolesMap] = useState<Record<string, StaffRoleOption>>({});
@@ -422,6 +433,48 @@ export const StaffAccessView: React.FC = () => {
       pushToast('error', err instanceof Error ? err.message : 'Failed to revoke access.');
     } finally {
       setBusyEmail(null);
+    }
+  };
+
+  const handleConfirmDeleteAccount = async () => {
+    if (!deleteTarget || isPrimaryOwnerEmail(deleteTarget.email)) return;
+    setBusyEmail(deleteTarget.id);
+    try {
+      await deleteStaffAccountCompletely({
+        docId: deleteTarget.id,
+        email: deleteTarget.email,
+        waiters,
+        riders,
+      });
+      pushToast(
+        'success',
+        `Deleted ${deleteTarget.name} (${deleteTarget.email}). Next login will require Admin approval.`,
+      );
+      setDeleteTarget(null);
+      if (expandedEmailId === deleteTarget.id) setExpandedEmailId(null);
+      await refreshOrdersNow().catch(() => {});
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to delete account.');
+    } finally {
+      setBusyEmail(null);
+    }
+  };
+
+  const handleConfirmResetAllNonOwner = async () => {
+    setResettingAll(true);
+    try {
+      const res = await deleteAllNonOwnerAccountsInFirestore();
+      pushToast(
+        'success',
+        `Deleted ${res.deletedCount} non-owner account record(s). Protected owner ${LOCKED_OWNER_EMAIL} kept safe.`,
+      );
+      setShowResetAllModal(false);
+      setExpandedEmailId(null);
+      await refreshOrdersNow().catch(() => {});
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to reset non-owner accounts.');
+    } finally {
+      setResettingAll(false);
     }
   };
 
@@ -907,7 +960,7 @@ export const StaffAccessView: React.FC = () => {
         </form>
       )}
 
-      {/* SUB-SCREEN: AUTHORIZED DIRECTORY (Mobile Cards + Desktop Table) */}
+      {/* SUB-SCREEN: AUTHORIZED DIRECTORY (Clean Name + Gmail Accordion — Zero Horizontal Scroll!) */}
       {subScreen === 'directory' && (
         <div className="space-y-3">
           {lastSyncError && (
@@ -934,7 +987,7 @@ export const StaffAccessView: React.FC = () => {
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search Gmail, name, role..."
+                  placeholder="Search Gmail or name..."
                   className={`${STAFF_UI_TOKENS.input} ps-9`}
                 />
               </div>
@@ -988,198 +1041,152 @@ export const StaffAccessView: React.FC = () => {
                 description="Grant a Gmail address or clear your active filters."
               />
             ) : (
-              <>
-                {/* Mobile Cards */}
-                <div className="md:hidden divide-y divide-stone-200 dark:divide-slate-800">
-                  {filteredEmails.map((entry) => {
-                    const isPrimaryOwner = isPrimaryOwnerEmail(entry.email);
-                    const isBusy = busyEmail === entry.id;
-                    const roles = resolveEffectiveRoles(entry);
-                    return (
-                      <div key={entry.id} className="p-3.5 space-y-2 text-xs">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1">
-                              <span className="truncate">{entry.name}</span>
-                              {isPrimaryOwner && <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />}
-                            </div>
-                            <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                              {entry.email}
-                            </div>
+              <div className="divide-y divide-stone-200 dark:divide-slate-800">
+                {filteredEmails.map((entry) => {
+                  const isPrimaryOwner = isPrimaryOwnerEmail(entry.email);
+                  const isBusy = busyEmail === entry.id;
+                  const roles = resolveEffectiveRoles(entry);
+                  const isExpanded = expandedEmailId === entry.id;
+                  return (
+                    <div key={entry.id} className="bg-white dark:bg-[#0F1623]">
+                      {/* Closed Row: ONLY Name + Gmail + Crown/Chevron */}
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        onClick={() => setExpandedEmailId(isExpanded ? null : entry.id)}
+                        className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-stone-50 dark:hover:bg-slate-800/50 cursor-pointer transition"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5 min-w-0">
+                            <span className="truncate">{entry.name || entry.email.split('@')[0]}</span>
+                            {isPrimaryOwner && <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />}
                           </div>
-                          <StaffStatusIndicator label={entry.status} tone={mapOrderStatusToTone(entry.status)} />
-                        </div>
-                        <div className="flex flex-wrap gap-1">
-                          {roles.map((r) => (
-                            <span
-                              key={r}
-                              className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${roleBadgeClass(r)}`}
-                            >
-                              {r}
-                            </span>
-                          ))}
-                        </div>
-                        {!isPrimaryOwner && (
-                          <div className="flex flex-wrap gap-1.5 pt-1">
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => startEditStaff(entry)}
-                              className="h-8 px-2.5 rounded-lg bg-stone-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Edit3 className="w-3 h-3" />
-                              Edit
-                            </button>
-                            {entry.status !== 'active' ? (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => void handleStatusChange(entry, 'active')}
-                                className="h-8 px-2.5 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold cursor-pointer"
-                              >
-                                Enable
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => void handleStatusChange(entry, 'suspended')}
-                                className="h-8 px-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-800 text-[11px] font-semibold cursor-pointer"
-                              >
-                                Suspend
-                              </button>
-                            )}
-                            {entry.status !== 'revoked' && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  setRevokeTarget(entry);
-                                  setRevokeReason('');
-                                }}
-                                className="h-8 px-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-[11px] font-semibold cursor-pointer"
-                              >
-                                Revoke
-                              </button>
-                            )}
+                          <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 break-all mt-0.5">
+                            {entry.email}
                           </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                        </div>
+                        <ChevronDown
+                          className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-150 ${
+                            isExpanded ? 'rotate-180 text-amber-500' : ''
+                          }`}
+                        />
+                      </button>
 
-                {/* Desktop Table */}
-                <div className="hidden md:block overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70">
-                        <th className="py-3 px-4">Staff &amp; Gmail</th>
-                        <th className="py-3 px-4">Roles</th>
-                        <th className="py-3 px-4">Status</th>
-                        <th className="py-3 px-4">Last Login</th>
-                        <th className="py-3 px-4 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-stone-200 dark:divide-slate-800">
-                      {filteredEmails.map((entry) => {
-                        const isPrimaryOwner = isPrimaryOwnerEmail(entry.email);
-                        const isBusy = busyEmail === entry.id;
-                        const roles = resolveEffectiveRoles(entry);
-                        return (
-                          <tr key={entry.id} className="hover:bg-stone-50/70 dark:hover:bg-slate-800/40">
-                            <td className="py-2.5 px-4">
-                              <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
-                                <span>{entry.name}</span>
-                                {isPrimaryOwner && <Crown className="w-3.5 h-3.5 text-amber-500" />}
-                              </div>
-                              <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                                {entry.email}
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-4">
-                              <div className="flex flex-wrap gap-1">
-                                {roles.map((r) => (
-                                  <span
-                                    key={r}
-                                    className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${roleBadgeClass(r)}`}
-                                  >
-                                    {r}
-                                  </span>
-                                ))}
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-4 whitespace-nowrap">
+                      {/* Expanded Details & Action Buttons */}
+                      {isExpanded && (
+                        <div className="px-4 pb-4 pt-2 border-t border-stone-100 dark:border-slate-800/80 bg-stone-50/70 dark:bg-slate-950/60 space-y-3 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Status:</span>
                               <StaffStatusIndicator
                                 label={entry.status}
                                 tone={mapOrderStatusToTone(entry.status)}
                               />
-                            </td>
-                            <td className="py-2.5 px-4 text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                              {entry.lastLoginAt ? formatKarachiTime(entry.lastLoginAt) : 'Never'}
-                            </td>
-                            <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                              {isPrimaryOwner ? (
-                                <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
-                                  Protected Owner
+                            </div>
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Last login: {entry.lastLoginAt ? formatKarachiTime(entry.lastLoginAt) : 'Never'}
+                            </span>
+                          </div>
+
+                          <div className="space-y-1">
+                            <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                              Assigned Roles:
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {roles.map((r) => (
+                                <span
+                                  key={r}
+                                  className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${roleBadgeClass(r)}`}
+                                >
+                                  {r}
                                 </span>
-                              ) : (
-                                <div className="inline-flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => startEditStaff(entry)}
-                                    className="h-7 px-2.5 rounded-lg bg-stone-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <Edit3 className="w-3 h-3" />
-                                    Edit
-                                  </button>
-                                  {entry.status !== 'active' ? (
-                                    <button
-                                      type="button"
-                                      disabled={isBusy}
-                                      onClick={() => void handleStatusChange(entry, 'active')}
-                                      className="h-7 px-2.5 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold cursor-pointer"
-                                    >
-                                      Enable
-                                    </button>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      disabled={isBusy}
-                                      onClick={() => void handleStatusChange(entry, 'suspended')}
-                                      className="h-7 px-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-800 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                    >
-                                      <PauseCircle className="w-3 h-3" />
-                                      Suspend
-                                    </button>
-                                  )}
-                                  {entry.status !== 'revoked' && (
-                                    <button
-                                      type="button"
-                                      disabled={isBusy}
-                                      onClick={() => {
-                                        setRevokeTarget(entry);
-                                        setRevokeReason('');
-                                      }}
-                                      className="h-7 px-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                                    >
-                                      <UserX className="w-3 h-3" />
-                                      Revoke
-                                    </button>
-                                  )}
-                                </div>
+                              ))}
+                              {entry.canManageOffers && (
+                                <span className="px-2 py-0.5 rounded-md border text-[10px] font-bold bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-500/40">
+                                  Offers
+                                </span>
                               )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </>
+                              {entry.canReleaseTables && (
+                                <span className="px-2 py-0.5 rounded-md border text-[10px] font-bold bg-sky-50 dark:bg-sky-500/15 text-sky-800 dark:text-sky-300 border-sky-200 dark:border-sky-500/40">
+                                  Release Tables
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          {entry.notes && (
+                            <div className="text-[11px] text-slate-600 dark:text-slate-300 break-words">
+                              <strong>Notes:</strong> {entry.notes}
+                            </div>
+                          )}
+
+                          {isPrimaryOwner ? (
+                            <div className="rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/40 px-3 py-2 text-[11px] font-bold text-amber-800 dark:text-amber-200 flex items-center gap-1.5">
+                              <Crown className="w-3.5 h-3.5 shrink-0" />
+                              <span>Protected Master Super Admin — Cannot be suspended or deleted</span>
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap gap-2 pt-1">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => startEditStaff(entry)}
+                                className="h-9 px-3 rounded-lg bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                Edit Roles
+                              </button>
+                              {entry.status !== 'active' ? (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleStatusChange(entry, 'active')}
+                                  className="h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  Approve / Renew
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => void handleStatusChange(entry, 'suspended')}
+                                  className="h-9 px-3 rounded-lg bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/40 text-amber-800 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                >
+                                  <PauseCircle className="w-3.5 h-3.5" />
+                                  Suspend
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => setDeleteTarget(entry)}
+                                className="h-9 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                Delete Account
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
+
+          {filterNonOwnerAccountIds(authorizedEmails).length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowResetAllModal(true)}
+              className="w-full h-11 rounded-xl border border-red-300 dark:border-rose-500/40 bg-red-50/70 dark:bg-rose-950/30 hover:bg-red-100 dark:hover:bg-rose-950/50 text-red-700 dark:text-rose-300 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Reset / Delete All Non-Owner Accounts ({filterNonOwnerAccountIds(authorizedEmails).length})</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -1219,9 +1226,9 @@ export const StaffAccessView: React.FC = () => {
                       <span className="px-1.5 py-0.5 rounded font-bold uppercase text-[10px] bg-stone-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200">
                         {String(log.action || 'update').replace(/_/g, ' ')}
                       </span>
-                      <span className="font-mono font-semibold text-slate-900 dark:text-white">{log.targetEmail}</span>
+                      <span className="font-mono font-semibold text-slate-900 dark:text-white break-all">{log.targetEmail}</span>
                     </div>
-                    {log.reason && <div className="text-[11px] text-slate-500 dark:text-slate-400">{log.reason}</div>}
+                    {log.reason && <div className="text-[11px] text-slate-500 dark:text-slate-400 break-words">{log.reason}</div>}
                   </div>
                   <div className="text-right text-[11px] text-slate-500 shrink-0 inline-flex items-center gap-1">
                     <Clock className="w-3 h-3" />
@@ -1275,6 +1282,87 @@ export const StaffAccessView: React.FC = () => {
                 className="h-8 px-3.5 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
                 Confirm Revoke
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Permanent Delete Single Account Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => setDeleteTarget(null)}
+        >
+          <div
+            className="bg-white dark:bg-[#0F1623] border border-red-200 dark:border-rose-500/40 rounded-xl shadow-xl max-w-md w-full p-5 space-y-3.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-2.5">
+              <Trash2 className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">Delete Staff Account?</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 break-words">
+                  Permanently deletes <strong>{deleteTarget.name}</strong> ({deleteTarget.email}) and any linked Waiter/Rider profiles. When they sign in again later, they will appear as a new pending Admin approval request.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="h-9 px-3 rounded-lg border border-stone-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyEmail === deleteTarget.id}
+                onClick={() => void handleConfirmDeleteAccount()}
+                className="h-9 px-4 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {busyEmail === deleteTarget.id ? 'Deleting...' : 'Delete Permanently'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reset All Non-Owner Accounts Modal */}
+      {showResetAllModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => !resettingAll && setShowResetAllModal(false)}
+        >
+          <div
+            className="bg-white dark:bg-[#0F1623] border border-red-300 dark:border-rose-500/50 rounded-xl shadow-xl max-w-md w-full p-5 space-y-3.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">Delete All Non-Owner Accounts?</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 break-words">
+                  Deletes every staff Gmail account, waiter profile, and rider profile except protected Super Admin{' '}
+                  <strong className="font-mono break-all">{LOCKED_OWNER_EMAIL}</strong>. Every deleted user must request Admin approval again on next login.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={resettingAll}
+                onClick={() => setShowResetAllModal(false)}
+                className="h-9 px-3 rounded-lg border border-stone-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={resettingAll}
+                onClick={() => void handleConfirmResetAllNonOwner()}
+                className="h-9 px-4 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {resettingAll ? 'Deleting...' : 'Confirm Reset All'}
               </button>
             </div>
           </div>

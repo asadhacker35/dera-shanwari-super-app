@@ -1043,27 +1043,58 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                     {can('settle') && (
                       <button
                         type="button"
-                        disabled={busyAction}
-                        onClick={() =>
-                          void runAction('table_settle', async () => {
-                            if (!activeState.activeOrder) {
-                              await onLocalTableUpdate(activeState.table.id, {
-                                status: 'free',
-                                activeOrderId: undefined,
-                                occupiedSince: undefined,
-                              });
-                              pushToast('info', `${getTableDisplayLabel(activeState.table)} had no open order and has been freed.`);
-                              setActiveTableId(null);
-                              return;
-                            }
-                            const disc = discountInput.trim() ? Math.max(0, Math.round(Number(discountInput) || 0)) : 0;
-                            await onSettleTable(activeState.table, activeState.activeOrder, payMethod, disc);
-                            setActiveTableId(null);
-                          })
-                        }
-                        className="py-2.5 rounded-xl bg-[var(--ds-success)] hover:opacity-90 text-white font-bold cursor-pointer disabled:opacity-60"
+                        onClick={() => {
+                          const targetTbl = activeState.table;
+                          const targetOrd = activeState.activeOrder;
+                          const method = payMethod;
+                          const disc = discountInput.trim() ? Math.max(0, Math.round(Number(discountInput) || 0)) : 0;
+                          const prevSnapshot: Partial<DiningTable> = {
+                            status: targetTbl.status,
+                            activeOrderId: targetTbl.activeOrderId,
+                            guestCount: targetTbl.guestCount,
+                            occupiedSince: targetTbl.occupiedSince,
+                            serverName: targetTbl.serverName,
+                            updatedAt: targetTbl.updatedAt,
+                          };
+                          const clearedPatch: Partial<DiningTable> = {
+                            status: 'free',
+                            guestCount: 0,
+                            activeOrderId: '',
+                            occupiedSince: '',
+                            serverName: '',
+                            updatedAt: new Date().toISOString(),
+                          };
+
+                          // Instant UI update & close — zero waiting on network roundtrips
+                          onPatchLocalTables?.([{tableId: targetTbl.id, patch: clearedPatch}]);
+                          setActiveTableId(null);
+                          setSubMode('main');
+
+                          if (!targetOrd) {
+                            pushToast('info', `${getTableDisplayLabel(targetTbl)} had no open order and has been freed.`);
+                            void onLocalTableUpdate(targetTbl.id, {
+                              status: 'free',
+                              activeOrderId: '',
+                              guestCount: 0,
+                              occupiedSince: '',
+                              serverName: '',
+                            }).catch((err) => {
+                              onPatchLocalTables?.([{tableId: targetTbl.id, patch: prevSnapshot}]);
+                              recordOpsError('table_settle', err);
+                              pushToast('error', formatActionableOpsError('table_settle', err));
+                            });
+                            return;
+                          }
+
+                          void onSettleTable(targetTbl, targetOrd, method, disc).catch((err) => {
+                            onPatchLocalTables?.([{tableId: targetTbl.id, patch: prevSnapshot}]);
+                            recordOpsError('table_settle', err);
+                            pushToast('error', formatActionableOpsError('table_settle', err));
+                          });
+                        }}
+                        className="py-2.5 rounded-xl bg-[var(--ds-success)] hover:opacity-90 active:scale-[0.98] transition-transform text-white font-bold cursor-pointer"
                       >
-                        {busyAction ? 'Settling...' : 'Paid & Clear'}
+                        Paid &amp; Clear
                       </button>
                     )}
                   </div>

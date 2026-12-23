@@ -2509,6 +2509,29 @@ export const CounterApp: React.FC<{
           };
           const paySummary = computeOrderPaymentSummary(effectiveOrder);
           const due = Math.max(0, paySummary.remainingBalancePkr);
+          const nowIso = new Date().toISOString();
+          const prevSnapshot = {
+            status: tbl.status,
+            guestCount: tbl.guestCount,
+            activeOrderId: tbl.activeOrderId,
+            occupiedSince: tbl.occupiedSince,
+            serverName: tbl.serverName,
+            updatedAt: tbl.updatedAt,
+          };
+          const clearedPatch = {
+            status: 'free' as const,
+            guestCount: 0,
+            activeOrderId: '',
+            occupiedSince: '',
+            serverName: '',
+            updatedAt: nowIso,
+          };
+
+          // Instant local clear + feedback; Firebase saves in the background
+          patchLocalTables([{tableId: tbl.id, patch: clearedPatch}]);
+          if (selectedTableId === tbl.id) setSelectedTableId('');
+          pushToast('success', `${tbl.label || `Table T${tbl.number}`} paid (${method}) & cleared!`);
+
           const res = await collectOrderPayment({
             order: effectiveOrder,
             payments: due > 0 ? [{method, amountPkr: due}] : [],
@@ -2517,21 +2540,14 @@ export const CounterApp: React.FC<{
             tableId: tbl.id,
             discountPkr: cleanDiscount,
           });
-          if (!res.ok) throw new Error(res.message || 'Could not settle table bill.');
-          const clearedPatch = {
-            status: 'free' as const,
-            guestCount: 0,
-            activeOrderId: '',
-            occupiedSince: '',
-            serverName: '',
-            updatedAt: new Date().toISOString(),
-          };
-          patchLocalTables([{tableId: tbl.id, patch: clearedPatch}]);
-          if (res.offlineQueued) {
-            await safeUpdateDoc('tables', tbl.id, clearedPatch).catch(() => {});
+          if (!res.ok) {
+            patchLocalTables([{tableId: tbl.id, patch: prevSnapshot}]);
+            throw new Error(res.message || 'Could not settle table bill.');
           }
-          if (selectedTableId === tbl.id) setSelectedTableId('');
-          pushToast('success', `${tbl.label || `Table T${tbl.number}`} paid (${method}) & cleared!`);
+          if (res.offlineQueued) {
+            void safeUpdateDoc('tables', tbl.id, clearedPatch).catch(() => {});
+            pushToast('info', `${tbl.label || `Table T${tbl.number}`} saved offline — will sync automatically.`);
+          }
         }}
         onBumpTable={(tbl, ord) => {
           setBumpTarget({tableLabel: tbl.label || `T${tbl.number}`, order: ord});

@@ -1,5 +1,5 @@
 /* Dera Shanwari Offline-First PWA & Background Notification Service Worker (SINGLE SW) */
-const APP_CACHE_NAME = 'dera-offline-app-v12';
+const APP_CACHE_NAME = 'dera-offline-app-v13';
 const ASSET_CACHE_NAME = 'dera-hashed-assets-v1';
 const MEDIA_CACHE_NAME = 'dera-media-cache-v6';
 const KEEP_CACHES = new Set([APP_CACHE_NAME, ASSET_CACHE_NAME, MEDIA_CACHE_NAME]);
@@ -149,7 +149,7 @@ self.addEventListener('fetch', (event) => {
     isSameOrigin &&
     (urlObj.pathname.endsWith('sw-notifications.js') ||
       urlObj.pathname.endsWith('sw.js') ||
-      urlObj.pathname.endsWith('manifest.webmanifest'))
+      urlObj.pathname.endsWith('.webmanifest'))
   ) {
     return;
   }

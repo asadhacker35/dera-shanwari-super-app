@@ -11,6 +11,7 @@ import {
   MapPin,
   MessageCircle,
   Plus,
+  RotateCcw,
   Search,
   Smartphone,
   Star,
@@ -25,6 +26,7 @@ import {useAdminData} from '../context/AdminDataContext';
 import {formatKarachiTime, formatPkr, getKarachiDateKey, sanitizeId} from '../lib/format';
 import {buildGoogleMapsUrl} from '../lib/locationSharing';
 import {getLocationFreshness} from '../lib/orderStateMachine';
+import {StaffHistoryAndResetView} from './StaffHistoryAndResetView';
 import type {
   AttendanceRecord,
   CashHandoverStatus,
@@ -447,7 +449,7 @@ function resolveHandoverStatus(a: RiderAssignment): CashHandoverStatus {
   return 'pending_collection';
 }
 
-type RiderSubScreen = 'home' | 'fleet' | 'cod' | 'add_rider' | 'assignments' | 'reviews' | 'sos' | 'devices';
+type RiderSubScreen = 'home' | 'fleet' | 'cod' | 'add_rider' | 'assignments' | 'reviews' | 'sos' | 'devices' | 'history' | 'reset';
 
 export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRiderApp}) => {
   const {
@@ -648,6 +650,8 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
     reviews: `Rider Reviews (${totalRiderReviews})`,
     sos: `Rider SOS Alerts (${riderSOS.length})`,
     devices: 'Devices & Rider Policy',
+    history: 'Unified History (Riders · Counter · Waiters)',
+    reset: 'Fresh Start & Reset Data',
   };
 
   return (
@@ -795,6 +799,20 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
                 sub: 'Offline sync heartbeats & accept/decline step setting',
                 icon: <Smartphone className="w-4 h-4 text-purple-600 dark:text-purple-400" />,
                 bg: 'bg-purple-50 dark:bg-purple-500/15',
+              },
+              {
+                id: 'history' as const,
+                label: 'Unified History (Riders · Counter · Waiters)',
+                sub: 'View, edit & delete all rider, counter & waiter records',
+                icon: <Clock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />,
+                bg: 'bg-indigo-50 dark:bg-indigo-500/15',
+              },
+              {
+                id: 'reset' as const,
+                label: 'Fresh Start & Reset Data',
+                sub: 'Zero out deliveries, cash, expenses, riders & non-owner accounts',
+                icon: <RotateCcw className="w-4 h-4 text-red-600 dark:text-rose-400" />,
+                bg: 'bg-red-50 dark:bg-rose-500/15',
               },
             ].map((row) => (
               <button
@@ -1410,6 +1428,11 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
             ))
           )}
         </div>
+      )}
+
+      {/* SUB-SCREEN: UNIFIED HISTORY & FRESH START RESET */}
+      {(subScreen === 'history' || subScreen === 'reset') && (
+        <StaffHistoryAndResetView initialTab={subScreen === 'reset' ? 'reset' : 'riders'} />
       )}
 
       {/* SUB-SCREEN: DELIVERY ASSIGNMENTS (Mobile Cards + Desktop Table) */}

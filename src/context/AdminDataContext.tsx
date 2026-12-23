@@ -6436,12 +6436,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           });
         }
 
-        await safeSetDoc(`orders/${resolvedDocId}/events`, `evt_pay_${Date.now()}`, {
+        void safeSetDoc(`orders/${resolvedDocId}/events`, `evt_pay_${Date.now()}`, {
           action: khataTx ? 'counter_payment_and_khata' : 'counter_payment_collected',
           note: `Collected Rs ${collectingNowPkr}${khataTx ? ` + Khata Credit Rs ${khataTx.amountPkr}` : ''} · Status: ${committedOrder.paymentStateNormalized || committedOrder.paymentStatus}`,
           actorEmail: actor,
           createdAt: nowIso,
-        });
+        }).catch(() => {});
 
         setLastSyncedAt(nowIso);
         return {
