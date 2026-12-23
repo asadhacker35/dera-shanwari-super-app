@@ -4291,17 +4291,17 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                   <div className="absolute inset-0 bg-gradient-to-t from-stone-950/90 via-stone-950/50 to-stone-950/20 sm:bg-gradient-to-r sm:from-stone-950/90 sm:via-stone-950/55 sm:to-stone-950/15" />
 
                   <div className="relative z-10 w-full p-4 sm:p-7 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-                    <div className="space-y-1 sm:space-y-1.5 max-w-xl">
-                      <div className="flex flex-wrap items-center gap-x-1.5 text-[11px] sm:text-xs font-semibold text-amber-300 tracking-wide">
-                        <span dir="rtl">{settings.urduName || 'ڈیرہ شنواری'}</span>
-                        <span aria-hidden="true">·</span>
-                        <span dir="ltr">{settings.openingHours || '11:00 AM – 01:00 AM'}</span>
+                    <div className="space-y-1 sm:space-y-1.5 max-w-xl min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold text-amber-300 tracking-wide overflow-hidden whitespace-nowrap">
+                        <span dir="rtl" className="truncate">{settings.urduName || 'ڈیرہ شنواری'}</span>
+                        <span aria-hidden="true" className="shrink-0">·</span>
+                        <span dir="ltr" className="truncate">{settings.openingHours || '11:00 AM – 01:00 AM'}</span>
                       </div>
-                      <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-white font-display leading-tight">
-                        {settings.name || 'Dera Shanwari'}
+                      <h1 className="text-xl sm:text-3xl font-extrabold tracking-tight text-white font-display leading-tight truncate">
+                        {settings.name || 'Dera Shanwari'} — Karahi &amp; BBQ
                       </h1>
-                      <p className="text-xs sm:text-sm text-stone-200 leading-snug">
-                        Authentic Shanwari Karahi, Charcoal BBQ, Fresh Tandoor &amp; Fast Food
+                      <p className="text-xs sm:text-sm text-stone-200 leading-snug truncate">
+                        GPS · COD / EasyPaisa / JazzCash
                       </p>
                     </div>
 

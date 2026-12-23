@@ -6470,6 +6470,29 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           };
         }
         const msg = err instanceof Error ? err.message : 'Unable to record payment.';
+        const lowerMsg = msg.toLowerCase();
+        if (
+          Boolean(params.completeOrderAfter) &&
+          targetTableId &&
+          (lowerMsg.includes('no longer exists') ||
+            lowerMsg.includes('no document to update') ||
+            lowerMsg.includes('not-found'))
+        ) {
+          applyOptimisticMutation('orders', orderDocId, 'delete');
+          await safeUpdateDoc('tables', targetTableId, {
+            status: 'free',
+            guestCount: 0,
+            activeOrderId: '',
+            occupiedSince: '',
+            serverName: '',
+            updatedAt: nowIso,
+          });
+          return {
+            ok: true,
+            updatedOrder: optimisticOrder,
+            message: `Order #${params.order.orderNumber} was already closed; table has been cleared.`,
+          };
+        }
         return {ok: false, message: msg};
       }
     },

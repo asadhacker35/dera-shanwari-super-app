@@ -940,15 +940,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
             </select>
           </div>
           <div>
-            <label className="text-slate-400 block mb-1">Local Thermal Print Bridge URL</label>
-            <input
-              type="url"
-              value={form.localBridgeUrl}
-              onChange={(e) => setForm({...form, localBridgeUrl: e.target.value})}
-              className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white"
-            />
-          </div>
-          <div>
             <label className="text-slate-400 block mb-1">EasyPaisa Number (Customer App)</label>
             <input
               type="tel"
@@ -1009,18 +1000,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
             />
           </div>
           <div>
-            <label className="text-slate-400 block mb-1">Optional Extra Confirmation PIN (Super Admin Auth Enforced)</label>
-            <input
-              type="text"
-              inputMode="numeric"
-              maxLength={12}
-              value={form.deletePinCode ?? ''}
-              onChange={(e) => setForm({...form, deletePinCode: e.target.value.replace(/\s+/g, '')})}
-              placeholder="Optional (leave blank for Auth-only)"
-              className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white font-mono"
-            />
-          </div>
-          <div>
             <label className="text-slate-400 block mb-1">Default Opening Cash in Daraj (PKR)</label>
             <input
               type="number"
@@ -1042,6 +1021,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
             </label>
           </div>
         </div>
+
+        <details className="rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-xs">
+          <summary className="cursor-pointer font-semibold text-slate-300 select-none">
+            Advanced Printer &amp; Security Controls
+          </summary>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-3">
+            <div>
+              <label className="text-slate-400 block mb-1">Local Thermal Print Bridge URL</label>
+              <input
+                type="url"
+                value={form.localBridgeUrl}
+                onChange={(e) => setForm({...form, localBridgeUrl: e.target.value})}
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white"
+              />
+            </div>
+            <div>
+              <label className="text-slate-400 block mb-1">Optional Extra Confirmation PIN (Super Admin Auth Enforced)</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={12}
+                value={form.deletePinCode ?? ''}
+                onChange={(e) => setForm({...form, deletePinCode: e.target.value.replace(/\s+/g, '')})}
+                placeholder="Optional (leave blank for Auth-only)"
+                className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-white font-mono"
+              />
+            </div>
+          </div>
+        </details>
 
         {/* Order Flow Controls */}
         <div className="pt-4 border-t border-slate-800 space-y-3">
@@ -1579,13 +1587,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
         </div>
       </div>
 
-      {/* 7. CONNECTED DEVICE DIRECT PRINTER & PRINT BRIDGE GUIDE */}
-      <div className="glass-panel rounded-2xl p-5 space-y-3 text-xs text-slate-300">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="font-bold text-white flex items-center gap-2">
-            <Printer className="w-4 h-4 text-amber-400" />
-            <span>Connected Device Thermal Printer (USB / Serial / Print Bridge)</span>
-          </div>
+      {/* 7. CONNECTED DEVICE DIRECT PRINTER & PRINT BRIDGE GUIDE (Collapsed by default) */}
+      <details className="glass-panel rounded-2xl p-4 sm:p-5 text-xs text-slate-300">
+        <summary className="cursor-pointer font-bold text-white flex items-center gap-2 select-none">
+          <Printer className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>Advanced: Local Thermal Print Bridge / USB Serial</span>
+        </summary>
+        <div className="pt-3 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             {serialPrinterConnected ? (
               <button
@@ -1619,19 +1627,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
               Bridge: {bridgeOnline ? 'Online' : 'Check Bridge'}
             </button>
           </div>
+          <p className="text-slate-400">
+            Connect a USB/Serial thermal printer directly via Chrome/Edge Web Serial (one-time browser pairing click), OR run{' '}
+            <button
+              type="button"
+              onClick={downloadPrintBridgeScript}
+              className="text-amber-300 underline cursor-pointer"
+            >
+              dera-print-bridge.mjs
+            </button>{' '}
+            on your counter PC (<code className="font-mono text-amber-200">node dera-print-bridge.mjs</code>) for silent background POS80 printing on every incoming customer order. When neither is connected, the browser print dialog opens automatically.
+          </p>
         </div>
-        <p className="text-slate-400">
-          Connect a USB/Serial thermal printer directly via Chrome/Edge Web Serial (one-time browser pairing click), OR run{' '}
-          <button
-            type="button"
-            onClick={downloadPrintBridgeScript}
-            className="text-amber-300 underline cursor-pointer"
-          >
-            dera-print-bridge.mjs
-          </button>{' '}
-          on your counter PC (<code className="font-mono text-amber-200">node dera-print-bridge.mjs</code>) for silent background POS80 printing on every incoming customer order. When neither is connected, the browser print dialog opens automatically.
-        </p>
-      </div>
+      </details>
       </div>
       )}
 

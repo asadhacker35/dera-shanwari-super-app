@@ -1423,7 +1423,10 @@ export async function dispatchRawBtTextPrint(params: {
         message: `Printed via Wi-Fi/LAN TCP (${cfg.host}:${cfg.port}).`,
       };
     }
-    const err = tcpRes.error || `Wi-Fi/LAN printer unreachable at ${cfg.host}:${cfg.port}.`;
+    const baseErr = tcpRes.error || `Wi-Fi/LAN printer unreachable at ${cfg.host}:${cfg.port}.`;
+    const err = baseErr.includes('RawBT Wi-Fi mode')
+      ? baseErr
+      : `${baseErr.replace(/\.$/, '')}. Try RawBT Wi-Fi mode on the Counter phone.`;
     return {ok: false, honestStatus: 'failed', channel: 'wifi_lan_tcp', message: err, lastError: err};
   }
 

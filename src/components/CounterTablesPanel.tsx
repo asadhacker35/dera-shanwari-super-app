@@ -219,12 +219,27 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
     setTargetTableId('');
   };
 
+  const isMissingOrderError = (err: unknown): boolean => {
+    const code = String((err as {code?: unknown})?.code || '').toLowerCase();
+    const msg = String(err instanceof Error ? err.message : err || '').toLowerCase();
+    return (
+      code.includes('not-found') ||
+      msg.includes('not-found') ||
+      msg.includes('no document to update') ||
+      msg.includes('no longer exists')
+    );
+  };
+
   const runAction = async (opName: string, fn: () => Promise<void>, successMsg?: string) => {
     setBusyAction(true);
     try {
       await fn();
       if (successMsg) pushToast('success', successMsg);
     } catch (err) {
+      if (isMissingOrderError(err)) {
+        pushToast('info', 'Linked order was already closed — table cleared.');
+        return;
+      }
       recordOpsError(opName, err);
       pushToast('error', formatActionableOpsError(opName, err));
     } finally {
@@ -317,23 +332,32 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
       'table_force_free',
       async () => {
         const nowIso = new Date().toISOString();
+        let orderAlreadyMissing = false;
         if (ord) {
           const ordDocId = ord.firestoreDocId || ord.id;
-          await updateDoc(doc(db, 'orders', ordDocId), {
-            bumpedIncomplete: true,
-            bumpReason: forceReason.trim(),
-            bumpedAt: nowIso,
-            bumpedBy: actorEmail,
-            operationalState: 'BUMPED_INCOMPLETE',
-            updatedBy: actorEmail,
-            updatedAt: nowIso,
-          });
-          await setDoc(doc(db, 'orders', ordDocId, 'events', `force_free_${Date.now()}`), {
-            action: 'table_force_free',
-            note: `Force-freed ${getTableDisplayLabel(tbl)}: ${forceReason.trim()} (unpaidAck=${Boolean(ackUnpaid)})`,
-            actorEmail,
-            createdAt: nowIso,
-          });
+          try {
+            await updateDoc(doc(db, 'orders', ordDocId), {
+              bumpedIncomplete: true,
+              bumpReason: forceReason.trim(),
+              bumpedAt: nowIso,
+              bumpedBy: actorEmail,
+              operationalState: 'BUMPED_INCOMPLETE',
+              updatedBy: actorEmail,
+              updatedAt: nowIso,
+            });
+            await setDoc(doc(db, 'orders', ordDocId, 'events', `force_free_${Date.now()}`), {
+              action: 'table_force_free',
+              note: `Force-freed ${getTableDisplayLabel(tbl)}: ${forceReason.trim()} (unpaidAck=${Boolean(ackUnpaid)})`,
+              actorEmail,
+              createdAt: nowIso,
+            });
+          } catch (orderErr) {
+            if (!isMissingOrderError(orderErr)) throw orderErr;
+            orderAlreadyMissing = true;
+          }
+        }
+        if (orderAlreadyMissing) {
+          pushToast('info', `${getTableDisplayLabel(tbl)} freed — linked order was already closed.`);
         }
         await onLocalTableUpdate(tbl.id, {
           status: 'free',
@@ -360,8 +384,10 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
         await onRefreshOps();
         setActiveTableId(null);
         setSubMode('main');
+        if (!orderAlreadyMissing) {
+          pushToast('success', `Force-freed ${getTableDisplayLabel(tbl)} and logged audit record.`);
+        }
       },
-      `Force-freed ${getTableDisplayLabel(tbl)} and logged audit record.`,
     );
   };
 
@@ -1087,6 +1113,10 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                           }
 
                           void onSettleTable(targetTbl, targetOrd, method, disc).catch((err) => {
+                            if (isMissingOrderError(err)) {
+                              pushToast('info', `${getTableDisplayLabel(targetTbl)} cleared — linked order was already closed.`);
+                              return;
+                            }
                             onPatchLocalTables?.([{tableId: targetTbl.id, patch: prevSnapshot}]);
                             recordOpsError('table_settle', err);
                             pushToast('error', formatActionableOpsError('table_settle', err));

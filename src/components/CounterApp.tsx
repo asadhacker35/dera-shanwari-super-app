@@ -1564,10 +1564,10 @@ export const CounterApp: React.FC<{
               {orderTypeToLabel(order.orderType)} · {formatTimeOnly(order.createdAt)}
             </div>
           </div>
-          <div className="text-right">
-            <div className="text-sm font-black text-[var(--ds-accent-text)]">{formatPkr(order.totalPkr)}</div>
+          <div className="text-right shrink-0">
+            <div className="text-sm font-black text-[var(--ds-accent-text)] whitespace-nowrap tabular-nums">{formatPkr(order.totalPkr)}</div>
             <span
-              className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+              className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold whitespace-nowrap ${
                 order.paymentStatus === 'paid'
                   ? 'bg-[var(--ds-success)]/20 text-[var(--ds-success)]'
                   : 'bg-[var(--ds-warning)]/20 text-[var(--ds-warning)]'
@@ -1707,7 +1707,7 @@ export const CounterApp: React.FC<{
                   <button
                     type="button"
                     onClick={() => setAssignRiderOrder(order)}
-                    className="col-span-2 min-h-[44px] sm:min-h-[38px] px-3 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 text-white font-semibold text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 active:scale-[0.98] cursor-pointer"
+                    className="col-span-2 min-h-[44px] sm:min-h-[38px] px-3 py-2 rounded-lg bg-[var(--ds-accent)] hover:opacity-90 text-[var(--ds-accent-ink)] font-semibold text-xs transition-opacity duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ds-accent)]/50 active:scale-[0.98] cursor-pointer whitespace-nowrap"
                   >
                     Assign Rider
                   </button>
@@ -1826,7 +1826,7 @@ export const CounterApp: React.FC<{
         className={`sticky top-0 z-40 h-16 px-3.5 border-b flex items-center justify-between gap-2 ${ui.glass}`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-[38px] h-[38px] rounded-lg bg-slate-900 dark:bg-teal-600 text-white flex items-center justify-center shrink-0">
+          <div className="w-[38px] h-[38px] rounded-lg bg-[var(--ds-primary)] text-[var(--ds-primary-text)] flex items-center justify-center shrink-0">
             <UtensilsCrossed className="w-[19px] h-[19px]" />
           </div>
           <div className="min-w-0">
@@ -1842,7 +1842,7 @@ export const CounterApp: React.FC<{
               />
             </div>
             <div className="flex items-center gap-1.5 mt-0.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
-              <span className="text-teal-700 dark:text-teal-400 font-semibold">
+              <span className="text-[var(--ds-accent-text)] font-semibold whitespace-nowrap">
                 {orderTypeToLabel(orderType)}
               </span>
               {orderType === 'dine_in' && selectedTableObj && (
@@ -1926,7 +1926,7 @@ export const CounterApp: React.FC<{
               />
               <div
                 role="menu"
-                className={`absolute right-0 top-[50px] z-50 w-60 rounded-[var(--ds-radius-card)] border shadow-xl p-1.5 space-y-1 ${ui.modalBg} ${ui.border}`}
+                className={`absolute right-0 top-[50px] z-50 w-64 max-w-[calc(100vw-24px)] rounded-[var(--ds-radius-card)] border shadow-xl p-1.5 space-y-1 ${ui.modalBg} ${ui.border}`}
               >
                 <button
                   type="button"
@@ -1936,10 +1936,10 @@ export const CounterApp: React.FC<{
                     setMobileHeaderMenuOpen(false);
                     setWhatsappBotOpen(true);
                   }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer"
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer text-left"
                 >
                   <Bot className="w-4 h-4 shrink-0 text-[var(--ds-accent-text)]" />
-                  <span>WhatsApp Bot</span>
+                  <span className="truncate">WhatsApp Bot</span>
                 </button>
                 <button
                   type="button"
@@ -1949,14 +1949,14 @@ export const CounterApp: React.FC<{
                     setMobileHeaderMenuOpen(false);
                     setSyncHistoryOpen(true);
                   }}
-                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer"
+                  className="w-full min-h-[44px] flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer text-left"
                 >
-                  <span className="flex items-center gap-2.5">
+                  <span className="flex items-center gap-2.5 min-w-0">
                     <History className="w-4 h-4 shrink-0 text-[var(--ds-text-muted)]" />
-                    <span>Sync history</span>
+                    <span className="truncate">Sync history</span>
                   </span>
                   {pendingSyncCount > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-[var(--ds-warning)] text-white text-[10px] font-bold tabular-nums">
+                    <span className="px-1.5 py-0.5 rounded-full bg-[var(--ds-warning)] text-white text-[10px] font-bold tabular-nums shrink-0 whitespace-nowrap">
                       {pendingSyncCount}
                     </span>
                   )}
@@ -1973,11 +1973,11 @@ export const CounterApp: React.FC<{
                       setNotificationsModalOpen(true);
                     }
                   }}
-                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer"
+                  className="w-full min-h-[44px] flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer text-left"
                 >
-                  <span className="flex items-center gap-2.5">
+                  <span className="flex items-center gap-2.5 min-w-0">
                     <Bell className={`w-4 h-4 shrink-0 ${audioUnlocked ? 'text-[var(--ds-success)]' : 'text-[var(--ds-warning)]'}`} />
-                    <span>{audioUnlocked ? 'Alerts & Push' : 'Start shift / Alerts'}</span>
+                    <span className="truncate">{audioUnlocked ? 'Alerts & Push' : 'Start shift / Alerts'}</span>
                   </span>
                   {!audioUnlocked && (
                     <span className="w-2 h-2 rounded-full bg-[var(--ds-warning)] shrink-0" />
@@ -1992,10 +1992,10 @@ export const CounterApp: React.FC<{
                     unlockAudio();
                     setSoundPickerOpen(true);
                   }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer"
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer text-left"
                 >
                   <Volume2 className="w-4 h-4 shrink-0 text-[var(--ds-accent-text)]" />
-                  <span>Alert Sound (10 Bells)</span>
+                  <span className="truncate">Alert Sound (10 Bells)</span>
                 </button>
                 <div className="my-1 border-t border-[var(--ds-border)]" />
                 <button
@@ -2006,10 +2006,10 @@ export const CounterApp: React.FC<{
                     setMobileHeaderMenuOpen(false);
                     void openProfileModal();
                   }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer"
+                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer text-left"
                 >
                   <Printer className="w-4 h-4 shrink-0 text-[var(--ds-accent-text)]" />
-                  <span>Printer &amp; Profile</span>
+                  <span className="truncate">Printer &amp; Profile</span>
                 </button>
               </div>
             </>
@@ -2541,6 +2541,16 @@ export const CounterApp: React.FC<{
             discountPkr: cleanDiscount,
           });
           if (!res.ok) {
+            const lowerMsg = String(res.message || '').toLowerCase();
+            if (
+              lowerMsg.includes('no longer exists') ||
+              lowerMsg.includes('no document to update') ||
+              lowerMsg.includes('not-found')
+            ) {
+              void safeUpdateDoc('tables', tbl.id, clearedPatch).catch(() => {});
+              pushToast('info', `${tbl.label || `Table T${tbl.number}`} cleared — linked order was already closed.`);
+              return;
+            }
             patchLocalTables([{tableId: tbl.id, patch: prevSnapshot}]);
             throw new Error(res.message || 'Could not settle table bill.');
           }

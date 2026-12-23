@@ -4,35 +4,36 @@ Dera Shanwari Counter POS and Waiter terminals are **RawBT-first** on Android, s
 
 ---
 
-## 1. Quick Setup (Counter & Waiter → More → Printer & Profile)
+## 1. Quick Setup (Counter & Waiter → Printer Setup)
 
-1. Install **RawBT Print Service** (`ru.a402d.rawbtprinter`) from the Google Play Store on your Android device.
-2. Connect your printer inside RawBT:
-   - **Bluetooth**: Pair the thermal printer in Android Bluetooth settings first, then choose it inside RawBT.
-   - **USB OTG**: Plug the printer in via an OTG cable and tap **Allow** when Android prompts for USB permission.
-   - **Wi-Fi / LAN Thermal**: Assign a static local IP (e.g., `192.168.1.50`) and port `9100`, then enter it in RawBT (or in the **Wi-Fi LAN** option inside Printer & Profile).
-3. Inside Dera Shanwari (**Counter → ⋯ More → Printer & Profile** or **Waiter → Printer**):
-   - Select **RawBT** (recommended on Android), **Wi-Fi LAN**, or **Browser** (fallback only).
-   - Choose **`58mm`** or **`80mm`** to match your paper roll.
-   - Tap **Test Print** once before starting the shift.
+1. Install **RawBT Print Service** (`ru.a402d.rawbtprinter`) from the Google Play Store on the Android phone/tablet.
+2. Connect your thermal printer inside RawBT (3 supported transports):
+   - **Bluetooth (Recommended)**: Pair in Android → select in RawBT → Test Print.
+   - **USB OTG**: Cable → allow permission → select in RawBT → Test Print.
+   - **Wi-Fi Thermal**: Same network → static IP → RawBT network printer OR server TCP port `9100`.
+3. Open **Counter → ⋯ More → Printer & Profile** or **Waiter → Printer**:
+   - Channel: **RawBT** (recommended default), **Wi-Fi LAN** (optional server TCP port `9100`), or **Browser** (fallback only).
+   - Paper Width: **`58mm`** or **`80mm`** to match your installed roll.
+   - Tap **Test Print** before starting shift and confirm the physical paper slip.
 
 ### Honest Confirmation
-RawBT intents are one-way Android handoffs. The app logs **`sent_to_rawbt`** — always visually confirm the first paper slip comes out cleanly at shift start.
+RawBT intents are one-way Android handoffs. Test Print reports **`sent_to_rawbt`** (or **`failed`** + an actionable hint) — always confirm the first slip visually at shift start.
 
 ---
 
-## 2. Optional Wi-Fi / LAN TCP Bridge (`POST /api/print/tcp`)
+## 2. Optional Wi-Fi / LAN TCP (`POST /api/print/tcp`)
 
-When `server.ts` runs on a local PC inside the restaurant network:
+When `server.ts` runs on a PC inside the restaurant LAN:
 - Only private LAN IPv4 addresses (`10.x.x.x`, `172.16–31.x.x`, `192.168.x.x`) are allowed.
 - Requests require a verified Firebase ID token from authorized staff.
-- Configure your thermal printer with a **static LAN IP** on your router so it never drifts after a restart.
+- Set a **static LAN IP** on the thermal printer so it never drifts after a router restart.
+- If the server TCP path fails, the panel advises: **Try RawBT Wi-Fi mode on the Counter phone.**
 
 ---
 
 ## 3. Troubleshooting
 
-- **Slip prints too narrow or wrapped**: Switch between **`58mm`** and **`80mm`** inside Printer & Profile to match the installed roll.
-- **Printer does not react on Bluetooth**: Verify the printer is paired in Android settings and selected as the active device inside RawBT.
-- **Wi-Fi LAN fails to reach printer**: Confirm the tablet/server is on the same Wi-Fi network as the printer and port `9100` is reachable.
-- **No sound on new orders**: Open **⋯ More → Start Shift & Alerts** once per shift, or choose one of the 10 high-frequency alert bells under **⋯ More → Alert Sound**.
+- **Slip prints too narrow or wrapped**: Switch between **`58mm`** and **`80mm`** in Printer & Profile.
+- **Bluetooth printer does not react**: Confirm it is paired in Android settings and selected as default inside RawBT.
+- **Wi-Fi LAN fails**: Verify same network, static IP, and port `9100`, or switch to **RawBT Wi-Fi mode** on the Counter phone.
+- **No sound on new orders**: Open **⋯ More → Start shift / Alerts** once per shift, or pick a bell under **⋯ More → Alert Sound**.

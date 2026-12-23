@@ -125,19 +125,19 @@ export const PrinterSetupPanel: React.FC<PrinterSetupPanelProps> = ({
       if (res.ok) {
         const msg =
           res.honestStatus === 'sent_to_rawbt' && activeMode === 'rawbt'
-            ? 'Sent to RawBT — check paper on printer.'
-            : sanitizeUserMessage(res.message);
+            ? 'sent_to_rawbt — confirm paper slip on printer.'
+            : `${res.honestStatus || 'sent_to_rawbt'} — ${sanitizeUserMessage(res.message)}`;
         setLastResult({ok: true, text: msg});
         onToast?.('success', msg);
       } else {
-        const msg = sanitizeUserMessage(res.message);
+        const msg = `failed — ${sanitizeUserMessage(res.message)}`;
         setLastResult({ok: false, text: msg});
         onToast?.('error', msg);
       }
     } catch (err) {
-      const msg = sanitizeUserMessage(
-        err instanceof Error ? err.message : 'Test print failed — check printer connection.',
-      );
+      const msg = `failed — ${sanitizeUserMessage(
+        err instanceof Error ? err.message : 'Check printer power and connection.',
+      )}`;
       setLastResult({ok: false, text: msg});
       onToast?.('error', msg);
     } finally {
@@ -294,7 +294,7 @@ export const PrinterSetupPanel: React.FC<PrinterSetupPanelProps> = ({
               <span>Bluetooth</span>
             </div>
             <p className="text-[11px] leading-snug text-[var(--ds-text-muted)]">
-              Pair in Android settings, select printer in RawBT, match {activeWidth}.
+              Pair in Android → select in RawBT → Test Print
             </p>
           </div>
           <div className="rounded-[var(--ds-radius-card)] border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] p-2.5 space-y-1">
@@ -303,7 +303,7 @@ export const PrinterSetupPanel: React.FC<PrinterSetupPanelProps> = ({
               <span>USB OTG</span>
             </div>
             <p className="text-[11px] leading-snug text-[var(--ds-text-muted)]">
-              Plug via OTG cable, tap Allow USB in RawBT, match {activeWidth}.
+              Cable → allow permission → select in RawBT → Test Print
             </p>
           </div>
           <div className="rounded-[var(--ds-radius-card)] border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] p-2.5 space-y-1">
@@ -312,7 +312,7 @@ export const PrinterSetupPanel: React.FC<PrinterSetupPanelProps> = ({
               <span>Wi-Fi Thermal</span>
             </div>
             <p className="text-[11px] leading-snug text-[var(--ds-text-muted)]">
-              Set static IP (e.g. 192.168.1.50) and port 9100 in RawBT or above.
+              Same network → static IP → RawBT network printer OR server TCP port 9100
             </p>
           </div>
         </div>
