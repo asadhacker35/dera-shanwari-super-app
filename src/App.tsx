@@ -341,6 +341,7 @@ export default function App() {
           <AdminDataProvider disableAutoPrint>
             <KitchenDisplayView
               onBackToCustomer={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
+              onSwitchPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
             />
           </AdminDataProvider>
         </Suspense>
@@ -357,6 +358,7 @@ export default function App() {
           <RiderApp
             onExploreDemo={() => enterDemoPortal('rider')}
             onBackToCustomer={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
+            onSwitchPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
           />
         </Suspense>
       </ErrorBoundary>
@@ -373,6 +375,7 @@ export default function App() {
             <CounterApp
               onExploreDemo={() => enterDemoPortal('counter')}
               onOpenCustomerMenu={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
+              onSwitchPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
             />
           </AdminDataProvider>
         </Suspense>
@@ -390,6 +393,7 @@ export default function App() {
             <WaiterApp
               onExploreDemo={() => enterDemoPortal('waiter')}
               onBackToCustomer={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
+              onSwitchPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
             />
           </AdminDataProvider>
         </Suspense>
@@ -422,6 +426,7 @@ export default function App() {
             onOpenCustomerStorefront={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
             onOpenRiderApp={ENV_APP_MODE === 'dual' ? () => switchMode('rider') : undefined}
             onOpenCounterApp={ENV_APP_MODE === 'dual' ? () => switchMode('counter') : undefined}
+            onSwitchPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
             onExploreDemo={() => enterDemoPortal('admin')}
           />
         </AdminDataProvider>

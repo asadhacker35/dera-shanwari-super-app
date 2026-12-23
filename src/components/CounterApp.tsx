@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   FileText,
   History,
+  Home,
+  LayoutGrid,
   LogOut,
   MapPin,
   Minus,
@@ -93,6 +95,7 @@ import {
   type OrderLineItem,
   type OrderRecord,
   type OrderType,
+  type PortalKey,
   type RiderAssignment,
   type RiderRecord,
 } from '../types';
@@ -103,13 +106,14 @@ import {WhatsAppOrderBotView} from './WhatsAppOrderBotView';
 import {AlertSoundPickerModal} from './AlertSoundPickerModal';
 import {PortalSyncHistoryModal} from './PortalSyncHistoryModal';
 import {NotificationSettingsPanel} from './NotificationSettingsPanel';
+import {PortalSwitcherModal} from './PortalSwitcherModal';
 import {patchSyncHistoryEntry, recordSyncHistoryEntry} from '../lib/offlineSyncEngine';
 import {getNotificationPermissionState} from '../lib/notifications';
 import {
   subscribeForegroundFcmMessages,
   syncPortalPushRegistration,
 } from '../lib/pushNotifications';
-import {recordOpsError} from '../lib/opsErrorLog';
+import {recordOpsError} from '../lib/opsDiagnostics';
 import {
   StaffActionButton,
   StaffLoadingScreen,
@@ -197,8 +201,9 @@ function summarizeOrderItems(order: OrderRecord): string {
 export const CounterApp: React.FC<{
   onBackToAdmin?: () => void;
   onOpenCustomerMenu?: () => void;
+  onSwitchPortal?: (portal: PortalKey | 'kitchen') => void;
   onExploreDemo?: () => void;
-}> = ({onOpenCustomerMenu, onExploreDemo}) => {
+}> = ({onOpenCustomerMenu, onSwitchPortal, onExploreDemo}) => {
   const {
     authReady,
     user,
@@ -333,6 +338,7 @@ export const CounterApp: React.FC<{
   const [whatsappBotOpen, setWhatsappBotOpen] = useState<boolean>(false);
   const [syncHistoryOpen, setSyncHistoryOpen] = useState<boolean>(false);
   const [notificationsModalOpen, setNotificationsModalOpen] = useState<boolean>(false);
+  const [portalSwitcherOpen, setPortalSwitcherOpen] = useState<boolean>(false);
   const [highlightedOrderId, setHighlightedOrderId] = useState<string | null>(null);
 
   const [rejectingOrder, setRejectingOrder] = useState<OrderRecord | null>(null);
@@ -2011,6 +2017,38 @@ export const CounterApp: React.FC<{
                   <Printer className="w-4 h-4 shrink-0 text-[var(--ds-accent-text)]" />
                   <span className="truncate">Printer &amp; Profile</span>
                 </button>
+                {(onSwitchPortal || onOpenCustomerMenu) && (
+                  <>
+                    <div className="my-1 border-t border-[var(--ds-border)]" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="counter-back-to-menu-btn"
+                      onClick={() => {
+                        setMobileHeaderMenuOpen(false);
+                        if (onSwitchPortal) onSwitchPortal('customer');
+                        else if (onOpenCustomerMenu) onOpenCustomerMenu();
+                      }}
+                      className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer text-left"
+                    >
+                      <Home className="w-4 h-4 shrink-0 text-[var(--ds-accent-text)]" />
+                      <span className="truncate">Customer Menu (Main Website)</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="counter-switch-app-btn"
+                      onClick={() => {
+                        setMobileHeaderMenuOpen(false);
+                        setPortalSwitcherOpen(true);
+                      }}
+                      className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer text-left"
+                    >
+                      <LayoutGrid className="w-4 h-4 shrink-0 text-[var(--ds-accent-text)]" />
+                      <span className="truncate">Switch App (All Portals)</span>
+                    </button>
+                  </>
+                )}
               </div>
             </>
           )}
@@ -3342,6 +3380,34 @@ export const CounterApp: React.FC<{
 
               {/* Actions */}
               <div className="flex flex-col gap-2 pt-1">
+                {(onSwitchPortal || onOpenCustomerMenu) && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileModalOpen(false);
+                        if (onSwitchPortal) onSwitchPortal('customer');
+                        else if (onOpenCustomerMenu) onOpenCustomerMenu();
+                      }}
+                      className="min-h-[42px] px-2 rounded-[var(--ds-radius-control)] font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer bg-[var(--ds-accent-soft)] border border-[var(--ds-accent)]/45 text-[var(--ds-text)]"
+                    >
+                      <Home className="w-3.5 h-3.5 text-[var(--ds-accent-text)] shrink-0" />
+                      <span className="truncate">Customer Menu</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileModalOpen(false);
+                        setPortalSwitcherOpen(true);
+                      }}
+                      className={`min-h-[42px] px-2 rounded-[var(--ds-radius-control)] font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer ${ui.neutralBtn}`}
+                    >
+                      <LayoutGrid className="w-3.5 h-3.5 text-[var(--ds-accent-text)] shrink-0" />
+                      <span className="truncate">Switch App</span>
+                    </button>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -3665,6 +3731,16 @@ export const CounterApp: React.FC<{
       >
         <pre className="m-0 font-mono whitespace-pre-wrap">{browserPrintText}</pre>
       </div>
+
+      <PortalSwitcherModal
+        open={portalSwitcherOpen}
+        currentPortal="counter"
+        onClose={() => setPortalSwitcherOpen(false)}
+        onSelectPortal={(portal) => {
+          if (onSwitchPortal) onSwitchPortal(portal);
+          else if (portal === 'customer' && onOpenCustomerMenu) onOpenCustomerMenu();
+        }}
+      />
     </div>
   );
 };

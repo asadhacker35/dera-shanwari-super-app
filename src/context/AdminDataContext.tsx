@@ -151,7 +151,7 @@ import {
   resolveEffectiveRoles,
   toAdminRoleOrNull,
 } from '../lib/staffRoles';
-import {recordOpsError} from '../lib/opsErrorLog';
+import {recordOpsError} from '../lib/opsDiagnostics';
 import {
   clearAdminOrderCache,
   loadAdminOrderCache,

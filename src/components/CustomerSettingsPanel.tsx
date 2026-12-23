@@ -43,7 +43,7 @@ import {
 } from 'firebase/auth';
 import {doc, getDoc} from 'firebase/firestore';
 import {auth, db, googleProvider, isPrimaryOwnerEmail} from '../firebase';
-import {recordOpsError} from '../lib/opsErrorLog';
+import {recordOpsError} from '../lib/opsDiagnostics';
 import {
   reverseGeocodeCoordinates,
   type LocalCustomerOrderSummary,

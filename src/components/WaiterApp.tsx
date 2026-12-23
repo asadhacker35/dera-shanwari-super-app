@@ -22,6 +22,7 @@ import {
   ExternalLink,
   Eye,
   History,
+  LayoutGrid,
   Lock,
   LogIn,
   LogOut,
@@ -35,6 +36,7 @@ import {
   Settings2,
   ShieldAlert,
   ShieldCheck,
+  Store,
   Trash2,
   User,
   Users,
@@ -56,7 +58,7 @@ import {usePWAInstall} from '../hooks/usePWA';
 import {resolveDishDisplayImage, resolveDishFallbackImage} from '../lib/dishAssets';
 import {formatKarachiTime, formatPkr} from '../lib/format';
 import {generateIdempotentOrderId} from '../lib/offlineOutbox';
-import {recordOpsError} from '../lib/opsErrorLog';
+import {recordOpsError} from '../lib/opsDiagnostics';
 import {resolveOrderDocId} from '../lib/orderDocumentRef';
 import {getOrCreateDeviceId} from '../lib/orderStateMachine';
 import {computeOrderPaymentSummary} from '../lib/paymentLedger';
@@ -112,7 +114,9 @@ import {
   type MenuPrimaryCategory,
   type OrderLineItem,
   type OrderRecord,
+  type PortalKey,
 } from '../types';
+import {PortalSwitcherModal} from './PortalSwitcherModal';
 
 const WAITER_BUMP_QUEUE_KEY = 'dera_waiter_bump_queue_v1';
 
@@ -140,6 +144,7 @@ interface WaiterAppProps {
   onBackToAdmin?: () => void;
   onOpenCustomerMenu?: () => void;
   onBackToCustomer?: () => void;
+  onSwitchPortal?: (portal: PortalKey | 'kitchen') => void;
   onExploreDemo?: () => void;
   embedded?: boolean;
 }
@@ -148,6 +153,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
   embedded = false,
   onOpenCustomerMenu,
   onBackToCustomer,
+  onSwitchPortal,
   onExploreDemo,
 }) => {
   const {
@@ -232,6 +238,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
   const [syncHistoryOpen, setSyncHistoryOpen] = useState(false);
   const [pendingBumpCount, setPendingBumpCount] = useState<number>(() => readWaiterBumpQueue().length);
   const [soundPickerOpen, setSoundPickerOpen] = useState<boolean>(false);
+  const [portalSwitcherOpen, setPortalSwitcherOpen] = useState<boolean>(false);
 
   const flushWaiterBumpQueue = React.useCallback(async () => {
     const queue = readWaiterBumpQueue();
@@ -1428,6 +1435,18 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                   : 'Sync History'}
               </span>
             </button>
+            {(onSwitchPortal || onBackToCustomer || onOpenCustomerMenu) && (
+              <button
+                type="button"
+                data-testid="waiter-switch-app-btn"
+                onClick={() => setPortalSwitcherOpen(true)}
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-[var(--ds-accent)] flex items-center justify-center shrink-0 cursor-pointer"
+                title="Customer Menu & Switch App"
+                aria-label="Customer Menu & Switch App"
+              >
+                <LayoutGrid className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[var(--ds-accent-text)]" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -2515,6 +2534,35 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               </div>
             </div>
 
+            {(onSwitchPortal || onBackToCustomer || onOpenCustomerMenu) && (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  data-testid="waiter-back-to-menu-btn"
+                  onClick={() => {
+                    setProfileModalOpen(false);
+                    if (onSwitchPortal) onSwitchPortal('customer');
+                    else (onBackToCustomer || onOpenCustomerMenu)?.();
+                  }}
+                  className="h-10 px-2.5 rounded-xl bg-[var(--ds-accent-soft)] border border-[var(--ds-accent)]/45 text-[var(--ds-text)] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Store className="w-4 h-4 text-[var(--ds-accent-text)] shrink-0" />
+                  <span className="truncate">Customer Menu</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileModalOpen(false);
+                    setPortalSwitcherOpen(true);
+                  }}
+                  className="h-10 px-2.5 rounded-xl bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-[var(--ds-text)] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <LayoutGrid className="w-4 h-4 text-[var(--ds-accent-text)] shrink-0" />
+                  <span className="truncate">Switch App</span>
+                </button>
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -2922,6 +2970,16 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         portal="waiter"
         open={soundPickerOpen}
         onClose={() => setSoundPickerOpen(false)}
+      />
+
+      <PortalSwitcherModal
+        open={portalSwitcherOpen}
+        currentPortal="waiter"
+        onClose={() => setPortalSwitcherOpen(false)}
+        onSelectPortal={(portal) => {
+          if (onSwitchPortal) onSwitchPortal(portal);
+          else if (portal === 'customer') (onBackToCustomer || onOpenCustomerMenu)?.();
+        }}
       />
     </div>
   );

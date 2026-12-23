@@ -16,7 +16,7 @@ import {
   getRecentOpsErrors,
   subscribeOpsErrors,
   type OpsErrorEntry,
-} from '../lib/opsErrorLog';
+} from '../lib/opsDiagnostics';
 import {buildOrphanRepairPlan} from '../lib/tableOperations';
 
 export const BackendHealthView: React.FC = () => {

@@ -34,7 +34,7 @@ import {
 } from '../lib/orderStateMachine';
 import {collection, getDocs, limit, orderBy, query} from 'firebase/firestore';
 import {db} from '../firebase';
-import {recordOpsError} from '../lib/opsErrorLog';
+import {recordOpsError} from '../lib/opsDiagnostics';
 import {formatReceiptText, triggerSystemPrintWindow} from '../lib/printer';
 import {sanitizeStaffErrorMessage} from '../lib/staffErrorMessages';
 import type {

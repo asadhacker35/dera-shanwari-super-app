@@ -148,7 +148,7 @@ import {
   type PublicOrderTracking,
   type RestaurantSettings,
 } from '../types';
-import {recordOpsError} from '../lib/opsErrorLog';
+import {recordOpsError} from '../lib/opsDiagnostics';
 import {triggerNewOrderPushNotification} from '../lib/pushNotifications';
 
 const PENDING_TRACKING_QUEUE_KEY = 'dera_pending_tracking_v1';

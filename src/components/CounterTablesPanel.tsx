@@ -43,7 +43,7 @@ import {
 } from '../lib/tableOperations';
 import {doc, setDoc, updateDoc} from 'firebase/firestore';
 import {db} from '../firebase';
-import {recordOpsError, formatActionableOpsError} from '../lib/opsErrorLog';
+import {recordOpsError, formatActionableOpsError} from '../lib/opsDiagnostics';
 
 type BusyPaymentMethod = 'Cash' | 'EasyPaisa' | 'JazzCash';
 type StatusFilterKey = 'all' | TableVisualStatus;

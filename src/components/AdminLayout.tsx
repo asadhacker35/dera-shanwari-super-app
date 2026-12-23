@@ -18,6 +18,7 @@ import {
   KeyRound,
   Languages,
   LayoutDashboard,
+  LayoutGrid,
   LogOut,
   Menu,
   MessageSquarePlus,
@@ -45,6 +46,7 @@ import {
 import {AlertSoundPickerModal} from './AlertSoundPickerModal';
 import {ReceiptPrintPreviewModal} from './ReceiptPrintPreviewModal';
 import {ReceiptScannerModal} from './ReceiptScannerModal';
+import {PortalSwitcherModal} from './PortalSwitcherModal';
 import {useAdminData} from '../context/AdminDataContext';
 import {usePWAInstall} from '../hooks/usePWA';
 import {getKarachiDateKey, safeExternalUrl, t, toSafeDate} from '../lib/format';
@@ -58,7 +60,7 @@ import {
   resolveAdminSection,
   type AdminSectionId,
 } from '../lib/adminRoutes';
-import type {AdminTab} from '../types';
+import type {AdminTab, PortalKey} from '../types';
 
 const AdminNavigationContext = createContext<((tab: AdminTab) => void) | null>(null);
 
@@ -72,6 +74,7 @@ interface AdminLayoutProps {
   onOpenCustomerStorefront?: () => void;
   onOpenRiderApp?: () => void;
   onOpenCounterApp?: () => void;
+  onSwitchPortal?: (portal: PortalKey | 'kitchen') => void;
   children: React.ReactNode;
 }
 
@@ -96,6 +99,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   onOpenCustomerStorefront,
   onOpenRiderApp,
   onOpenCounterApp,
+  onSwitchPortal,
   children,
 }) => {
   const {
@@ -176,6 +180,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
   const bumpedIncompleteOrders = orders.filter((o) => o.bumpedIncomplete === true);
   const [dismissedPendingWebIds, setDismissedPendingWebIds] = useState<string[]>([]);
   const [soundPickerOpen, setSoundPickerOpen] = useState(false);
+  const [portalSwitcherOpen, setPortalSwitcherOpen] = useState(false);
   const activeOnlineOrderAlerts = (() => {
     const byId = new Map<string, (typeof orders)[number]>();
     for (const o of incomingWebAlerts) {
@@ -524,6 +529,20 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 >
                   <Store className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   <span className="truncate">Customer</span>
+                </button>
+              )}
+              {(onSwitchPortal || onOpenCustomerStorefront || onOpenCounterApp || onOpenRiderApp) && (
+                <button
+                  type="button"
+                  data-testid="admin-switch-app-btn"
+                  onClick={() => {
+                    setMobileNavOpen(false);
+                    setPortalSwitcherOpen(true);
+                  }}
+                  className="col-span-2 h-8 px-2 rounded-lg bg-white dark:bg-slate-800 hover:bg-stone-50 dark:hover:bg-slate-700 border border-stone-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5 text-[var(--ds-accent-text)] shrink-0" />
+                  <span className="truncate">Switch App (All Portals)</span>
                 </button>
               )}
             </div>
@@ -1026,6 +1045,18 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           portal="admin"
           open={soundPickerOpen}
           onClose={() => setSoundPickerOpen(false)}
+        />
+
+        <PortalSwitcherModal
+          open={portalSwitcherOpen}
+          currentPortal="admin"
+          onClose={() => setPortalSwitcherOpen(false)}
+          onSelectPortal={(portal) => {
+            if (onSwitchPortal) onSwitchPortal(portal);
+            else if (portal === 'customer' && onOpenCustomerStorefront) onOpenCustomerStorefront();
+            else if (portal === 'counter' && onOpenCounterApp) onOpenCounterApp();
+            else if (portal === 'rider' && onOpenRiderApp) onOpenRiderApp();
+          }}
         />
       </div>
     </AdminNavigationContext.Provider>

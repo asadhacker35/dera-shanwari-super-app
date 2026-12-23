@@ -1,11 +1,13 @@
 import React, {useMemo, useState} from 'react';
-import {ChefHat, Clock, LogOut} from 'lucide-react';
+import {ChefHat, Clock, LayoutGrid, LogOut} from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
 import {Button, EmptyState, StatusBadge} from '../design';
 import {ThemeSegmentedControl} from '../design/theme';
 import {computeStartPreparingPatch} from '../lib/orderFlowHardening';
 import {StaffLoginShell} from './staff-ui/StaffLoginShell';
 import {StaffLoadingScreen} from './staff-ui/StaffDesignSystem';
+import {PortalSwitcherModal} from './PortalSwitcherModal';
+import type {PortalKey} from '../types';
 
 /**
  * Optional dedicated Kitchen Display Screen (/?mode=kitchen).
@@ -14,7 +16,8 @@ import {StaffLoadingScreen} from './staff-ui/StaffDesignSystem';
  */
 export const KitchenDisplayView: React.FC<{
   onBackToCustomer?: () => void;
-}> = ({onBackToCustomer}) => {
+  onSwitchPortal?: (portal: PortalKey | 'kitchen') => void;
+}> = ({onBackToCustomer, onSwitchPortal}) => {
   const {
     authReady,
     user,
@@ -30,6 +33,7 @@ export const KitchenDisplayView: React.FC<{
     pushToast,
   } = useAdminData();
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [portalSwitcherOpen, setPortalSwitcherOpen] = useState(false);
 
   const authorized = useMemo(() => {
     if (!user) return false;
@@ -113,6 +117,17 @@ export const KitchenDisplayView: React.FC<{
           </span>
         </div>
         <div className="flex items-center gap-2">
+          {(onSwitchPortal || onBackToCustomer) && (
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="kitchen-switch-app-btn"
+              onClick={() => setPortalSwitcherOpen(true)}
+              leftIcon={<LayoutGrid className="w-4 h-4" />}
+            >
+              Apps
+            </Button>
+          )}
           <ThemeSegmentedControl />
           <Button variant="ghost" size="sm" onClick={() => void logout()} leftIcon={<LogOut className="w-4 h-4" />}>
             Sign out
@@ -200,6 +215,16 @@ export const KitchenDisplayView: React.FC<{
           </div>
         )}
       </main>
+
+      <PortalSwitcherModal
+        open={portalSwitcherOpen}
+        currentPortal="kitchen"
+        onClose={() => setPortalSwitcherOpen(false)}
+        onSelectPortal={(p) => {
+          if (onSwitchPortal) onSwitchPortal(p);
+          else if (p === 'customer' && onBackToCustomer) onBackToCustomer();
+        }}
+      />
     </div>
   );
 };

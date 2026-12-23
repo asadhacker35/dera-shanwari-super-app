@@ -17,6 +17,7 @@ import {
   Clock,
   ExternalLink,
   Flame,
+  LayoutGrid,
   LogOut,
   MapPin,
   MessageCircle,
@@ -115,10 +116,11 @@ import {
   resolveAlertsChipState,
 } from './staff-ui/PushSetupChecklist';
 import {Skeleton} from '../design';
-import type {AuthorizedStaffEmail, RiderAssignment, RiderRecord} from '../types';
+import type {AuthorizedStaffEmail, PortalKey, RiderAssignment, RiderRecord} from '../types';
+import {PortalSwitcherModal} from './PortalSwitcherModal';
 import {LiveDeliveryMap} from './LiveDeliveryMap';
 import {LocationShareControls} from './LocationShareControls';
-import {recordOpsError} from '../lib/opsErrorLog';
+import {recordOpsError} from '../lib/opsDiagnostics';
 import {
   StaffEmptyState,
   StaffFriendlyErrorBanner,
@@ -134,6 +136,7 @@ interface RiderAppProps {
   onBackToAdmin?: () => void;
   onOpenCustomerMenu?: () => void;
   onBackToCustomer?: () => void;
+  onSwitchPortal?: (portal: PortalKey | 'kitchen') => void;
   onExploreDemo?: () => void;
 }
 
@@ -200,6 +203,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   onExploreDemo,
   onBackToCustomer,
   onOpenCustomerMenu,
+  onSwitchPortal,
 }) => {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -235,6 +239,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [notificationsModalOpen, setNotificationsModalOpen] = useState(false);
   const [soundPickerOpen, setSoundPickerOpen] = useState(false);
+  const [portalSwitcherOpen, setPortalSwitcherOpen] = useState(false);
   const [confirmDeleteProfile, setConfirmDeleteProfile] = useState(false);
   const [isDeletingProfile, setIsDeletingProfile] = useState(false);
 
@@ -1939,6 +1944,19 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               <span>{activeProfile.isOnline ? 'ON' : 'OFF'}</span>
             </button>
 
+            {(onSwitchPortal || onBackToCustomer || onOpenCustomerMenu) && (
+              <button
+                type="button"
+                data-testid="rider-switch-app-btn"
+                onClick={() => setPortalSwitcherOpen(true)}
+                title="Customer Menu & Switch App"
+                aria-label="Customer Menu & Switch App"
+                className="w-10 h-10 rounded-xl bg-slate-900/90 border border-cyan-400/40 text-cyan-300 hover:bg-cyan-500/15 hover:border-cyan-300 flex items-center justify-center cursor-pointer shrink-0 shadow-[0_0_14px_rgba(34,211,238,0.18)]"
+              >
+                <LayoutGrid className="w-4 h-4" />
+              </button>
+            )}
+
             <button
               type="button"
               data-testid="rider-profile-menu-btn"
@@ -2722,6 +2740,35 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
             {/* Clean Quick Controls Inside Menu */}
             <div className="space-y-2">
+              {(onSwitchPortal || onBackToCustomer || onOpenCustomerMenu) && (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    data-testid="rider-back-to-menu-btn"
+                    onClick={() => {
+                      setProfileModalOpen(false);
+                      if (onSwitchPortal) onSwitchPortal('customer');
+                      else (onBackToCustomer || onOpenCustomerMenu)?.();
+                    }}
+                    className="h-11 px-3 rounded-2xl bg-emerald-500/15 border border-emerald-400/50 hover:bg-emerald-500/25 text-emerald-100 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Store className="w-4 h-4 text-emerald-300 shrink-0" />
+                    <span className="truncate">Customer Menu</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileModalOpen(false);
+                      setPortalSwitcherOpen(true);
+                    }}
+                    className="h-11 px-3 rounded-2xl bg-cyan-500/15 border border-cyan-400/50 hover:bg-cyan-500/25 text-cyan-100 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <LayoutGrid className="w-4 h-4 text-cyan-300 shrink-0" />
+                    <span className="truncate">Switch App</span>
+                  </button>
+                </div>
+              )}
+
               <button
                 type="button"
                 data-testid="rider-bell-sound-btn"
@@ -2895,6 +2942,17 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         portal="rider"
         open={soundPickerOpen}
         onClose={() => setSoundPickerOpen(false)}
+      />
+
+      <PortalSwitcherModal
+        open={portalSwitcherOpen}
+        currentPortal="rider"
+        tone="dark-glass"
+        onClose={() => setPortalSwitcherOpen(false)}
+        onSelectPortal={(portal) => {
+          if (onSwitchPortal) onSwitchPortal(portal);
+          else if (portal === 'customer') (onBackToCustomer || onOpenCustomerMenu)?.();
+        }}
       />
     </div>
   );

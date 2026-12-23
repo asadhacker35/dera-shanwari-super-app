@@ -90,8 +90,9 @@ export const AdminPortalShell: React.FC<{
   onOpenCustomerStorefront?: () => void;
   onOpenRiderApp?: () => void;
   onOpenCounterApp?: () => void;
+  onSwitchPortal?: (portal: 'customer' | 'counter' | 'waiter' | 'rider' | 'kitchen' | 'admin') => void;
   onExploreDemo?: () => void;
-}> = ({onOpenCustomerStorefront, onOpenRiderApp, onOpenCounterApp, onExploreDemo}) => {
+}> = ({onOpenCustomerStorefront, onOpenRiderApp, onOpenCounterApp, onSwitchPortal, onExploreDemo}) => {
   const {authReady, isAuthorizedAdmin, user, adminProfile} = useAdminData();
   const [fastAdminOk] = useState<boolean>(() =>
     Boolean(auth.currentUser && readValidFastSessionMarker('admin', auth.currentUser.uid)),
@@ -140,6 +141,7 @@ export const AdminPortalShell: React.FC<{
         onOpenCustomerStorefront={onOpenCustomerStorefront}
         onOpenRiderApp={onOpenRiderApp}
         onOpenCounterApp={onOpenCounterApp}
+        onSwitchPortal={onSwitchPortal}
       >
         <TabSkeleton />
       </AdminLayout>
@@ -213,6 +215,7 @@ export const AdminPortalShell: React.FC<{
       onOpenCustomerStorefront={onOpenCustomerStorefront}
       onOpenRiderApp={onOpenRiderApp}
       onOpenCounterApp={onOpenCounterApp}
+      onSwitchPortal={onSwitchPortal}
     >
       <Suspense fallback={<TabSkeleton />}>{renderTab()}</Suspense>
     </AdminLayout>
