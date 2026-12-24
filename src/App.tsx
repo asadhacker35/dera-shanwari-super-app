@@ -207,24 +207,30 @@ export default function App() {
     if (last && last !== 'customer') {
       prefetchPortalOnIdle(last);
     }
-    // Keep address bar aligned when a staff portal was restored from localStorage
+    // Keep address bar aligned & seed a Customer base entry so mobile Back returns to Customer website
     if (ENV_APP_MODE === 'dual' && appMode !== 'customer') {
       try {
-        const url = new URL(window.location.href);
-        if (!url.searchParams.get('mode') && !url.searchParams.get('app')) {
-          const path = url.pathname.replace(/\/+$/, '').toLowerCase();
-          const alreadyHasPath =
-            path.endsWith('/admin') ||
-            path.endsWith('/counter') ||
-            path.endsWith('/waiter') ||
-            path.endsWith('/rider') ||
-            path.endsWith('/kitchen') ||
-            path.endsWith('/delivery') ||
-            path.endsWith('/table');
-          if (!alreadyHasPath) {
-            url.searchParams.set('mode', appMode);
-            window.history.replaceState({mode: appMode, demo: Boolean(demoPortal)}, '', url.pathname + url.search);
-          }
+        const baseUrl = new URL(window.location.href);
+        const cleanedBasePath = baseUrl.pathname.replace(
+          /\/(?:admin|counter|waiter|rider|kitchen|delivery|table|order|customer|menu)\/?$/i,
+          '/',
+        );
+        baseUrl.pathname = cleanedBasePath.endsWith('/') ? cleanedBasePath : `${cleanedBasePath}/`;
+        baseUrl.searchParams.delete('mode');
+        baseUrl.searchParams.delete('app');
+        baseUrl.searchParams.delete('demo');
+
+        const portalUrl = new URL(window.location.href);
+        portalUrl.pathname = baseUrl.pathname;
+        portalUrl.searchParams.set('mode', appMode);
+        portalUrl.searchParams.delete('app');
+        if (demoPortal && DEMO_ALLOWED) portalUrl.searchParams.set('demo', '1');
+        else portalUrl.searchParams.delete('demo');
+
+        const existingState = window.history.state as {mode?: AppMode; demo?: boolean; backToCustomerSeeded?: boolean} | null;
+        if (!existingState?.backToCustomerSeeded) {
+          window.history.replaceState({mode: 'customer', demo: false, backToCustomerSeeded: true}, '', baseUrl.pathname + baseUrl.search);
+          window.history.pushState({mode: appMode, demo: Boolean(demoPortal), backToCustomerSeeded: true}, '', portalUrl.pathname + portalUrl.search);
         }
       } catch {
         // ignore URL errors
@@ -234,7 +240,19 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const onPopState = () => {
+    const onPopState = (event: PopStateEvent) => {
+      const state = event.state as {mode?: AppMode; demo?: boolean} | null;
+      if (state?.mode === 'customer') {
+        setDemoPortal(null);
+        setAppMode('customer');
+        saveLastUsedPortal('customer');
+        return;
+      }
+      if (state?.mode && ['admin', 'counter', 'waiter', 'rider', 'kitchen'].includes(state.mode)) {
+        setAppMode(state.mode);
+        setDemoPortal(state.demo && DEMO_ALLOWED && state.mode !== 'kitchen' ? state.mode : null);
+        return;
+      }
       const nextMode = detectInitialMode();
       setAppMode(nextMode);
       setDemoPortal(detectInitialDemoPortal(nextMode));
@@ -392,7 +410,7 @@ export default function App() {
         <OfflineBanner />
         {quotaBanner}
         <Suspense fallback={<PortalLoadingFallback label="Loading menu..." />}>
-          <CustomerApp />
+          <CustomerApp onOpenPortal={(portal) => switchMode(portal)} />
         </Suspense>
       </ErrorBoundary>
     );

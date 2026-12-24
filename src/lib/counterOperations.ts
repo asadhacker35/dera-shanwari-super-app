@@ -315,3 +315,70 @@ export function isTableCurrentlyOccupied(
   return table.status === 'occupied' || Boolean(getTableActiveOrder(table, orders));
 }
 
+/**
+ * Counter-placed Takeaway and Delivery orders skip New/Preparing and land directly in Ready.
+ * Dine-In orders keep the kitchen/table preparing workflow.
+ */
+export function resolveCounterInitialOrderStage(orderType: OrderRecord['orderType']): {
+  status: OrderRecord['status'];
+  operationalState: NonNullable<OrderRecord['operationalState']>;
+} {
+  if (orderType === 'takeaway' || orderType === 'delivery') {
+    return {status: 'ready', operationalState: 'READY'};
+  }
+  return {status: 'preparing', operationalState: 'PREPARING'};
+}
+
+/**
+ * Returns the immediate optimistic OrderRecord patch for instant zero-lag pipeline transitions.
+ */
+export function buildOptimisticStagePatch(
+  targetStage: 'CONFIRMED' | 'PREPARING' | 'READY' | 'DISPATCHED' | 'COMPLETED',
+  nowIso: string,
+): Partial<OrderRecord> {
+  if (targetStage === 'CONFIRMED') {
+    return {status: 'accepted', operationalState: 'CONFIRMED', acceptedAt: nowIso, updatedAt: nowIso};
+  }
+  if (targetStage === 'PREPARING') {
+    return {status: 'preparing', operationalState: 'PREPARING', preparationStartedAt: nowIso, updatedAt: nowIso};
+  }
+  if (targetStage === 'READY') {
+    return {status: 'ready', operationalState: 'READY', readyAt: nowIso, updatedAt: nowIso};
+  }
+  if (targetStage === 'DISPATCHED') {
+    return {status: 'dispatched', operationalState: 'OUT_FOR_DELIVERY', dispatchedAt: nowIso, updatedAt: nowIso};
+  }
+  return {status: 'completed', operationalState: 'COMPLETED', completedAt: nowIso, updatedAt: nowIso};
+}
+
+/**
+ * Merges optimistic local order updates and newly created local orders on top of live Firestore orders
+ * so Counter cards move instantaneously (0ms) with zero "Updating..." delay.
+ */
+export function mergeOptimisticCounterOrders(
+  liveOrders: readonly OrderRecord[],
+  patches: Record<string, Partial<OrderRecord>>,
+  pendingNewOrders: readonly OrderRecord[],
+): OrderRecord[] {
+  const seen = new Set<string>();
+  const merged = liveOrders.map((o) => {
+    const key = o.firestoreDocId || o.id;
+    seen.add(key);
+    seen.add(o.id);
+    const patch = patches[key] || patches[o.id];
+    return patch ? {...o, ...patch} : o;
+  });
+  const missingLocal = pendingNewOrders.filter((o) => {
+    const key = o.firestoreDocId || o.id;
+    return !seen.has(key) && !seen.has(o.id);
+  });
+  if (missingLocal.length === 0) return merged;
+  return [
+    ...missingLocal.map((o) => {
+      const key = o.firestoreDocId || o.id;
+      const patch = patches[key] || patches[o.id];
+      return patch ? {...o, ...patch} : o;
+    }),
+    ...merged,
+  ];
+}

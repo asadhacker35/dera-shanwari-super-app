@@ -9,33 +9,33 @@
     --font-urdu: 'Noto Nastaliq Urdu', serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
-    /* Dera Shanwari Design System — Light (Premium B&W + Muted Gold) */
-    --ds-bg: #F7F7F8;
+    /* Dera Shanwari Staff Design System — Light (Foodpanda / Zomato / Swiggy High-Contrast) */
+    --ds-bg: #F4F5F7;
     --ds-surface: #FFFFFF;
-    --ds-surface-2: #EFEFF1;
-    --ds-surface-elevated: #EFEFF1;
-    --ds-border: #E5E5E7;
-    --ds-text: #0A0A0B;
-    --ds-text-muted: #5C5C63;
-    --ds-primary: #0A0A0B;
+    --ds-surface-2: #EBEEF2;
+    --ds-surface-elevated: #F8F9FB;
+    --ds-border: #D8DCE3;
+    --ds-text: #111827;
+    --ds-text-muted: #4B5563;
+    --ds-primary: #111827;
     --ds-primary-text: #FFFFFF;
-    --ds-accent: #C9A24B;
-    --ds-accent-ink: #0A0A0B;
-    --ds-accent-soft: rgba(201, 162, 75, 0.14);
-    --ds-accent-text: #8A6B21;
-    --ds-shadow: 0 1px 3px rgba(10, 10, 11, 0.06), 0 1px 2px rgba(10, 10, 11, 0.04);
+    --ds-accent: #E64A19;
+    --ds-accent-ink: #FFFFFF;
+    --ds-accent-soft: rgba(230, 74, 25, 0.12);
+    --ds-accent-text: #C2410C;
+    --ds-shadow: 0 1px 3px rgba(17, 24, 39, 0.08), 0 1px 2px rgba(17, 24, 39, 0.04);
 
-    /* Status colors ONLY for status badges */
-    --ds-success: #15803D;
-    --ds-success-bg: rgba(21, 128, 61, 0.1);
+    /* Vivid operational status colors (WCAG AA contrast) */
+    --ds-success: #059669;
+    --ds-success-bg: rgba(5, 150, 105, 0.12);
     --ds-warning: #B45309;
-    --ds-warning-bg: rgba(180, 83, 9, 0.12);
-    --ds-danger: #B91C1C;
-    --ds-danger-bg: rgba(185, 28, 28, 0.1);
+    --ds-warning-bg: rgba(245, 158, 11, 0.16);
+    --ds-danger: #DC2626;
+    --ds-danger-bg: rgba(220, 38, 38, 0.12);
 
     /* Unified radii & type scale (2 corner radii + 5-step scale) */
-    --ds-radius-control: 8px;
-    --ds-radius-card: 12px;
+    --ds-radius-control: 10px;
+    --ds-radius-card: 14px;
     --ds-text-xs: 12px;
     --ds-text-sm: 14px;
     --ds-text-base: 16px;
@@ -57,36 +57,36 @@
     --accent-success: var(--ds-success);
     --accent-warning: var(--ds-warning);
     --accent-danger: var(--ds-danger);
-    --scroll-track: #EFEFF1;
-    --scroll-thumb: #D1D1D6;
-    --scroll-thumb-hover: #A1A1AA;
+    --scroll-track: #EBEEF2;
+    --scroll-thumb: #CBD5E1;
+    --scroll-thumb-hover: #64748B;
   }
 
   .dark,
   [data-theme="dark"] {
-    /* Dera Shanwari Design System — Dark (True Black + Elevated Surfaces + Muted Gold) */
-    --ds-bg: #000000;
-    --ds-surface: #0E0E10;
-    --ds-surface-2: #16161A;
-    --ds-surface-elevated: #16161A;
-    --ds-border: #26262A;
+    /* Dera Shanwari Staff Design System — Dark (Matte Charcoal + Crisp White + Bold Orange) */
+    --ds-bg: #121212;
+    --ds-surface: #1C1F26;
+    --ds-surface-2: #262A33;
+    --ds-surface-elevated: #232730;
+    --ds-border: #323846;
     --ds-text: #FFFFFF;
     --ds-text-muted: #A1A1AA;
     --ds-primary: #FFFFFF;
-    --ds-primary-text: #0A0A0B;
-    --ds-accent: #C9A24B;
-    --ds-accent-ink: #0A0A0B;
-    --ds-accent-soft: rgba(201, 162, 75, 0.16);
-    --ds-accent-text: #DFC072;
-    --ds-shadow: none;
+    --ds-primary-text: #111827;
+    --ds-accent: #F97316;
+    --ds-accent-ink: #111827;
+    --ds-accent-soft: rgba(249, 115, 22, 0.18);
+    --ds-accent-text: #FB923C;
+    --ds-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
 
-    /* Status colors ONLY for status badges */
-    --ds-success: #4ADE80;
-    --ds-success-bg: rgba(74, 222, 128, 0.14);
+    /* Vivid operational status colors on dark surfaces */
+    --ds-success: #10B981;
+    --ds-success-bg: rgba(16, 185, 129, 0.16);
     --ds-warning: #FBBF24;
-    --ds-warning-bg: rgba(251, 191, 36, 0.14);
-    --ds-danger: #F87171;
-    --ds-danger-bg: rgba(248, 113, 113, 0.14);
+    --ds-warning-bg: rgba(251, 191, 36, 0.16);
+    --ds-danger: #EF4444;
+    --ds-danger-bg: rgba(239, 68, 68, 0.16);
 
     /* Legacy CSS variable aliases mapped to DS tokens */
     --surface-canvas: var(--ds-bg);
@@ -102,9 +102,9 @@
     --accent-success: var(--ds-success);
     --accent-warning: var(--ds-warning);
     --accent-danger: var(--ds-danger);
-    --scroll-track: #0E0E10;
-    --scroll-thumb: #2E2E34;
-    --scroll-thumb-hover: #C9A24B;
+    --scroll-track: #181A20;
+    --scroll-thumb: #374151;
+    --scroll-thumb-hover: #F97316;
   }
 
   html,
@@ -307,10 +307,38 @@ html:not(.dark) .admin-surface .bg-slate-800.text-white {
   background-color: #0F172A;
 }
 
-/* Customer surface palette mapping — clean B&W + muted gold */
+/* Customer surface palette mapping — preserve classic B&W + muted gold storefront */
 .customer-surface {
+  --ds-bg: #F7F7F8;
+  --ds-surface: #FFFFFF;
+  --ds-surface-2: #EFEFF1;
+  --ds-surface-elevated: #EFEFF1;
+  --ds-border: #E5E5E7;
+  --ds-text: #0A0A0B;
+  --ds-text-muted: #5C5C63;
+  --ds-primary: #0A0A0B;
+  --ds-primary-text: #FFFFFF;
+  --ds-accent: #C9A24B;
+  --ds-accent-ink: #0A0A0B;
+  --ds-accent-soft: rgba(201, 162, 75, 0.14);
+  --ds-accent-text: #8A6B21;
   background-color: var(--ds-bg);
   color: var(--ds-text);
+}
+html.dark .customer-surface {
+  --ds-bg: #000000;
+  --ds-surface: #0E0E10;
+  --ds-surface-2: #16161A;
+  --ds-surface-elevated: #16161A;
+  --ds-border: #26262A;
+  --ds-text: #FFFFFF;
+  --ds-text-muted: #A1A1AA;
+  --ds-primary: #FFFFFF;
+  --ds-primary-text: #0A0A0B;
+  --ds-accent: #C9A24B;
+  --ds-accent-ink: #0A0A0B;
+  --ds-accent-soft: rgba(201, 162, 75, 0.16);
+  --ds-accent-text: #DFC072;
 }
 html.dark .customer-surface .bg-white,
 html.dark .customer-surface .bg-white\/95,
@@ -440,10 +468,124 @@ html.dark .customer-surface .text-rose-800 {
   overflow: hidden;
 }
 
+/* Lightweight GPU-only premium micro-interaction utilities */
+@keyframes ds-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes ds-fade-in-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ds-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes ds-live-ring {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.7;
+  }
+  70% {
+    transform: scale(1.7);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.7);
+    opacity: 0;
+  }
+}
+
+.ds-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--ds-surface-2) 25%,
+    var(--ds-surface-elevated) 50%,
+    var(--ds-surface-2) 75%
+  );
+  background-size: 200% 100%;
+  animation: ds-shimmer 1.5s ease-in-out infinite;
+}
+
+.ds-fade-in-up {
+  animation: ds-fade-in-up 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.ds-scale-in {
+  animation: ds-scale-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.ds-card-hover {
+  transition:
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 180ms ease;
+  will-change: transform;
+}
+.ds-card-hover:hover {
+  transform: translate3d(0, -2px, 0);
+  box-shadow: 0 10px 24px -10px rgba(17, 24, 39, 0.14), 0 4px 10px -6px rgba(17, 24, 39, 0.08);
+}
+html.dark .ds-card-hover:hover {
+  box-shadow: 0 12px 28px -10px rgba(0, 0, 0, 0.55), 0 4px 12px -6px rgba(0, 0, 0, 0.35);
+}
+
+.ds-press {
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), opacity 120ms ease;
+}
+.ds-press:active {
+  transform: scale(0.97);
+}
+
+.ds-live-dot {
+  position: relative;
+  display: inline-flex;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+}
+.ds-live-dot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: currentColor;
+  animation: ds-live-ring 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.ds-focus-ring:focus-visible {
+  outline: 2px solid var(--ds-accent);
+  outline-offset: 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+  .ds-card-hover:hover,
+  .ds-press:active {
+    transform: none !important;
   }
 }
 

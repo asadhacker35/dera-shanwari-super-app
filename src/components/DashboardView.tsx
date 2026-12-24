@@ -1,4 +1,6 @@
 import React, {useMemo, useState} from 'react';
+import {motion} from 'framer-motion';
+import {DS_EASE} from './ui';
 import {
   Activity,
   AlertTriangle,
@@ -84,6 +86,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
   const canManageTables = Boolean(isOwner || isAuthorizedAdmin);
   const [selectedInspectorTableId, setSelectedInspectorTableId] = useState<string | null>(null);
   const [showCustomSaleModal, setShowCustomSaleModal] = useState(false);
+  const [mobileSection, setMobileSection] = useState<'hub' | 'money' | 'tables' | 'orders' | 'staff'>('hub');
   const [customizerState, setCustomizerState] = useState<
     {mode: 'create'} | {mode: 'edit'; table: DiningTable} | null
   >(null);
@@ -421,8 +424,129 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
         </div>
       )}
 
-      {/* Overview Header Strip */}
-      <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-[var(--ds-radius-card)] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      {/* Mobile Tap-to-Open Hub (Zero Long Scrolling on Phones!) */}
+      <div className="lg:hidden space-y-3" data-testid="admin-mobile-hub">
+        <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-2xl p-3.5 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-base font-black text-[var(--ds-text)]">Admin Home</div>
+            <div className="text-[11px] text-[var(--ds-text-muted)] truncate">
+              {formatPkr(metrics.grossSalesPkr + todayCustomTotals.totalPkr)} sales · {formatPkr(metrics.cashInDrawerPkr)} drawer
+            </div>
+          </div>
+          {canManageTables && (
+            <button
+              type="button"
+              onClick={() => setShowCustomSaleModal(true)}
+              className="min-h-[42px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Custom Sale</span>
+            </button>
+          )}
+        </div>
+
+        {mobileSection !== 'hub' ? (
+          <button
+            type="button"
+            onClick={() => setMobileSection('hub')}
+            className="w-full min-h-[46px] px-3.5 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs active:scale-[0.98]"
+          >
+            <span>← Back to Admin Home</span>
+          </button>
+        ) : (
+          <div className="grid grid-cols-2 gap-2.5">
+            <motion.button
+              type="button"
+              initial={{opacity: 0, y: 10}}
+              animate={{opacity: 1, y: 0}}
+              transition={{duration: 0.24, delay: 0.02, ease: DS_EASE}}
+              whileTap={{scale: 0.96}}
+              onClick={() => setMobileSection('money')}
+              className="min-h-[108px] p-4 rounded-2xl bg-[#059669] hover:bg-[#047857] text-white text-left flex flex-col justify-between shadow-sm hover:shadow-md cursor-pointer transition"
+            >
+              <Wallet className="w-6 h-6" />
+              <div>
+                <div className="text-sm font-black">Money &amp; Sales</div>
+                <div className="text-[11px] font-semibold opacity-95 tabular-nums">{formatPkr(metrics.cashInDrawerPkr)} drawer</div>
+              </div>
+            </motion.button>
+            <motion.button
+              type="button"
+              initial={{opacity: 0, y: 10}}
+              animate={{opacity: 1, y: 0}}
+              transition={{duration: 0.24, delay: 0.06, ease: DS_EASE}}
+              whileTap={{scale: 0.96}}
+              onClick={() => setMobileSection('tables')}
+              className="min-h-[108px] p-4 rounded-2xl bg-[#111827] hover:bg-[#1F2937] dark:bg-white dark:text-[#111827] text-white text-left flex flex-col justify-between shadow-sm hover:shadow-md cursor-pointer transition"
+            >
+              <UtensilsCrossed className="w-6 h-6" />
+              <div>
+                <div className="text-sm font-black">Tables Grid</div>
+                <div className="text-[11px] font-semibold opacity-90 tabular-nums">{tableStats.occupied} occupied · {tableStats.free} free</div>
+              </div>
+            </motion.button>
+            <motion.button
+              type="button"
+              initial={{opacity: 0, y: 10}}
+              animate={{opacity: 1, y: 0}}
+              transition={{duration: 0.24, delay: 0.1, ease: DS_EASE}}
+              whileTap={{scale: 0.96}}
+              onClick={() => setMobileSection('orders')}
+              className="min-h-[108px] p-4 rounded-2xl bg-[#E64A19] hover:bg-[#D84315] text-white text-left flex flex-col justify-between shadow-sm hover:shadow-md cursor-pointer transition"
+            >
+              <ChefHat className="w-6 h-6" />
+              <div>
+                <div className="text-sm font-black">Orders</div>
+                <div className="text-[11px] font-semibold opacity-95 tabular-nums">{metrics.totalCount} today · {metrics.stages.ready} ready</div>
+              </div>
+            </motion.button>
+            <motion.button
+              type="button"
+              initial={{opacity: 0, y: 10}}
+              animate={{opacity: 1, y: 0}}
+              transition={{duration: 0.24, delay: 0.14, ease: DS_EASE}}
+              whileTap={{scale: 0.96}}
+              onClick={() => setMobileSection('staff')}
+              className="min-h-[108px] p-4 rounded-2xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-left flex flex-col justify-between shadow-sm hover:shadow-md cursor-pointer transition"
+            >
+              <Users className="w-6 h-6" />
+              <div>
+                <div className="text-sm font-black">Staff &amp; Riders</div>
+                <div className="text-[11px] font-semibold opacity-95 tabular-nums">{metrics.onlineRiders} riders live</div>
+              </div>
+            </motion.button>
+          </div>
+        )}
+
+        {mobileSection === 'hub' && (
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('offers')}
+              className="min-h-[46px] px-2 rounded-xl border border-[#E64A19]/40 bg-[#E64A19]/10 text-[#C2410C] dark:text-[#FB923C] text-xs font-extrabold cursor-pointer active:scale-[0.98]"
+            >
+              Offers ({metrics.activeOffersCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('finance')}
+              className="min-h-[46px] px-2 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] text-xs font-extrabold cursor-pointer active:scale-[0.98]"
+            >
+              Finance
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('access_control')}
+              className="min-h-[46px] px-2 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] text-xs font-extrabold cursor-pointer active:scale-[0.98]"
+            >
+              Access
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Desktop Overview Header Strip */}
+      <div className="hidden lg:flex bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-[var(--ds-radius-card)] p-4 lg:items-center justify-between gap-3">
         <div className="space-y-1">
           <div className="flex items-center gap-2 flex-wrap">
             <h2 className="text-lg font-semibold text-[var(--ds-text)]">
@@ -479,9 +603,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
       </div>
 
       {/* Primary Financial & Business KPIs */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className={`${mobileSection === 'money' ? 'grid' : 'hidden lg:grid'} grid-cols-2 lg:grid-cols-5 gap-3`}>
         {/* Daily Revenue */}
-        <div className="bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs">
+        <div className="bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs ds-card-hover">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
             <span>Daily Revenue</span>
             <TrendingUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
@@ -596,7 +720,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
       </div>
 
       {/* Complete Order Pipeline KPIs: Total | New | Preparing | Ready | Dispatched | Completed | Cancelled */}
-      <div className="bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3">
+      <div className={`${mobileSection === 'orders' ? 'block' : 'hidden lg:block'} bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3`}>
         <div className="flex items-center justify-between flex-wrap gap-2">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
             <ChefHat className="w-4 h-4 text-amber-600 dark:text-amber-400" />
@@ -662,24 +786,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
               count: metrics.cancelledCount,
               cls: 'bg-red-50 border-red-200 text-red-900 dark:bg-rose-500/15 dark:border-rose-500/35 dark:text-rose-200',
             },
-          ].map((st) => (
-            <button
+          ].map((st, idx) => (
+            <motion.button
               key={st.key}
               type="button"
+              initial={{opacity: 0, y: 8}}
+              animate={{opacity: 1, y: 0}}
+              transition={{duration: 0.22, delay: idx * 0.03, ease: DS_EASE}}
+              whileHover={{y: -2}}
+              whileTap={{scale: 0.97}}
               onClick={() => onNavigate('orders')}
-              className={`rounded-xl border p-3 text-left transition hover:opacity-90 cursor-pointer ${st.cls}`}
+              className={`rounded-xl border p-3 text-left transition-shadow hover:shadow-md cursor-pointer ${st.cls}`}
             >
               <div className="text-[10px] font-bold uppercase tracking-wider opacity-80">{st.label}</div>
               <div className="text-2xl font-bold tabular-nums mt-1">
                 {ordersSyncFailedEmpty ? '—' : st.count}
               </div>
-            </button>
+            </motion.button>
           ))}
         </div>
       </div>
 
       {/* Counter Activity | Waiter Activity | Rider Activity Side-by-Side Monitor */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+      <div className={`${mobileSection === 'staff' ? 'grid' : 'hidden lg:grid'} grid-cols-1 md:grid-cols-3 gap-3`}>
         <button
           type="button"
           onClick={() => onNavigate('counter_monitor')}
@@ -793,9 +922,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
         </button>
       </div>
 
-      {/* Live 3D Floor & Table Management Monitor */}
+      {/* Live Grid Floor & Table Management Monitor */}
       <div
-        className="bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs space-y-3"
+        className={`${mobileSection === 'tables' ? 'block' : 'hidden lg:block'} bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs space-y-3`}
         data-testid="admin-3d-floor-section"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -836,7 +965,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
           floors={floors}
           selectedTableId={selectedInspectorTableId}
           onSelectTable={(st) => setSelectedInspectorTableId(st.table.id)}
-          defaultViewMode="hall"
+          defaultViewMode="grid"
           persistKey="admin_tables"
           canEditLayout={canManageTables}
           onSaveTablePosition={handleSaveAdminTablePosition}
@@ -852,7 +981,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
       </div>
 
       {/* Latest Activity Stream */}
-      <div className="grid grid-cols-1 gap-4">
+      <div className={`${mobileSection === 'orders' ? 'grid' : 'hidden lg:grid'} grid-cols-1 gap-4`}>
         <div className="bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">

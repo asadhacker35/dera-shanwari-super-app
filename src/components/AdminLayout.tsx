@@ -1,4 +1,6 @@
 import React, {createContext, useContext, useEffect, useState} from 'react';
+import {AnimatePresence, motion} from 'framer-motion';
+import {DS_EASE, DS_SPRING_SNAPPY} from './ui';
 import {
   Activity,
   AlertOctagon,
@@ -47,6 +49,7 @@ import {AlertSoundPickerModal} from './AlertSoundPickerModal';
 import {ReceiptPrintPreviewModal} from './ReceiptPrintPreviewModal';
 import {ReceiptScannerModal} from './ReceiptScannerModal';
 import {PortalSwitcherModal} from './PortalSwitcherModal';
+import {PortalAiChatBot} from './PortalAiChatBot';
 import {useAdminData} from '../context/AdminDataContext';
 import {usePWAInstall} from '../hooks/usePWA';
 import {getKarachiDateKey, safeExternalUrl, t, toSafeDate} from '../lib/format';
@@ -432,14 +435,22 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                     onSelectTab(item.id);
                     setMobileNavOpen(false);
                   }}
-                  className={`relative w-full h-9 ${collapsed ? 'px-0 justify-center' : 'px-2.5 justify-between'} rounded-lg text-[13px] flex items-center gap-2 transition-colors cursor-pointer ${
+                  className={`relative w-full h-10 ${collapsed ? 'px-0 justify-center' : 'px-2.5 justify-between'} rounded-xl text-[13px] flex items-center gap-2 transition-colors cursor-pointer ${
                     isActive
-                      ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)] font-semibold border border-transparent'
+                      ? 'text-[var(--ds-primary-text)] font-semibold border border-transparent'
                       : 'text-[var(--ds-text-muted)] font-medium hover:bg-[var(--ds-surface-2)] hover:text-[var(--ds-text)] border border-transparent'
                   }`}
                 >
-                  <span className={`flex items-center gap-2.5 min-w-0 ${collapsed ? 'justify-center' : ''}`}>
-                    <span className={isActive ? 'text-[var(--ds-accent-text)]' : 'text-[var(--ds-text-muted)]'}>
+                  {isActive && (
+                    <motion.span
+                      layoutId={isDrawer ? 'admin-drawer-active' : 'admin-sidebar-active'}
+                      transition={DS_SPRING_SNAPPY}
+                      className="absolute inset-0 rounded-xl bg-[var(--ds-primary)] shadow-xs"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className={`relative z-10 flex items-center gap-2.5 min-w-0 ${collapsed ? 'justify-center' : ''}`}>
+                    <span className={isActive ? 'text-[var(--ds-accent)]' : 'text-[var(--ds-text-muted)]'}>
                       {item.icon}
                     </span>
                     {!collapsed && <span className="truncate">{t(item.en, item.ur, language)}</span>}
@@ -611,14 +622,29 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         </aside>
 
         {/* Mobile Slide-Over Drawer */}
-        {mobileNavOpen && (
-          <div className="fixed inset-0 z-50 lg:hidden flex no-print">
-            <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-[2px]" onClick={() => setMobileNavOpen(false)} />
-            <aside className="relative w-68 max-w-[84vw] border-e border-slate-200 dark:border-slate-800 h-full z-10 shadow-xl overflow-hidden">
-              {renderSidebarContent(true, false)}
-            </aside>
-          </div>
-        )}
+        <AnimatePresence>
+          {mobileNavOpen && (
+            <div className="fixed inset-0 z-50 lg:hidden flex no-print">
+              <motion.div
+                initial={{opacity: 0}}
+                animate={{opacity: 1}}
+                exit={{opacity: 0}}
+                transition={{duration: 0.18}}
+                className="fixed inset-0 bg-slate-950/60 backdrop-blur-[2px]"
+                onClick={() => setMobileNavOpen(false)}
+              />
+              <motion.aside
+                initial={{x: '-100%'}}
+                animate={{x: 0}}
+                exit={{x: '-100%'}}
+                transition={{duration: 0.26, ease: DS_EASE}}
+                className="relative w-68 max-w-[84vw] border-e border-slate-200 dark:border-slate-800 h-full z-10 shadow-2xl overflow-hidden"
+              >
+                {renderSidebarContent(true, false)}
+              </motion.aside>
+            </div>
+          )}
+        </AnimatePresence>
 
         {/* Main Content Shell */}
         <div className="flex-1 min-w-0 flex flex-col">
@@ -921,26 +947,44 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                       role="tab"
                       aria-selected={subActive}
                       onClick={() => onSelectTab(sub.id)}
-                      className={`min-h-[36px] px-3 rounded-[var(--ds-radius-control)] text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition ${
+                      className={`relative min-h-[40px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                         subActive
-                          ? 'bg-amber-600 text-white dark:bg-blue-600 dark:text-white'
-                          : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] hover:bg-[var(--ds-surface-elevated)]'
+                          ? 'text-white'
+                          : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
                       }`}
                     >
-                      {sub.label}
+                      {subActive && (
+                        <motion.span
+                          layoutId="admin-subtab-active"
+                          transition={DS_SPRING_SNAPPY}
+                          className="absolute inset-0 rounded-xl bg-[#E64A19] shadow-xs"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="relative z-10">{sub.label}</span>
                     </button>
                   );
                 })}
               </div>
             )}
-            {children}
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={activeTab}
+                initial={{opacity: 0, y: 8}}
+                animate={{opacity: 1, y: 0}}
+                exit={{opacity: 0, y: -4}}
+                transition={{duration: 0.2, ease: DS_EASE}}
+              >
+                {children}
+              </motion.div>
+            </AnimatePresence>
           </main>
         </div>
 
         {/* Fixed Mobile-First 5-Tab Bottom Navigation Bar: Home | Orders | Menu | Money | Settings */}
         <nav
           aria-label="Mobile primary navigation"
-          className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-[var(--ds-surface)]/95 backdrop-blur-md border-t border-[var(--ds-border)] grid grid-cols-5 px-1 pb-safe no-print"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-[var(--ds-surface)] border-t border-[var(--ds-border)] shadow-[0_-2px_10px_rgba(0,0,0,0.06)] grid grid-cols-5 px-1 pb-safe no-print"
         >
           {mobileBottomTabs.map((item) => {
             const isActive = resolveAdminSection(item.id) === activeSectionId;
@@ -949,14 +993,18 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectTab(item.id)}
-                className={`relative flex flex-col items-center justify-center gap-1 text-[11px] font-medium cursor-pointer transition ${
+                className={`relative flex flex-col items-center justify-center gap-1 text-[11px] font-bold cursor-pointer transition ${
                   isActive
-                    ? 'text-[var(--ds-accent-text)] dark:text-[var(--ds-accent-text)]'
+                    ? 'text-[#C2410C] dark:text-[#FB923C]'
                     : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)]'
                 }`}
               >
                 {isActive && (
-                  <span className="absolute top-0 inset-x-5 h-0.5 rounded-b-full bg-[var(--ds-accent)]" />
+                  <motion.span
+                    layoutId="admin-mobile-nav-active"
+                    transition={DS_SPRING_SNAPPY}
+                    className="absolute top-0 inset-x-4 h-[3px] rounded-b-full bg-[#E64A19] dark:bg-[#F97316]"
+                  />
                 )}
                 <span className="relative">
                   {item.icon}
@@ -1056,6 +1104,27 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             else if (portal === 'customer' && onOpenCustomerStorefront) onOpenCustomerStorefront();
             else if (portal === 'counter' && onOpenCounterApp) onOpenCounterApp();
             else if (portal === 'rider' && onOpenRiderApp) onOpenRiderApp();
+          }}
+        />
+
+        <PortalAiChatBot
+          portal="admin"
+          language={language}
+          launcherClassName="bottom-20 lg:bottom-5 end-4"
+          context={{
+            restaurant: settings.name,
+            activeOrders: activeOrdersCount,
+            delayedKitchenOrders: activeAlarms.length,
+            pendingWaiterOrders: pendingWaiterOrders.length,
+            incomingOnlineOrders: activeOnlineOrderAlerts.length,
+            bumpedExceptions: bumpedIncompleteOrders.length,
+            activeOffers: activeOffersCount,
+            staffPresentToday,
+            openRiderSOS: openSosCount,
+            pendingWaiterApprovals: pendingWaiterApprovalsCount,
+            online: isOnline,
+            pendingSyncCount,
+            currentSection: activeTab,
           }}
         />
       </div>

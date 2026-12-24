@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import React, {useEffect, useMemo, useState} from 'react';
+import {AnimatePresence, motion} from 'framer-motion';
+import {DS_EASE, DS_SPRING_SNAPPY} from './ui';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -202,12 +204,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     dismissToast,
   } = useAdminData();
 
-  const canReleaseOccupiedTables = Boolean(
-    isAuthorizedAdmin ||
-      adminProfile?.canReleaseTables === true ||
-      currentAuthRecord?.canReleaseTables === true ||
-      hasStaffPermission(currentAuthRecord, 'releaseTables', isAuthorizedAdmin, user?.uid),
-  );
+  const canReleaseOccupiedTables = Boolean(isAuthorizedAdmin);
 
   const waiterSyncBadge = useMemo(() => {
     if (!isOnline || syncHealthState.state === 'offline') {
@@ -1520,7 +1517,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       >
         {/* Top Mode Switcher: Menu (main ordering), Tables (dedicated 3D hall & serving status), Orders */}
         <div
-          className="w-full min-w-0 grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-[var(--ds-surface)] border border-[var(--ds-border)]"
+          className="w-full min-w-0 grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-[var(--ds-surface)] border border-[var(--ds-border)] shadow-xs"
           role="tablist"
           aria-label="Waiter workspace views"
         >
@@ -1530,13 +1527,13 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             aria-selected={activeView === 'menu'}
             data-testid="waiter-tab-menu"
             onClick={() => setActiveView('menu')}
-            className={`h-10 px-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
+            className={`min-h-[44px] px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap active:scale-[0.98] ${
               activeView === 'menu'
-                ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)] shadow-sm'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                ? 'bg-[#E64A19] text-white shadow-xs'
+                : 'text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
             }`}
           >
-            <UtensilsCrossed className="w-3.5 h-3.5 shrink-0" />
+            <UtensilsCrossed className="w-4 h-4 shrink-0" />
             <span>Menu</span>
           </button>
           <button
@@ -1545,13 +1542,13 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             aria-selected={activeView === 'tables'}
             data-testid="waiter-tab-tables"
             onClick={() => setActiveView('tables')}
-            className={`h-10 px-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
+            className={`min-h-[44px] px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap active:scale-[0.98] ${
               activeView === 'tables'
-                ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)] shadow-sm'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                ? 'bg-[#E64A19] text-white shadow-xs'
+                : 'text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
             }`}
           >
-            <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+            <LayoutGrid className="w-4 h-4 shrink-0" />
             <span>
               Tables ({occupiedCount}/{selectableTables.length})
             </span>
@@ -1562,20 +1559,20 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             aria-selected={activeView === 'orders'}
             data-testid="waiter-tab-orders"
             onClick={() => setActiveView('orders')}
-            className={`h-10 px-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
+            className={`min-h-[44px] px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap active:scale-[0.98] ${
               activeView === 'orders'
-                ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)] shadow-sm'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                ? 'bg-[#E64A19] text-white shadow-xs'
+                : 'text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
             }`}
           >
-            <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+            <ClipboardList className="w-4 h-4 shrink-0" />
             <span>Orders ({activeDineInOrders.length})</span>
             {pendingSyncCount > 0 && (
               <span
-                className={`px-1 py-0.5 rounded-md text-[10px] font-mono font-extrabold ${
+                className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold ${
                   activeView === 'orders'
                     ? 'bg-slate-950 text-amber-300'
-                    : 'bg-amber-100 dark:bg-amber-500/25 text-amber-900 dark:text-amber-200 border border-amber-400/40'
+                    : 'bg-amber-400 text-slate-950'
                 }`}
               >
                 {pendingSyncCount}
@@ -1777,7 +1774,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                 floors={floors}
                 selectedTableId={activeTable?.id || null}
                 onSelectTable={(st) => setInspectedTableId(st.table.id)}
-                defaultViewMode="hall"
+                defaultViewMode="grid"
                 compact={false}
                 canEditLayout={false}
                 showFinancialTotal={false}
@@ -2479,11 +2476,25 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       </main>
 
       {/* Compact Sticky Bottom Order Tray Bar (Shown on Menu tab when cart has items) */}
+      <AnimatePresence>
       {activeView === 'menu' && cart.length > 0 && (
-        <div className="fixed bottom-0 inset-x-0 z-40 bg-[var(--ds-surface)]/98 backdrop-blur-lg border-t border-[var(--ds-border)] shadow-2xl">
+        <motion.div
+          initial={{opacity: 0, y: 24}}
+          animate={{opacity: 1, y: 0}}
+          exit={{opacity: 0, y: 20}}
+          transition={DS_SPRING_SNAPPY}
+          className="fixed bottom-0 inset-x-0 z-40 bg-[var(--ds-surface)]/98 backdrop-blur-lg border-t border-[var(--ds-border)] shadow-2xl"
+        >
           {/* Expandable Tray Sheet */}
+          <AnimatePresence initial={false}>
           {trayExpanded && (
-            <div className="max-w-7xl mx-auto px-3 sm:px-5 pt-3 pb-2 border-b border-[var(--ds-border)] space-y-3 max-h-[55vh] overflow-y-auto">
+            <motion.div
+              initial={{opacity: 0, y: 10}}
+              animate={{opacity: 1, y: 0}}
+              exit={{opacity: 0, y: 6}}
+              transition={{duration: 0.18, ease: DS_EASE}}
+              className="max-w-7xl mx-auto px-3 sm:px-5 pt-3 pb-2 border-b border-[var(--ds-border)] space-y-3 max-h-[55vh] overflow-y-auto"
+            >
               <div className="flex items-center justify-between">
                 <div className="text-xs font-bold text-[var(--ds-text)]">
                   Table {selectedTableNumber} · {guestCount} Guests ({totalLines} items)
@@ -2576,8 +2587,9 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                   />
                 </div>
               </div>
-            </div>
+            </motion.div>
           )}
+          </AnimatePresence>
 
           {/* Always-Visible Compact Action Bar */}
           <div className="max-w-7xl mx-auto px-3 sm:px-5 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-center justify-between gap-2.5">
@@ -2586,9 +2598,15 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               onClick={() => setTrayExpanded((prev) => !prev)}
               className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
             >
-              <div className="w-10 h-10 rounded-xl bg-[var(--ds-primary)] text-[var(--ds-primary-text)] flex items-center justify-center font-extrabold font-mono text-sm shrink-0">
+              <motion.div
+                key={totalLines}
+                initial={{scale: 0.78}}
+                animate={{scale: 1}}
+                transition={DS_SPRING_SNAPPY}
+                className="w-10 h-10 rounded-xl bg-[var(--ds-primary)] text-[var(--ds-primary-text)] flex items-center justify-center font-extrabold font-mono text-sm shrink-0 tabular-nums"
+              >
                 {totalLines}
-              </div>
+              </motion.div>
               <div className="min-w-0">
                 <div className="font-bold text-xs text-[var(--ds-text)] flex items-center gap-1 truncate">
                   <span>
@@ -2630,8 +2648,9 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               </span>
             </button>
           </div>
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Waiter Table Details Sheet (from Dedicated Tables Tab — Role-safe: no financials, no delete) */}
       {inspectedTableState && (() => {

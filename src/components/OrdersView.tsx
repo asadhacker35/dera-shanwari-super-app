@@ -1,4 +1,6 @@
 import React, {useEffect, useMemo, useState} from 'react';
+import {AnimatePresence, motion} from 'framer-motion';
+import {DS_EASE, DS_SPRING_SNAPPY} from './ui';
 import {
   AlertTriangle,
   Archive,
@@ -541,7 +543,7 @@ export const OrdersView: React.FC = () => {
             type="button"
             data-testid="orders-filters-toggle"
             onClick={() => setFiltersOpen((v) => !v)}
-            className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition ${
+            className={`min-h-[40px] px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition ${
               filtersOpen ||
               archiveScope !== 'active' ||
               channelFilter !== 'all' ||
@@ -549,8 +551,8 @@ export const OrdersView: React.FC = () => {
               dateFilter !== 'all' ||
               onlyBumped ||
               onlyNeedsReview
-                ? 'bg-amber-600 text-white border-amber-600 dark:bg-blue-600 dark:border-blue-600'
-                : 'bg-white dark:bg-slate-800 border-[var(--ds-border)] dark:border-slate-700 text-[var(--ds-text)] dark:text-slate-200'
+                ? 'bg-[#E64A19] text-white border-[#E64A19]'
+                : 'bg-[var(--ds-surface)] border-[var(--ds-border)] text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -567,28 +569,28 @@ export const OrdersView: React.FC = () => {
             onClick={() => void refreshOrdersNow()}
             title="Refresh orders"
             aria-label="Refresh orders"
-            className="w-8 h-8 rounded-lg bg-white dark:bg-slate-800 border border-[var(--ds-border)] dark:border-slate-700 text-[var(--ds-text)] dark:text-slate-200 flex items-center justify-center cursor-pointer shrink-0"
+            className="w-10 h-10 rounded-xl bg-[var(--ds-surface)] border border-[var(--ds-border)] text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)] flex items-center justify-center cursor-pointer shrink-0 transition"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${ordersCacheStatus === 'syncing' ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-4 h-4 ${ordersCacheStatus === 'syncing' ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>
 
-      {/* Compact Search + Readable Stage Pills (Orders visible immediately below!) */}
-      <div className="bg-white dark:bg-slate-900 border border-[var(--ds-border)] dark:border-slate-800 rounded-xl p-3 shadow-xs space-y-2.5">
+      {/* Compact Search + Single Scrollable Stage Bar (Zomato/Swiggy Partner Style) */}
+      <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-2xl p-3 shadow-xs space-y-2.5">
         <div className="relative">
-          <Search className="w-4 h-4 text-[var(--ds-text-muted)] absolute start-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-[var(--ds-text-muted)] absolute start-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search order #, customer, phone, table, or dish..."
-            className="w-full h-9 ps-9 pe-3 rounded-lg bg-stone-50 dark:bg-slate-950 border border-[var(--ds-border)] dark:border-slate-700 text-xs text-[var(--ds-text)] dark:text-white placeholder:text-[var(--ds-text-muted)]"
+            placeholder="Search order #, customer, phone, or table..."
+            className="w-full min-h-[44px] ps-10 pe-3.5 rounded-xl bg-[var(--ds-bg)] border border-[var(--ds-border)] text-sm text-[var(--ds-text)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#E64A19]/30 focus:border-[#E64A19]"
           />
         </div>
 
-        {/* Crisp High-Contrast Stage Pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        {/* Clean Single-Row High-Contrast Stage Tabs */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
           {(
             [
               {id: 'all', label: 'All'},
@@ -596,7 +598,7 @@ export const OrdersView: React.FC = () => {
               {id: 'preparing', label: 'Preparing'},
               {id: 'ready', label: 'Ready'},
               {id: 'delivery', label: 'Delivery'},
-              {id: 'completed', label: 'Completed'},
+              {id: 'completed', label: 'Done'},
               {id: 'cancelled', label: 'Cancelled'},
             ] as const
           ).map((st) => {
@@ -606,15 +608,23 @@ export const OrdersView: React.FC = () => {
                 key={st.id}
                 type="button"
                 onClick={() => setStageFilter(st.id)}
-                className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 border transition cursor-pointer ${
+                className={`relative min-h-[40px] px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
                   active
-                    ? 'bg-amber-600 text-white border-amber-600 dark:bg-blue-600 dark:border-blue-600'
-                    : 'bg-stone-50 dark:bg-slate-800/70 border-[var(--ds-border)] dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-stone-100 dark:hover:bg-slate-800'
+                    ? 'text-white border-[#E64A19]'
+                    : 'bg-[var(--ds-bg)] border-[var(--ds-border)] text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
                 }`}
               >
-                <span>{st.label}</span>
-                <span className={`tabular-nums text-[11px] ${active ? 'text-white/90' : 'text-slate-500 dark:text-slate-400'}`}>
-                  ({stageCounts[st.id] || 0})
+                {active && (
+                  <motion.span
+                    layoutId="orders-stage-active"
+                    transition={DS_SPRING_SNAPPY}
+                    className="absolute inset-0 rounded-[11px] bg-[#E64A19] shadow-xs"
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="relative z-10">{st.label}</span>
+                <span className={`relative z-10 tabular-nums text-[11px] font-bold ${active ? 'text-white/90' : 'text-[var(--ds-text-muted)]'}`}>
+                  {stageCounts[st.id] || 0}
                 </span>
               </button>
             );
@@ -622,8 +632,15 @@ export const OrdersView: React.FC = () => {
         </div>
 
         {/* Collapsible Advanced Filters & Tools Drawer */}
+        <AnimatePresence initial={false}>
         {filtersOpen && (
-          <div className="pt-2.5 border-t border-[var(--ds-border)] dark:border-slate-800 space-y-3">
+          <motion.div
+            initial={{opacity: 0, y: -6}}
+            animate={{opacity: 1, y: 0}}
+            exit={{opacity: 0, y: -4}}
+            transition={{duration: 0.2, ease: DS_EASE}}
+            className="pt-2.5 border-t border-[var(--ds-border)] dark:border-slate-800 space-y-3"
+          >
             {/* Scope: Active / Cancelled / Archived */}
             <div className="flex flex-wrap items-center gap-1.5">
               {(
@@ -774,8 +791,9 @@ export const OrdersView: React.FC = () => {
                 {migratingLegacy ? 'Normalizing...' : 'Normalize Legacy Orders'}
               </button>
             </div>
-          </div>
+          </motion.div>
         )}
+        </AnimatePresence>
       </div>
 
       {/* Orders Table & Mobile List */}
@@ -808,7 +826,7 @@ export const OrdersView: React.FC = () => {
                     setSelectedOrderId(o.id);
                     setShowEmergencyOverride(false);
                   }}
-                  className="p-3 space-y-2 hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer transition"
+                  className="p-3.5 space-y-2 hover:bg-[var(--ds-surface-2)]/70 active:scale-[0.995] cursor-pointer transition"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">

@@ -36,20 +36,20 @@ export type StaffActionSize = 'sm' | 'md' | 'lg';
 export type StaffSemanticTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'accent';
 
 export const STAFF_PALETTE = {
-  primary: '#0A0A0B',
-  primaryHover: '#222226',
-  secondary: '#52525B',
-  accent: '#C9A24B',
-  accentDark: '#A88435',
-  canvasLight: '#F7F7F8',
-  canvasDark: '#000000',
+  primary: '#111827',
+  primaryHover: '#1F2937',
+  secondary: '#4B5563',
+  accent: '#E64A19',
+  accentDark: '#C2410C',
+  canvasLight: '#F4F5F7',
+  canvasDark: '#121212',
   surfaceLight: '#FFFFFF',
-  surfaceDark: '#0E0E10',
-  borderLight: '#E4E4E7',
-  borderDark: '#27272A',
-  textPrimaryLight: '#0A0A0B',
-  textSecondaryLight: '#6B7280',
-  success: '#16A34A',
+  surfaceDark: '#1C1F26',
+  borderLight: '#D8DCE3',
+  borderDark: '#323846',
+  textPrimaryLight: '#111827',
+  textSecondaryLight: '#4B5563',
+  success: '#059669',
   warning: '#D97706',
   danger: '#DC2626',
   info: '#2563EB',
@@ -59,34 +59,34 @@ export const STAFF_UI_TOKENS = {
   canvas: 'bg-[var(--ds-bg)] text-[var(--ds-text)]',
   header:
     'bg-[var(--ds-surface)]/95 backdrop-blur-md border-b border-[var(--ds-border)]',
-  card: 'bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl',
+  card: 'bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-2xl',
   cardSubtle:
-    'bg-[var(--ds-surface-2)] border border-[var(--ds-border)] rounded-xl',
+    'bg-[var(--ds-surface-2)] border border-[var(--ds-border)] rounded-2xl',
   input:
-    'min-h-[44px] w-full rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] px-3 text-sm text-[var(--ds-text)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#C9A24B]/30 focus:border-[#C9A24B] transition-colors',
+    'min-h-[46px] w-full rounded-xl bg-[var(--ds-surface)] border border-[var(--ds-border)] px-3.5 text-sm text-[var(--ds-text)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#E64A19]/30 focus:border-[#E64A19] transition-colors',
   select:
-    'min-h-[44px] rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] px-3 text-sm text-[var(--ds-text)] focus:outline-none focus:ring-2 focus:ring-[#C9A24B]/30 focus:border-[#C9A24B] transition-colors',
+    'min-h-[46px] rounded-xl bg-[var(--ds-surface)] border border-[var(--ds-border)] px-3 text-sm text-[var(--ds-text)] focus:outline-none focus:ring-2 focus:ring-[#E64A19]/30 focus:border-[#E64A19] transition-colors',
   textarea:
-    'w-full rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] px-3 py-2.5 text-sm text-[var(--ds-text)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#C9A24B]/30 focus:border-[#C9A24B] transition-colors',
+    'w-full rounded-xl bg-[var(--ds-surface)] border border-[var(--ds-border)] px-3.5 py-2.5 text-sm text-[var(--ds-text)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#E64A19]/30 focus:border-[#E64A19] transition-colors',
   divider: 'border-[var(--ds-border)]',
-  labelMuted: 'text-[11px] font-semibold uppercase tracking-wider text-[var(--ds-text-muted)]',
+  labelMuted: 'text-[11px] font-bold uppercase tracking-wider text-[var(--ds-text-muted)]',
   tableHeader:
-    'bg-[var(--ds-surface-2)] text-[11px] font-semibold uppercase tracking-wider text-[var(--ds-text-muted)] border-b border-[var(--ds-border)]',
+    'bg-[var(--ds-surface-2)] text-[11px] font-bold uppercase tracking-wider text-[var(--ds-text-muted)] border-b border-[var(--ds-border)]',
   segmentedWrap:
-    'inline-flex items-center gap-1 p-1 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)]',
+    'inline-flex items-center gap-1 p-1 rounded-xl bg-[var(--ds-surface-2)] border border-[var(--ds-border)]',
   segmentedItemActive:
-    'bg-[var(--ds-surface)] text-[var(--ds-text)] shadow-sm font-semibold',
+    'bg-[var(--ds-surface)] text-[var(--ds-text)] shadow-sm font-bold',
   segmentedItemIdle:
-    'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] font-medium',
+    'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] font-semibold',
 } as const;
 
 const BUTTON_VARIANTS: Record<StaffActionVariant, string> = {
   primary:
     'bg-[var(--ds-primary)] hover:opacity-90 text-[var(--ds-primary-text)] border border-transparent',
   accent:
-    'bg-[#C9A24B] hover:bg-[#B8903D] text-[#0A0A0B] border border-transparent',
+    'bg-[#E64A19] hover:bg-[#D84315] text-white border border-transparent',
   success:
-    'bg-[#16A34A] hover:bg-[#15803D] text-white border border-transparent',
+    'bg-[#059669] hover:bg-[#047857] text-white border border-transparent',
   secondary:
     'bg-[var(--ds-surface)] hover:bg-[var(--ds-surface-2)] text-[var(--ds-text)] border border-[var(--ds-border)]',
   outline:
@@ -98,8 +98,8 @@ const BUTTON_VARIANTS: Record<StaffActionVariant, string> = {
 };
 
 const BUTTON_SIZES: Record<StaffActionSize, string> = {
-  sm: 'min-h-[40px] sm:min-h-[36px] px-3 py-1.5 text-xs gap-1.5',
-  md: 'min-h-[44px] sm:min-h-[40px] px-4 py-2 text-xs sm:text-sm gap-2',
+  sm: 'min-h-[40px] sm:min-h-[38px] px-3.5 py-1.5 text-xs gap-1.5',
+  md: 'min-h-[46px] sm:min-h-[42px] px-4 py-2 text-xs sm:text-sm gap-2',
   lg: 'min-h-[48px] px-5 py-2.5 text-sm gap-2',
 };
 
@@ -124,7 +124,7 @@ export const StaffActionButton: React.FC<StaffActionButtonProps> = ({
   <button
     type={type}
     disabled={disabled || loading}
-    className={`inline-flex items-center justify-center rounded-lg font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A24B]/45 disabled:opacity-50 disabled:cursor-not-allowed ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[size]} ${fullWidth ? 'w-full' : ''} ${className}`}
+    className={`inline-flex items-center justify-center rounded-xl font-bold whitespace-nowrap shrink-0 cursor-pointer transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E64A19]/45 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[size]} ${fullWidth ? 'w-full' : ''} ${className}`}
     {...rest}
   >
     {loading && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />}

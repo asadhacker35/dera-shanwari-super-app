@@ -1,4 +1,7 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {motion} from 'framer-motion';
+import {DS_SPRING_SNAPPY} from './ui';
+import {PortalAiChatBot} from './PortalAiChatBot';
 import {
   AlertTriangle,
   Bell,
@@ -97,6 +100,7 @@ import {
   submitCustomerOrderToServer,
   type ServerOrderCreatePayload,
 } from '../lib/customerOrderClient';
+import {sqlFetchPublicOrderTracking} from '../lib/sqlOrdersClient';
 import {
   compareDateDesc,
   formatKarachiTime,
@@ -1007,39 +1011,47 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     }
 
     prevTrackingRef.current = null;
-    const unsub = onSnapshot(
-      doc(db, 'publicOrderTracking', activeTrackOrderId),
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data() as PublicOrderTracking;
-        const prev = prevTrackingRef.current;
-        prevTrackingRef.current = data;
-        setLiveTracking(data);
-        setOrderHistory(
-          updateLocalOrderStatus(activeTrackOrderId, data.status, {
-            isServed: data.isServed,
-            riderId: data.riderId,
-            riderName: data.riderName,
-          }),
-        );
-        const alert = buildCustomerOrderUpdateNotification(prev, {...data, id: activeTrackOrderId});
-        if (alert) {
-          showToast(`${alert.title} — ${alert.body}`);
-          void showSystemNotification({
-            title: alert.title,
-            body: alert.body,
-            tag: alert.tag,
-            orderId: activeTrackOrderId,
-            mode: 'customer',
-            url: alert.url,
-          });
-        }
-      },
-      (err) => {
-        recordOpsError('order_tracking_fetch', err);
-      },
-    );
-    return () => unsub();
+    let cancelled = false;
+    const applyTrackingUpdate = (data: PublicOrderTracking) => {
+      if (cancelled) return;
+      const prev = prevTrackingRef.current;
+      prevTrackingRef.current = data;
+      setLiveTracking(data);
+      setOrderHistory(
+        updateLocalOrderStatus(activeTrackOrderId, data.status, {
+          isServed: data.isServed,
+          riderId: data.riderId,
+          riderName: data.riderName,
+        }),
+      );
+      const alert = buildCustomerOrderUpdateNotification(prev, {...data, id: activeTrackOrderId});
+      if (alert) {
+        showToast(`${alert.title} — ${alert.body}`);
+        void showSystemNotification({
+          title: alert.title,
+          body: alert.body,
+          tag: alert.tag,
+          orderId: activeTrackOrderId,
+          mode: 'customer',
+          url: alert.url,
+        });
+      }
+    };
+    const pollSqlTracking = async () => {
+      const tracking = await sqlFetchPublicOrderTracking(activeTrackOrderId);
+      if (tracking && !cancelled) {
+        applyTrackingUpdate(tracking as unknown as PublicOrderTracking);
+      }
+    };
+    void pollSqlTracking();
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void pollSqlTracking();
+    }, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [activeTrackOrderId, isOnline, showToast]);
 
   const toggleFavorite = (itemId: string) => {
@@ -3355,16 +3367,23 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
               </button>
             )}
             <ThemeToggleButton defaultMode="light" />
-            <button
+            <motion.button
               type="button"
+              whileTap={{scale: 0.94}}
+              transition={DS_SPRING_SNAPPY}
               onClick={() => setView('cart')}
               className="px-3 sm:px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs cursor-pointer tabular-nums transition"
             >
               <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
-              <span>
+              <motion.span
+                key={totalQty}
+                initial={{scale: 0.85}}
+                animate={{scale: 1}}
+                transition={DS_SPRING_SNAPPY}
+              >
                 Cart{totalQty > 0 ? ` (${totalQty})` : ''}
-              </span>
-            </button>
+              </motion.span>
+            </motion.button>
           </div>
         </div>
       </header>
@@ -5513,6 +5532,24 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
         onClose={() => setScanReceiptModalOpen(false)}
         orders={orderHistory as unknown as OrderRecord[]}
         settings={settings as unknown as RestaurantSettings}
+      />
+      <PortalAiChatBot
+        portal="customer"
+        theme="gold"
+        launcherClassName="bottom-20 lg:bottom-5 end-4"
+        context={{
+          restaurant: settings?.name || 'Dera Shanwari',
+          categories: categories.slice(0, 15).map((c) => c.name),
+          sampleMenu: menuItems.slice(0, 28).map((m) => ({
+            name: m.name,
+            pricePkr: m.pricePkr,
+            available: m.available !== false,
+          })),
+          activeOffersCount: liveOffers.length,
+          cartItemCount: totalQty,
+          dineInTable: qrDetectedTable || undefined,
+          currentView: view,
+        }}
       />
     </div>
   );

@@ -213,24 +213,21 @@ export function resolveTableState(
   nowMs: number = Date.now(),
 ): ResolvedTableState {
   const activeOrder = getTableActiveOrder(table, orders);
-  const hasStaleOrderRef = Boolean(table.activeOrderId && String(table.activeOrderId).trim().length > 0);
-  const isOrphan = table.status === 'occupied' && !activeOrder && hasStaleOrderRef;
+  const isOrphan = false;
   let visualStatus: TableVisualStatus;
 
-  if (isOrphan) {
-    visualStatus = 'orphan';
-  } else if (table.status === 'cleaning') {
+  if (table.status === 'cleaning') {
     visualStatus = 'cleaning';
   } else if (table.status === 'reserved' && !activeOrder) {
     visualStatus = 'reserved';
-  } else if (activeOrder || (table.status === 'occupied' && hasStaleOrderRef)) {
+  } else if (activeOrder) {
     visualStatus = 'occupied';
   } else {
     visualStatus = 'free';
   }
 
   const elapsedMinutes =
-    visualStatus === 'occupied' || visualStatus === 'orphan'
+    visualStatus === 'occupied'
       ? computeTableElapsedMinutes(table.occupiedSince, activeOrder?.createdAt, nowMs)
       : 0;
 

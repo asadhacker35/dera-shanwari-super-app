@@ -147,6 +147,9 @@ export function formatStaffFriendlyError(
   if (lower.includes('missing or insufficient permissions') || lower.includes('permission-denied')) {
     return 'Permission denied. Please sign in with an authorized account.';
   }
+  if (lower.includes('resource-exhausted') || lower.includes('quota exceeded')) {
+    return 'Daily Firestore free-tier quota reached. Showing cached offline data until quota resets at midnight Pacific.';
+  }
   if (
     lower.includes('network_timeout') ||
     lower.includes('unavailable') ||
@@ -232,15 +235,34 @@ export function handleFirestoreError(
   throw new Error(formatStaffFriendlyError(error));
 }
 
+const FS_QUOTA_COOLDOWN_KEY = 'dera_fs_quota_cooldown_until_v1';
+
 export async function testConnection(): Promise<{ok: boolean; message?: string}> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return {ok: false, message: 'Offline mode active'};
+  }
+  try {
+    const cooldownUntil =
+      typeof localStorage !== 'undefined' ? Number(localStorage.getItem(FS_QUOTA_COOLDOWN_KEY) || '0') : 0;
+    if (Number.isFinite(cooldownUntil) && cooldownUntil > Date.now()) {
+      return {ok: false, message: 'Firestore quota cooldown active — using cached/SQL data'};
+    }
+  } catch {
+    // ignore storage errors
   }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return {ok: true};
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
+    if (msg.toLowerCase().includes('resource-exhausted') || msg.toLowerCase().includes('quota exceeded')) {
+      try {
+        localStorage.setItem(FS_QUOTA_COOLDOWN_KEY, String(Date.now() + 15 * 60_000));
+      } catch {
+        // ignore
+      }
+      return {ok: false, message: 'Firestore daily quota reached'};
+    }
     if (msg.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
       return {ok: false, message: 'Offline or Firebase unreachable'};

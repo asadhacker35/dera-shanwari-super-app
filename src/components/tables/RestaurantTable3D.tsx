@@ -205,7 +205,8 @@ export const RestaurantTable3D: React.FC<RestaurantTable3DProps> = ({
     );
   }
 
-  // Standard or Compact 3D Grid Card
+  // Clean Responsive Grid Card with 3D Table + Angled Chairs model inside every card
+  const gridStageSize = size === 'compact' ? 98 : 114;
   return (
     <button
       type="button"
@@ -220,25 +221,30 @@ export const RestaurantTable3D: React.FC<RestaurantTable3DProps> = ({
       data-seats={seatCount}
       data-shape={table.shape}
       onClick={() => onSelect(state)}
-      className={`t3d-interactive text-left w-full rounded-xl border transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C9A24B] flex flex-col justify-between ${
-        size === 'compact' ? 'p-2.5 gap-1.5 min-w-[136px]' : 'p-3 gap-2'
+      className={`t3d-interactive group text-left w-full h-full min-h-[196px] rounded-2xl border transition-all duration-150 cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E64A19] flex flex-col justify-between shadow-xs ${
+        size === 'compact' ? 'p-2.5 gap-1.5' : 'p-3 gap-2'
       } ${meta.cardAccentCls} ${
-        selected ? 'ring-2 ring-[#C9A24B] border-[#C9A24B]' : ''
+        selected ? 'ring-2 ring-[#E64A19] border-[#E64A19]' : ''
       }`}
     >
-      {/* Header Row: Title + Clean Status Indicator */}
+      {/* Top Row: Bold Table Number + Status Badge */}
       <div className="flex items-center justify-between gap-1.5 w-full">
-        <span className="text-xs font-bold tracking-tight text-slate-900 dark:text-slate-100 truncate">
-          {displayLabel}
-        </span>
-        <span className={`inline-flex items-center gap-1 text-[10px] font-bold shrink-0 ${meta.textCls}`}>
+        <div className="min-w-0 flex items-baseline gap-1.5">
+          <span className="text-base sm:text-lg font-black leading-none tracking-tight text-slate-900 dark:text-white tabular-nums">
+            {shortCode}
+          </span>
+          <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 truncate">
+            {displayLabel !== shortCode ? displayLabel : ''}
+          </span>
+        </div>
+        <span className={`inline-flex items-center gap-1 text-[10px] font-bold shrink-0 px-2 py-0.5 rounded-lg bg-white/90 dark:bg-black/35 border border-current/20 ${meta.textCls}`}>
           <span className={`w-1.5 h-1.5 rounded-full ${meta.dotCls}`} />
           <span>{meta.label}</span>
         </span>
       </div>
 
-      {/* Centered 3D Table & Exact Chairs */}
-      <div className="w-full flex items-center justify-center py-0.5">
+      {/* Centered 3D Table Model with exact N angled chairs surrounding the tabletop */}
+      <div className="w-full flex items-center justify-center py-0.5 overflow-hidden">
         <Table3DRenderer
           tableId={table.id}
           shape={table.shape}
@@ -246,31 +252,67 @@ export const RestaurantTable3D: React.FC<RestaurantTable3DProps> = ({
           status={visualStatus}
           tableNumberLabel={shortCode}
           centerSubtext={centerSubtext}
-          stageSize={stageSize}
+          stageSize={gridStageSize}
           rotationDeg={table.rotationDeg || 0}
         />
       </div>
 
-      {/* Authoritative Metadata Footer */}
-      <div className="w-full space-y-1 pt-1.5 border-t border-stone-200/75 dark:border-slate-800/80">
+      {/* Prominent Live Bill or Seats/Reservation summary */}
+      <div className="w-full space-y-1.5 pt-2 border-t border-slate-200/85 dark:border-slate-700/75">
+        {activeOrder && showFinancialTotal ? (
+          <div className="flex items-baseline justify-between gap-1.5 tabular-nums">
+            <span className="font-mono text-[11px] font-semibold text-slate-600 dark:text-slate-300 truncate">
+              #{activeOrder.orderNumber}
+            </span>
+            <span className="text-sm font-black text-[#C2410C] dark:text-[#FB923C] shrink-0">
+              {formatPkr(activeOrder.totalPkr)}
+            </span>
+          </div>
+        ) : activeOrder ? (
+          <div className="flex items-center justify-between gap-1.5 text-[11px] font-bold tabular-nums">
+            <span className="font-mono text-slate-700 dark:text-slate-300 truncate">
+              #{activeOrder.orderNumber}
+            </span>
+            <span className="text-slate-700 dark:text-slate-200 shrink-0">
+              {activeOrder.items.reduce((s, li) => s + li.quantity, 0)} items
+            </span>
+          </div>
+        ) : visualStatus === 'reserved' && showReservationDetails && table.reservedFor ? (
+          <div className="text-[11px] text-sky-700 dark:text-sky-300 truncate font-semibold">
+            {table.reservedFor.guestName}
+            {table.reservedFor.partySize ? ` · ${table.reservedFor.partySize}g` : ''}
+            {table.reservedFor.time ? ` · ${table.reservedFor.time}` : ''}
+          </div>
+        ) : visualStatus === 'orphan' ? (
+          <div className="text-[11px] font-semibold text-orange-700 dark:text-orange-300 flex items-center gap-1">
+            <AlertTriangle className="w-3 h-3 shrink-0" />
+            <span className="truncate">No live order — repair</span>
+          </div>
+        ) : pendingCartCount > 0 && visualStatus === 'free' ? (
+          <div className="text-[11px] font-bold text-amber-700 dark:text-amber-400 tabular-nums truncate">
+            Send {pendingCartCount} cart item(s)
+          </div>
+        ) : null}
+
         <div className="flex items-center justify-between gap-1 text-[11px] text-slate-600 dark:text-slate-400 tabular-nums">
-          <span className="truncate">
-            {floorName || table.floorName || 'Hall'} · {seatCount} seats
+          <span className="truncate inline-flex items-center gap-1">
+            <Users className="w-3 h-3 shrink-0" />
+            {visualStatus === 'occupied'
+              ? `${activeGuests || seatCount}/${seatCount}`
+              : `${seatCount} seats`}
           </span>
-          {(visualStatus === 'occupied' || visualStatus === 'orphan') && (
+          {(visualStatus === 'occupied' || visualStatus === 'orphan') ? (
             <span className="inline-flex items-center gap-0.5 font-semibold text-slate-700 dark:text-slate-300 shrink-0">
               <Clock className="w-3 h-3" />
               {formatElapsedCompact(elapsedMinutes)}
             </span>
+          ) : (
+            <span className="text-[10px] truncate">{floorName || table.floorName || 'Hall'}</span>
           )}
         </div>
 
         {servingStatus !== 'none' && (
-          <div className="flex items-center justify-between gap-1.5">
-            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
-              <Users className="w-3 h-3 shrink-0" />
-              {activeGuests || seatCount} guests
-            </span>
+          <div className="flex items-center justify-end">
             <span className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold leading-none ${servingMeta.badgeCls}`}>
               {servingStatus === 'served' ? (
                 <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
@@ -279,42 +321,6 @@ export const RestaurantTable3D: React.FC<RestaurantTable3DProps> = ({
               )}
               <span>{servingMeta.shortLabel}</span>
             </span>
-          </div>
-        )}
-
-        {activeOrder ? (
-          <div className="flex items-center justify-between gap-1.5 text-[11px] font-bold tabular-nums">
-            <span className="font-mono text-slate-700 dark:text-slate-300 truncate">
-              #{activeOrder.orderNumber}
-            </span>
-            {showFinancialTotal ? (
-              <span className="text-amber-700 dark:text-amber-400 shrink-0">
-                {formatPkr(activeOrder.totalPkr)}
-              </span>
-            ) : (
-              <span className="text-slate-600 dark:text-slate-300 shrink-0 capitalize">
-                {activeOrder.items.reduce((s, li) => s + li.quantity, 0)} items
-              </span>
-            )}
-          </div>
-        ) : visualStatus === 'reserved' && showReservationDetails && table.reservedFor ? (
-          <div className="text-[11px] text-sky-700 dark:text-sky-300 truncate font-medium">
-            {table.reservedFor.guestName}
-            {table.reservedFor.partySize ? ` · ${table.reservedFor.partySize}g` : ''}
-            {table.reservedFor.time ? ` · ${table.reservedFor.time}` : ''}
-          </div>
-        ) : visualStatus === 'orphan' ? (
-          <div className="text-[11px] font-semibold text-orange-700 dark:text-orange-300 flex items-center gap-1">
-            <AlertTriangle className="w-3 h-3 shrink-0" />
-            <span className="truncate">No live order — tap to repair</span>
-          </div>
-        ) : pendingCartCount > 0 && visualStatus === 'free' ? (
-          <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 tabular-nums truncate">
-            Send {pendingCartCount} cart item(s)
-          </div>
-        ) : (
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-            {table.shape === 'round' ? 'Round' : 'Square'} · Tap to select
           </div>
         )}
       </div>

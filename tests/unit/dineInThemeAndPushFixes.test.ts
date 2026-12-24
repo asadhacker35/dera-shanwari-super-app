@@ -211,8 +211,7 @@ test('non-owner Counter staff Gmail resolves live currentAuthRecord and can sett
   assert.ok(counterSrc.includes('currentAuthRecord,'));
 
   const waiterSrc = fs.readFileSync(path.join(rootDir, 'src/components/WaiterApp.tsx'), 'utf8');
-  assert.ok(waiterSrc.includes('currentAuthRecord?.canReleaseTables === true'));
-  assert.ok(waiterSrc.includes("hasStaffPermission(currentAuthRecord, 'releaseTables'"));
+  assert.ok(waiterSrc.includes('const canReleaseOccupiedTables = Boolean(isAuthorizedAdmin);'));
 });
 
 test('QR Dine-In checkout requires no customer name and immediately marks table occupied across Counter, Waiter, and Admin', () => {

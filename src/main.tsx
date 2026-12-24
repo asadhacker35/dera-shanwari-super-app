@@ -1,4 +1,5 @@
 import {createRoot} from 'react-dom/client';
+import {MotionConfig} from 'framer-motion';
 import App from './App.tsx';
 import {
   classifyMapsErrorMessage,
@@ -82,7 +83,11 @@ async function checkBuildVersionOnce(): Promise<void> {
 const rootEl = document.getElementById('root');
 if (rootEl) {
   try {
-    createRoot(rootEl).render(<App />);
+    createRoot(rootEl).render(
+      <MotionConfig reducedMotion="user">
+        <App />
+      </MotionConfig>
+    );
     window.__DERA_APP_MOUNTED__ = true;
     try {
       sessionStorage.removeItem('dera_chunk_reloaded');

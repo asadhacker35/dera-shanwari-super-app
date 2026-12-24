@@ -646,7 +646,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
             selectedTableId={selectedTableId}
             activeFloorFilter={floorFilter}
             onFloorFilterChange={setFloorFilter}
-            defaultViewMode="hall"
+            defaultViewMode="grid"
             persistKey="counter_tables"
             showFinancialTotal
             showReservationDetails

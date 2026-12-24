@@ -1,4 +1,7 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {AnimatePresence, motion} from 'framer-motion';
+import {DS_SPRING_SNAPPY, OrderTimeline} from './ui';
+import {PortalAiChatBot} from './PortalAiChatBot';
 import {
   deleteUser,
   getRedirectResult,
@@ -93,6 +96,10 @@ import {NotificationSettingsPanel} from './NotificationSettingsPanel';
 import {AlertSoundPickerModal} from './AlertSoundPickerModal';
 import {playConfiguredAlertSound} from '../lib/alertSounds';
 import {buildRiderAssignmentNotification} from '../lib/lifecycleNotifications';
+import {
+  sqlFetchRiderAssignments,
+  sqlPatchRiderAssignment,
+} from '../lib/sqlOrdersClient';
 import {
   createOutboxRecord,
   listOutboxItems,
@@ -775,20 +782,25 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
   useEffect(() => {
     if (!user || !profile || !isEffectiveApproved) return;
-    const q = query(collection(db, 'riderAssignments'), where('riderId', '==', profile.id));
-    return onSnapshot(
-      q,
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({id: d.id, ...(d.data() as Omit<RiderAssignment, 'id'>)}))
-          .sort((a, b) => compareDateDesc(a.assignedAt || a.updatedAt, b.assignedAt || b.updatedAt));
-        setAssignments(list);
-        void saveLocalCacheKv(`rider_assignments_${user.uid}`, list);
-      },
-      (err) => {
-        recordOpsError('rider_assignments_listen', err);
-      },
-    );
+    let cancelled = false;
+    const pollSqlAssignments = async () => {
+      const rows = await sqlFetchRiderAssignments(profile.id);
+      if (cancelled || !rows) return;
+      const list = rows
+        .map((d) => ({id: String(d.id || ''), ...(d as unknown as Omit<RiderAssignment, 'id'>)}))
+        .sort((a, b) => compareDateDesc(a.assignedAt || a.updatedAt, b.assignedAt || b.updatedAt));
+      setAssignments(list);
+      void saveLocalCacheKv(`rider_assignments_${user.uid}`, list);
+    };
+    void pollSqlAssignments();
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void pollSqlAssignments();
+    }, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [user, profile?.id, isEffectiveApproved]);
 
   // Sync Web Push FCM token when approved via authenticated server registry
@@ -1425,9 +1437,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       showToast(
         'success',
         nextStatus === 'delivered'
-          ? payInfo.isCod
-            ? `COD Delivered! Submit Rs ${payInfo.codAmountPkr.toLocaleString('en-PK')} at Counter.`
-            : 'Online Paid order delivered!'
+          ? 'Delivery completed! Status updated in Admin.'
           : nextStatus === 'picked_up'
             ? 'Order picked up — now On The Way!'
             : `Order updated: ${nextStatus.replace(/_/g, ' ')}`,
@@ -1449,15 +1459,22 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     setBusyAction(`${assignment.id}_accepted`);
     const nowIso = new Date().toISOString();
     try {
-      await updateDoc(doc(db, 'riderAssignments', assignment.id), {
+      const acceptPatch = {
         status: 'accepted',
         acceptedAt: nowIso,
         updatedAt: nowIso,
-      });
-      await updateDoc(doc(db, 'orders', assignment.orderId), {
+      };
+      const acceptOrderPatch = {
         riderAcceptedAt: nowIso,
         updatedAt: nowIso,
-      }).catch(() => {});
+      };
+      await sqlPatchRiderAssignment(
+        assignment.id,
+        {...assignment, ...acceptPatch},
+        acceptOrderPatch,
+      );
+      void updateDoc(doc(db, 'riderAssignments', assignment.id), acceptPatch).catch(() => {});
+      void updateDoc(doc(db, 'orders', assignment.orderId), acceptOrderPatch).catch(() => {});
       setAssignments((prev) =>
         prev.map((a) => (a.id === assignment.id ? {...a, status: 'accepted', acceptedAt: nowIso, updatedAt: nowIso} : a)),
       );
@@ -1490,17 +1507,24 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     setBusyAction(`${assignment.id}_declined`);
     const nowIso = new Date().toISOString();
     try {
-      await updateDoc(doc(db, 'riderAssignments', assignment.id), {
+      const declinePatch = {
         status: 'declined',
         declineReason: cleanReason.slice(0, 300),
         updatedAt: nowIso,
-      });
-      await updateDoc(doc(db, 'orders', assignment.orderId), {
+      };
+      const declineOrderPatch = {
         status: 'ready',
         riderId: '',
         riderName: '',
         updatedAt: nowIso,
-      }).catch(() => {});
+      };
+      await sqlPatchRiderAssignment(
+        assignment.id,
+        {...assignment, ...declinePatch},
+        declineOrderPatch,
+      );
+      void updateDoc(doc(db, 'riderAssignments', assignment.id), declinePatch).catch(() => {});
+      void updateDoc(doc(db, 'orders', assignment.orderId), declineOrderPatch).catch(() => {});
       setAssignments((prev) =>
         prev.map((a) => (a.id === assignment.id ? {...a, status: 'declined', declineReason: cleanReason, updatedAt: nowIso} : a)),
       );
@@ -1577,9 +1601,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         title: `Order ${assignment.orderNumber || assignment.orderId} · ${nextStatus.replace(/_/g, ' ')}`.slice(0, 160),
         message:
           nextStatus === 'delivered'
-            ? built.isOnlinePaid
-              ? `${profile.name} delivered Online Paid order (completed directly to Admin).`
-              : `${profile.name} delivered COD order (Rs ${built.codAmountPkr} cash pending at Counter).`
+            ? `${profile.name} marked delivery order completed.`
             : nextStatus === 'picked_up'
               ? `${profile.name} picked up order — now On The Way.`
               : nextStatus === 'failed'
@@ -1665,20 +1687,17 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         return;
       }
 
-      await updateDoc(doc(db, 'riderAssignments', assignment.id), assignPatch);
+      await sqlPatchRiderAssignment(
+        assignment.id,
+        {...assignment, ...assignPatch},
+        orderPatch || undefined,
+      );
+      void updateDoc(doc(db, 'riderAssignments', assignment.id), assignPatch).catch(() => {});
       if (orderPatch && assignment.orderId) {
-        try {
-          await updateDoc(doc(db, 'orders', assignment.orderId), orderPatch);
-        } catch (orderErr) {
-          console.error('[RiderApp] Failed to sync order status patch:', orderErr);
-          showToast(
-            'error',
-            `Assignment updated, but order sync failed: ${orderErr instanceof Error ? orderErr.message : 'check permissions'}.`,
-          );
-        }
+        void updateDoc(doc(db, 'orders', assignment.orderId), orderPatch).catch(() => {});
       }
       if (trackingPatch && assignment.orderId) {
-        await setDoc(doc(db, 'publicOrderTracking', assignment.orderId), trackingPatch, {
+        void setDoc(doc(db, 'publicOrderTracking', assignment.orderId), trackingPatch, {
           merge: true,
         }).catch(() => {});
       }
@@ -1710,9 +1729,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       showToast(
         'success',
         nextStatus === 'delivered'
-          ? built.isOnlinePaid
-            ? 'Online Paid order delivered & completed directly to Admin!'
-            : `COD Delivered! Submit Rs ${built.codAmountPkr.toLocaleString('en-PK')} at Counter.`
+          ? 'Delivery completed! Status updated in Admin.'
           : nextStatus === 'picked_up'
             ? 'Order picked up — now On The Way!'
             : `Delivery status updated: ${nextStatus.replace(/_/g, ' ')}`,
@@ -2087,30 +2104,22 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     );
   }
 
-  // Approved Rider Workspace (High-Contrast Neon Glassy Cockpit)
+  // Approved Rider Workspace (Outdoor Glare-Proof High-Contrast Partner Theme)
   return (
-    <div
-      className="min-h-screen bg-slate-950 text-white pb-20 relative overflow-x-hidden"
-      style={{
-        backgroundImage:
-          'radial-gradient(ellipse 80% 45% at 15% 0%, rgba(16,185,129,0.16), transparent 60%), radial-gradient(ellipse 70% 40% at 90% 5%, rgba(34,211,238,0.15), transparent 60%)',
-      }}
-    >
-      {/* Clean Decluttered Neon Glass Header */}
-      <header className="sticky top-0 z-30 bg-slate-950/85 backdrop-blur-xl border-b border-cyan-400/20 px-3 sm:px-5 py-3 shadow-[0_4px_24px_rgba(0,0,0,0.45)]">
+    <div className="min-h-screen bg-[#121212] text-white pb-20 relative overflow-x-hidden">
+      {/* Crisp High-Contrast Rider Header */}
+      <header className="sticky top-0 z-30 bg-[#1C1F26] border-b border-[#323846] px-3 sm:px-5 py-3 shadow-sm">
         <div className="max-w-3xl mx-auto flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="relative shrink-0">
               <img
                 src="./branding/rider/rider-icon-192.png"
                 alt="Dera Rider"
-                className="w-10 h-10 rounded-xl object-cover border border-emerald-400/50 bg-slate-900 shadow-[0_0_16px_rgba(16,185,129,0.28)]"
+                className="w-10 h-10 rounded-xl object-cover border border-[#323846] bg-[#121212]"
               />
               <span
-                className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-slate-950 ${
-                  activeProfile.isOnline
-                    ? 'bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.85)]'
-                    : 'bg-slate-500'
+                className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[#1C1F26] ${
+                  activeProfile.isOnline ? 'bg-[#10B981]' : 'bg-zinc-500'
                 }`}
               />
             </div>
@@ -2120,23 +2129,23 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                   {activeProfile.name}
                 </span>
                 <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-black tracking-wider border shrink-0 ${
+                  className={`px-2 py-0.5 rounded-lg text-[10px] font-black tracking-wider border shrink-0 ${
                     activeProfile.isOnline
-                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/60 shadow-[0_0_12px_rgba(16,185,129,0.3)]'
-                      : 'bg-slate-800/90 text-slate-300 border-slate-600'
+                      ? 'bg-[#059669]/20 text-[#34D399] border-[#10B981]/60'
+                      : 'bg-[#262A33] text-zinc-300 border-[#3F4655]'
                   }`}
                 >
                   {activeProfile.isOnline ? 'ONLINE' : 'OFFLINE'}
                 </span>
               </div>
-              <div className="text-[11px] font-medium text-cyan-200/80 flex items-center gap-1.5 truncate">
+              <div className="text-[11px] font-medium text-zinc-300 flex items-center gap-1.5 truncate">
                 <span
                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                     locationMode === 'error' || gpsStatus === 'error'
-                      ? 'bg-rose-400'
+                      ? 'bg-red-400'
                       : isLiveSharing
-                        ? 'bg-emerald-400 animate-pulse'
-                        : 'bg-cyan-400/60'
+                        ? 'bg-[#10B981]'
+                        : 'bg-zinc-500'
                   }`}
                 />
                 <span className="truncate">
@@ -2158,10 +2167,10 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               data-testid="rider-online-toggle-btn"
               disabled={busyAction === 'online'}
               onClick={() => void handleToggleOnline()}
-              className={`px-3.5 h-10 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer border transition shrink-0 disabled:opacity-60 ${
+              className={`px-4 min-h-[44px] rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer border transition shrink-0 active:scale-[0.98] disabled:opacity-60 ${
                 activeProfile.isOnline
-                  ? 'bg-emerald-400 text-slate-950 border-emerald-300 shadow-[0_0_20px_rgba(52,211,153,0.5)] hover:bg-emerald-300'
-                  : 'bg-slate-900/90 text-white border-slate-600 hover:border-emerald-400/60'
+                  ? 'bg-[#059669] text-white border-[#10B981] hover:bg-[#047857]'
+                  : 'bg-[#262A33] text-white border-[#3F4655] hover:border-[#10B981]'
               }`}
             >
               <Power className="w-4 h-4 shrink-0" />
@@ -2175,7 +2184,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 onClick={() => setPortalSwitcherOpen(true)}
                 title="Customer Menu & Switch App"
                 aria-label="Customer Menu & Switch App"
-                className="w-10 h-10 rounded-xl bg-slate-900/90 border border-cyan-400/40 text-cyan-300 hover:bg-cyan-500/15 hover:border-cyan-300 flex items-center justify-center cursor-pointer shrink-0 shadow-[0_0_14px_rgba(34,211,238,0.18)]"
+                className="w-11 h-11 rounded-xl bg-[#262A33] border border-[#3F4655] text-white hover:bg-[#323846] flex items-center justify-center cursor-pointer shrink-0"
               >
                 <LayoutGrid className="w-4 h-4" />
               </button>
@@ -2189,7 +2198,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 setConfirmDeleteProfile(false);
               }}
               title="Rider Profile, Bell Sound & Settings"
-              className="w-10 h-10 rounded-xl bg-slate-900/90 border border-cyan-400/40 text-cyan-300 hover:bg-cyan-500/15 hover:border-cyan-300 flex items-center justify-center cursor-pointer shrink-0 shadow-[0_0_14px_rgba(34,211,238,0.18)]"
+              className="w-11 h-11 rounded-xl bg-[#262A33] border border-[#3F4655] text-white hover:bg-[#323846] flex items-center justify-center cursor-pointer shrink-0"
             >
               <UserIcon className="w-4 h-4" />
             </button>
@@ -2200,7 +2209,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       {/* Offline / Pending Sync Banner */}
       {!isOnlineNet ? (
         <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3">
-          <div className="rounded-2xl bg-amber-950/75 backdrop-blur-xl border border-amber-400/60 px-4 py-2.5 text-xs text-amber-100 flex items-center gap-2 font-semibold shadow-[0_0_18px_rgba(251,191,36,0.15)]">
+          <div className="rounded-2xl bg-[#2E2208] border border-amber-500/60 px-4 py-2.5 text-xs text-amber-100 flex items-center gap-2 font-semibold">
             <WifiOff className="w-4 h-4 text-amber-300 shrink-0" />
             <span>
               Offline Mode — {riderPendingSyncCount} update(s) saved safely and will sync when back online.
@@ -2218,7 +2227,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         </div>
       ) : riderPendingSyncCount > 0 ? (
         <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3">
-          <div className="rounded-2xl bg-amber-950/65 backdrop-blur-xl border border-amber-400/50 px-4 py-2.5 text-xs text-amber-100 flex items-center justify-between gap-2 font-semibold">
+          <div className="rounded-2xl bg-[#2E2208] border border-amber-500/50 px-4 py-2.5 text-xs text-amber-100 flex items-center justify-between gap-2 font-semibold">
             <span>
               {riderSyncing
                 ? `Syncing ${riderPendingSyncCount} update(s)...`
@@ -2227,7 +2236,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             <button
               type="button"
               onClick={() => void flushRiderOutbox(true)}
-              className="px-3 py-1 rounded-lg bg-amber-400 text-slate-950 text-[11px] font-black shrink-0 cursor-pointer"
+              className="min-h-[36px] px-3 py-1 rounded-xl bg-amber-400 text-slate-950 text-xs font-black shrink-0 cursor-pointer"
             >
               Sync Now
             </button>
@@ -2236,42 +2245,50 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       ) : null}
 
       {/* Toast */}
+      <AnimatePresence>
       {toast && (
-        <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3">
+        <motion.div
+          initial={{opacity: 0, y: -10, scale: 0.98}}
+          animate={{opacity: 1, y: 0, scale: 1}}
+          exit={{opacity: 0, y: -8, scale: 0.98}}
+          transition={DS_SPRING_SNAPPY}
+          className="max-w-3xl mx-auto px-3 sm:px-5 pt-3"
+        >
           <div
-            className={`rounded-2xl px-4 py-3 text-xs font-bold border backdrop-blur-xl ${
+            className={`rounded-2xl px-4 py-3 text-xs font-bold border shadow-lg ${
               toast.type === 'error'
-                ? 'bg-rose-950/80 border-rose-400/60 text-rose-100'
+                ? 'bg-red-950 border-red-500/60 text-red-100'
                 : toast.type === 'success'
-                  ? 'bg-emerald-950/80 border-emerald-400/60 text-emerald-100'
-                  : 'bg-cyan-950/80 border-cyan-400/60 text-cyan-100'
+                  ? 'bg-emerald-950 border-emerald-500/60 text-emerald-100'
+                  : 'bg-[#1C1F26] border-[#F97316]/60 text-white'
             }`}
           >
             {toast.text}
           </div>
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
-      {/* Clean High-Contrast Notification Prompt (No developer jargon) */}
+      {/* Clean High-Contrast Notification Prompt */}
       {notifPerm !== 'granted' && notifPerm !== 'unsupported' && (
         <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3">
           <button
             type="button"
             onClick={() => void handleEnableNotifications()}
-            className="w-full rounded-2xl bg-amber-950/70 backdrop-blur-xl border border-amber-400/60 px-4 py-3 text-left flex items-center justify-between gap-3 cursor-pointer shadow-[0_0_20px_rgba(251,191,36,0.18)] hover:border-amber-300 transition"
+            className="w-full rounded-2xl bg-[#2E2208] border border-amber-500/60 px-4 py-3 text-left flex items-center justify-between gap-3 cursor-pointer hover:border-amber-400 transition"
           >
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/50 flex items-center justify-center shrink-0">
-                <BellRing className="w-4 h-4 text-amber-300" />
+              <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center shrink-0">
+                <BellRing className="w-5 h-5 text-amber-300" />
               </div>
               <div className="min-w-0">
                 <div className="text-xs font-extrabold text-white">Enable Order Sound Alerts</div>
-                <div className="text-[11px] text-amber-100/90 leading-snug">
+                <div className="text-[11px] text-amber-100 leading-snug">
                   Tap Enable so new deliveries ring loudly on your phone.
                 </div>
               </div>
             </div>
-            <span className="px-3.5 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-black shrink-0 shadow-[0_0_16px_rgba(251,191,36,0.4)]">
+            <span className="min-h-[38px] px-4 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-black shrink-0 flex items-center">
               Enable
             </span>
           </button>
@@ -2280,59 +2297,63 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
       {/* Main Content */}
       <main className="max-w-3xl mx-auto px-3 sm:px-5 py-4 space-y-4">
-        {/* Neon Glass Tab Cards */}
+        {/* High-Contrast Tab Cards */}
         <div className="grid grid-cols-2 gap-3">
-          <button
+          <motion.button
             type="button"
+            whileTap={{scale: 0.96}}
+            transition={DS_SPRING_SNAPPY}
             onClick={() => {
               setActiveTab('orders');
               setSelectedId(null);
             }}
-            className={`p-4 rounded-2xl border backdrop-blur-xl text-left transition cursor-pointer ${
+            className={`p-4 rounded-2xl border text-left transition-colors cursor-pointer ${
               activeTab === 'orders'
-                ? 'bg-emerald-950/60 border-emerald-400/80 shadow-[0_0_28px_rgba(16,185,129,0.28)]'
-                : 'bg-slate-900/75 border-slate-700/70 hover:border-emerald-400/40'
+                ? 'bg-[#059669] border-[#10B981] text-white shadow-lg shadow-emerald-950/40'
+                : 'bg-[#1C1F26] border-[#323846] text-white hover:border-[#10B981]/60'
             }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-emerald-200">Active Deliveries</span>
-              <Truck className="w-4 h-4 text-emerald-300 shrink-0" />
+              <span className="text-xs font-bold opacity-95">Active Deliveries</span>
+              <Truck className="w-4 h-4 shrink-0" />
             </div>
-            <div className="text-3xl font-black text-white mt-1.5 tabular-nums leading-none">
+            <div className="text-3xl font-black mt-1.5 tabular-nums leading-none">
               {activeAssignments.length}
             </div>
-            <div className="text-[11px] font-medium text-emerald-200/75 mt-1">
+            <div className="text-[11px] font-semibold opacity-90 mt-1">
               {activeAssignments.length === 1 ? '1 order assigned' : `${activeAssignments.length} orders live`}
             </div>
-          </button>
+          </motion.button>
 
-          <button
+          <motion.button
             type="button"
+            whileTap={{scale: 0.96}}
+            transition={DS_SPRING_SNAPPY}
             onClick={() => {
               setActiveTab('history');
               setSelectedId(null);
             }}
-            className={`p-4 rounded-2xl border backdrop-blur-xl text-left transition cursor-pointer ${
+            className={`p-4 rounded-2xl border text-left transition-colors cursor-pointer ${
               activeTab === 'history'
-                ? 'bg-cyan-950/60 border-cyan-400/80 shadow-[0_0_28px_rgba(34,211,238,0.28)]'
-                : 'bg-slate-900/75 border-slate-700/70 hover:border-cyan-400/40'
+                ? 'bg-[#E64A19] border-[#F97316] text-white shadow-lg shadow-orange-950/40'
+                : 'bg-[#1C1F26] border-[#323846] text-white hover:border-[#F97316]/60'
             }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold text-cyan-200">Delivery History</span>
-              <Clock className="w-4 h-4 text-cyan-300 shrink-0" />
+              <span className="text-xs font-bold opacity-95">Delivery History</span>
+              <Clock className="w-4 h-4 shrink-0" />
             </div>
-            <div className="text-3xl font-black text-cyan-300 mt-1.5 tabular-nums leading-none">
+            <div className="text-3xl font-black mt-1.5 tabular-nums leading-none">
               {completedDeliveryCount}
             </div>
-            <div className="text-[11px] font-medium text-cyan-100/75 mt-1">
+            <div className="text-[11px] font-semibold opacity-90 mt-1">
               {recentHistory.length} total recorded
             </div>
-          </button>
+          </motion.button>
         </div>
 
-        {/* Single Clean Location Sharing ON/OFF Neon Glass Card */}
-        <div className="rounded-2xl bg-slate-900/80 backdrop-blur-xl border border-cyan-400/30 p-4 space-y-3 shadow-[0_8px_32px_rgba(0,0,0,0.35)]">
+        {/* Single Clean Location Sharing ON/OFF Card */}
+        <div className="rounded-2xl bg-[#1C1F26] border border-[#323846] p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
@@ -2375,13 +2396,13 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 disabled={locatingOnce}
                 onClick={() => void handleToggleLiveLocationSharing()}
                 data-testid="rider-live-toggle-btn"
-                className={`min-h-[42px] px-4 rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer border transition disabled:opacity-60 ${
+                className={`min-h-[44px] px-4 rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer border transition disabled:opacity-60 ${
                   isLiveSharing
-                    ? 'bg-emerald-400 text-slate-950 border-emerald-300 shadow-[0_0_20px_rgba(52,211,153,0.45)]'
-                    : 'bg-cyan-500/20 text-cyan-200 border-cyan-400/70 hover:bg-cyan-500/30 shadow-[0_0_16px_rgba(34,211,238,0.25)]'
+                    ? 'bg-[#059669] text-white border-[#10B981]'
+                    : 'bg-[#E64A19] text-white border-[#F97316] hover:bg-[#D84315]'
                 }`}
               >
-                <Navigation className="w-3.5 h-3.5" />
+                <Navigation className="w-4 h-4" />
                 <span>{isLiveSharing ? 'LIVE ON' : 'START LIVE'}</span>
               </button>
             </div>
@@ -2421,16 +2442,16 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             <button
               type="button"
               onClick={() => setSelectedId(null)}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-slate-900/80 border border-cyan-400/30 text-xs font-bold text-cyan-300 hover:border-cyan-300 cursor-pointer"
+              className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl bg-[#1C1F26] border border-[#323846] text-xs font-bold text-white hover:bg-[#262A33] cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
               <span>Back to Deliveries</span>
             </button>
 
-            <div className="rounded-3xl bg-slate-900/80 backdrop-blur-xl border border-emerald-400/35 p-4 sm:p-5 space-y-4 shadow-[0_12px_36px_rgba(0,0,0,0.45)]">
+            <div className="rounded-2xl bg-[#1C1F26] border border-[#323846] p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
-                  <div className="text-xs font-mono font-black uppercase tracking-wider text-emerald-300">
+                  <div className="text-xs font-mono font-black uppercase tracking-wider text-[#34D399] tabular-nums">
                     {selectedAssignment.orderNumber || selectedAssignment.orderId}
                   </div>
                   <h2 className="text-xl font-black text-white mt-0.5">
@@ -2438,13 +2459,34 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                       ? selectedAssignment.customerName || 'Customer'
                       : 'Pickup from Dera Shanwari'}
                   </h2>
-                  <div className="text-xs text-slate-300">
+                  <div className="text-xs text-zinc-300">
                     Assigned {formatKarachiTime(selectedAssignment.assignedAt || selectedAssignment.updatedAt)}
                   </div>
                 </div>
-                <span className="inline-block px-3 py-1 rounded-full text-[11px] font-black uppercase bg-cyan-500/20 text-cyan-200 border border-cyan-400/60 shadow-[0_0_12px_rgba(34,211,238,0.25)]">
+                <span className="inline-block px-3 py-1 rounded-lg text-[11px] font-black uppercase bg-[#262A33] text-[#FB923C] border border-[#F97316]/50">
                   {String(selectedAssignment.status || 'assigned').replace(/_/g, ' ')}
                 </span>
+              </div>
+
+              <div className="pt-2 border-t border-[#323846]">
+                <OrderTimeline
+                  cancelled={selectedAssignment.status === 'failed' || selectedAssignment.status === 'cancelled'}
+                  activeIndex={
+                    selectedAssignment.status === 'delivered'
+                      ? 3
+                      : selectedAssignment.status === 'arrived_customer' || selectedAssignment.status === 'picked_up'
+                        ? 2
+                        : selectedAssignment.status === 'accepted' || selectedAssignment.status === 'arrived_restaurant'
+                          ? 1
+                          : 0
+                  }
+                  steps={[
+                    {id: 'assigned', label: 'Assigned'},
+                    {id: 'accepted', label: 'Accepted'},
+                    {id: 'picked_up', label: 'On Way'},
+                    {id: 'delivered', label: 'Delivered'},
+                  ]}
+                />
               </div>
 
               {isRiderAuthorizedForCustomerDetails(selectedAssignment.status) ? (
@@ -2454,7 +2496,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                     {selectedAssignment.customerPhone && (
                       <a
                         href={`tel:${normalizePkPhone(selectedAssignment.customerPhone)}`}
-                        className="min-h-[48px] px-3 rounded-2xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-[0_0_18px_rgba(52,211,153,0.35)]"
+                        className="min-h-[48px] px-3 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-extrabold text-xs flex items-center justify-center gap-1.5"
                       >
                         <Phone className="w-4 h-4" />
                         <span>Call Customer</span>
@@ -2467,7 +2509,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                         )}`}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="min-h-[48px] px-3 rounded-2xl bg-green-500 hover:bg-green-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-[0_0_18px_rgba(34,197,94,0.35)]"
+                        className="min-h-[48px] px-3 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white font-extrabold text-xs flex items-center justify-center gap-1.5"
                       >
                         <MessageCircle className="w-4 h-4" />
                         <span>WhatsApp</span>
@@ -2481,7 +2523,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                         )}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="col-span-2 sm:col-span-1 min-h-[48px] px-3 rounded-2xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-[0_0_18px_rgba(34,211,238,0.38)]"
+                        className="col-span-2 sm:col-span-1 min-h-[48px] px-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-extrabold text-xs flex items-center justify-center gap-1.5"
                       >
                         <Navigation className="w-4 h-4" />
                         <span>Open in Google Maps</span>
@@ -2491,7 +2533,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                   </div>
 
                   {/* Delivery Address & Items */}
-                  <div className="rounded-2xl bg-slate-950/75 border border-slate-700/70 p-3.5 space-y-2.5 text-xs">
+                  <div className="rounded-xl bg-[#121212] border border-[#323846] p-3.5 space-y-2.5 text-xs">
                     <div className="flex items-start gap-2.5 text-white">
                       <MapPin className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
                       <div>
@@ -2567,36 +2609,11 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               {/* Step-by-Step Delivery Action Buttons */}
               {!isTerminalStatus(selectedAssignment.status) && (
                 <div className="space-y-3 pt-1">
-                  {(() => {
-                    const payInfo = getRiderPaymentDisplay(selectedAssignment);
-                    if (payInfo.isCod) {
-                      return (
-                        <div className="rounded-2xl border border-amber-400/60 bg-amber-950/55 px-4 py-3 space-y-1 shadow-[0_0_18px_rgba(251,191,36,0.16)]">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-extrabold uppercase tracking-wide text-amber-300">
-                              Collect Cash (COD)
-                            </span>
-                            <span className="text-2xl font-black text-white tabular-nums">
-                              Rs {payInfo.codAmountPkr.toLocaleString('en-PK')}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-amber-100/90">
-                            Hand collected cash to Counter after delivery.
-                          </p>
-                        </div>
-                      );
-                    }
-                    return (
-                      <div className="rounded-2xl border border-emerald-400/60 bg-emerald-950/55 px-4 py-3 text-center space-y-0.5 shadow-[0_0_18px_rgba(16,185,129,0.18)]">
-                        <div className="text-xs font-black text-emerald-300 uppercase tracking-wide">
-                          ONLINE PAID ({payInfo.methodLabel}) — DO NOT COLLECT CASH
-                        </div>
-                        <div className="text-[11px] text-emerald-100/90">
-                          Deliver order only (Rs 0 to collect).
-                        </div>
-                      </div>
-                    );
-                  })()}
+                  <div className="rounded-xl border border-blue-500/40 bg-blue-950/30 px-4 py-2.5 text-center">
+                    <div className="text-xs font-bold text-blue-200 uppercase tracking-wide">
+                      Delivery Only Mode · Payment handled by Counter
+                    </div>
+                  </div>
 
                   {selectedAssignment.status === 'picked_up' ||
                   selectedAssignment.status === 'arrived_customer' ? (
@@ -2604,7 +2621,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                       type="button"
                       disabled={Boolean(busyAction)}
                       onClick={() => setDeliveringTarget(selectedAssignment)}
-                      className="w-full min-h-[54px] rounded-2xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 shadow-[0_0_24px_rgba(52,211,153,0.45)]"
+                      className="w-full min-h-[54px] rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-black text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 active:scale-[0.98]"
                     >
                       <CheckCircle2 className="w-5 h-5" />
                       <span>Mark Delivered</span>
@@ -2616,7 +2633,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                       onClick={() =>
                         void handleTransitionStatus(selectedAssignment, 'picked_up')
                       }
-                      className="w-full min-h-[54px] rounded-2xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 shadow-[0_0_24px_rgba(34,211,238,0.45)]"
+                      className="w-full min-h-[54px] rounded-xl bg-[#E64A19] hover:bg-[#D84315] text-white font-black text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 active:scale-[0.98]"
                     >
                       <Truck className="w-5 h-5" />
                       <span>Accept &amp; Pick Up (On The Way)</span>
@@ -2667,13 +2684,13 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           /* ACTIVE DELIVERIES LIST */
           <div className="space-y-3">
             {activeAssignments.length === 0 ? (
-              <div className="rounded-3xl bg-slate-900/75 backdrop-blur-xl border border-slate-700/70 p-10 text-center space-y-2.5 shadow-[0_8px_30px_rgba(0,0,0,0.35)]">
-                <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 flex items-center justify-center mx-auto shadow-[0_0_18px_rgba(16,185,129,0.2)]">
+              <div className="rounded-2xl bg-[#1C1F26] border border-[#323846] p-10 text-center space-y-2.5">
+                <div className="w-12 h-12 rounded-xl bg-[#059669]/15 border border-[#10B981]/40 text-[#34D399] flex items-center justify-center mx-auto">
                   <Truck className="w-6 h-6" />
                 </div>
                 <div className="text-base font-extrabold text-white">No active deliveries right now</div>
-                <p className="text-xs text-slate-300 max-w-sm mx-auto leading-relaxed">
-                  Keep your status <strong className="text-emerald-300">ON</strong>. New assignments from Counter will appear here with sound alert.
+                <p className="text-xs text-zinc-300 max-w-sm mx-auto leading-relaxed">
+                  Keep your status <strong className="text-[#34D399]">ON</strong>. New assignments from Counter will appear here with sound alert.
                 </p>
               </div>
             ) : (
@@ -2684,15 +2701,15 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                     key={a.id}
                     type="button"
                     onClick={() => setSelectedId(a.id)}
-                    className="w-full text-left rounded-2xl bg-slate-900/80 backdrop-blur-xl hover:bg-slate-800/90 border border-emerald-400/45 hover:border-emerald-300 p-4 space-y-2.5 transition cursor-pointer shadow-[0_0_24px_rgba(16,185,129,0.12)]"
+                    className="w-full text-left rounded-2xl bg-[#1C1F26] hover:bg-[#262A33] border border-[#323846] hover:border-[#10B981] p-4 space-y-2.5 transition cursor-pointer active:scale-[0.99]"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono text-xs font-black text-emerald-300 tabular-nums">
+                          <span className="font-mono text-xs font-black text-[#34D399] tabular-nums">
                             {a.orderNumber || a.orderId}
                           </span>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-cyan-500/20 text-cyan-200 border border-cyan-400/50">
+                          <span className="px-2 py-0.5 rounded-lg text-[10px] font-black uppercase bg-[#262A33] text-[#FB923C] border border-[#F97316]/50">
                             {String(a.status || 'assigned').replace(/_/g, ' ')}
                           </span>
                         </div>
@@ -2797,21 +2814,9 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 Mark order <strong className="text-emerald-300">{deliveringTarget.orderNumber || deliveringTarget.orderId}</strong> for{' '}
                 <strong className="text-white">{deliveringTarget.customerName || 'Customer'}</strong> as delivered?
               </p>
-              {payInfo.isCod ? (
-                <div className="rounded-xl bg-amber-950/60 border border-amber-400/60 p-3 text-xs text-amber-100 space-y-1">
-                  <div className="font-black text-amber-300">
-                    COD Cash Collected: Rs {payInfo.codAmountPkr.toLocaleString('en-PK')}
-                  </div>
-                  <div>Hand over collected cash to Counter after returning.</div>
-                </div>
-              ) : (
-                <div className="rounded-xl bg-emerald-950/60 border border-emerald-400/50 p-3 text-xs text-emerald-100 space-y-1">
-                  <div className="font-black text-emerald-300">
-                    ONLINE PAID ({payInfo.methodLabel}) — Rs 0 Cash
-                  </div>
-                  <div>Order will complete directly in Admin.</div>
-                </div>
-              )}
+              <div className="rounded-xl bg-emerald-950/60 border border-emerald-400/50 p-3 text-xs text-emerald-100">
+                Order delivery status will update automatically for Counter and Admin.
+              </div>
 
               <div className="flex items-center gap-2 pt-1">
                 <button
@@ -3176,6 +3181,21 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         onSelectPortal={(portal) => {
           if (onSwitchPortal) onSwitchPortal(portal);
           else if (portal === 'customer') (onBackToCustomer || onOpenCustomerMenu)?.();
+        }}
+      />
+      <PortalAiChatBot
+        portal="rider"
+        theme="dark"
+        launcherClassName="bottom-4 end-4"
+        context={{
+          riderOnline: activeProfile.isOnline,
+          activeDeliveriesCount: activeAssignments.length,
+          completedDeliveriesCount: completedDeliveryCount,
+          gpsLiveSharing: isLiveSharing,
+          networkOnline: isOnlineNet,
+          pendingSyncUpdates: riderPendingSyncCount,
+          selectedOrderNumber: selectedAssignment?.orderNumber || null,
+          selectedOrderStatus: selectedAssignment?.status || null,
         }}
       />
     </div>

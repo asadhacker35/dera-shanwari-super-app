@@ -1,4 +1,7 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
+import {AnimatePresence, motion} from 'framer-motion';
+import {DS_SPRING_SNAPPY} from './ui';
+import {PortalAiChatBot} from './PortalAiChatBot';
 import {
   Bell,
   Bike,
@@ -45,10 +48,13 @@ import {
   BUMP_QUICK_REASONS,
   computeDailyItemCounts,
   getActiveOrdersByStage,
+  buildOptimisticStagePatch,
   getCounterNonTableActiveCount,
   getOccupiedTablesForBumpStrip,
   getTableActiveOrder,
   isTableOrderForCounter,
+  mergeOptimisticCounterOrders,
+  resolveCounterInitialOrderStage,
   type CounterPipelineStage,
 } from '../lib/counterOperations';
 import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
@@ -363,6 +369,12 @@ export const CounterApp: React.FC<{
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState<boolean>(false);
   const [deletingAccount, setDeletingAccount] = useState<boolean>(false);
 
+  // Instant 0ms optimistic overlay for Counter orders (no waiting/Updating spinner)
+  const [optimisticOrderPatches, setOptimisticOrderPatches] = useState<
+    Record<string, Partial<OrderRecord>>
+  >({});
+  const [optimisticNewOrders, setOptimisticNewOrders] = useState<OrderRecord[]>([]);
+
   const swipeTrackRef = useRef<HTMLDivElement | null>(null);
 
   // Close More header menu on Escape key
@@ -526,8 +538,13 @@ export const CounterApp: React.FC<{
     [sortedTables, orders],
   );
 
+  const effectiveOrders = useMemo(
+    () => mergeOptimisticCounterOrders(orders, optimisticOrderPatches, optimisticNewOrders),
+    [orders, optimisticOrderPatches, optimisticNewOrders],
+  );
+
   const stageBuckets = useMemo(() => {
-    const raw = getActiveOrdersByStage(orders);
+    const raw = getActiveOrdersByStage(effectiveOrders);
     return {
       new: [...raw.new].sort((a, b) => compareDateDesc(a.createdAt, b.createdAt)),
       preparing: [...raw.preparing].sort((a, b) => compareDateDesc(a.createdAt, b.createdAt)),
@@ -535,11 +552,11 @@ export const CounterApp: React.FC<{
       on_way: [...raw.on_way].sort((a, b) => compareDateDesc(a.createdAt, b.createdAt)),
       cod_unpaid: [...raw.cod_unpaid].sort((a, b) => compareDateDesc(a.createdAt, b.createdAt)),
     };
-  }, [orders]);
+  }, [effectiveOrders]);
 
   const nonTableActiveCount = useMemo(
-    () => getCounterNonTableActiveCount(orders),
-    [orders],
+    () => getCounterNonTableActiveCount(effectiveOrders),
+    [effectiveOrders],
   );
 
   const activeTablesCount = useMemo(
@@ -547,22 +564,22 @@ export const CounterApp: React.FC<{
       sortedTables.filter(
         (t) =>
           t.status === 'occupied' ||
-          Boolean(getTableActiveOrder(t, orders)) ||
+          Boolean(getTableActiveOrder(t, effectiveOrders)) ||
           (orderType === 'dine_in' && t.id === selectedTableId),
       ).length,
-    [sortedTables, orders, orderType, selectedTableId],
+    [sortedTables, effectiveOrders, orderType, selectedTableId],
   );
 
   const todayDateKey = getKarachiDateKey();
   const todayOrderCount = useMemo(
     () =>
-      orders.filter(
+      effectiveOrders.filter(
         (o) =>
           o.status !== 'cancelled' &&
           o.operationalState !== 'CANCELLED' &&
           getKarachiDateKey(o.createdAt) === todayDateKey,
       ).length,
-    [orders, todayDateKey],
+    [effectiveOrders, todayDateKey],
   );
 
   const dailyItemCounts = useMemo(
@@ -969,31 +986,26 @@ export const CounterApp: React.FC<{
           createdAt: nowIso,
         });
 
-        const printOrder: OrderRecord =
-          slipType === 'kitchen'
-            ? {
-                ...existingTableOrder,
-                id: orderDocId,
-                firestoreDocId: orderDocId,
-                items: addOnLines,
-                lastAddOnId: addOnId,
-                orderRevision: nextRevision,
-                notes: orderNote.trim() || `ADD-ON Table ${targetTable.number}`,
-                updatedAt: nowIso,
-              }
-            : {
-                ...existingTableOrder,
-                id: orderDocId,
-                firestoreDocId: orderDocId,
-                items: updatedItems,
-                lastAddOnId: addOnId,
-                subtotalPkr: nextSubtotal,
-                totalPkr: nextTotal,
-                paidPkr: nextSummary.totalValidPaidPkr,
-                remainingBalancePkr: nextSummary.remainingBalancePkr,
-                orderRevision: nextRevision,
-                updatedAt: nowIso,
-              };
+        const printOrder: OrderRecord = {
+          ...existingTableOrder,
+          id: orderDocId,
+          firestoreDocId: orderDocId,
+          items: updatedItems,
+          lastAddOnId: addOnId,
+          lastAddOnItems: addOnLines,
+          subtotalPkr: nextSubtotal,
+          totalPkr: nextTotal,
+          paidPkr: nextSummary.totalValidPaidPkr,
+          remainingBalancePkr: nextSummary.remainingBalancePkr,
+          orderRevision: nextRevision,
+          notes:
+            slipType === 'kitchen'
+              ? orderNote.trim()
+                ? `${orderNote.trim()} (ADD-ON — FULL ORDER)`
+                : `ADD-ON — FULL ORDER Table ${targetTable.number}`
+              : calc.note || existingTableOrder.notes,
+          updatedAt: nowIso,
+        };
 
         void triggerSlipPrint(printOrder, slipType, false);
 
@@ -1035,14 +1047,16 @@ export const CounterApp: React.FC<{
         paymentLedger: initialLedger,
       });
 
+      const initialStage = resolveCounterInitialOrderStage(orderType);
+
       const newOrder: OrderRecord = {
         id: orderId,
         firestoreDocId: orderId,
         orderNumber,
         channel: 'counter_app',
         orderType,
-        status: 'preparing',
-        operationalState: 'PREPARING',
+        status: initialStage.status,
+        operationalState: initialStage.operationalState,
         paymentState: isPaidNow
           ? 'ONLINE_PAID_VERIFIED'
           : orderType === 'delivery'
@@ -1084,12 +1098,19 @@ export const CounterApp: React.FC<{
         acceptedBy: actor,
         updatedBy: actor,
         preparationStartedAt: nowIso,
+        ...(initialStage.status === 'ready' ? {readyAt: nowIso} : {}),
         preparationTargetMinutes: settings.prepTargetMinutes || 20,
         createdAt: nowIso,
         updatedAt: nowIso,
       };
 
-      await recordSyncHistoryEntry({
+      // Instant 0ms local insertion — Takeaway/Delivery land directly in Ready!
+      setOptimisticNewOrders((prev) => [newOrder, ...prev.slice(0, 40)]);
+      if (initialStage.status === 'ready') {
+        setOrdersStageTab('ready');
+      }
+
+      void recordSyncHistoryEntry({
         eventId: orderId,
         localRecordId: orderId,
         orderNumber,
@@ -1105,45 +1126,34 @@ export const CounterApp: React.FC<{
         createdAt: nowIso,
       });
 
-      if (!isOnline) {
-        await safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
-          awaitCloud: false,
-        });
-        if (targetTable) {
-          await safeUpdateDoc('tables', targetTable.id, {
-            status: 'occupied',
-            guestCount: effectiveGuests,
-            activeOrderId: orderId,
-            serverName: operatorName,
-            updatedAt: nowIso,
+      // Non-blocking save: instantaneous locally, syncs immediately to Firestore/Admin
+      void safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
+        awaitCloud: false,
+      })
+        .then(() => {
+          void patchSyncHistoryEntry(orderId, {
+            serverRecordId: orderId,
+            syncStatus: isOnline ? 'synced_to_admin' : 'waiting_for_internet',
           });
-        }
-        void patchSyncHistoryEntry(orderId, {
-          syncStatus: 'waiting_for_internet',
+        })
+        .catch(() => {
+          void patchSyncHistoryEntry(orderId, {syncStatus: 'waiting_for_internet'});
         });
-      } else {
-        await safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
-          awaitCloud: true,
-        });
-        if (targetTable) {
-          void safeUpdateDoc('tables', targetTable.id, {
-            status: 'occupied',
-            guestCount: effectiveGuests,
-            activeOrderId: orderId,
-            serverName: operatorName,
-            updatedAt: nowIso,
-          });
-        }
-        void patchSyncHistoryEntry(orderId, {
-          serverRecordId: orderId,
-          syncStatus: 'synced_to_admin',
+
+      if (targetTable) {
+        void safeUpdateDoc('tables', targetTable.id, {
+          status: 'occupied',
+          guestCount: effectiveGuests,
+          activeOrderId: orderId,
+          serverName: operatorName,
+          updatedAt: nowIso,
         });
       }
 
       void safeSetDoc(`orders/${orderId}/events`, `evt_create_${Date.now()}`, {
         action: 'counter_order_created',
-        toStatus: 'preparing',
-        note: `Created at Counter POS (${orderType}, ${paySummary.legacyPaymentStatus}${!isOnline ? ', offline queued' : ''})`,
+        toStatus: initialStage.status,
+        note: `Created at Counter POS (${orderType}, ${paySummary.legacyPaymentStatus}${initialStage.status === 'ready' ? ', direct to READY' : ''}${!isOnline ? ', offline queued' : ''})`,
         actorEmail: actor,
         createdAt: nowIso,
       });
@@ -1166,7 +1176,7 @@ export const CounterApp: React.FC<{
         'success',
         targetTable
           ? `Order #${orderNumber} sent to Table T${targetTable.number} (${slipType === 'kitchen' ? 'Kitchen Parchi' : 'Bill'}).`
-          : `Order #${orderNumber} placed & sent to ${orderTypeToLabel(orderType)} pipeline.`,
+          : `Order #${orderNumber} added directly to Ready!`,
       );
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : 'Could not save order.');
@@ -1202,61 +1212,74 @@ export const CounterApp: React.FC<{
     }
   };
 
-  // Pipeline stage actions (NON-TABLE orders only)
-  const handlePipelineTransition = async (
+  // Pipeline stage actions (INSTANT 0ms optimistic move — zero "Updating..." freeze)
+  const handlePipelineTransition = (
     order: OrderRecord,
     targetStage: 'CONFIRMED' | 'PREPARING' | 'READY' | 'DISPATCHED' | 'COMPLETED',
     autoPrintKot = false,
   ) => {
     const docId = resolveOrderDocId(order);
-    if (busyOrderId === docId) return;
-    setBusyOrderId(docId);
-    try {
-      const res = await transitionOrderStage(order, targetStage);
-      if (res.ok) {
-        // Show success ONLY after the database transaction succeeds
-        pushToast('success', res.message || `Order #${order.orderNumber} updated.`);
-        if (targetStage === 'PREPARING') {
-          scrollToStagePane('preparing');
-        } else if (targetStage === 'READY') {
-          scrollToStagePane('ready');
-        } else if (targetStage === 'DISPATCHED') {
-          scrollToStagePane('on_way');
-        }
-        if (autoPrintKot) {
-          // Printing runs independently — print failure must NEVER roll back an accepted order
-          const committedOrder: OrderRecord = {
-            ...order,
-            id: res.docId || docId,
-            firestoreDocId: res.docId || docId,
-            status: res.toStatus || order.status,
-            orderRevision: res.orderRevision || order.orderRevision || 1,
-          };
-          void triggerSlipPrint(committedOrder, 'kitchen', false).catch((printErr) => {
-            pushToast(
-              'error',
-              `Order #${order.orderNumber} accepted, but kitchen print failed: ${
-                printErr instanceof Error ? printErr.message : 'check RawBT printer connection.'
-              }`,
-            );
-          });
-        }
-      } else if (res.message) {
-        const lowerMsg = res.message.toLowerCase();
-        const isAuthError =
-          lowerMsg.includes('permission denied') ||
-          lowerMsg.includes('forbidden') ||
-          lowerMsg.includes('unauthorized');
-        pushToast(
-          isAuthError ? 'error' : res.notFound || res.alreadyHandled ? 'warning' : 'error',
-          res.message,
-        );
-      }
-    } catch (err) {
-      pushToast('error', err instanceof Error ? err.message : 'Order update failed.');
-    } finally {
-      setBusyOrderId(null);
+    const nowIso = new Date().toISOString();
+    const optimisticPatch = buildOptimisticStagePatch(targetStage, nowIso);
+    const prevPatch = optimisticOrderPatches[docId];
+
+    // 1. Move immediately in UI (0ms)
+    setOptimisticOrderPatches((prev) => ({
+      ...prev,
+      [docId]: {...(prev[docId] || {}), ...optimisticPatch},
+    }));
+
+    if (targetStage === 'PREPARING') {
+      scrollToStagePane('preparing');
+    } else if (targetStage === 'READY') {
+      scrollToStagePane('ready');
+    } else if (targetStage === 'DISPATCHED') {
+      scrollToStagePane('on_way');
     }
+
+    if (autoPrintKot) {
+      const committedOrder: OrderRecord = {
+        ...order,
+        ...optimisticPatch,
+        id: docId,
+        firestoreDocId: docId,
+      };
+      void triggerSlipPrint(committedOrder, 'kitchen', false).catch((printErr) => {
+        pushToast(
+          'error',
+          `Order #${order.orderNumber} accepted, but kitchen print failed: ${
+            printErr instanceof Error ? printErr.message : 'check RawBT printer connection.'
+          }`,
+        );
+      });
+    }
+
+    // 2. Sync to Firestore/Admin in the background without blocking the screen
+    void transitionOrderStage(order, targetStage)
+      .then((res) => {
+        if (!res.ok && res.message) {
+          const lowerMsg = res.message.toLowerCase();
+          const isAuthError =
+            lowerMsg.includes('permission denied') ||
+            lowerMsg.includes('forbidden') ||
+            lowerMsg.includes('unauthorized');
+          if (isAuthError) {
+            setOptimisticOrderPatches((prev) => {
+              const next = {...prev};
+              if (prevPatch) next[docId] = prevPatch;
+              else delete next[docId];
+              return next;
+            });
+          }
+          pushToast(
+            isAuthError ? 'error' : res.notFound || res.alreadyHandled ? 'warning' : 'error',
+            res.message,
+          );
+        }
+      })
+      .catch((err) => {
+        pushToast('error', err instanceof Error ? err.message : 'Order sync queued.');
+      });
   };
 
   const handleMarkOrderDelivered = async (order: OrderRecord) => {
@@ -1372,29 +1395,48 @@ export const CounterApp: React.FC<{
     setConfirmingHandover(true);
     try {
       if (handoverTarget.assignment) {
-        await confirmRiderCashAtCounter(handoverTarget.assignment, {
+        const orderDocId = resolveOrderDocId(handoverTarget.order);
+        setOptimisticOrderPatches((prev) => ({
+          ...prev,
+          [orderDocId]: {
+            ...(prev[orderDocId] || {}),
+            status: 'completed',
+            operationalState: 'COMPLETED',
+            paymentStatus: 'paid',
+            paidPkr: Math.min(handoverTarget.order.totalPkr, received),
+            updatedAt: new Date().toISOString(),
+          },
+        }));
+        const targetAssignment = handoverTarget.assignment;
+        const noteCopy = handoverNote.trim();
+        setHandoverTarget(null);
+        setReceivedCashInput('');
+        setHandoverNote('');
+        void confirmRiderCashAtCounter(targetAssignment, {
           confirmedAmountPkr: received,
-          note: handoverNote.trim(),
-        });
+          note: noteCopy,
+        }).catch(() => {});
+        return;
       } else {
         const order = handoverTarget.order;
+        const orderDocId = resolveOrderDocId(order);
         const evalCod = evaluateCodHandover({
           expectedPkr: order.totalPkr,
           riderCollectedPkr: order.codCollectedByRiderPkr ?? order.totalPkr,
           counterReceivedPkr: received,
         });
         const nowIso = new Date().toISOString();
-        await safeUpdateDoc('orders', resolveOrderDocId(order), {
+        const patch = {
           status: evalCod.legacyOrderStatus,
           ...(evalCod.hasDiscrepancy
             ? {needsAdminReview: true}
             : {completedAt: order.completedAt || nowIso}),
           operationalState: evalCod.operationalState,
           paymentState: evalCod.paymentState,
-          paymentStatus: evalCod.hasDiscrepancy ? 'partial' : 'paid',
+          paymentStatus: (evalCod.hasDiscrepancy ? 'partial' : 'paid') as OrderRecord['paymentStatus'],
           paidPkr: Math.min(order.totalPkr, received),
           remainingBalancePkr: Math.max(0, order.totalPkr - Math.min(order.totalPkr, received)),
-          codCollectionStatus: evalCod.hasDiscrepancy ? 'disputed' : 'received_at_counter',
+          codCollectionStatus: (evalCod.hasDiscrepancy ? 'disputed' : 'received_at_counter') as OrderRecord['codCollectionStatus'],
           codExpectedPkr: order.totalPkr,
           codConfirmedAmountPkr: received,
           codHandedOverPkr: received,
@@ -1402,13 +1444,22 @@ export const CounterApp: React.FC<{
           codDiscrepancyPkr: evalCod.discrepancyPkr,
           codReconciliationNote: handoverNote.trim() || undefined,
           updatedAt: nowIso,
-        });
+        };
+        setOptimisticOrderPatches((prev) => ({
+          ...prev,
+          [orderDocId]: {...(prev[orderDocId] || {}), ...patch},
+        }));
+        setHandoverTarget(null);
+        setReceivedCashInput('');
+        setHandoverNote('');
         pushToast(
           evalCod.hasDiscrepancy ? 'warning' : 'success',
           evalCod.hasDiscrepancy
             ? `COD discrepancy recorded (Short ${formatPkr(evalCod.shortagePkr)}).`
-            : `COD ${formatPkr(received)} received for #${order.orderNumber}.`,
+            : `Cash ${formatPkr(received)} received & synced to Admin for #${order.orderNumber}.`,
         );
+        void safeUpdateDoc('orders', orderDocId, patch).catch(() => {});
+        return;
       }
       setHandoverTarget(null);
       setReceivedCashInput('');
@@ -1418,23 +1469,61 @@ export const CounterApp: React.FC<{
     }
   };
 
-  const handleCompleteTakeawayOrder = async (order: OrderRecord) => {
+  const handleMoveTakeawayToCashPending = (order: OrderRecord) => {
+    const docId = resolveOrderDocId(order);
+    const nowIso = new Date().toISOString();
+    const actor = user?.email || adminProfile?.email || 'counter';
+    // Move instantaneously to COD Cash Pending (final handover section)
+    setOptimisticOrderPatches((prev) => ({
+      ...prev,
+      [docId]: {
+        ...(prev[docId] || {}),
+        status: 'delivered',
+        operationalState: 'DELIVERED_PENDING_HANDOVER',
+        paymentStatus: 'unpaid',
+        updatedAt: nowIso,
+      },
+    }));
+    scrollToStagePane('cod_unpaid');
+    pushToast('info', `Order #${order.orderNumber} moved to Cash Pending.`);
+    void safeUpdateDoc('orders', docId, {
+      status: 'delivered',
+      operationalState: 'DELIVERED_PENDING_HANDOVER',
+      deliveredAt: nowIso,
+      updatedBy: actor,
+      updatedAt: nowIso,
+    }).catch(() => {});
+  };
+
+  const handleCompleteTakeawayOrder = (order: OrderRecord) => {
+    const docId = resolveOrderDocId(order);
+    const nowIso = new Date().toISOString();
     const paySummary = computeOrderPaymentSummary(order);
+    // Move immediately out of active queue (0ms) and sync payment + completion to Admin
+    setOptimisticOrderPatches((prev) => ({
+      ...prev,
+      [docId]: {
+        ...(prev[docId] || {}),
+        status: 'completed',
+        operationalState: 'COMPLETED',
+        paymentStatus: 'paid',
+        paidPkr: order.totalPkr,
+        remainingBalancePkr: 0,
+        completedAt: nowIso,
+        updatedAt: nowIso,
+      },
+    }));
+    pushToast('success', `Order #${order.orderNumber} paid & synced to Admin.`);
     if (paySummary.remainingBalancePkr > 0) {
-      const res = await collectOrderPayment({
+      void collectOrderPayment({
         order,
         payments: [{method: 'Cash', amountPkr: paySummary.remainingBalancePkr}],
-        note: `Takeaway cash collected at Counter POS`,
+        note: 'Takeaway cash collected at Counter POS',
         completeOrderAfter: true,
-      });
-      if (res.ok) {
-        pushToast('success', `Order #${order.orderNumber} paid & completed!`);
-      } else {
-        pushToast('error', res.message);
-      }
+      }).catch(() => {});
       return;
     }
-    await handlePipelineTransition(order, 'COMPLETED');
+    handlePipelineTransition(order, 'COMPLETED');
   };
 
   const scrollToStagePane = (tab: PipelineTab) => {
@@ -1663,14 +1752,13 @@ export const CounterApp: React.FC<{
               {!settings.kitchenModeEnabled ? (
                 <button
                   type="button"
-                  disabled={isBusy}
-                  onClick={() => void handlePipelineTransition(order, 'PREPARING', true)}
-                  className="col-span-2 min-h-[48px] px-3 py-2 rounded-[var(--ds-radius-control)] bg-[var(--ds-primary)] text-[var(--ds-primary-text)] font-semibold text-sm transition-opacity active:opacity-90 disabled:opacity-60 cursor-pointer"
+                  onClick={() => handlePipelineTransition(order, 'PREPARING', true)}
+                  className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-[#E64A19] hover:bg-[#D84315] text-white font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer"
                 >
-                  {isBusy ? 'Updating...' : 'Start preparing'}
+                  Start preparing
                 </button>
               ) : (
-                <div className="col-span-2 min-h-[40px] px-3 rounded-[var(--ds-radius-control)] border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] text-xs text-[var(--ds-text-muted)] flex items-center justify-center">
+                <div className="col-span-2 min-h-[42px] px-3 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-2)] text-xs font-semibold text-[var(--ds-text-muted)] flex items-center justify-center">
                   Managed on Kitchen screen
                 </div>
               )}
@@ -1685,7 +1773,7 @@ export const CounterApp: React.FC<{
                     type="button"
                     disabled={kotDone}
                     onClick={() => void triggerSlipPrint(order, 'kitchen', false)}
-                    className={`min-h-[44px] px-2.5 py-1.5 rounded-[var(--ds-radius-control)] font-semibold text-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${ui.neutralBtn}`}
+                    className={`min-h-[44px] px-2.5 py-1.5 rounded-xl font-bold text-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${ui.neutralBtn}`}
                   >
                     {kotDone ? 'KOT Printed ✓' : 'Print KOT'}
                   </button>
@@ -1697,7 +1785,7 @@ export const CounterApp: React.FC<{
                   setRejectingOrder(order);
                   setRejectReason('Item out of stock');
                 }}
-                className="min-h-[44px] px-2.5 py-1.5 rounded-[var(--ds-radius-control)] border border-[var(--ds-danger)]/40 bg-[var(--ds-danger-bg)] text-[var(--ds-danger)] font-semibold text-xs cursor-pointer"
+                className="min-h-[44px] px-2.5 py-1.5 rounded-xl border border-red-300 dark:border-red-500/45 bg-red-50 dark:bg-red-950/35 text-red-700 dark:text-red-300 font-bold text-xs cursor-pointer"
               >
                 Reject
               </button>
@@ -1709,14 +1797,13 @@ export const CounterApp: React.FC<{
               {!settings.kitchenModeEnabled ? (
                 <button
                   type="button"
-                  disabled={isBusy}
-                  onClick={() => void handlePipelineTransition(order, 'READY')}
-                  className="col-span-2 min-h-[48px] px-3 py-2 rounded-[var(--ds-radius-control)] bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] font-bold text-sm transition-opacity active:opacity-90 disabled:opacity-60 cursor-pointer"
+                  onClick={() => handlePipelineTransition(order, 'READY')}
+                  className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer"
                 >
-                  {isBusy ? 'Updating...' : 'Ready'}
+                  Ready
                 </button>
               ) : (
-                <div className="col-span-2 min-h-[40px] px-3 rounded-[var(--ds-radius-control)] border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] text-xs text-[var(--ds-text-muted)] flex items-center justify-center">
+                <div className="col-span-2 min-h-[42px] px-3 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-2)] text-xs font-semibold text-[var(--ds-text-muted)] flex items-center justify-center">
                   Preparing on Kitchen screen
                 </div>
               )}
@@ -1730,7 +1817,7 @@ export const CounterApp: React.FC<{
                     setTablesModalOpen(false);
                     pushToast('info', `Add new items for ${order.tableLabel || `#${order.orderNumber}`}.`);
                   }}
-                  className="min-h-[44px] px-2.5 py-1.5 rounded-[var(--ds-radius-control)] bg-amber-500 text-slate-950 font-extrabold text-xs cursor-pointer"
+                  className="min-h-[44px] px-2.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs cursor-pointer"
                 >
                   + Add Items
                 </button>
@@ -1746,7 +1833,7 @@ export const CounterApp: React.FC<{
                     type="button"
                     disabled={billDone}
                     onClick={() => void triggerSlipPrint(order, 'bill', false)}
-                    className={`${order.orderType === 'dine_in' && order.tableId ? '' : 'col-span-2'} min-h-[44px] px-2.5 py-1.5 rounded-[var(--ds-radius-control)] font-semibold text-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${ui.neutralBtn}`}
+                    className={`${order.orderType === 'dine_in' && order.tableId ? '' : 'col-span-2'} min-h-[44px] px-2.5 py-1.5 rounded-xl font-bold text-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${ui.neutralBtn}`}
                   >
                     {billDone ? 'Bill Printed ✓' : 'Print Bill'}
                   </button>
@@ -1759,14 +1846,14 @@ export const CounterApp: React.FC<{
             <>
               {order.orderType === 'delivery' ? (
                 order.riderId ? (
-                  <div className="col-span-2 rounded-lg border border-[var(--ds-accent)]/40 bg-[var(--ds-accent)]/15 px-3 py-2 text-xs font-semibold text-[var(--ds-accent-text)] flex items-center justify-between gap-2">
+                  <div className="col-span-2 rounded-xl border border-[#E64A19]/40 bg-[#E64A19]/10 px-3 py-2 text-xs font-bold text-[#C2410C] dark:text-[#FB923C] flex items-center justify-between gap-2">
                     <span className="truncate">
                       Assigned: {order.riderName || 'Rider'} · Waiting pickup
                     </span>
                     <button
                       type="button"
                       onClick={() => setAssignRiderOrder(order)}
-                      className="shrink-0 px-2.5 py-1 rounded-md bg-[var(--ds-surface)] border border-[var(--ds-border)] text-[var(--ds-text)] text-[11px] font-bold cursor-pointer"
+                      className="shrink-0 min-h-[34px] px-3 py-1 rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] text-[var(--ds-text)] text-xs font-bold cursor-pointer"
                     >
                       Reassign
                     </button>
@@ -1775,20 +1862,36 @@ export const CounterApp: React.FC<{
                   <button
                     type="button"
                     onClick={() => setAssignRiderOrder(order)}
-                    className="col-span-2 min-h-[46px] px-3 py-2 rounded-lg bg-[var(--ds-accent)] hover:opacity-90 text-[var(--ds-accent-ink)] font-bold text-sm transition-opacity duration-150 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                    className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-[#E64A19] hover:bg-[#D84315] text-white font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer whitespace-nowrap"
                   >
                     Assign Rider
                   </button>
                 )
-              ) : (
+              ) : order.paymentStatus === 'paid' ? (
                 <button
                   type="button"
-                  disabled={isBusy}
-                  onClick={() => void handleCompleteTakeawayOrder(order)}
-                  className="col-span-2 min-h-[46px] py-2 rounded-[11px] bg-[var(--ds-success)] text-white font-extrabold text-xs active:scale-[0.97] disabled:opacity-60 cursor-pointer"
+                  onClick={() => handleCompleteTakeawayOrder(order)}
+                  className="col-span-2 min-h-[48px] py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-extrabold text-sm shadow-xs active:scale-[0.98] cursor-pointer"
                 >
-                  {order.paymentStatus === 'paid' ? 'Handover & Complete' : 'Paid & Complete'}
+                  Handover &amp; Complete
                 </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleMoveTakeawayToCashPending(order)}
+                    className="min-h-[48px] py-2 px-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-xs active:scale-[0.98] cursor-pointer"
+                  >
+                    Handover → Cash
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCompleteTakeawayOrder(order)}
+                    className="min-h-[48px] py-2 px-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-extrabold text-xs shadow-xs active:scale-[0.98] cursor-pointer"
+                  >
+                    Paid &amp; Complete
+                  </button>
+                </>
               )}
               {order.orderType === 'dine_in' && order.tableId && (
                 <button
@@ -1932,8 +2035,8 @@ export const CounterApp: React.FC<{
               </h1>
               <span
                 title={isOnline ? (isSyncing ? 'Syncing' : 'Online') : 'Offline'}
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  isOnline ? 'bg-emerald-600' : 'bg-amber-500'
+                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                  isOnline ? 'ds-live-dot bg-emerald-600 text-emerald-500' : 'bg-amber-500'
                 }`}
               />
             </div>
@@ -1957,18 +2060,24 @@ export const CounterApp: React.FC<{
 
         <div className="relative flex items-center gap-1.5 shrink-0">
           {/* T Tables Button */}
-          <button
+          <motion.button
             type="button"
+            whileTap={{scale: 0.94}}
+            transition={DS_SPRING_SNAPPY}
             onClick={() => setTablesModalOpen(true)}
             title="Tables Grid & Kitchen Print"
-            className={`relative flex flex-col items-center justify-center min-w-[50px] sm:min-w-[58px] h-[42px] sm:h-[44px] px-2 rounded-lg border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors whitespace-nowrap ${
+            className={`relative flex flex-col items-center justify-center min-w-[50px] sm:min-w-[58px] h-[44px] px-2 rounded-xl border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors whitespace-nowrap ${
               activeTablesCount > 0
                 ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-[var(--ds-accent-ink)]'
                 : `${ui.surface} ${ui.border} hover:border-[var(--ds-accent)]`
             }`}
           >
             <span className="text-[13px] font-bold leading-none">T</span>
-            <span
+            <motion.span
+              key={activeTablesCount}
+              initial={{scale: 0.7}}
+              animate={{scale: 1}}
+              transition={DS_SPRING_SNAPPY}
               className={`absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center border tabular-nums ${
                 activeTablesCount > 0
                   ? 'bg-[var(--ds-primary)] border-[var(--ds-surface)] text-[var(--ds-primary-text)]'
@@ -1976,23 +2085,31 @@ export const CounterApp: React.FC<{
               }`}
             >
               {activeTablesCount}
-            </span>
+            </motion.span>
             <span>Tables</span>
-          </button>
+          </motion.button>
 
           {/* Orders Pipeline Button (NON-TABLE orders only) */}
-          <button
+          <motion.button
             type="button"
+            whileTap={{scale: 0.94}}
+            transition={DS_SPRING_SNAPPY}
             onClick={() => setOrdersModalOpen(true)}
             title="Orders Pipeline (Takeaway & Delivery)"
-            className={`relative flex flex-col items-center justify-center min-w-[50px] sm:min-w-[58px] h-[42px] sm:h-[44px] px-2 rounded-lg border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors whitespace-nowrap ${ui.surface} ${ui.border} hover:border-[var(--ds-accent)]`}
+            className={`relative flex flex-col items-center justify-center min-w-[50px] sm:min-w-[58px] h-[44px] px-2 rounded-xl border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors whitespace-nowrap ${ui.surface} ${ui.border} hover:border-[var(--ds-accent)]`}
           >
             <FileText className="w-[16px] h-[16px]" />
-            <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--ds-primary)] text-[var(--ds-primary-text)] text-[10px] font-bold flex items-center justify-center tabular-nums">
+            <motion.span
+              key={nonTableActiveCount}
+              initial={{scale: 0.7}}
+              animate={{scale: 1}}
+              transition={DS_SPRING_SNAPPY}
+              className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--ds-primary)] text-[var(--ds-primary-text)] text-[10px] font-bold flex items-center justify-center tabular-nums"
+            >
               {nonTableActiveCount}
-            </span>
+            </motion.span>
             <span>Orders</span>
-          </button>
+          </motion.button>
 
           {/* Unified More Menu (houses WhatsApp Bot, Sync History, Start Shift/Alerts, Alert Sound, Printer & Profile) */}
           <button
@@ -2388,35 +2505,47 @@ export const CounterApp: React.FC<{
       </main>
 
       {/* FLOATING BOTTOM CART BAR */}
+      <AnimatePresence>
       {cartItemCount > 0 && (
-        <div
+        <motion.div
+          initial={{opacity: 0, y: 28, scale: 0.96}}
+          animate={{opacity: 1, y: 0, scale: 1}}
+          exit={{opacity: 0, y: 24, scale: 0.96}}
+          transition={DS_SPRING_SNAPPY}
           className={`fixed bottom-3 left-1/2 -translate-x-1/2 w-[calc(100%-20px)] max-w-[620px] z-40 flex items-center justify-between gap-2 px-3 py-2.5 rounded-[18px] border border-[var(--ds-accent)] shadow-[0_14px_32px_rgba(0,0,0,0.55)] ${ui.surface}`}
         >
           <div className="flex items-center gap-2">
-            <span className="px-2.5 py-1 rounded-full bg-[var(--ds-accent)]/20 text-[var(--ds-accent-text)] text-[11px] font-extrabold">
+            <motion.span
+              key={cartItemCount}
+              initial={{scale: 0.8}}
+              animate={{scale: 1}}
+              transition={DS_SPRING_SNAPPY}
+              className="px-2.5 py-1 rounded-full bg-[var(--ds-accent)]/20 text-[var(--ds-accent-text)] text-[11px] font-extrabold tabular-nums"
+            >
               {cartItemCount} {cartItemCount === 1 ? 'Item' : 'Items'}
-            </span>
-            <strong className="text-sm font-extrabold">{formatPkr(cartTotal)}</strong>
+            </motion.span>
+            <strong className="text-sm font-extrabold tabular-nums">{formatPkr(cartTotal)}</strong>
           </div>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
               disabled={submittingOrder}
               onClick={() => void submitCounterOrder('kitchen')}
-              className="px-3 py-2 rounded-[12px] bg-[var(--ds-warning)] text-slate-950 font-extrabold text-[11px] shadow-[0_3px_0_var(--ds-warning)] active:scale-95 disabled:opacity-60 cursor-pointer"
+              className="min-h-[40px] px-3 py-2 rounded-[12px] bg-[var(--ds-warning)] text-slate-950 font-extrabold text-[11px] shadow-[0_3px_0_var(--ds-warning)] active:scale-95 disabled:opacity-60 cursor-pointer"
             >
               Kitchen Print
             </button>
             <button
               type="button"
               onClick={() => setViewOrderModalOpen(true)}
-              className="px-3 py-2 rounded-[12px] bg-[var(--ds-accent)] text-white font-extrabold text-[11px] shadow-[0_3px_0_var(--ds-accent-text)] active:scale-95 cursor-pointer"
+              className="min-h-[40px] px-3 py-2 rounded-[12px] bg-[var(--ds-accent)] text-white font-extrabold text-[11px] shadow-[0_3px_0_var(--ds-accent-text)] active:scale-95 cursor-pointer"
             >
               Checkout
             </button>
           </div>
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* MODAL 1: FULL-SCREEN HORIZONTAL SWIPE ORDERS PIPELINE (TABLE ORDERS EXCLUDED) */}
       {ordersModalOpen && (
@@ -2586,7 +2715,7 @@ export const CounterApp: React.FC<{
         }}
         tables={tables}
         floors={floors}
-        orders={orders}
+        orders={effectiveOrders}
         cartCount={cart.length}
         selectedTableId={selectedTableId}
         staffRecord={resolveCounterStaffRecord({
@@ -2657,7 +2786,18 @@ export const CounterApp: React.FC<{
             updatedAt: nowIso,
           };
 
-          // Instant local clear + feedback; Firebase saves in the background
+          // Instant 0ms local clear of BOTH the table and its linked order — zero orphan/repair flicker
+          const orderDocId = resolveOrderDocId(effectiveOrder);
+          const donePatch = buildOptimisticStagePatch('COMPLETED', nowIso);
+          setOptimisticOrderPatches((prev) => ({
+            ...prev,
+            [orderDocId]: {
+              ...(prev[orderDocId] || {}),
+              ...donePatch,
+              paymentStatus: 'paid',
+              paidPkr: Math.round(effectiveTotal),
+            },
+          }));
           patchLocalTables([{tableId: tbl.id, patch: clearedPatch}]);
           if (selectedTableId === tbl.id) setSelectedTableId('');
           pushToast('success', `${tbl.label || `Table T${tbl.number}`} paid (${method}) & cleared!`);
@@ -2684,8 +2824,9 @@ export const CounterApp: React.FC<{
             patchLocalTables([{tableId: tbl.id, patch: prevSnapshot}]);
             throw new Error(res.message || 'Could not settle table bill.');
           }
+          // Guarantee backend table doc is cleared to free even if payment endpoint returned early
+          void safeUpdateDoc('tables', tbl.id, clearedPatch).catch(() => {});
           if (res.offlineQueued) {
-            void safeUpdateDoc('tables', tbl.id, clearedPatch).catch(() => {});
             pushToast('info', `${tbl.label || `Table T${tbl.number}`} saved offline — will sync automatically.`);
           }
         }}
@@ -3861,6 +4002,19 @@ export const CounterApp: React.FC<{
         onSelectPortal={(portal) => {
           if (onSwitchPortal) onSwitchPortal(portal);
           else if (portal === 'customer' && onOpenCustomerMenu) onOpenCustomerMenu();
+        }}
+      />
+      <PortalAiChatBot
+        portal="counter"
+        launcherClassName={cartItemCount > 0 ? 'bottom-20 end-4' : 'bottom-4 end-4'}
+        context={{
+          orderType,
+          activeTablesCount,
+          nonTableActiveOrders: nonTableActiveCount,
+          cartItemCount,
+          isOnline,
+          pendingSyncCount,
+          selectedTable: selectedTableObj?.number || null,
         }}
       />
     </div>

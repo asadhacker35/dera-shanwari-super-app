@@ -98,6 +98,16 @@ import {
 } from '../lib/offlinePosSession';
 import {patchSyncHistoryEntry} from '../lib/offlineSyncEngine';
 import {
+  sqlAddOrderEvent,
+  sqlDeleteOrder,
+  sqlFetchOrders,
+  sqlFetchPrintJobs,
+  sqlPatchOrder,
+  sqlUpsertOrder,
+  sqlUpsertPrintJob,
+  sqlUpsertRiderAssignment,
+} from '../lib/sqlOrdersClient';
+import {
   checkLocalPrintBridge,
   connectSerialPrinter,
   DEFAULT_RECEIPT_TEMPLATE,
@@ -2597,6 +2607,49 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         return;
       }
 
+      if (collectionName.startsWith('orders/') && collectionName.endsWith('/events')) {
+        const eventOrderId = collectionName.split('/')[1] || '';
+        if (eventOrderId && isOnline) {
+          void sqlAddOrderEvent(eventOrderId, docId, clean).catch(() => {});
+        }
+        return;
+      }
+
+      if (collectionName === 'orders' && isOnline && user) {
+        const sqlWrite = sqlUpsertOrder(docId, clean)
+          .then((ok) => {
+            if (ok) {
+              applyOptimisticMutation('orders', docId, 'update', {
+                firestoreDocId: docId,
+                pendingSync: false,
+              });
+              setLastSyncedAt(new Date().toISOString());
+            }
+          })
+          .catch(() => {});
+        inFlightOrderWritesRef.current.set(docId, sqlWrite);
+        void sqlWrite.finally(() => {
+          if (inFlightOrderWritesRef.current.get(docId) === sqlWrite) {
+            inFlightOrderWritesRef.current.delete(docId);
+          }
+        });
+        if (options?.awaitCloud) {
+          await sqlWrite;
+        }
+        return;
+      }
+
+      if (collectionName === 'printJobs' && isOnline && user) {
+        void sqlUpsertPrintJob(docId, clean).catch(() => {});
+        return;
+      }
+
+      if (collectionName === 'riderAssignments' && isOnline && user) {
+        void sqlUpsertRiderAssignment(docId, clean).catch(() => {});
+        void setDoc(doc(db, collectionName, docId), clean, {merge: true}).catch(() => {});
+        return;
+      }
+
       const writePromise = withNetworkTimeout(
         setDoc(doc(db, collectionName, docId), clean, {merge: true}),
         12000,
@@ -2735,6 +2788,24 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         }
       }
 
+      if (collectionName === 'orders' && isOnline && user) {
+        void sqlPatchOrder(docId, clean)
+          .then((ok) => {
+            if (ok) {
+              applyOptimisticMutation('orders', docId, 'update', {pendingSync: false});
+              setLastSyncedAt(new Date().toISOString());
+            }
+          })
+          .catch(() => {});
+        return;
+      }
+
+      if (collectionName === 'riderAssignments' && isOnline && user) {
+        void sqlUpsertRiderAssignment(docId, clean).catch(() => {});
+        void updateDoc(doc(db, collectionName, docId), clean).catch(() => {});
+        return;
+      }
+
       // Non-blocking background cloud sync
       const matchedOrder =
         collectionName === 'orders'
@@ -2814,6 +2885,11 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     async (collectionName: string, docId: string) => {
       if (!collectionName || !docId) {
         throw new Error('Invalid record identifier.');
+      }
+      if (collectionName === 'orders' && isOnline && user) {
+        applyOptimisticMutation('orders', docId, 'delete');
+        void sqlDeleteOrder(docId).catch(() => {});
+        return;
       }
       if (!isOnline || !user || !user.emailVerified) {
         applyOptimisticMutation(collectionName, docId, 'delete');
@@ -3301,7 +3377,54 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
     let disposed = false;
     let secondaryAttached = false;
+    let quotaExceeded = false;
+    let quotaNotified = false;
+    let wave2Timer: ReturnType<typeof setTimeout> | null = null;
     const unsubs: (() => void)[] = [];
+    const fsUnsubs: (() => void)[] = [];
+
+    const QUOTA_COOLDOWN_KEY = 'dera_fs_quota_cooldown_until_v1';
+    const isInQuotaCooldown = (): boolean => {
+      try {
+        const until = Number(localStorage.getItem(QUOTA_COOLDOWN_KEY) || '0');
+        return Number.isFinite(until) && until > Date.now();
+      } catch {
+        return false;
+      }
+    };
+    const markQuotaCooldown = (minutes = 15) => {
+      try {
+        localStorage.setItem(QUOTA_COOLDOWN_KEY, String(Date.now() + minutes * 60_000));
+      } catch {
+        // ignore storage errors
+      }
+    };
+    const tripQuotaBreaker = (_op: OperationType, path: string, err: unknown) => {
+      quotaExceeded = true;
+      markQuotaCooldown(15);
+      if (wave2Timer) {
+        clearTimeout(wave2Timer);
+        wave2Timer = null;
+      }
+      // Immediately unsubscribe remaining Firestore listeners so no retry storm hits the exhausted quota
+      while (fsUnsubs.length > 0) {
+        const stop = fsUnsubs.pop();
+        try {
+          stop?.();
+        } catch {
+          // ignore
+        }
+      }
+      if (!quotaNotified) {
+        quotaNotified = true;
+        console.warn(`[DeraAdmin:QuotaGuard] Firestore daily quota reached at ${path}. Pausing Firestore listeners for 15m and keeping SQL orders + offline cache active.`);
+        pushToast('warning', formatStaffFriendlyError(err));
+      }
+      if (path === 'orders') {
+        setOrdersCacheStatus('cached');
+        setLastSyncError(formatStaffFriendlyError(err));
+      }
+    };
 
     const listen = <T,>(
       path: string,
@@ -3408,6 +3531,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             if (path === 'orders') setOrdersCacheStatus('sync_failed');
             return;
           }
+          if (code === 'resource-exhausted' || String(err.message || '').toLowerCase().includes('quota exceeded')) {
+            tripQuotaBreaker(OperationType.LIST, path, err);
+            return;
+          }
           if (code === 'unavailable' || code === 'cancelled') {
             console.warn(`Firestore listener (${path}) waiting for network:`, err.message);
             return;
@@ -3426,12 +3553,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     };
 
     const attachSecondaryListeners = () => {
-      if (disposed || secondaryAttached) return;
+      if (disposed || secondaryAttached || quotaExceeded) return;
       secondaryAttached = true;
 
       listen<MenuCategory>(
         'menuCategories',
-        query(collection(db, 'menuCategories'), limit(100)),
+        query(collection(db, 'menuCategories'), limit(60)),
         setCategories,
         (id, d) => ({
           ...(d as unknown as MenuCategory),
@@ -3444,7 +3571,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       );
       listen<MenuItem>(
         'menuItems',
-        query(collection(db, 'menuItems'), limit(300)),
+        query(collection(db, 'menuItems'), limit(150)),
         setMenuItems,
         (id, d) =>
           applyDefaultCatalogVariants({
@@ -3462,7 +3589,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       if (canAttachAdmin || canAttachCounter) {
         listen<RiderRecord>(
           'riders',
-          query(collection(db, 'riders'), limit(100)),
+          query(collection(db, 'riders'), limit(50)),
           setRiders,
           (id, d) => ({
             ...(d as unknown as RiderRecord),
@@ -3472,7 +3599,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         );
         listen<RiderAssignment>(
           'riderAssignments',
-          query(collection(db, 'riderAssignments'), orderBy('assignedAt', 'desc'), limit(150)),
+          query(collection(db, 'riderAssignments'), orderBy('assignedAt', 'desc'), limit(60)),
           setRiderAssignments,
           (id, d) => ({
             ...(d as unknown as RiderAssignment),
@@ -3483,7 +3610,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         );
         listen<NotificationLog>(
           'notifications',
-          query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(100)),
+          query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(50)),
           setNotifications,
           (id, d) => ({
             ...(d as unknown as NotificationLog),
@@ -3494,7 +3621,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         );
         listen<CustomerRecord>(
           'customers',
-          query(collection(db, 'customers'), limit(300)),
+          query(collection(db, 'customers'), limit(120)),
           setCustomers,
           (id, d) => ({
             ...(d as unknown as CustomerRecord),
@@ -3512,7 +3639,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       if (canAttachAdmin) {
         listen<KhataTransaction>(
           'khataTransactions',
-          query(collection(db, 'khataTransactions'), orderBy('createdAt', 'desc'), limit(300)),
+          query(collection(db, 'khataTransactions'), orderBy('createdAt', 'desc'), limit(100)),
           setKhataTransactions,
           (id, d) => ({
             ...(d as unknown as KhataTransaction),
@@ -3521,10 +3648,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           }),
           (a, b) => compareDateDesc(a.createdAt, b.createdAt),
         );
-        listen<AdminUser>('admins', query(collection(db, 'admins'), limit(50)), setAdmins);
+        listen<AdminUser>('admins', query(collection(db, 'admins'), limit(30)), setAdmins);
         listen<AuthorizedStaffEmail>(
           'authorizedEmails',
-          query(collection(db, 'authorizedEmails'), limit(150)),
+          query(collection(db, 'authorizedEmails'), limit(60)),
           setAuthorizedEmails,
           (id, d) => {
             const emailStr = String(d.email || id);
@@ -3552,7 +3679,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         );
         listen<PermissionAuditLog>(
           'permissionAuditLogs',
-          query(collection(db, 'permissionAuditLogs'), orderBy('createdAt', 'desc'), limit(150)),
+          query(collection(db, 'permissionAuditLogs'), orderBy('createdAt', 'desc'), limit(60)),
           setPermissionAuditLogs,
           (id, d) => ({
             ...(d as unknown as PermissionAuditLog),
@@ -3563,7 +3690,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         );
         listen<SecurityAlert>(
           'securityAlerts',
-          query(collection(db, 'securityAlerts'), orderBy('lastAttemptAt', 'desc'), limit(50)),
+          query(collection(db, 'securityAlerts'), orderBy('lastAttemptAt', 'desc'), limit(30)),
           setSecurityAlerts,
           (id, d) => ({
             ...(d as unknown as SecurityAlert),
@@ -3579,7 +3706,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         );
         listen<RiderDeviceToken>(
           'riderDevices',
-          query(collection(db, 'riderDevices'), limit(150)),
+          query(collection(db, 'riderDevices'), limit(60)),
           setRiderDevices,
           (id, d) => ({
             ...(d as unknown as RiderDeviceToken),
@@ -3590,10 +3717,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           }),
           (a, b) => compareDateDesc(a.updatedAt, b.updatedAt),
         );
-        listen<HeldSale>('heldSales', query(collection(db, 'heldSales'), limit(50)), setHeldSales);
+        listen<HeldSale>('heldSales', query(collection(db, 'heldSales'), limit(30)), setHeldSales);
         listen<WaiterRecord>(
           'waiters',
-          query(collection(db, 'waiters'), orderBy('createdAt', 'desc'), limit(100)),
+          query(collection(db, 'waiters'), orderBy('createdAt', 'desc'), limit(50)),
           setWaiters,
           (id, d) => ({
             ...(d as unknown as WaiterRecord),
@@ -3607,7 +3734,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         );
         listen<DeviceSyncRecord>(
           'deviceSyncState',
-          query(collection(db, 'deviceSyncState'), limit(60)),
+          query(collection(db, 'deviceSyncState'), limit(30)),
           setDeviceSyncStates,
           (id, d) => ({
             ...(d as unknown as DeviceSyncRecord),
@@ -3622,19 +3749,19 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         );
         listen<RiderSOS>(
           'riderSOS',
-          query(collection(db, 'riderSOS'), limit(50)),
+          query(collection(db, 'riderSOS'), limit(25)),
           setRiderSOS,
           (id, d) => ({...(d as unknown as RiderSOS), id, createdAt: toSafeIsoString(d.createdAt)}),
           (a, b) => compareDateDesc(a.createdAt, b.createdAt),
         );
         listen<InventoryItem>(
           'inventoryItems',
-          query(collection(db, 'inventoryItems'), limit(250)),
+          query(collection(db, 'inventoryItems'), limit(100)),
           setInventoryItems,
         );
         listen<StockMovement>(
           'stockMovements',
-          query(collection(db, 'stockMovements'), limit(200)),
+          query(collection(db, 'stockMovements'), limit(80)),
           setStockMovements,
           (id, d) => ({
             ...(d as unknown as StockMovement),
@@ -3645,12 +3772,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         );
         listen<SupplierRecord>(
           'suppliers',
-          query(collection(db, 'suppliers'), limit(100)),
+          query(collection(db, 'suppliers'), limit(50)),
           setSuppliers,
         );
         listen<ExpenseRecord>(
           'expenses',
-          query(collection(db, 'expenses'), orderBy('createdAt', 'desc'), limit(200)),
+          query(collection(db, 'expenses'), orderBy('createdAt', 'desc'), limit(80)),
           setExpenses,
           (id, d) => ({
             ...(d as unknown as ExpenseRecord),
@@ -3662,7 +3789,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         );
         listen<CashSession>(
           'cashSessions',
-          query(collection(db, 'cashSessions'), limit(50)),
+          query(collection(db, 'cashSessions'), limit(30)),
           setCashSessions,
           (id, d) => ({
             ...(d as unknown as CashSession),
@@ -3674,7 +3801,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         );
         listen<CustomSaleRecord>(
           'customSales',
-          query(collection(db, 'customSales'), orderBy('createdAt', 'desc'), limit(200)),
+          query(collection(db, 'customSales'), orderBy('createdAt', 'desc'), limit(80)),
           setCustomSales,
           (id, d) => ({
             ...(d as unknown as CustomSaleRecord),
@@ -3684,17 +3811,17 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           }),
           (a, b) => compareDateDesc(a.createdAt, b.createdAt),
         );
-        listen<StaffMember>('staff', query(collection(db, 'staff'), limit(100)), setStaff);
+        listen<StaffMember>('staff', query(collection(db, 'staff'), limit(50)), setStaff);
         listen<AttendanceRecord>(
           'attendance',
-          query(collection(db, 'attendance'), limit(300)),
+          query(collection(db, 'attendance'), limit(100)),
           setAttendance,
           undefined,
           (a, b) => String(b.dateKey || '').localeCompare(String(a.dateKey || '')),
         );
         listen<BackupLog>(
           'backupLogs',
-          query(collection(db, 'backupLogs'), limit(50)),
+          query(collection(db, 'backupLogs'), limit(25)),
           setBackupLogs,
           (id, d) => ({
             ...(d as unknown as BackupLog),
@@ -3767,79 +3894,119 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       }
     };
 
-    // Wave 1: lightweight core operational listeners so Firestore Watch Stream completes handshake quickly
-    unsubs.push(
-      onSnapshot(
-        doc(db, 'restaurantSettings', 'default'),
-        (snap) => {
-          if (snap.exists()) {
-            const d = snap.data() as Partial<RestaurantSettings>;
-            setSettings((prev) => {
-              const merged: RestaurantSettings = {
-                ...DEFAULT_SETTINGS,
-                ...(prev.deletePinCode ? {deletePinCode: prev.deletePinCode} : {}),
-                ...(prev.openingCashPkr !== undefined ? {openingCashPkr: prev.openingCashPkr} : {}),
-                ...(prev.lastDayClosedAt ? {lastDayClosedAt: prev.lastDayClosedAt} : {}),
-                ...d,
-                customerWebUrl: (d.customerWebUrl || '').trim() || DEFAULT_SETTINGS.customerWebUrl,
-                id: 'default',
-              };
-              if (canAttachAdmin && !publicSettingsSyncedOnceRef.current) {
-                publicSettingsSyncedOnceRef.current = true;
-                void setDoc(
-                  doc(db, 'publicSettings', 'default'),
-                  toPublicSettingsDoc(merged as Partial<RestaurantSettings> & Record<string, unknown>),
-                  {merge: true},
-                ).catch(() => {});
-              }
-              return merged;
-            });
-          }
-          attachSecondaryListeners();
-        },
-        (err) => {
-          attachSecondaryListeners();
-          const code = (err as {code?: string})?.code;
-          if (code === 'unavailable' || code === 'failed-precondition' || code === 'cancelled') {
-            console.warn('Firestore settings listener waiting for network:', err.message);
-            return;
-          }
-          logFirestoreDiagnostic(OperationType.GET, 'restaurantSettings/default', err);
-        },
-      ),
-    );
-
-    listen<Floor>(
-      'floors',
-      query(collection(db, 'floors'), limit(30)),
-      setFloors,
-      undefined,
-      (a, b) => (a.sortOrder || 0) - (b.sortOrder || 0),
-    );
-    listen<DiningTable>('tables', query(collection(db, 'tables'), limit(100)), setTables);
+    // Always attach SQL live orders & printJobs polling first (independent of Firestore quota)
     const isWaiterOnlyListener = canAttachWaiter && !canAttachAdmin && !canAttachCounter;
-    listen<OrderRecord>(
-      'orders',
-      isWaiterOnlyListener
-        ? query(collection(db, 'orders'), where('orderType', '==', 'dine_in'), orderBy('createdAt', 'desc'), limit(250))
-        : query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(250)),
-      setOrders,
-      normalizeOrderDoc,
-      (a, b) => compareDateDesc(a.createdAt, b.createdAt),
-    );
-    listen<PrintJob>(
-      'printJobs',
-      query(collection(db, 'printJobs'), orderBy('createdAt', 'desc'), limit(100)),
-      setPrintJobs,
-      (id, d) => ({...(d as unknown as PrintJob), id, createdAt: toSafeIsoString(d.createdAt)}),
-      (a, b) => compareDateDesc(a.createdAt, b.createdAt),
-    );
+    const attachFirestoreOperationalListeners = () => {
+      if (quotaExceeded || isInQuotaCooldown()) {
+        quotaExceeded = true;
+        console.warn('[DeraAdmin:QuotaGuard] Using cached settings/floors/tables while Firestore quota cooldown is active.');
+        return;
+      }
+      fsUnsubs.push(
+        onSnapshot(
+          doc(db, 'restaurantSettings', 'default'),
+          (snap) => {
+            if (snap.exists()) {
+              const d = snap.data() as Partial<RestaurantSettings>;
+              setSettings((prev) => {
+                const merged: RestaurantSettings = {
+                  ...DEFAULT_SETTINGS,
+                  ...(prev.deletePinCode ? {deletePinCode: prev.deletePinCode} : {}),
+                  ...(prev.openingCashPkr !== undefined ? {openingCashPkr: prev.openingCashPkr} : {}),
+                  ...(prev.lastDayClosedAt ? {lastDayClosedAt: prev.lastDayClosedAt} : {}),
+                  ...d,
+                  customerWebUrl: (d.customerWebUrl || '').trim() || DEFAULT_SETTINGS.customerWebUrl,
+                  id: 'default',
+                };
+                try {
+                  localStorage.setItem('dera_admin_settings_cache_v1', JSON.stringify(merged));
+                } catch {
+                  // ignore
+                }
+                if (canAttachAdmin && !publicSettingsSyncedOnceRef.current) {
+                  publicSettingsSyncedOnceRef.current = true;
+                  void setDoc(
+                    doc(db, 'publicSettings', 'default'),
+                    toPublicSettingsDoc(merged as Partial<RestaurantSettings> & Record<string, unknown>),
+                    {merge: true},
+                  ).catch(() => {});
+                }
+                return merged;
+              });
+            }
+            attachSecondaryListeners();
+          },
+          (err) => {
+            const code = (err as {code?: string})?.code;
+            if (code === 'resource-exhausted' || String(err.message || '').toLowerCase().includes('quota exceeded')) {
+              tripQuotaBreaker(OperationType.GET, 'restaurantSettings/default', err);
+              return;
+            }
+            attachSecondaryListeners();
+            if (code === 'unavailable' || code === 'failed-precondition' || code === 'cancelled') {
+              console.warn('Firestore settings listener waiting for network:', err.message);
+              return;
+            }
+            logFirestoreDiagnostic(OperationType.GET, 'restaurantSettings/default', err);
+          },
+        ),
+      );
+      listen<Floor>(
+        'floors',
+        query(collection(db, 'floors'), limit(20)),
+        setFloors,
+        undefined,
+        (a, b) => (a.sortOrder || 0) - (b.sortOrder || 0),
+      );
+      listen<DiningTable>('tables', query(collection(db, 'tables'), limit(60)), setTables);
+    };
+    attachFirestoreOperationalListeners();
+    // Sync orders & printJobs directly from Cloud SQL (PostgreSQL) — zero Firestore read quota burn
+    let sqlOrdersActive = true;
+    const syncSqlOrders = async () => {
+      if (disposed || !sqlOrdersActive) return;
+      const rows = await sqlFetchOrders({
+        ...(isWaiterOnlyListener ? {orderType: 'dine_in', limit: 80} : {limit: 150}),
+      });
+      if (disposed || !rows) return;
+      const normalized = rows
+        .map((r) => normalizeOrderDoc(String(r.id || ''), r as unknown as Record<string, unknown>))
+        .sort((a, b) => compareDateDesc(a.createdAt, b.createdAt));
+      setOrders(normalized);
+      if (normalized.length >= 0) {
+        setLastSyncedAt(new Date().toISOString());
+      }
+    };
+    const syncSqlPrintJobs = async () => {
+      if (disposed || !sqlOrdersActive) return;
+      const jobs = await sqlFetchPrintJobs(60);
+      if (disposed || !jobs) return;
+      const mapped = jobs
+        .map((j) => ({
+          ...(j as unknown as PrintJob),
+          id: String(j.id || ''),
+          createdAt: toSafeIsoString((j as unknown as Record<string, unknown>).createdAt),
+        }))
+        .sort((a, b) => compareDateDesc(a.createdAt, b.createdAt));
+      setPrintJobs(mapped);
+    };
+    void syncSqlOrders();
+    void syncSqlPrintJobs();
+    const sqlPollTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void syncSqlOrders();
+      void syncSqlPrintJobs();
+    }, 4000);
+    unsubs.push(() => {
+      sqlOrdersActive = false;
+      clearInterval(sqlPollTimer);
+    });
 
-    const wave2Timer = setTimeout(attachSecondaryListeners, 600);
+    wave2Timer = setTimeout(attachSecondaryListeners, 600);
 
     return () => {
       disposed = true;
-      clearTimeout(wave2Timer);
+      if (wave2Timer) clearTimeout(wave2Timer);
       for (const u of unsubs) {
         try {
           u();
