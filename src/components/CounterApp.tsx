@@ -116,6 +116,11 @@ import {
 } from '../lib/pushNotifications';
 import {recordOpsError} from '../lib/opsDiagnostics';
 import {
+  hasSlipPrintedOnce,
+  markSlipPrintedOnce,
+  shouldBlockDuplicatePrint,
+} from '../lib/printOnceGuard';
+import {
   StaffActionButton,
   StaffLoadingScreen,
 } from './staff-ui/StaffDesignSystem';
@@ -688,7 +693,7 @@ export const CounterApp: React.FC<{
     addItemToCart(item);
   };
 
-  // Printing helper (RawBT Direct + Browser Print fallback)
+  // Strict Print-Once + Instant Local Printing helper (RawBT Direct + Browser Print fallback)
   const triggerSlipPrint = async (
     order: OrderRecord,
     slipType: 'kitchen' | 'bill',
@@ -697,6 +702,31 @@ export const CounterApp: React.FC<{
     const nowIso = new Date().toISOString();
     const orderDocId = resolveOrderDocId(order);
     const actor = user?.email || adminProfile?.email || 'counter';
+    const printTarget = {
+      orderId: orderDocId,
+      slipType,
+      orderRevision: order.orderRevision || 1,
+      addOnId:
+        slipType === 'kitchen' && order.lastAddOnId && order.notes?.includes('ADD-ON')
+          ? order.lastAddOnId
+          : undefined,
+    };
+
+    if (
+      shouldBlockDuplicatePrint({
+        target: printTarget,
+        kitchenPrintCount: order.kitchenPrintCount,
+        customerPrintCount: order.customerPrintCount,
+        explicitReprint,
+      })
+    ) {
+      pushToast(
+        'info',
+        `${slipType === 'kitchen' ? 'Kitchen KOT' : 'Bill'} already printed once for #${order.orderNumber}. Use + Add Items for new dishes.`,
+      );
+      return;
+    }
+
     const kitchenPromotion =
       slipType === 'kitchen'
         ? buildKitchenPrintTrackingPatch(order, orderDocId, nowIso)
@@ -707,6 +737,7 @@ export const CounterApp: React.FC<{
         slipType === 'kitchen'
           ? formatThermalKitchenTicket(order, paperWidth)
           : formatThermalCustomerReceipt(order, settings, {paperWidth});
+      markSlipPrintedOnce(printTarget);
       setBrowserPrintText(formatted);
       window.setTimeout(() => {
         try {
@@ -714,7 +745,7 @@ export const CounterApp: React.FC<{
         } catch {
           // ignore
         }
-      }, 120);
+      }, 80);
       void safeUpdateDoc('orders', orderDocId, {
         lastPrintedAt: nowIso,
         ...(slipType === 'kitchen'
@@ -739,7 +770,7 @@ export const CounterApp: React.FC<{
         'success',
         kitchenPromotion.shouldPromote
           ? `Kitchen Parchi printed — #${order.orderNumber} updated to Preparing.`
-          : `Opened browser print preview for #${order.orderNumber} (${slipType === 'kitchen' ? 'Kitchen Ticket' : 'Bill'}).`,
+          : `Printed #${order.orderNumber} (${slipType === 'kitchen' ? 'Kitchen KOT' : 'Bill'}).`,
       );
       return;
     }
@@ -795,6 +826,7 @@ export const CounterApp: React.FC<{
     }
 
     if (result.ok) {
+      markSlipPrintedOnce(printTarget);
       pushToast(
         'success',
         kitchenPromotion.shouldPromote
@@ -944,6 +976,7 @@ export const CounterApp: React.FC<{
                 id: orderDocId,
                 firestoreDocId: orderDocId,
                 items: addOnLines,
+                lastAddOnId: addOnId,
                 orderRevision: nextRevision,
                 notes: orderNote.trim() || `ADD-ON Table ${targetTable.number}`,
                 updatedAt: nowIso,
@@ -953,6 +986,7 @@ export const CounterApp: React.FC<{
                 id: orderDocId,
                 firestoreDocId: orderDocId,
                 items: updatedItems,
+                lastAddOnId: addOnId,
                 subtotalPkr: nextSubtotal,
                 totalPkr: nextTotal,
                 paidPkr: nextSummary.totalValidPaidPkr,
@@ -961,7 +995,7 @@ export const CounterApp: React.FC<{
                 updatedAt: nowIso,
               };
 
-        void triggerSlipPrint(printOrder, slipType, true);
+        void triggerSlipPrint(printOrder, slipType, false);
 
         setCart([]);
         setOrderNote('');
@@ -1640,20 +1674,30 @@ export const CounterApp: React.FC<{
                   Managed on Kitchen screen
                 </div>
               )}
-              <button
-                type="button"
-                onClick={() => void triggerSlipPrint(order, 'kitchen', true)}
-                className={`min-h-[44px] px-2.5 py-1.5 rounded-[var(--ds-radius-control)] font-medium text-xs cursor-pointer ${ui.neutralBtn}`}
-              >
-                Print ticket
-              </button>
+              {(() => {
+                const kotDone = hasSlipPrintedOnce({
+                  orderId: resolveOrderDocId(order),
+                  slipType: 'kitchen',
+                  orderRevision: order.orderRevision || 1,
+                }) || Number(order.kitchenPrintCount || 0) > 0;
+                return (
+                  <button
+                    type="button"
+                    disabled={kotDone}
+                    onClick={() => void triggerSlipPrint(order, 'kitchen', false)}
+                    className={`min-h-[44px] px-2.5 py-1.5 rounded-[var(--ds-radius-control)] font-semibold text-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${ui.neutralBtn}`}
+                  >
+                    {kotDone ? 'KOT Printed ✓' : 'Print KOT'}
+                  </button>
+                );
+              })()}
               <button
                 type="button"
                 onClick={() => {
                   setRejectingOrder(order);
                   setRejectReason('Item out of stock');
                 }}
-                className="min-h-[44px] px-2.5 py-1.5 rounded-[var(--ds-radius-control)] border border-[var(--ds-danger)]/35 bg-[var(--ds-danger-bg)] text-[var(--ds-danger)] font-medium text-xs cursor-pointer"
+                className="min-h-[44px] px-2.5 py-1.5 rounded-[var(--ds-radius-control)] border border-[var(--ds-danger)]/40 bg-[var(--ds-danger-bg)] text-[var(--ds-danger)] font-semibold text-xs cursor-pointer"
               >
                 Reject
               </button>
@@ -1667,7 +1711,7 @@ export const CounterApp: React.FC<{
                   type="button"
                   disabled={isBusy}
                   onClick={() => void handlePipelineTransition(order, 'READY')}
-                  className="col-span-2 min-h-[48px] px-3 py-2 rounded-[var(--ds-radius-control)] bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] font-semibold text-sm transition-opacity active:opacity-90 disabled:opacity-60 cursor-pointer"
+                  className="col-span-2 min-h-[48px] px-3 py-2 rounded-[var(--ds-radius-control)] bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] font-bold text-sm transition-opacity active:opacity-90 disabled:opacity-60 cursor-pointer"
                 >
                   {isBusy ? 'Updating...' : 'Ready'}
                 </button>
@@ -1676,20 +1720,38 @@ export const CounterApp: React.FC<{
                   Preparing on Kitchen screen
                 </div>
               )}
-              <button
-                type="button"
-                onClick={() => void triggerSlipPrint(order, 'kitchen', true)}
-                className={`min-h-[44px] px-2.5 py-1.5 rounded-[var(--ds-radius-control)] font-medium text-xs cursor-pointer ${ui.neutralBtn}`}
-              >
-                Reprint ticket
-              </button>
-              <button
-                type="button"
-                onClick={() => void triggerSlipPrint(order, 'bill', true)}
-                className={`min-h-[40px] sm:min-h-[36px] px-2.5 py-1.5 rounded-lg font-semibold text-xs transition-colors duration-150 cursor-pointer ${ui.neutralBtn}`}
-              >
-                Print Bill
-              </button>
+              {order.orderType === 'dine_in' && order.tableId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderType('dine_in');
+                    setSelectedTableId(order.tableId || '');
+                    setViewOrderModalOpen(false);
+                    setTablesModalOpen(false);
+                    pushToast('info', `Add new items for ${order.tableLabel || `#${order.orderNumber}`}.`);
+                  }}
+                  className="min-h-[44px] px-2.5 py-1.5 rounded-[var(--ds-radius-control)] bg-amber-500 text-slate-950 font-extrabold text-xs cursor-pointer"
+                >
+                  + Add Items
+                </button>
+              )}
+              {(() => {
+                const billDone = hasSlipPrintedOnce({
+                  orderId: resolveOrderDocId(order),
+                  slipType: 'bill',
+                  orderRevision: order.orderRevision || 1,
+                }) || Number(order.customerPrintCount || 0) > 0;
+                return (
+                  <button
+                    type="button"
+                    disabled={billDone}
+                    onClick={() => void triggerSlipPrint(order, 'bill', false)}
+                    className={`${order.orderType === 'dine_in' && order.tableId ? '' : 'col-span-2'} min-h-[44px] px-2.5 py-1.5 rounded-[var(--ds-radius-control)] font-semibold text-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${ui.neutralBtn}`}
+                  >
+                    {billDone ? 'Bill Printed ✓' : 'Print Bill'}
+                  </button>
+                );
+              })()}
             </>
           )}
 
@@ -1697,25 +1759,23 @@ export const CounterApp: React.FC<{
             <>
               {order.orderType === 'delivery' ? (
                 order.riderId ? (
-                  <>
-                    <div className="col-span-2 rounded-lg border border-[var(--ds-accent)]/40 bg-[var(--ds-accent)]/15 px-3 py-2 text-xs font-semibold text-[var(--ds-accent-text)] flex items-center justify-between gap-2">
-                      <span className="truncate">
-                        Assigned: {order.riderName || 'Rider'} · Waiting pickup
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setAssignRiderOrder(order)}
-                        className="shrink-0 px-2.5 py-1 rounded-md bg-[var(--ds-surface)] border border-[var(--ds-border)] text-[var(--ds-text)] text-[11px] font-bold cursor-pointer"
-                      >
-                        Reassign
-                      </button>
-                    </div>
-                  </>
+                  <div className="col-span-2 rounded-lg border border-[var(--ds-accent)]/40 bg-[var(--ds-accent)]/15 px-3 py-2 text-xs font-semibold text-[var(--ds-accent-text)] flex items-center justify-between gap-2">
+                    <span className="truncate">
+                      Assigned: {order.riderName || 'Rider'} · Waiting pickup
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAssignRiderOrder(order)}
+                      className="shrink-0 px-2.5 py-1 rounded-md bg-[var(--ds-surface)] border border-[var(--ds-border)] text-[var(--ds-text)] text-[11px] font-bold cursor-pointer"
+                    >
+                      Reassign
+                    </button>
+                  </div>
                 ) : (
                   <button
                     type="button"
                     onClick={() => setAssignRiderOrder(order)}
-                    className="col-span-2 min-h-[44px] sm:min-h-[38px] px-3 py-2 rounded-lg bg-[var(--ds-accent)] hover:opacity-90 text-[var(--ds-accent-ink)] font-semibold text-xs transition-opacity duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ds-accent)]/50 active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                    className="col-span-2 min-h-[46px] px-3 py-2 rounded-lg bg-[var(--ds-accent)] hover:opacity-90 text-[var(--ds-accent-ink)] font-bold text-sm transition-opacity duration-150 active:scale-[0.98] cursor-pointer whitespace-nowrap"
                   >
                     Assign Rider
                   </button>
@@ -1725,25 +1785,43 @@ export const CounterApp: React.FC<{
                   type="button"
                   disabled={isBusy}
                   onClick={() => void handleCompleteTakeawayOrder(order)}
-                  className="col-span-2 py-2 rounded-[11px] bg-[var(--ds-success)] text-white font-extrabold text-[11px] shadow-[0_3px_0_var(--ds-success)] active:scale-[0.97] disabled:opacity-60 cursor-pointer"
+                  className="col-span-2 min-h-[46px] py-2 rounded-[11px] bg-[var(--ds-success)] text-white font-extrabold text-xs active:scale-[0.97] disabled:opacity-60 cursor-pointer"
                 >
-                  {order.paymentStatus === 'paid' ? 'Handover & Complete' : 'Collect Cash & Complete'}
+                  {order.paymentStatus === 'paid' ? 'Handover & Complete' : 'Paid & Complete'}
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => void triggerSlipPrint(order, 'bill', true)}
-                className={`py-1.5 rounded-[11px] font-extrabold text-[11px] cursor-pointer ${ui.neutralBtn}`}
-              >
-                Print Bill
-              </button>
-              <button
-                type="button"
-                onClick={() => void triggerSlipPrint(order, 'kitchen', true)}
-                className="py-1.5 rounded-[11px] bg-[var(--ds-warning)] text-slate-950 font-extrabold text-[11px] shadow-[0_2px_0_var(--ds-warning)] cursor-pointer"
-              >
-                Kitchen Print
-              </button>
+              {order.orderType === 'dine_in' && order.tableId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderType('dine_in');
+                    setSelectedTableId(order.tableId || '');
+                    setViewOrderModalOpen(false);
+                    setTablesModalOpen(false);
+                    pushToast('info', `Add new items for ${order.tableLabel || `#${order.orderNumber}`}.`);
+                  }}
+                  className="min-h-[42px] py-1.5 rounded-[11px] bg-amber-500 text-slate-950 font-extrabold text-xs cursor-pointer"
+                >
+                  + Add Items
+                </button>
+              )}
+              {(() => {
+                const billDone = hasSlipPrintedOnce({
+                  orderId: resolveOrderDocId(order),
+                  slipType: 'bill',
+                  orderRevision: order.orderRevision || 1,
+                }) || Number(order.customerPrintCount || 0) > 0;
+                return (
+                  <button
+                    type="button"
+                    disabled={billDone}
+                    onClick={() => void triggerSlipPrint(order, 'bill', false)}
+                    className={`${order.orderType === 'dine_in' && order.tableId ? '' : 'col-span-2'} min-h-[42px] py-1.5 rounded-[11px] font-extrabold text-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${ui.neutralBtn}`}
+                  >
+                    {billDone ? 'Bill Printed ✓' : 'Print Bill'}
+                  </button>
+                );
+              })()}
             </>
           )}
 
@@ -1753,21 +1831,21 @@ export const CounterApp: React.FC<{
                 type="button"
                 disabled={isBusy}
                 onClick={() => void handleMarkOrderDelivered(order)}
-                className="col-span-2 py-2 rounded-[11px] bg-[var(--ds-success)] text-white font-extrabold text-[11px] shadow-[0_3px_0_var(--ds-success)] active:scale-[0.97] disabled:opacity-60 cursor-pointer"
+                className="col-span-2 min-h-[46px] py-2 rounded-[11px] bg-[var(--ds-success)] text-white font-extrabold text-xs active:scale-[0.97] disabled:opacity-60 cursor-pointer"
               >
                 {order.paymentStatus === 'paid' ? 'Mark Delivered & Done' : 'Delivered (COD)'}
               </button>
               <button
                 type="button"
                 onClick={() => setRiderGpsOrder(order)}
-                className="py-1.5 rounded-[11px] bg-[var(--ds-accent)] text-white font-extrabold text-[11px] cursor-pointer"
+                className="min-h-[42px] py-1.5 rounded-[11px] bg-[var(--ds-accent)] text-white font-extrabold text-xs cursor-pointer"
               >
                 Track GPS
               </button>
               <button
                 type="button"
                 onClick={() => setAssignRiderOrder(order)}
-                className={`py-1.5 rounded-[11px] font-extrabold text-[11px] cursor-pointer ${ui.neutralBtn}`}
+                className={`min-h-[42px] py-1.5 rounded-[11px] font-extrabold text-xs cursor-pointer ${ui.neutralBtn}`}
               >
                 Reassign
               </button>
@@ -1779,17 +1857,27 @@ export const CounterApp: React.FC<{
               <button
                 type="button"
                 onClick={() => openCodHandover(order)}
-                className="col-span-2 py-2 rounded-[11px] bg-[var(--ds-success)] text-white font-extrabold text-[11px] shadow-[0_3px_0_var(--ds-success)] active:scale-[0.97] cursor-pointer"
+                className="col-span-2 min-h-[46px] py-2 rounded-[11px] bg-[var(--ds-success)] text-white font-extrabold text-xs active:scale-[0.97] cursor-pointer"
               >
                 Cash Received &amp; Complete
               </button>
-              <button
-                type="button"
-                onClick={() => void triggerSlipPrint(order, 'bill', true)}
-                className={`col-span-2 py-1.5 rounded-[11px] font-extrabold text-[11px] cursor-pointer ${ui.neutralBtn}`}
-              >
-                Print Bill
-              </button>
+              {(() => {
+                const billDone = hasSlipPrintedOnce({
+                  orderId: resolveOrderDocId(order),
+                  slipType: 'bill',
+                  orderRevision: order.orderRevision || 1,
+                }) || Number(order.customerPrintCount || 0) > 0;
+                return (
+                  <button
+                    type="button"
+                    disabled={billDone}
+                    onClick={() => void triggerSlipPrint(order, 'bill', false)}
+                    className={`col-span-2 min-h-[42px] py-1.5 rounded-[11px] font-extrabold text-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${ui.neutralBtn}`}
+                  >
+                    {billDone ? 'Bill Printed ✓' : 'Print Bill'}
+                  </button>
+                );
+              })()}
             </>
           )}
         </div>
@@ -2522,6 +2610,8 @@ export const CounterApp: React.FC<{
           setOrderType('dine_in');
           setSelectedTableId(tbl.id);
           setGuestCount(tbl.guestCount || ord.guestCount || 2);
+          setViewOrderModalOpen(false);
+          setTablesModalOpen(false);
           pushToast('info', `Pick dishes to add to ${tbl.label || `Table T${tbl.number}`}.`);
         }}
         onSendCartToTable={async (tbl) => {
@@ -2529,7 +2619,7 @@ export const CounterApp: React.FC<{
           setSelectedTableId(tbl.id);
           await submitCounterOrder('kitchen', tbl.id);
         }}
-        onPrintSlip={async (ord, type, duplicate = true) => {
+        onPrintSlip={async (ord, type, duplicate = false) => {
           await triggerSlipPrint(ord, type, duplicate);
         }}
         onSettleTable={async (tbl, ord, method, discountPkr) => {

@@ -1566,6 +1566,7 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
         </div>
 
         {/* 9. Staff portals (after Terms & Conditions, before Logout — collapsed by default) */}
+        {(onOpenPortal || onOpenAdminPortal) && (
         <div
           data-testid="customer-staff-portals-section"
           className="px-4 py-3.5 space-y-3"
@@ -1656,6 +1657,7 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
             </div>
           )}
         </div>
+        )}
 
         {/* 10. Logout / Clear Local Profile */}
         <div>

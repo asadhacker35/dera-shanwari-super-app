@@ -798,13 +798,6 @@ export const WhatsAppOrderBotView: React.FC<{
                     </div>
 
                     <div className="flex flex-wrap gap-2 pt-1">
-                      <a
-                        href={`/?mode=counter&orderId=${encodeURIComponent(entry.order!.id)}`}
-                        className="px-3 py-2 rounded-xl bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] font-bold flex items-center gap-1.5"
-                      >
-                        <Printer className="w-3.5 h-3.5" />
-                        <span>Open in Counter to Print</span>
-                      </a>
                       {entry.order.customerPhone && (
                         <button
                           type="button"

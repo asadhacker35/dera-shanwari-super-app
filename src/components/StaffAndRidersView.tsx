@@ -1007,15 +1007,6 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
                             {shortageAmt > 0 ? ` · Short -${formatPkr(shortageAmt)}` : ''}
                           </div>
                         </div>
-
-                        {st !== 'received_at_counter' && (
-                          <a
-                            href={`/?mode=counter&orderId=${encodeURIComponent(a.orderId || a.orderNumber || '')}`}
-                            className="inline-flex items-center h-8 px-2.5 rounded-lg border border-[#E5E7EB] dark:border-slate-700 bg-white dark:bg-slate-800 text-[#172033] dark:text-white text-[11px] font-semibold shrink-0"
-                          >
-                            Open in Counter
-                          </a>
-                        )}
                       </div>
                     </div>
                   );
@@ -1102,14 +1093,6 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
                                   </div>
                                 )}
                               </div>
-                              {st !== 'received_at_counter' && (
-                                <a
-                                  href={`/?mode=counter&orderId=${encodeURIComponent(a.orderId || a.orderNumber || '')}`}
-                                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface-2)] text-[var(--ds-text)] hover:opacity-85 text-[11px] font-semibold"
-                                >
-                                  Open in Counter
-                                </a>
-                              )}
                             </div>
                           </td>
                         </tr>

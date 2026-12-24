@@ -33,6 +33,7 @@ import type {
   OrderRecord,
 } from '../types';
 import {formatPkr} from '../lib/format';
+import {hasSlipPrintedOnce} from '../lib/printOnceGuard';
 import {
   buildOrphanRepairPlan,
   canPerformTableAction,
@@ -140,6 +141,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
   const [createTableOpen, setCreateTableOpen] = useState(false);
   const [confirmDeleteMeta, setConfirmDeleteMeta] = useState(false);
   const [showOrphanPreview, setShowOrphanPreview] = useState(false);
+  const [showMoreActions, setShowMoreActions] = useState(false);
 
   // 8-second Undo toast state for freeing orphan table
   const [undoOrphan, setUndoOrphan] = useState<{
@@ -998,7 +1000,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                     </div>
                   )}
 
-                  {/* Quick Ops Row */}
+                  {/* Primary High-Contrast Mobile Actions (4 big tap targets max) */}
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
@@ -1007,94 +1009,11 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                         setActiveTableId(null);
                         onClose();
                       }}
-                      className="py-2.5 rounded-xl bg-amber-500 text-slate-950 font-black cursor-pointer"
+                      className="min-h-[48px] py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-sm cursor-pointer active:scale-[0.98]"
                     >
                       + Add Items
                     </button>
-                    <button
-                      type="button"
-                      disabled={busyAction}
-                      onClick={() =>
-                        void runAction('table_mark_served', () => onMarkServed(activeState.table, activeState.activeOrder!))
-                      }
-                      className={`py-2.5 rounded-xl border font-bold flex items-center justify-center gap-1 cursor-pointer ${btnNeutral}`}
-                    >
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>{activeState.activeOrder.isServed ? 'Served ✓' : 'Mark Served'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void onPrintSlip(activeState.activeOrder!, 'kitchen', true)}
-                      className="py-2 rounded-xl bg-yellow-500 text-slate-950 font-extrabold flex items-center justify-center gap-1 cursor-pointer"
-                    >
-                      <Printer className="w-3.5 h-3.5" />
-                      <span>Kitchen KOT</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void onPrintSlip(activeState.activeOrder!, 'bill', true)}
-                      className="py-2 rounded-xl bg-sky-500 text-white font-extrabold flex items-center justify-center gap-1 cursor-pointer"
-                    >
-                      <Printer className="w-3.5 h-3.5" />
-                      <span>Print Bill</span>
-                    </button>
-                  </div>
-
-                  {/* Table Reorg Actions */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setSubMode('transfer')}
-                      className={`py-2 rounded-lg border font-bold flex items-center justify-center gap-1 cursor-pointer ${btnNeutral}`}
-                    >
-                      <ArrowRightLeft className="w-3 h-3" />
-                      <span>Transfer</span>
-                    </button>
-                    {can('merge') && (
-                      <button
-                        type="button"
-                        onClick={() => setSubMode('merge')}
-                        className={`py-2 rounded-lg border font-bold flex items-center justify-center gap-1 cursor-pointer ${btnNeutral}`}
-                      >
-                        <GitMerge className="w-3 h-3" />
-                        <span>Merge</span>
-                      </button>
-                    )}
-                    {can('split_bill') && (
-                      <button
-                        type="button"
-                        onClick={() => setSubMode('split')}
-                        className={`py-2 rounded-lg border font-bold flex items-center justify-center gap-1 cursor-pointer ${btnNeutral}`}
-                      >
-                        <Scissors className="w-3 h-3" />
-                        <span>Split</span>
-                      </button>
-                    )}
-                    {can('move_item') && (
-                      <button
-                        type="button"
-                        onClick={() => setSubMode('move_item')}
-                        className={`py-2 rounded-lg border font-bold flex items-center justify-center gap-1 cursor-pointer ${btnNeutral}`}
-                      >
-                        <ArrowRightLeft className="w-3 h-3" />
-                        <span>Move Item</span>
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Settlement & Danger Row */}
-                  <div className="grid grid-cols-2 gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onBumpTable(activeState.table, activeState.activeOrder!);
-                        setActiveTableId(null);
-                      }}
-                      className="py-2.5 rounded-xl bg-red-600 text-white font-extrabold cursor-pointer"
-                    >
-                      Bump Table
-                    </button>
-                    {can('settle') && (
+                    {can('settle') ? (
                       <button
                         type="button"
                         onClick={() => {
@@ -1119,13 +1038,14 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                             updatedAt: new Date().toISOString(),
                           };
 
-                          // Instant UI update & close — zero waiting on network roundtrips
+                          // Instant offline-first local clear & close — syncs automatically to Admin
                           onPatchLocalTables?.([{tableId: targetTbl.id, patch: clearedPatch}]);
                           setActiveTableId(null);
                           setSubMode('main');
+                          setShowMoreActions(false);
 
                           if (!targetOrd) {
-                            pushToast('info', `${getTableDisplayLabel(targetTbl)} had no open order and has been freed.`);
+                            pushToast('info', `${getTableDisplayLabel(targetTbl)} cleared.`);
                             void onLocalTableUpdate(targetTbl.id, {
                               status: 'free',
                               activeOrderId: '',
@@ -1150,21 +1070,147 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                             pushToast('error', formatActionableOpsError('table_settle', err));
                           });
                         }}
-                        className="py-2.5 rounded-xl bg-[var(--ds-success)] hover:opacity-90 active:scale-[0.98] transition-transform text-white font-bold cursor-pointer"
+                        className="min-h-[48px] py-2.5 rounded-xl bg-[var(--ds-success)] hover:opacity-90 active:scale-[0.98] transition-transform text-white font-black text-sm cursor-pointer"
                       >
                         Paid &amp; Clear
                       </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() =>
+                          void runAction('table_mark_served', () => onMarkServed(activeState.table, activeState.activeOrder!))
+                        }
+                        className={`min-h-[48px] py-2.5 rounded-xl border font-bold flex items-center justify-center gap-1 cursor-pointer ${btnNeutral}`}
+                      >
+                        <Check className="w-4 h-4 text-emerald-400" />
+                        <span>{activeState.activeOrder.isServed ? 'Served ✓' : 'Mark Served'}</span>
+                      </button>
                     )}
+                    {(() => {
+                      const ordDocId = activeState.activeOrder!.firestoreDocId || activeState.activeOrder!.id;
+                      const kotPrinted =
+                        hasSlipPrintedOnce({
+                          orderId: ordDocId,
+                          slipType: 'kitchen',
+                          orderRevision: activeState.activeOrder!.orderRevision || 1,
+                        }) || Number(activeState.activeOrder!.kitchenPrintCount || 0) > 0;
+                      const billPrinted =
+                        hasSlipPrintedOnce({
+                          orderId: ordDocId,
+                          slipType: 'bill',
+                          orderRevision: activeState.activeOrder!.orderRevision || 1,
+                        }) || Number(activeState.activeOrder!.customerPrintCount || 0) > 0;
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            disabled={kotPrinted}
+                            onClick={() => void onPrintSlip(activeState.activeOrder!, 'kitchen', false)}
+                            className="min-h-[44px] py-2 rounded-xl bg-yellow-400 text-slate-950 font-extrabold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
+                          >
+                            <Printer className="w-4 h-4" />
+                            <span>{kotPrinted ? 'KOT Printed ✓' : 'Kitchen KOT'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={billPrinted}
+                            onClick={() => void onPrintSlip(activeState.activeOrder!, 'bill', false)}
+                            className="min-h-[44px] py-2 rounded-xl bg-sky-600 text-white font-extrabold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
+                          >
+                            <Printer className="w-4 h-4" />
+                            <span>{billPrinted ? 'Bill Printed ✓' : 'Print Bill'}</span>
+                          </button>
+                        </>
+                      );
+                    })()}
                   </div>
-                  {can('force_free') && (
-                    <button
-                      type="button"
-                      onClick={() => setSubMode('force_free')}
-                      className="w-full py-2 rounded-xl border border-red-500/40 text-red-700 dark:text-red-400 hover:bg-red-500/10 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
+
+                  {/* Secondary Table Controls (collapsed by default to keep mobile UI ultra-simple) */}
+                  <button
+                    type="button"
+                    onClick={() => setShowMoreActions((v) => !v)}
+                    className={`w-full min-h-[38px] rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${btnNeutral}`}
+                  >
+                    <span>{showMoreActions ? 'Hide Extra Actions' : 'More Table Actions'}</span>
+                  </button>
+
+                  {showMoreActions && (
+                    <div className="space-y-2 pt-1">
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() =>
+                            void runAction('table_mark_served', () => onMarkServed(activeState.table, activeState.activeOrder!))
+                          }
+                          className={`min-h-[40px] py-2 rounded-xl border font-bold flex items-center justify-center gap-1 cursor-pointer ${btnNeutral}`}
+                        >
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>{activeState.activeOrder.isServed ? 'Served ✓' : 'Mark Served'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onBumpTable(activeState.table, activeState.activeOrder!);
+                            setActiveTableId(null);
+                          }}
+                          className="min-h-[40px] py-2 rounded-xl bg-red-600 text-white font-extrabold cursor-pointer"
+                        >
+                          Bump Table
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSubMode('transfer')}
+                          className={`py-2 rounded-lg border font-bold flex items-center justify-center gap-1 cursor-pointer ${btnNeutral}`}
+                        >
+                          <ArrowRightLeft className="w-3 h-3" />
+                          <span>Transfer</span>
+                        </button>
+                        {can('merge') && (
+                          <button
+                            type="button"
+                            onClick={() => setSubMode('merge')}
+                            className={`py-2 rounded-lg border font-bold flex items-center justify-center gap-1 cursor-pointer ${btnNeutral}`}
+                          >
+                            <GitMerge className="w-3 h-3" />
+                            <span>Merge</span>
+                          </button>
+                        )}
+                        {can('split_bill') && (
+                          <button
+                            type="button"
+                            onClick={() => setSubMode('split')}
+                            className={`py-2 rounded-lg border font-bold flex items-center justify-center gap-1 cursor-pointer ${btnNeutral}`}
+                          >
+                            <Scissors className="w-3 h-3" />
+                            <span>Split</span>
+                          </button>
+                        )}
+                        {can('move_item') && (
+                          <button
+                            type="button"
+                            onClick={() => setSubMode('move_item')}
+                            className={`py-2 rounded-lg border font-bold flex items-center justify-center gap-1 cursor-pointer ${btnNeutral}`}
+                          >
+                            <ArrowRightLeft className="w-3 h-3" />
+                            <span>Move Item</span>
+                          </button>
+                        )}
+                      </div>
+                      {can('force_free') && (
+                        <button
+                          type="button"
+                          onClick={() => setSubMode('force_free')}
+                          className="w-full py-2 rounded-xl border border-red-500/40 text-red-700 dark:text-red-400 hover:bg-red-500/10 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
                       <span>Force Free Table (Requires Reason)</span>
                     </button>
+                  )}
+                    </div>
                   )}
                 </div>
               )}

@@ -339,10 +339,7 @@ export default function App() {
         <OfflineBanner />
         <Suspense fallback={<PortalLoadingFallback label="Opening kitchen screen..." />}>
           <AdminDataProvider disableAutoPrint>
-            <KitchenDisplayView
-              onBackToCustomer={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
-              onSwitchPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
-            />
+            <KitchenDisplayView />
           </AdminDataProvider>
         </Suspense>
       </ErrorBoundary>
@@ -355,11 +352,7 @@ export default function App() {
         <OfflineBanner />
         {quotaBanner}
         <Suspense fallback={<PortalLoadingFallback label="Opening Rider app..." />}>
-          <RiderApp
-            onExploreDemo={() => enterDemoPortal('rider')}
-            onBackToCustomer={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
-            onSwitchPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
-          />
+          <RiderApp onExploreDemo={() => enterDemoPortal('rider')} />
         </Suspense>
       </ErrorBoundary>
     );
@@ -372,11 +365,7 @@ export default function App() {
         {quotaBanner}
         <Suspense fallback={<PortalLoadingFallback label="Opening Counter POS..." />}>
           <AdminDataProvider disableAutoPrint>
-            <CounterApp
-              onExploreDemo={() => enterDemoPortal('counter')}
-              onOpenCustomerMenu={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
-              onSwitchPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
-            />
+            <CounterApp onExploreDemo={() => enterDemoPortal('counter')} />
           </AdminDataProvider>
         </Suspense>
       </ErrorBoundary>
@@ -390,11 +379,7 @@ export default function App() {
         {quotaBanner}
         <Suspense fallback={<PortalLoadingFallback label="Opening Waiter terminal..." />}>
           <AdminDataProvider disableAutoPrint>
-            <WaiterApp
-              onExploreDemo={() => enterDemoPortal('waiter')}
-              onBackToCustomer={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
-              onSwitchPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
-            />
+            <WaiterApp onExploreDemo={() => enterDemoPortal('waiter')} />
           </AdminDataProvider>
         </Suspense>
       </ErrorBoundary>
@@ -407,10 +392,7 @@ export default function App() {
         <OfflineBanner />
         {quotaBanner}
         <Suspense fallback={<PortalLoadingFallback label="Loading menu..." />}>
-          <CustomerApp
-            onOpenAdminPortal={ENV_APP_MODE === 'dual' ? () => switchMode('admin') : undefined}
-            onOpenPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
-          />
+          <CustomerApp />
         </Suspense>
       </ErrorBoundary>
     );
@@ -422,13 +404,7 @@ export default function App() {
       {quotaBanner}
       <Suspense fallback={<PortalLoadingFallback label="Opening Admin Center..." />}>
         <AdminDataProvider disableAutoPrint>
-          <AdminAppShell
-            onOpenCustomerStorefront={ENV_APP_MODE === 'dual' ? () => switchMode('customer') : undefined}
-            onOpenRiderApp={ENV_APP_MODE === 'dual' ? () => switchMode('rider') : undefined}
-            onOpenCounterApp={ENV_APP_MODE === 'dual' ? () => switchMode('counter') : undefined}
-            onSwitchPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
-            onExploreDemo={() => enterDemoPortal('admin')}
-          />
+          <AdminAppShell onExploreDemo={() => enterDemoPortal('admin')} />
         </AdminDataProvider>
       </Suspense>
     </ErrorBoundary>

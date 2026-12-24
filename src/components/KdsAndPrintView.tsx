@@ -388,12 +388,6 @@ export const KdsAndPrintView: React.FC = () => {
                         ? 'Awaiting rider in Counter'
                         : 'Managed in Counter'}
                   </span>
-                  <a
-                    href="./?mode=counter"
-                    className="font-medium text-[var(--ds-accent-text)] hover:underline whitespace-nowrap"
-                  >
-                    Open in Counter
-                  </a>
                 </div>
               </div>
             );

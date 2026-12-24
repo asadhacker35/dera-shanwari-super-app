@@ -753,8 +753,23 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const settledOrderGuardsRef = useRef<Map<string, number>>(new Map());
   const freedTableGuardsRef = useRef<Map<string, {orderIds: Set<string>; expiresAt: number}>>(new Map());
 
+  // Instant zero-loading launch for standalone Counter POS & Waiter App when cached session exists
+  const hasCachedCounterSession = Boolean(
+    initialCachedSession &&
+      hasCachedCounterAccess({
+        uid: initialCachedSession.uid,
+        email: initialCachedSession.email,
+        name: initialCachedSession.name,
+        role: initialCachedSession.role,
+        roles: initialCachedSession.roles,
+        canManageOffers: initialCachedSession.canManageOffers,
+        canReleaseTables: initialCachedSession.canReleaseTables,
+        active: initialCachedSession.active,
+      }),
+  );
+
   const [authReady, setAuthReady] = useState<boolean>(
-    () => disableAutoPrint && hasCachedWaiterSession,
+    () => disableAutoPrint && (hasCachedWaiterSession || hasCachedCounterSession),
   );
   const [superAdminClaim, setSuperAdminClaim] = useState<boolean | null>(null);
   const [user, setUser] = useState<User | null>(null);
