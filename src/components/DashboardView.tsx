@@ -26,7 +26,13 @@ import {
   X,
 } from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
-import {formatKarachiTime, formatPkr, toSafeDate} from '../lib/format';
+import {formatKarachiTime, formatPkr, getKarachiDateKey, toSafeDate} from '../lib/format';
+import {
+  filterCustomSalesByDate,
+  isDrawerCashExpense,
+  resolveEffectiveOpeningCashPkr,
+  sumCustomSales,
+} from '../lib/cashDrawerCalculations';
 import {getOfferStatusLabel} from '../lib/offers';
 import {resolveCounterBoardStage} from '../lib/orderStateMachine';
 import {computeAccurateDailyRevenue} from '../lib/revenueAccuracy';
@@ -35,7 +41,8 @@ import {resolveTableState} from '../lib/tableOperations';
 import {TableFloorPlan} from './tables/TableFloorPlan';
 import {Table3DRenderer} from './tables/Table3DRenderer';
 import {TableCustomizerModal} from './tables/TableCustomizerModal';
-import type {AdminTab, DiningTable, OrderRecord} from '../types';
+import {CustomSaleModal} from './CustomSaleModal';
+import type {AdminTab, CustomSaleRecord, DiningTable, OrderRecord} from '../types';
 
 interface DashboardViewProps {
   onNavigate: (tab: AdminTab) => void;
@@ -43,6 +50,7 @@ interface DashboardViewProps {
 
 export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
   const {
+    user,
     orders,
     tables,
     floors,
@@ -51,6 +59,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
     riderAssignments,
     printJobs,
     expenses,
+    cashSessions,
+    customSales,
     deviceSyncStates,
     authorizedEmails,
     dailyOffers,
@@ -73,6 +83,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
 
   const canManageTables = Boolean(isOwner || isAuthorizedAdmin);
   const [selectedInspectorTableId, setSelectedInspectorTableId] = useState<string | null>(null);
+  const [showCustomSaleModal, setShowCustomSaleModal] = useState(false);
   const [customizerState, setCustomizerState] = useState<
     {mode: 'create'} | {mode: 'edit'; table: DiningTable} | null
   >(null);
@@ -91,6 +102,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
   const todayOrders = revenueSummary.dailyOrders;
   const visiblePipelineOrders = revenueSummary.visiblePipelineOrders;
 
+  const todayKey = getKarachiDateKey();
+  const todayCustomTotals = useMemo(
+    () => sumCustomSales(filterCustomSalesByDate(customSales, todayKey)),
+    [customSales, todayKey],
+  );
+  const openingCashPkr = useMemo(
+    () => resolveEffectiveOpeningCashPkr(settings, cashSessions),
+    [settings, cashSessions],
+  );
+
   const todayExpensesPkr = useMemo(
     () =>
       expenses
@@ -98,13 +119,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
         .reduce((sum, e) => sum + (Number(e.amountPkr) || 0), 0),
     [expenses, cycleStartMs],
   );
+  const todayDrawerExpensesPkr = useMemo(
+    () =>
+      expenses
+        .filter((e) => (e.dateKey || getKarachiDateKey(e.createdAt)) === todayKey && isDrawerCashExpense(e))
+        .reduce((sum, e) => sum + (Number(e.amountPkr) || 0), 0),
+    [expenses, todayKey],
+  );
 
   const metrics = useMemo(() => {
     const nowMs = Date.now();
     const validOrdersCount = revenueSummary.validOrdersCount;
-    const grossSalesPkr = revenueSummary.verifiedRevenuePkr;
-    const cashSalesPkr = revenueSummary.cashCollectedPkr;
-    const onlineSalesPkr = revenueSummary.onlineCollectedPkr;
+    const grossSalesPkr = revenueSummary.verifiedRevenuePkr + todayCustomTotals.totalPkr;
+    const cashSalesPkr = revenueSummary.cashCollectedPkr + todayCustomTotals.cashPkr;
+    const onlineSalesPkr = revenueSummary.onlineCollectedPkr + todayCustomTotals.digitalPkr;
+    const cashInDrawerPkr = openingCashPkr + cashSalesPkr - todayDrawerExpensesPkr;
     const pendingPaymentsPkr = revenueSummary.pendingUnpaidPkr;
     const pendingPaymentsCount = revenueSummary.pendingUnpaidCount;
 
@@ -172,6 +201,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
       grossSalesPkr,
       cashSalesPkr,
       onlineSalesPkr,
+      cashInDrawerPkr,
       pendingPaymentsPkr,
       pendingPaymentsCount,
       netAfterExpensesPkr: grossSalesPkr - todayExpensesPkr,
@@ -197,6 +227,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
     todayOrders,
     visiblePipelineOrders,
     todayExpensesPkr,
+    todayDrawerExpensesPkr,
+    todayCustomTotals,
+    openingCashPkr,
     orders,
     printJobs,
     riderAssignments,
@@ -294,6 +327,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
     pushToast('success', `Deleted ${target ? `Table ${target.table.number}` : 'table'}.`);
     setCustomizerState(null);
     setSelectedInspectorTableId(null);
+  };
+
+  const handleSaveDashboardCustomSale = async (record: CustomSaleRecord) => {
+    await safeSetDoc('customSales', record.id, record as unknown as Record<string, unknown>);
+    pushToast('success', `Custom sale saved: ${formatPkr(record.amountPkr)} (${record.paymentMethod}).`);
   };
 
   const operationalStatus = useMemo(() => {
@@ -402,6 +440,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {canManageTables && (
+            <button
+              type="button"
+              data-testid="dashboard-add-custom-sale-btn"
+              onClick={() => setShowCustomSaleModal(true)}
+              className="min-h-[36px] px-3 rounded-[var(--ds-radius-control)] bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Custom Sale</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onNavigate('counter_monitor')}
@@ -446,30 +495,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
             ) : (
               <>
                 Net: <strong className="text-emerald-600 dark:text-emerald-400">{formatPkr(metrics.netAfterExpensesPkr)}</strong> · Exp {formatPkr(todayExpensesPkr)}
+                {todayCustomTotals.totalPkr > 0 ? ` · Custom +${formatPkr(todayCustomTotals.totalPkr)}` : ''}
               </>
             )}
           </div>
         </div>
 
-        {/* Cash Collection */}
-        <div className="bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs">
+        {/* Cash Collection & Drawer Balance */}
+        <button
+          type="button"
+          onClick={() => onNavigate('finance')}
+          className="text-left bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 hover:border-blue-400 dark:hover:border-blue-500/50 rounded-xl p-4 shadow-xs transition cursor-pointer"
+        >
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-            <span>Cash Collection</span>
+            <span>Cash in Drawer</span>
             <Banknote className="w-4 h-4 text-amber-600 dark:text-amber-400" />
           </div>
           <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1">
-            {ordersSyncFailedEmpty ? '—' : formatPkr(metrics.cashSalesPkr)}
+            {ordersSyncFailedEmpty ? '—' : formatPkr(metrics.cashInDrawerPkr)}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
             {ordersSyncFailedEmpty ? (
               <span className="text-red-600 dark:text-rose-400 font-semibold">Unavailable (sync failed)</span>
             ) : (
               <>
-                Digital: <strong className="text-slate-800 dark:text-slate-200">{formatPkr(metrics.onlineSalesPkr)}</strong> · COD Held {formatPkr(metrics.codPendingPkr)}
+                Open {formatPkr(openingCashPkr)} · Cash {formatPkr(metrics.cashSalesPkr)} · Digital{' '}
+                <strong className="text-slate-800 dark:text-slate-200">{formatPkr(metrics.onlineSalesPkr)}</strong>
               </>
             )}
           </div>
-        </div>
+        </button>
 
         {/* Pending Payments */}
         <button
@@ -1057,6 +1112,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
           onDelete={handleDeleteAdminTable}
         />
       )}
+
+      <CustomSaleModal
+        open={showCustomSaleModal}
+        defaultDateKey={todayKey}
+        actorEmail={user?.email || 'admin'}
+        onClose={() => setShowCustomSaleModal(false)}
+        onSave={handleSaveDashboardCustomSale}
+      />
     </div>
   );
 };
