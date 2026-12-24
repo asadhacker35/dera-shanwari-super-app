@@ -49,6 +49,7 @@ import {
   limit,
   onSnapshot,
   query,
+  serverTimestamp,
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
@@ -90,6 +91,7 @@ import {
 import {CATEGORY_DISH_FALLBACKS, resolveDishDisplayImage, resolveDishFallbackImage} from '../lib/dishAssets';
 import {
   buildServerOrderCreatePayload,
+  cancelCustomerOrderOnServer,
   submitCustomerOrderToServer,
   type ServerOrderCreatePayload,
 } from '../lib/customerOrderClient';
@@ -676,12 +678,16 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
           : profile.mapUrl
         : undefined;
 
+      const currentUid = auth.currentUser?.uid;
+      if (!currentUid) return;
+
       try {
         const customerDocId = `cust_${sanitizeId(normalizedPhone)}`;
         await setDoc(
           doc(db, 'customers', customerDocId),
           {
             id: customerDocId,
+            customerUid: currentUid,
             phone: normalizedPhone.slice(0, 32),
             name: cleanName.slice(0, 120),
             ...(profile.address.trim() ? {address: profile.address.trim().slice(0, 400)} : {}),
@@ -1594,8 +1600,10 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       paymentStatus: isDigitalProofProvided ? 'verification_pending' : 'unpaid',
       paymentVerificationStatus,
       codCollectionStatus,
+      ...(auth.currentUser?.uid ? {customerUid: auth.currentUser.uid} : {}),
       notes: combinedNote.slice(0, 300),
       createdAt: nowIso,
+      createdAtTs: serverTimestamp(),
       updatedAt: nowIso,
     };
 
@@ -1632,6 +1640,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       orderNumber,
       orderType,
       status: 'pending',
+      ...(auth.currentUser?.uid ? {customerUid: auth.currentUser.uid} : {}),
       paymentMethod: paymentMethodLabel,
       paymentStatus: isDigitalProofProvided ? 'verification_pending' : 'unpaid',
       paymentVerificationStatus,
@@ -1645,6 +1654,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       typeof savedProfile.lng === 'number'
         ? {deliveryLat: savedProfile.lat, deliveryLng: savedProfile.lng}
         : {}),
+      createdAtTs: serverTimestamp(),
       updatedAt: nowIso,
     };
 
@@ -1867,18 +1877,33 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     setCancellingOrder(true);
     try {
       const nowIso = new Date().toISOString();
-      await updateDoc(doc(db, 'orders', orderId), {
-        status: 'cancelled',
-        operationalState: 'CANCELLED',
-        cancelReason: 'Cancelled by customer within 5-minute window',
-        cancelledAt: nowIso,
-        updatedAt: nowIso,
+      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
+      const serverCancel = await cancelCustomerOrderOnServer({
+        orderId,
+        reason: 'Cancelled by customer within 5-minute window',
+        idToken,
       });
-      await setDoc(
-        doc(db, 'publicOrderTracking', orderId),
-        {status: 'cancelled', updatedAt: nowIso},
-        {merge: true},
-      ).catch(() => {});
+
+      if (!serverCancel.ok) {
+        if (!serverCancel.fallbackAllowed) {
+          showToast(serverCancel.error || 'Unable to cancel order.');
+          return;
+        }
+        // Fallback when backend Admin SDK is unavailable: Firestore rules still enforce ownership + 5-min window
+        await updateDoc(doc(db, 'orders', orderId), {
+          status: 'cancelled',
+          operationalState: 'CANCELLED',
+          cancelReason: 'Cancelled by customer within 5-minute window',
+          cancelledAt: nowIso,
+          updatedAt: nowIso,
+        });
+        await setDoc(
+          doc(db, 'publicOrderTracking', orderId),
+          {status: 'cancelled', updatedAt: nowIso},
+          {merge: true},
+        ).catch(() => {});
+      }
+
       setOrderHistory(updateLocalOrderStatus(orderId, 'cancelled'));
       setLiveTracking((prev) => (prev ? {...prev, status: 'cancelled'} : prev));
       showToast('Order cancelled within 5-minute window.');

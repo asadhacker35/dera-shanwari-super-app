@@ -177,17 +177,20 @@ service cloud.firestore {
         && data.items.size() > 0
         && data.items.size() <= 150
         && data.totalPkr is number
-        && data.totalPkr >= 0
+        && data.totalPkr > 0
         && data.totalPkr <= 5000000
+        && (!('paidPkr' in data) || (data.paidPkr is number && data.paidPkr == 0))
         && data.status in ['new', 'pending']
-        && (!('paymentStatus' in data) || data.paymentStatus in ['unpaid', 'verification_pending', 'pending']);
+        && (!('paymentStatus' in data) || data.paymentStatus in ['unpaid', 'verification_pending', 'pending'])
+        && (!isSignedIn() || !('customerUid' in data) || data.customerUid == request.auth.uid);
     }
 
     function isValidPublicTrackingWrite(data) {
       return data.keys().hasAll(['orderNumber', 'status'])
         && isValidNonEmptyString(data.orderNumber, 80)
-        && data.status is string
-        && data.status.size() <= 40;
+        && data.status in ['new', 'pending']
+        && (!('paidPkr' in data) || (data.paidPkr is number && data.paidPkr == 0))
+        && (!isSignedIn() || !('customerUid' in data) || data.customerUid == request.auth.uid);
     }
 
     function isValidCustomerProfileWrite(data) {
@@ -211,16 +214,21 @@ service cloud.firestore {
         && data.customerUid == request.auth.uid;
     }
 
+    function isWithinCustomerCancelWindow(data) {
+      return !('createdAtTs' in data)
+        || (data.createdAtTs is timestamp && request.time <= data.createdAtTs + duration.value(5, 'm'));
+    }
+
     // 1. Connectivity probe document (read-only public health ping)
     match /test/connection {
       allow get: if true;
       allow list, write: if false;
     }
 
-    // 2. Staff RBAC & Admin ACL
+    // 2. Staff RBAC & Admin ACL (Owner-only mutations; strict self/Admin reads)
     match /authorizedEmails/{emailId} {
-      allow get: if isAdmin() || isCounter() || (hasVerifiedEmail() && callerEmail() == emailId.lower());
-      allow list: if isAdmin() || isCounter();
+      allow get: if isAdmin() || (hasVerifiedEmail() && callerEmail() == emailId.lower());
+      allow list: if isAdmin();
       allow create, update, delete: if isOwner();
     }
 
@@ -244,13 +252,13 @@ service cloud.firestore {
     }
 
     match /settings/{docId} {
-      allow get, list: if isStaff();
+      allow get, list: if isAdmin() || isCounter() || isWaiter();
       allow create, update: if isAdmin();
       allow delete: if isOwner();
     }
 
     match /restaurantSettings/{docId} {
-      allow get, list: if isStaff();
+      allow get, list: if isAdmin() || isCounter() || isWaiter();
       allow create, update: if isAdmin();
       allow delete: if isOwner();
       // Kept owner-only private PIN document
@@ -299,12 +307,20 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // 5. Orders & immutable event timeline
+    // 5. Orders & immutable event timeline (server-authoritative customer orders + strict role isolation)
     match /orders/{orderId} {
-      allow get: if isStaff() || isOwningCustomer(resource.data);
-      allow list: if isStaff() || isOwningCustomer(resource.data);
+      allow get: if isAdmin()
+        || isCounter()
+        || isWaiter()
+        || (isRider() && resource.data.riderId == request.auth.uid)
+        || isOwningCustomer(resource.data);
+      allow list: if isAdmin()
+        || isCounter()
+        || isWaiter()
+        || (isRider() && resource.data.riderId == request.auth.uid)
+        || isOwningCustomer(resource.data);
       // Close direct customer orders create (use POST /api/orders/create server Admin SDK or authenticated staff)
-      allow create: if isStaff() && request.resource.data.totalPkr is number && request.resource.data.totalPkr >= 0;
+      allow create: if isStaff() && !isRider() && request.resource.data.totalPkr is number && request.resource.data.totalPkr >= 0;
       allow update: if isCounter()
         || (
           isWaiter()
@@ -316,6 +332,12 @@ service cloud.firestore {
           && resource.data.riderId == request.auth.uid
           && request.resource.data.diff(resource.data).affectedKeys()
             .hasOnly(['status', 'operationalState', 'riderAcceptedAt', 'dispatchedAt', 'deliveredAt', 'completedAt', 'completedBy', 'riderFailureReason', 'codCollectedPkr', 'codCollectedByRiderPkr', 'codCollectionStatus', 'updatedAt'])
+          && (!('status' in request.resource.data.diff(resource.data).affectedKeys())
+            || request.resource.data.status in ['ready', 'dispatched', 'delivered', 'completed'])
+          && (!('codCollectedPkr' in request.resource.data.diff(resource.data).affectedKeys())
+            || (request.resource.data.codCollectedPkr is number && request.resource.data.codCollectedPkr >= 0 && request.resource.data.codCollectedPkr <= resource.data.totalPkr))
+          && (!('codCollectedByRiderPkr' in request.resource.data.diff(resource.data).affectedKeys())
+            || (request.resource.data.codCollectedByRiderPkr is number && request.resource.data.codCollectedByRiderPkr >= 0 && request.resource.data.codCollectedByRiderPkr <= resource.data.totalPkr))
           && (
             request.resource.data.status != 'completed'
             || resource.data.paymentStatus == 'paid'
@@ -323,14 +345,27 @@ service cloud.firestore {
           )
         )
         || (
+          // Customer payment proof resubmission ONLY (cannot mark paid or tamper totals)
           isOwningCustomer(resource.data)
+          && resource.data.paymentStatus != 'paid'
+          && !(resource.data.status in ['completed', 'delivered', 'cancelled'])
           && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['transactionId', 'paymentProofUrl', 'paymentVerificationStatus', 'paymentStatus', 'status', 'operationalState', 'cancelReason', 'cancelledAt', 'items', 'totalPkr', 'subtotalPkr', 'guestCount', 'notes', 'updatedAt'])
+            .hasOnly(['transactionId', 'paymentProofUrl', 'paymentVerificationStatus', 'paymentStatus', 'updatedAt'])
+          && request.resource.data.paymentStatus == 'verification_pending'
+        )
+        || (
+          // Customer self-cancellation ONLY within 5-minute window while still new/pending
+          isOwningCustomer(resource.data)
+          && resource.data.status in ['new', 'pending']
+          && isWithinCustomerCancelWindow(resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'operationalState', 'cancelReason', 'cancelledAt', 'updatedAt'])
+          && request.resource.data.status == 'cancelled'
         );
       allow delete: if isOwner();
 
       match /events/{eventId} {
-        allow get, list: if isStaff();
+        allow get, list: if isAdmin() || isCounter() || isWaiter();
         allow create: if isStaff();
         allow update: if false;
         // Allow owner to delete event history during order-history wipe
@@ -341,15 +376,33 @@ service cloud.firestore {
     // 6. Non-PII public order tracking (get by exact orderId only; writes tightened to staff/server only)
     match /publicOrderTracking/{orderId} {
       allow get: if true;
-      allow list: if isStaff();
+      allow list: if isAdmin() || isCounter() || isWaiter();
       allow create, update: if isStaff();
       allow delete: if isOwner();
     }
 
-    // 7. Customers & reviews
+    // 7. Customers & reviews (strict self-owned profile writes; no financial field tampering)
     match /customers/{customerId} {
-      allow get, list: if isAdmin() || isCounter();
-      allow create, update: if isAdmin() || isCounter() || isValidCustomerProfileWrite(request.resource.data);
+      allow get: if isAdmin() || isCounter() || isOwningCustomer(resource.data);
+      allow list: if isAdmin() || isCounter();
+      allow create: if isAdmin()
+        || isCounter()
+        || (
+          isSignedIn()
+          && request.resource.data.customerUid == request.auth.uid
+          && isValidCustomerProfileWrite(request.resource.data)
+          && request.resource.data.keys()
+            .hasOnly(['id', 'customerUid', 'phone', 'name', 'address', 'deliveryInstructions', 'addressLabel', 'lastLat', 'lastLng', 'locationMapUrl', 'locationUpdatedAt', 'websiteLoggedIn', 'loggedInAt', 'lastOrderAt', 'updatedAt'])
+        );
+      allow update: if isAdmin()
+        || isCounter()
+        || (
+          isOwningCustomer(resource.data)
+          && request.resource.data.customerUid == resource.data.customerUid
+          && isValidCustomerProfileWrite(request.resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['phone', 'name', 'address', 'deliveryInstructions', 'addressLabel', 'lastLat', 'lastLng', 'locationMapUrl', 'locationUpdatedAt', 'websiteLoggedIn', 'loggedInAt', 'lastOrderAt', 'updatedAt'])
+        );
       allow delete: if isOwner();
     }
 
@@ -365,7 +418,7 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
-    // 8. Riders, Waiters & Delivery Assignments (strict self-isolation)
+    // 8. Riders, Waiters & Delivery Assignments (strict self-isolation; no privilege escalation)
     match /riders/{riderId} {
       allow get: if isAdmin() || isCounter() || (isSignedIn() && request.auth.uid == riderId);
       allow list: if isAdmin() || isCounter();
@@ -381,6 +434,9 @@ service cloud.firestore {
           isSignedIn()
           && request.auth.uid == riderId
           && !('status' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('role' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('roles' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('active' in request.resource.data.diff(resource.data).affectedKeys())
         );
       allow delete: if isOwner();
     }
@@ -399,6 +455,9 @@ service cloud.firestore {
           isSignedIn()
           && request.auth.uid == waiterId
           && !('status' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('role' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('roles' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('active' in request.resource.data.diff(resource.data).affectedKeys())
         );
       allow delete: if isOwner();
     }
@@ -415,6 +474,9 @@ service cloud.firestore {
           && resource.data.riderId == request.auth.uid
           && !('riderId' in request.resource.data.diff(resource.data).affectedKeys())
           && !('orderId' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('totalPkr' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('paymentStatus' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('paymentMethod' in request.resource.data.diff(resource.data).affectedKeys())
         );
       allow delete: if isOwner();
     }
@@ -435,38 +497,40 @@ service cloud.firestore {
 
     // 9. Print jobs, notifications & device sync state
     match /printJobs/{jobId} {
-      allow get, list: if isStaff();
+      allow get, list: if isAdmin() || isCounter() || isWaiter();
       allow create, update: if isCounter() || isWaiter();
       allow delete: if isAdmin();
     }
 
     match /notifications/{notifId} {
-      allow get, list: if isStaff();
-      allow create, update: if isStaff();
+      allow get, list: if isAdmin() || isCounter() || isWaiter();
+      allow create: if isStaff();
+      allow update: if isAdmin() || isCounter() || isWaiter();
       allow delete: if isAdmin();
     }
 
     match /deviceSyncState/{deviceId} {
-      allow get, list, create, update: if isStaff();
+      allow get, list: if isAdmin() || isCounter() || isWaiter();
+      allow create, update: if isStaff();
       allow delete: if isAdmin();
     }
 
-    // 10. Finance, Inventory, Staff & HR (strict Admin/Counter RBAC)
+    // 10. Private Finance, Cash Drawer & Khata (STRICT ADMIN / OWNER ONLY — NO Counter, Waiter, or Rider)
     match /khataTransactions/{txId} {
-      allow get, list: if isAdmin() || isCounter();
-      allow create, update: if isAdmin() || isCounter();
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin();
       allow delete: if isOwner();
     }
 
     match /expenses/{expenseId} {
-      allow get, list: if isAdmin() || isCounter();
-      allow create, update: if isAdmin() || isCounter();
-      allow delete: if isAdmin();
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin();
+      allow delete: if isOwner();
     }
 
     match /cashSessions/{sessionId} {
-      allow get, list: if isAdmin() || isCounter();
-      allow create, update: if isAdmin() || isCounter();
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin();
       allow delete: if isOwner();
     }
 
@@ -502,7 +566,7 @@ service cloud.firestore {
       allow delete: if isOwner();
     }
 
-    // 11. Security, Audit & Backups (immutable logs)
+    // 11. Security, Audit & Backups (strictly immutable logs)
     match /auditLogs/{logId} {
       allow get, list: if isAdmin();
       allow create: if isStaff();

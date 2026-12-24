@@ -3,6 +3,7 @@ import {db} from '../firebase';
 import type {
   AiActionLog,
   AuthorizedStaffEmail,
+  CashSession,
   DiningTable,
   OrderLineItem,
   OrderRecord,
@@ -48,6 +49,7 @@ export interface FirebaseAgentDeps {
   authorizedEmailsSnapshot?: AuthorizedStaffEmail[];
   waitersSnapshot?: WaiterRecord[];
   ridersSnapshot?: RiderRecord[];
+  cashSessionsSnapshot?: CashSession[];
   safeSetDoc: (collectionName: string, docId: string, data: Record<string, unknown>) => Promise<void>;
   safeUpdateDoc?: (collectionName: string, docId: string, data: Record<string, unknown>) => Promise<void>;
   safeDeleteDoc?: (collectionName: string, docId: string) => Promise<void>;
@@ -998,6 +1000,87 @@ export function createFirestoreAgentStorage(deps: FirebaseAgentDeps): AgentStora
         return {
           ok: false,
           error: err instanceof Error ? err.message : 'Failed to update menu item.',
+        };
+      }
+    },
+
+    async setOpeningCashTx({amountPkr, actorEmail}) {
+      try {
+        const nowIso = new Date().toISOString();
+        const safeAmount = Math.max(0, Math.round(amountPkr));
+
+        // 1. Sync restaurantSettings/default AND private/config openingCashPkr (prevents reload drift)
+        if (deps.safeUpdateDoc) {
+          try {
+            await deps.safeUpdateDoc('restaurantSettings', 'default', {
+              openingCashPkr: safeAmount,
+              updatedAt: nowIso,
+            });
+          } catch {
+            await deps.safeSetDoc('restaurantSettings', 'default', {
+              openingCashPkr: safeAmount,
+              updatedAt: nowIso,
+            });
+          }
+        } else {
+          await deps.safeSetDoc('restaurantSettings', 'default', {
+            openingCashPkr: safeAmount,
+            updatedAt: nowIso,
+          });
+        }
+        await deps
+          .safeSetDoc('restaurantSettings/default/private', 'config', {
+            openingCashPkr: safeAmount,
+            updatedAt: nowIso,
+          })
+          .catch(() => {});
+
+        // 2. Open or update active cashSessions drawer doc (deterministic daily ID prevents duplicate sessions)
+        const openSession = (deps.cashSessionsSnapshot || []).find((s) => s.status === 'open');
+        if (openSession) {
+          if (deps.safeUpdateDoc) {
+            await deps.safeUpdateDoc('cashSessions', openSession.id, {
+              openingBalancePkr: safeAmount,
+              updatedAt: nowIso,
+            });
+          } else {
+            await deps.safeSetDoc('cashSessions', openSession.id, {
+              ...openSession,
+              openingBalancePkr: safeAmount,
+            });
+          }
+          return {
+            ok: true,
+            sessionId: openSession.id,
+            message: `Active Cash Drawer & Settings opening cash updated to Rs ${safeAmount.toLocaleString()}.`,
+          };
+        }
+
+        const todayKey = getKarachiDateKey();
+        const sessionId = `cash_${todayKey}`;
+        const newSession: CashSession = {
+          id: sessionId,
+          openedBy: actorEmail,
+          openingBalancePkr: safeAmount,
+          cashInPkr: 0,
+          cashOutPkr: 0,
+          status: 'open',
+          openedAt: nowIso,
+        };
+        await deps.safeSetDoc(
+          'cashSessions',
+          sessionId,
+          newSession as unknown as Record<string, unknown>,
+        );
+        return {
+          ok: true,
+          sessionId,
+          message: `Cash Drawer session (${sessionId}) set to Rs ${safeAmount.toLocaleString()} & Settings updated.`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to update opening cash.',
         };
       }
     },

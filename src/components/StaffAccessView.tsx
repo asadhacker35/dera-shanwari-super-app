@@ -117,6 +117,7 @@ export const StaffAccessView: React.FC = () => {
   const {
     user,
     adminProfile,
+    isOwner,
     authorizedEmails,
     permissionAuditLogs,
     securityAlerts,
@@ -669,6 +670,14 @@ export const StaffAccessView: React.FC = () => {
       {/* SUB-SCREEN: SECURITY ALERTS */}
       {subScreen === 'alerts' && (
         <div className="bg-white dark:bg-[#0F1623] border border-rose-200 dark:border-rose-500/40 rounded-2xl p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 pb-1 border-b border-rose-100 dark:border-rose-500/20">
+            <h3 className="text-sm font-bold text-rose-800 dark:text-rose-200">
+              Unauthorized Portal Access Alerts
+            </h3>
+            <span className="text-[11px] font-semibold text-rose-600 dark:text-rose-300">
+              {openSecurityAlerts.length} open
+            </span>
+          </div>
           {openSecurityAlerts.length === 0 ? (
             <p className="text-xs text-slate-500 py-8 text-center">No open security alerts.</p>
           ) : (
@@ -680,7 +689,7 @@ export const StaffAccessView: React.FC = () => {
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-bold uppercase text-[10px]">
-                      {alert.attemptCount}x · {alert.portal}
+                      {alert.attemptCount >= 3 ? `CRITICAL · ${alert.attemptCount}x` : `${alert.attemptCount}x`} · {alert.portal}
                     </span>
                     <span className="font-mono font-bold text-slate-900 dark:text-white break-all">{alert.email}</span>
                   </div>
@@ -1044,6 +1053,10 @@ export const StaffAccessView: React.FC = () => {
               <div className="divide-y divide-stone-200 dark:divide-slate-800">
                 {filteredEmails.map((entry) => {
                   const isPrimaryOwner = isPrimaryOwnerEmail(entry.email);
+                  const displayName =
+                    isPrimaryOwner && (!entry.name || /^asad(\b|\s)/i.test(entry.name.trim()))
+                      ? 'Nasir'
+                      : entry.name || entry.email.split('@')[0];
                   const isBusy = busyEmail === entry.id;
                   const roles = resolveEffectiveRoles(entry);
                   const isExpanded = expandedEmailId === entry.id;
@@ -1058,7 +1071,7 @@ export const StaffAccessView: React.FC = () => {
                       >
                         <div className="min-w-0 flex-1">
                           <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5 min-w-0">
-                            <span className="truncate">{entry.name || entry.email.split('@')[0]}</span>
+                            <span className="truncate">{displayName}</span>
                             {isPrimaryOwner && <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />}
                           </div>
                           <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 break-all mt-0.5">
@@ -1121,9 +1134,36 @@ export const StaffAccessView: React.FC = () => {
                           )}
 
                           {isPrimaryOwner ? (
-                            <div className="rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/40 px-3 py-2 text-[11px] font-bold text-amber-800 dark:text-amber-200 flex items-center gap-1.5">
-                              <Crown className="w-3.5 h-3.5 shrink-0" />
-                              <span>Protected Master Super Admin — Cannot be suspended or deleted</span>
+                            <div className="space-y-2">
+                              <div className="rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/40 px-3 py-2 text-[11px] font-bold text-amber-800 dark:text-amber-200 flex items-center gap-1.5">
+                                <Crown className="w-3.5 h-3.5 shrink-0" />
+                                <span>Protected Master Super Admin — Cannot be suspended or deleted</span>
+                              </div>
+                              {isOwner && displayName !== 'Nasir' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={async () => {
+                                    setBusyEmail(entry.id);
+                                    try {
+                                      await grantOrUpdateStaffEmail({
+                                        email: entry.email,
+                                        name: 'Nasir',
+                                        role: 'owner',
+                                        roles: ['owner'],
+                                        notes: entry.notes,
+                                      });
+                                      pushToast('success', 'Owner name updated to Nasir.');
+                                    } finally {
+                                      setBusyEmail(null);
+                                    }
+                                  }}
+                                  className="h-9 px-3 rounded-lg bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  Set Owner Name to Nasir
+                                </button>
+                              )}
                             </div>
                           ) : (
                             <div className="flex flex-wrap gap-2 pt-1">

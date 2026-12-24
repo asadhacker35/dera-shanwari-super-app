@@ -1867,14 +1867,14 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   // Approved Rider Workspace (High-Contrast Neon Glassy Cockpit)
   return (
     <div
-      className="min-h-screen bg-[#060913] text-white pb-20 relative overflow-x-hidden"
+      className="min-h-screen bg-slate-950 text-white pb-20 relative overflow-x-hidden"
       style={{
         backgroundImage:
           'radial-gradient(ellipse 80% 45% at 15% 0%, rgba(16,185,129,0.16), transparent 60%), radial-gradient(ellipse 70% 40% at 90% 5%, rgba(34,211,238,0.15), transparent 60%)',
       }}
     >
       {/* Clean Decluttered Neon Glass Header */}
-      <header className="sticky top-0 z-30 bg-[#060913]/85 backdrop-blur-xl border-b border-cyan-400/20 px-3 sm:px-5 py-3 shadow-[0_4px_24px_rgba(0,0,0,0.45)]">
+      <header className="sticky top-0 z-30 bg-slate-950/85 backdrop-blur-xl border-b border-cyan-400/20 px-3 sm:px-5 py-3 shadow-[0_4px_24px_rgba(0,0,0,0.45)]">
         <div className="max-w-3xl mx-auto flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="relative shrink-0">
@@ -1884,9 +1884,9 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 className="w-10 h-10 rounded-xl object-cover border border-emerald-400/50 bg-slate-900 shadow-[0_0_16px_rgba(16,185,129,0.28)]"
               />
               <span
-                className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[#060913] ${
+                className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-slate-950 ${
                   activeProfile.isOnline
-                    ? 'bg-emerald-400 shadow-[0_0_10px_#34d399]'
+                    ? 'bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.85)]'
                     : 'bg-slate-500'
                 }`}
               />
@@ -2115,7 +2115,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 <span
                   className={`w-2.5 h-2.5 rounded-full shrink-0 ${
                     isLiveSharing
-                      ? 'bg-emerald-400 shadow-[0_0_12px_#34d399] animate-pulse'
+                      ? 'bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.85)] animate-pulse'
                       : locationMode === 'error' || gpsStatus === 'error'
                         ? 'bg-rose-400'
                         : 'bg-slate-500'
@@ -2567,7 +2567,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         const payInfo = getRiderPaymentDisplay(deliveringTarget);
         return (
           <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="max-w-sm w-full rounded-3xl bg-[#0B1220] border border-emerald-400/50 p-5 space-y-4 shadow-[0_0_40px_rgba(16,185,129,0.2)]">
+            <div className="max-w-sm w-full rounded-3xl bg-slate-900 border border-emerald-400/50 p-5 space-y-4 shadow-[0_0_40px_rgba(16,185,129,0.2)]">
               <h3 className="text-lg font-black text-white">Confirm Delivery</h3>
               <p className="text-xs text-slate-200">
                 Mark order <strong className="text-emerald-300">{deliveringTarget.orderNumber || deliveringTarget.orderId}</strong> for{' '}
@@ -2614,7 +2614,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       {/* Report Issue Modal */}
       {failingTarget && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="max-w-sm w-full rounded-3xl bg-[#0B1220] border border-rose-400/50 p-5 space-y-4">
+          <div className="max-w-sm w-full rounded-3xl bg-slate-900 border border-rose-400/50 p-5 space-y-4">
             <h3 className="text-lg font-black text-white">Report Delivery Issue</h3>
             <textarea
               value={failReason}
@@ -2651,7 +2651,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       {/* Decline Assignment Modal */}
       {decliningTarget && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="max-w-sm w-full rounded-3xl bg-[#0B1220] border border-rose-400/50 p-5 space-y-4">
+          <div className="max-w-sm w-full rounded-3xl bg-slate-900 border border-rose-400/50 p-5 space-y-4">
             <h3 className="text-lg font-black text-white">Decline Assignment</h3>
             <p className="text-xs text-slate-200">
               Order <strong>{decliningTarget.orderNumber}</strong> will return to Counter for reassignment.
@@ -2695,7 +2695,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-[#0B1220] border border-cyan-400/40 rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-[0_0_40px_rgba(34,211,238,0.2)] max-h-[90vh] overflow-y-auto"
+            className="w-full max-w-md bg-slate-900 border border-cyan-400/40 rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-[0_0_40px_rgba(34,211,238,0.2)] max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -2907,7 +2907,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg max-h-[90vh] rounded-t-3xl sm:rounded-3xl bg-[#0B1220] border border-cyan-400/40 flex flex-col overflow-hidden"
+            className="w-full max-w-lg max-h-[90vh] rounded-t-3xl sm:rounded-3xl bg-slate-900 border border-cyan-400/40 flex flex-col overflow-hidden"
           >
             <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-800">
               <div className="flex items-center gap-2 text-white">

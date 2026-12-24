@@ -232,3 +232,81 @@ export async function submitCustomerOrderToServer(
     };
   }
 }
+
+export interface ServerOrderCancelResult {
+  ok: boolean;
+  statusCode?: number;
+  fallbackAllowed?: boolean;
+  error?: string;
+}
+
+/**
+ * Cancels an eligible customer order via server-authoritative POST /api/orders/cancel,
+ * enforcing Firebase Auth UID ownership and the server-clock 5-minute cancellation window.
+ */
+export async function cancelCustomerOrderOnServer(params: {
+  orderId: string;
+  reason?: string;
+  idToken?: string | null;
+  endpointUrl?: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}): Promise<ServerOrderCancelResult> {
+  const fetchFn = params.fetchImpl ?? fetch;
+  const endpoint = params.endpointUrl || apiUrl('/api/orders/cancel');
+  const timeoutMs = params.timeoutMs ?? 12_000;
+
+  const headers: Record<string, string> = {'Content-Type': 'application/json'};
+  if (params.idToken) {
+    headers.Authorization = `Bearer ${params.idToken}`;
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+  try {
+    const resp = await fetchFn(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        orderId: params.orderId,
+        reason: params.reason || 'Cancelled by customer within 5-minute window',
+      }),
+      signal: controller?.signal,
+    });
+    if (timer) clearTimeout(timer);
+
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('application/json')) {
+      return {
+        ok: false,
+        statusCode: resp.status,
+        fallbackAllowed: true,
+        error: 'Order cancel endpoint is unavailable on this static host.',
+      };
+    }
+
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      fallbackAllowed?: boolean;
+      error?: string;
+    };
+
+    if (resp.ok && data.ok) {
+      return {ok: true, statusCode: resp.status};
+    }
+
+    return {
+      ok: false,
+      statusCode: resp.status,
+      fallbackAllowed: Boolean(data.fallbackAllowed),
+      error: data.error || `Unable to cancel order (HTTP ${resp.status}).`,
+    };
+  } catch (err) {
+    if (timer) clearTimeout(timer);
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network error cancelling order.',
+    };
+  }
+}

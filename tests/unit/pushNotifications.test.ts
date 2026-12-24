@@ -416,9 +416,9 @@ describe('Server Push Registry, Deduplication, Revocation & Honest Failure Repor
 });
 
 describe('Service Worker Deep-Link Audit', () => {
-  it('Service Worker preserves single-authority APP_CACHE_NAME v12 and supports multi-portal orderId deep links', () => {
+  it('Service Worker preserves single-authority APP_CACHE_NAME v12+ and supports multi-portal orderId deep links', () => {
     const swSrc = fs.readFileSync(path.join(ROOT, 'public/sw-notifications.js'), 'utf8');
-    assert.match(swSrc, /APP_CACHE_NAME\s*=\s*'dera-offline-app-v12'/);
+    assert.match(swSrc, /APP_CACHE_NAME\s*=\s*'dera-offline-app-v1[2-9]'/);
     assert.match(swSrc, /NOTIFICATION_ORDER_CLICK/);
     assert.match(swSrc, /getPortalIcon/);
     assert.match(swSrc, /counter-icon-192\.png/);

@@ -45,7 +45,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const app = express();
-const PORT = Number(process.env.PORT) || 3000;
+const cliPortIdx = process.argv.indexOf('--port');
+const cliPort = cliPortIdx >= 0 ? Number(process.argv[cliPortIdx + 1]) : NaN;
+const PORT =
+  Number.isFinite(cliPort) && cliPort > 0
+    ? cliPort
+    : Number(process.env.PORT) || 3000;
 const SERVER_START_MS = Date.now();
 
 app.set('trust proxy', 1);
@@ -269,6 +274,11 @@ export interface ServerAuthTestHooks {
         occupiedSince: string;
         updatedAt: string;
       },
+    ) => Promise<void>;
+    cancelOrder?: (
+      orderId: string,
+      orderPatch: Record<string, unknown>,
+      trackingPatch: Record<string, unknown>,
     ) => Promise<void>;
   };
   verifyAppCheck?: (token: string) => Promise<boolean>;
@@ -616,6 +626,7 @@ const MANAGER_RESPONSE_SCHEMA = {
             'reset_records',
             'add_expense',
             'update_menu_item',
+            'set_opening_cash',
           ],
         },
         tableNumber: {type: 'string'},
@@ -1798,6 +1809,7 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
       status: 'new',
       operationalState: 'NEW_INCOMING',
       orderType,
+      ...(verifiedCustomer?.uid ? {customerUid: verifiedCustomer.uid} : {}),
       paymentMethod,
       paymentStatus: isDigitalMethod ? 'verification_pending' : 'unpaid',
       paymentVerificationStatus,
@@ -1930,6 +1942,156 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
 });
 
 // ---------------------------------------------------------------------------
+// Server-Authoritative Customer Order Cancellation (POST /api/orders/cancel)
+// Enforces Firebase Auth ownership, eligible pre-prep status, and strict
+// server-clock 5-minute cancellation window (or authorized Admin/Counter).
+// ---------------------------------------------------------------------------
+const CUSTOMER_CANCEL_WINDOW_MS = 5 * 60_000;
+
+app.post('/api/orders/cancel', createRateLimiter(20, 60_000), async (req: Request, res: Response) => {
+  try {
+    const caller = await verifyAnyFirebaseCustomerToken(req).catch(() => null);
+    if (!caller || !caller.uid) {
+      res.status(401).json({
+        ok: false,
+        error: 'Authentication required to cancel an order.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {orderId?: unknown; reason?: unknown};
+    const orderId = String(body.orderId || '').trim();
+    if (!/^[a-zA-Z0-9_-]{4,80}$/.test(orderId)) {
+      res.status(400).json({ok: false, error: 'A valid orderId is required.'});
+      return;
+    }
+
+    const orderStore = serverAuthTestHooks?.orderStore;
+    const adminDb = orderStore ? null : getAdminFirestoreInstance();
+    if (!orderStore && !adminDb) {
+      res.status(503).json({
+        ok: false,
+        fallbackAllowed: true,
+        error: 'Server order cancellation is not configured on this environment.',
+      });
+      return;
+    }
+
+    const existingOrder = orderStore?.getExistingOrder
+      ? await orderStore.getExistingOrder(orderId)
+      : adminDb
+        ? await adminDb
+            .collection('orders')
+            .doc(orderId)
+            .get()
+            .then((snap) => (snap.exists ? (snap.data() as Record<string, unknown>) : null))
+        : null;
+
+    if (!existingOrder) {
+      res.status(404).json({ok: false, error: 'Order not found.'});
+      return;
+    }
+
+    let isAuthorizedStaffCanceller = isSuperAdminEmail(caller.email);
+    if (!isAuthorizedStaffCanceller && caller.email) {
+      const authHeader = req.headers.authorization || '';
+      const rawToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const staffDoc = rawToken
+        ? await lookupFirestoreDocWithToken('authorizedEmails', caller.email.toLowerCase(), rawToken).catch(() => null)
+        : null;
+      if (staffDoc && staffDoc.active === true && (!staffDoc.status || staffDoc.status === 'active')) {
+        const primaryRole = String(staffDoc.role || '').toLowerCase();
+        const roleList = Array.isArray(staffDoc.roles) ? staffDoc.roles.map((r) => String(r).toLowerCase()) : [];
+        const combined = new Set([primaryRole, ...roleList]);
+        if (
+          combined.has('owner') ||
+          combined.has('admin') ||
+          combined.has('manager') ||
+          combined.has('counter') ||
+          combined.has('cashier')
+        ) {
+          isAuthorizedStaffCanceller = true;
+        }
+      }
+    }
+
+    const ownerUid = typeof existingOrder.customerUid === 'string' ? existingOrder.customerUid : '';
+    const isOwningCustomerCaller = Boolean(ownerUid) && ownerUid === caller.uid;
+
+    if (!isAuthorizedStaffCanceller && !isOwningCustomerCaller) {
+      res.status(403).json({
+        ok: false,
+        error: 'You are not authorized to cancel this order.',
+      });
+      return;
+    }
+
+    const currentStatus = String(existingOrder.status || '').toLowerCase();
+    if (!isAuthorizedStaffCanceller && !['new', 'pending'].includes(currentStatus)) {
+      res.status(409).json({
+        ok: false,
+        error: `Order cannot be cancelled because it is already ${currentStatus}.`,
+      });
+      return;
+    }
+
+    if (!isAuthorizedStaffCanceller) {
+      const createdMs = Date.parse(String(existingOrder.createdAt || ''));
+      if (!Number.isFinite(createdMs) || Date.now() - createdMs > CUSTOMER_CANCEL_WINDOW_MS) {
+        res.status(403).json({
+          ok: false,
+          error: 'Cancellation window expired (orders can only be cancelled within 5 minutes of placement).',
+        });
+        return;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const cleanReason = String(body.reason || 'Cancelled by customer within 5-minute window')
+      .trim()
+      .slice(0, 200);
+    const orderPatch: Record<string, unknown> = {
+      status: 'cancelled',
+      operationalState: 'CANCELLED',
+      cancelReason: cleanReason || 'Cancelled by customer within 5-minute window',
+      cancelledAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const trackingPatch: Record<string, unknown> = {
+      status: 'cancelled',
+      operationalState: 'CANCELLED',
+      updatedAt: nowIso,
+    };
+
+    if (orderStore?.cancelOrder) {
+      await orderStore.cancelOrder(orderId, orderPatch, trackingPatch);
+    } else if (adminDb) {
+      const batch = adminDb.batch();
+      batch.set(adminDb.collection('orders').doc(orderId), orderPatch, {merge: true});
+      batch.set(adminDb.collection('publicOrderTracking').doc(orderId), trackingPatch, {merge: true});
+      await batch.commit();
+    }
+
+    res.status(200).json({
+      ok: true,
+      orderId,
+      status: 'cancelled',
+      cancelledAt: nowIso,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unable to cancel order.';
+    const isPerm = /permission_denied|permission|could not load the default credentials|default credentials/i.test(
+      message,
+    );
+    res.status(isPerm ? 503 : 500).json({
+      ok: false,
+      fallbackAllowed: isPerm,
+      error: message,
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Rider Assignment Push Notification Sender (/api/notifications/rider-push)
 // Owner-approved content: name, short address, parcel summary, COD / ONLINE PAID line.
 // Strictly excludes customer phone number and exact GPS coordinates.
@@ -2031,7 +2193,7 @@ app.post('/api/ai/transcribe', verifyFirebaseIdToken, async (req: Request, res: 
 
     const promptText = `Transcribe this Dera Shanwari restaurant POS voice command accurately (${
       languageHint === 'en-US' ? 'English' : 'Urdu, Roman Urdu, or English'
-    }). Preserve table numbers (convert spoken numbers like four/char/چار to digits like 4), seat/guest counts, order numbers (#DS-...), rider names (e.g. Asad, Ali), EasyPaisa/JazzCash references, and dish names like Zinger Burger, Chicken Karahi, Mutton Karahi, Plain Naan, Garlic Naan, Roghni Naan, Roti, Pizza, Shawarma, Cold Drink, Raita, Tea. Return ONLY the spoken transcript text with no extra commentary.`;
+    }). Preserve table numbers (convert spoken numbers like four/char/چار to digits like 4), seat/guest counts, order numbers (#DS-...), rider names (e.g. Nasir, Ali), EasyPaisa/JazzCash references, and dish names like Zinger Burger, Chicken Karahi, Mutton Karahi, Plain Naan, Garlic Naan, Roghni Naan, Roti, Pizza, Shawarma, Cold Drink, Raita, Tea. Return ONLY the spoken transcript text with no extra commentary.`;
 
     let responseText = '';
     try {
@@ -2078,7 +2240,7 @@ app.post('/api/ai/transcribe', verifyFirebaseIdToken, async (req: Request, res: 
 app.post('/api/ai/verify-payment', verifyFirebaseIdToken, async (req: Request, res: Response) => {
   try {
     const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
-    if (!verifiedUser.isOwner && !['manager', 'cashier'].includes(verifiedUser.role)) {
+    if (!verifiedUser.isOwner && !['manager', 'cashier', 'counter'].includes(verifiedUser.role)) {
       res.status(403).json({error: 'Only Admin, Manager, or Counter staff may verify payments.'});
       return;
     }
@@ -2234,8 +2396,9 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
       '   - DELETE CUSTOMER RECORD / CLEAR KHATA -> "delete_customer_record" with customerId and/or customerName / customerPhone.',
       '   - BULK DELETE / RESET RECORDS -> "reset_records" with resetScope: "expenses" | "deliveries_and_cash" | "riders" | "orders" | "non_owner_accounts" | "all_zero".',
       '   - ADD EXPENSE -> "add_expense" with expenseTitle, amountPkr, expenseCategory (optional).',
+      '   - SET / ADD OPENING CASH IN DRAWER (DARAZ / DARAJ) -> "set_opening_cash" with amountPkr. Example: "Opening time hai daraz Cash 5000 add karo" or "5000 cash add karo".',
       '   - UPDATE MENU ITEM PRICE OR AVAILABILITY -> "update_menu_item" with menuItemId / menuItemName, amountPkr (new price if changing price), available (boolean if toggling availability).',
-      '5. ROLE RESTRICTION: Only the Master Super Admin (isSuperAdmin: yes) may run "get_sales_report", "generate_pdf_report", "get_inventory_status", "grant_staff_access", "delete_staff_access", "delete_order_record", "delete_expense_record", "delete_rider_record", "delete_customer_record", "reset_records", "add_expense", or "update_menu_item". For all non-owner staff, set action.type = "none" and politely explain it requires Super Admin.',
+      '5. ROLE RESTRICTION: Only the Master Super Admin (isSuperAdmin: yes) may run "get_sales_report", "generate_pdf_report", "get_inventory_status", "grant_staff_access", "delete_staff_access", "delete_order_record", "delete_expense_record", "delete_rider_record", "delete_customer_record", "reset_records", "add_expense", "set_opening_cash", or "update_menu_item". For all non-owner staff, set action.type = "none" and politely explain it requires Super Admin.',
       '6. If verified role is "waiter" or "kitchen" and user asks for payment settlement/verification or freeing unpaid tables, set action.type = "none" and politely reply.',
       '7. Reply naturally in the operator\'s language (Roman Urdu, Urdu, or English). Never claim a delete/access change/print already happened while confirmation is still required.',
       ownerInstructions ? `Owner Operating Context: ${ownerInstructions.slice(0, 1500)}` : '',
@@ -2337,6 +2500,7 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
       'reset_records',
       'add_expense',
       'update_menu_item',
+      'set_opening_cash',
     ]);
     const ALWAYS_CONFIRM_ACTIONS = new Set([
       'grant_staff_access',
@@ -2348,6 +2512,7 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
       'reset_records',
       'add_expense',
       'update_menu_item',
+      'set_opening_cash',
     ]);
 
     const actionType = String(parsed.action?.type || 'none');

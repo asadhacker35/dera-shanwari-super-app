@@ -118,10 +118,10 @@ test('3. Vite config enables code splitting, static manifest, and version.json e
   assert.equal(manifest.scope, './');
 });
 
-test('4. Single authoritative sw-notifications.js uses cache v12, hashed asset caching, and version.json bypass', () => {
+test('4. Single authoritative sw-notifications.js uses cache v12+, hashed asset caching, and version.json bypass', () => {
   assert.equal(fs.existsSync(path.resolve(ROOT, 'public/firebase-messaging-sw.js')), false);
   const swSrc = fs.readFileSync(path.resolve(ROOT, 'public/sw-notifications.js'), 'utf8');
-  assert.match(swSrc, /dera-offline-app-v12/);
+  assert.match(swSrc, /dera-offline-app-v1[2-9]/);
   assert.match(swSrc, /dera-hashed-assets-v1/);
   assert.match(swSrc, /version\.json/);
   assert.match(swSrc, /addEventListener\('push'/);

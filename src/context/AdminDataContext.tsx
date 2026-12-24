@@ -1324,11 +1324,16 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           if (found.exists()) {
             const rawProfile = {uid: found.id, ...(found.data() as Omit<AdminUser, 'uid'>)};
             if (ownerMatch) {
-              // Owner can NEVER be suspended, demoted, or locked out
+              // Owner can NEVER be suspended, demoted, or locked out; replace legacy "Asad" owner label with "Nasir"
+              const resolvedOwnerName =
+                !rawProfile.name || /^asad(\b|\s)/i.test(rawProfile.name.trim())
+                  ? 'Nasir'
+                  : rawProfile.name.trim();
               const ownerProfile: AdminUser = {
                 ...rawProfile,
                 uid: u.uid,
                 email: emailLower,
+                name: resolvedOwnerName,
                 role: 'owner',
                 roles: ['owner'],
                 canManageOffers: true,
@@ -1337,8 +1342,14 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               };
               setAdminProfile(ownerProfile);
               writeCachedAdminSession({...ownerProfile, cachedAt: new Date().toISOString()});
-              if (!rawProfile.active || rawProfile.role !== 'owner') {
-                void setDoc(adminRef, {...ownerProfile, updatedAt: new Date().toISOString()}, {merge: true}).catch(() => {});
+              if (!rawProfile.active || rawProfile.role !== 'owner' || rawProfile.name !== resolvedOwnerName) {
+                const nowIso = new Date().toISOString();
+                void setDoc(adminRef, {...ownerProfile, updatedAt: nowIso}, {merge: true}).catch(() => {});
+                void setDoc(
+                  doc(db, 'authorizedEmails', emailLower),
+                  {email: emailLower, name: resolvedOwnerName, role: 'owner', roles: ['owner'], status: 'active', active: true, updatedAt: nowIso},
+                  {merge: true},
+                ).catch(() => {});
               }
             } else if (
               rawProfile.active &&
@@ -1360,21 +1371,29 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               setAuthError('Your account has been deactivated by the Dera Shanwari Admin.');
             }
           } else if (ownerMatch) {
+            const ownerName =
+              !u.displayName || /^asad(\b|\s)/i.test(u.displayName.trim()) ? 'Nasir' : u.displayName.trim();
+            const nowIso = new Date().toISOString();
             const ownerDoc: AdminUser = {
               uid: u.uid,
               email: emailLower,
-              name: u.displayName || 'Dera Shanwari Owner',
+              name: ownerName,
               role: 'owner',
               roles: ['owner'],
               canManageOffers: true,
               canReleaseTables: true,
               active: true,
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
+              createdAt: nowIso,
+              updatedAt: nowIso,
             };
             await setDoc(adminRef, ownerDoc, {merge: true}).catch(() => {});
+            void setDoc(
+              doc(db, 'authorizedEmails', emailLower),
+              {email: emailLower, name: ownerName, role: 'owner', roles: ['owner'], status: 'active', active: true, updatedAt: nowIso},
+              {merge: true},
+            ).catch(() => {});
             setAdminProfile(ownerDoc);
-            writeCachedAdminSession({...ownerDoc, cachedAt: new Date().toISOString()});
+            writeCachedAdminSession({...ownerDoc, cachedAt: nowIso});
           } else {
             setAdminProfile(null);
             writeCachedAdminSession(null);
@@ -1386,10 +1405,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           }
         } catch (err) {
           if (ownerMatch) {
+            const fallbackName =
+              !u.displayName || /^asad(\b|\s)/i.test(u.displayName.trim()) ? 'Nasir' : u.displayName.trim();
             const fallbackProfile: AdminUser = {
               uid: u.uid,
               email: emailLower,
-              name: u.displayName || 'Owner',
+              name: fallbackName,
               role: 'owner',
               roles: ['owner'],
               canManageOffers: true,
@@ -3455,6 +3476,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             updatedAt: toSafeIsoString(d.updatedAt) || undefined,
           }),
         );
+      }
+
+      // Admin-only collections (strictly blocked for Counter & Waiter roles)
+      if (canAttachAdmin) {
         listen<KhataTransaction>(
           'khataTransactions',
           query(collection(db, 'khataTransactions'), orderBy('createdAt', 'desc'), limit(300)),
@@ -3466,24 +3491,33 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           }),
           (a, b) => compareDateDesc(a.createdAt, b.createdAt),
         );
-      }
-
-      // Admin-only collections (strictly blocked for Counter & Waiter roles)
-      if (canAttachAdmin) {
         listen<AdminUser>('admins', query(collection(db, 'admins'), limit(50)), setAdmins);
         listen<AuthorizedStaffEmail>(
           'authorizedEmails',
           query(collection(db, 'authorizedEmails'), limit(150)),
           setAuthorizedEmails,
-          (id, d) => ({
-            ...(d as unknown as AuthorizedStaffEmail),
-            id,
-            email: String(d.email || id),
-            createdAt: toSafeIsoString(d.createdAt) || '',
-            updatedAt: toSafeIsoString(d.updatedAt) || '',
-            lastLoginAt: toSafeIsoString(d.lastLoginAt) || undefined,
-            lastActivityAt: toSafeIsoString(d.lastActivityAt) || undefined,
-          }),
+          (id, d) => {
+            const emailStr = String(d.email || id);
+            const rawName = typeof d.name === 'string' ? d.name.trim() : '';
+            const isLegacyAsadOwner = isPrimaryOwnerEmail(emailStr) && (!rawName || /^asad(\b|\s)/i.test(rawName));
+            if (isLegacyAsadOwner && isOwner) {
+              void setDoc(
+                doc(db, 'authorizedEmails', id),
+                {name: 'Nasir', updatedAt: new Date().toISOString()},
+                {merge: true},
+              ).catch(() => {});
+            }
+            return {
+              ...(d as unknown as AuthorizedStaffEmail),
+              id,
+              email: emailStr,
+              name: isLegacyAsadOwner ? 'Nasir' : rawName || emailStr.split('@')[0],
+              createdAt: toSafeIsoString(d.createdAt) || '',
+              updatedAt: toSafeIsoString(d.updatedAt) || '',
+              lastLoginAt: toSafeIsoString(d.lastLoginAt) || undefined,
+              lastActivityAt: toSafeIsoString(d.lastActivityAt) || undefined,
+            };
+          },
           (a, b) => compareDateDesc(a.updatedAt, b.updatedAt),
         );
         listen<PermissionAuditLog>(

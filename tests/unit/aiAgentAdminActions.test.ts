@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  answerRestaurantQuestionLocally,
   evaluateAgentActionPlan,
   executeAgentPlan,
+  isDeterministicFastPathEligible,
+  parseLocalPosCommand,
   type AgentStoragePort,
   type AiPosAction,
 } from '../../src/lib/aiAgentEngine';
@@ -193,6 +196,10 @@ function makeMockStorage() {
       calls.push(`updateMenu:${p.menuItemId}:${p.pricePkr ?? ''}:${String(p.available ?? '')}`);
       return {ok: true, message: `Updated ${p.name}`};
     },
+    async setOpeningCashTx(p) {
+      calls.push(`openingCash:${p.amountPkr}`);
+      return {ok: true, sessionId: 'cash_1', message: `Opening cash set to Rs ${p.amountPkr}`};
+    },
     async writeAuditLog(log) {
       audits.push(log);
     },
@@ -211,6 +218,7 @@ test('non-owner roles are denied for all Super Admin AI actions', () => {
     {type: 'reset_records', resetScope: 'expenses'},
     {type: 'add_expense', expenseTitle: 'Ice', amountPkr: 500},
     {type: 'update_menu_item', menuItemName: 'Chicken Karahi', amountPkr: 1800},
+    {type: 'set_opening_cash', amountPkr: 5000},
   ];
 
   for (const role of ['manager', 'cashier', 'waiter', 'kitchen'] as const) {
@@ -301,6 +309,11 @@ test('Owner gets confirmation gate first, then executes grant, delete, and reset
       action: {type: 'update_menu_item', menuItemName: 'Chicken Karahi', amountPkr: 1750, available: true},
       expectedCall: 'updateMenu:m1:1750:true',
       expectedBadge: 'MENU UPDATED',
+    },
+    {
+      action: {type: 'set_opening_cash', amountPkr: 5000},
+      expectedCall: 'openingCash:5000',
+      expectedBadge: 'OPENING CASH SET',
     },
   ];
 
@@ -393,6 +406,102 @@ test('safeApiJsonFetch retries transient non-JSON 503 response and succeeds with
     assert.equal(res.ok, true);
     assert.equal(res.data?.reply, 'Aaj 14 log visit kiye.');
     assert.notEqual(res.isStaticHost, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('parseLocalPosCommand handles Roman Urdu daraz/opening cash, expense, and staff access commands deterministically', () => {
+  const darazTypo = parseLocalPosCommand(
+    'Opening time hai daraz Cash 5000 add akro',
+    SAMPLE_MENU,
+    SAMPLE_TABLES,
+    SAMPLE_ORDERS,
+  );
+  assert.deepEqual(darazTypo, {type: 'set_opening_cash', amountPkr: 5000});
+  assert.equal(isDeterministicFastPathEligible(darazTypo), true);
+
+  const shortCash = parseLocalPosCommand('5000 cash add karo', SAMPLE_MENU, SAMPLE_TABLES, SAMPLE_ORDERS);
+  assert.deepEqual(shortCash, {type: 'set_opening_cash', amountPkr: 5000});
+
+  const exp = parseLocalPosCommand('Gas bill 3500 expense add kar do', SAMPLE_MENU, SAMPLE_TABLES, SAMPLE_ORDERS);
+  assert.equal(exp?.type, 'add_expense');
+  assert.equal(exp?.amountPkr, 3500);
+  assert.equal(isDeterministicFastPathEligible(exp), true);
+
+  const grant = parseLocalPosCommand(
+    'ali@gmail.com ko counter aur rider ka access de do',
+    SAMPLE_MENU,
+    SAMPLE_TABLES,
+    SAMPLE_ORDERS,
+  );
+  assert.deepEqual(grant, {
+    type: 'grant_staff_access',
+    targetEmail: 'ali@gmail.com',
+    staffRoles: ['counter', 'rider'],
+  });
+
+  const revoke = parseLocalPosCommand(
+    'ali@gmail.com ka access remove kar do',
+    SAMPLE_MENU,
+    SAMPLE_TABLES,
+    SAMPLE_ORDERS,
+  );
+  assert.deepEqual(revoke, {
+    type: 'delete_staff_access',
+    targetEmail: 'ali@gmail.com',
+  });
+});
+
+test('answerRestaurantQuestionLocally answers visitor and daraz cash questions from live data', () => {
+  const visitReply = answerRestaurantQuestionLocally({
+    prompt: 'How many people visit today?',
+    isOwner: true,
+    canViewSalesAndReports: true,
+    orders: SAMPLE_ORDERS,
+    tables: SAMPLE_TABLES,
+    expenses: SAMPLE_EXPENSES,
+    riders: SAMPLE_RIDERS,
+    customers: SAMPLE_CUSTOMERS,
+    authorizedEmails: SAMPLE_STAFF,
+    settings: {...BASE_SETTINGS, openingCashPkr: 5000},
+    cashSessions: [],
+    todayKey: '2026-12-23',
+  });
+  assert.match(visitReply, /Estimated Total Visitors: 1/);
+  assert.match(visitReply, /Total Orders Today: 1/);
+
+  const cashReply = answerRestaurantQuestionLocally({
+    prompt: 'Daraz mein kitna cash hai?',
+    isOwner: true,
+    canViewSalesAndReports: true,
+    orders: SAMPLE_ORDERS,
+    tables: SAMPLE_TABLES,
+    expenses: SAMPLE_EXPENSES,
+    riders: SAMPLE_RIDERS,
+    customers: SAMPLE_CUSTOMERS,
+    authorizedEmails: SAMPLE_STAFF,
+    settings: {...BASE_SETTINGS, openingCashPkr: 5000},
+    cashSessions: [],
+    todayKey: '2026-12-23',
+  });
+  assert.match(cashReply, /Opening Cash \(Daraz\): Rs 5,000/);
+  assert.match(cashReply, /Expected Cash in Drawer: Rs 3,250/);
+});
+
+test('safeApiJsonFetch marks persistent non-JSON 404 as serverUnavailable so local fallback engages', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response('<!doctype html><html><body>404 Not Found</body></html>', {
+      status: 404,
+      headers: {'content-type': 'text/html'},
+    })) as typeof fetch;
+
+  try {
+    const res = await safeApiJsonFetch<{reply: string}>('/api/ai/manager', {method: 'POST'});
+    assert.equal(res.ok, false);
+    assert.equal(res.statusCode, 404);
+    assert.equal(res.serverUnavailable, true);
   } finally {
     globalThis.fetch = originalFetch;
   }

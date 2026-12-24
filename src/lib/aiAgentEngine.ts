@@ -2,6 +2,7 @@ import type {
   AdminRole,
   AiActionLog,
   AuthorizedStaffEmail,
+  CashSession,
   CustomerRecord,
   DiningTable,
   ExpenseRecord,
@@ -14,7 +15,11 @@ import type {
   StaffRoleOption,
 } from '../types';
 import {isLockedOwnerEmail, normalizeEmailLower} from './adminResetHelpers';
-import {computeCashDrawerSummary, type BusinessCycleBounds} from './businessDay';
+import {
+  computeCashDrawerSummary,
+  resolveOpeningCashPkr,
+  type BusinessCycleBounds,
+} from './businessDay';
 import {formatKarachiTime, formatPkr, generateOrderNumber, getKarachiDateKey} from './format';
 
 export type AiResetScope =
@@ -60,7 +65,8 @@ export type AiActionType =
   | 'delete_customer_record'
   | 'reset_records'
   | 'add_expense'
-  | 'update_menu_item';
+  | 'update_menu_item'
+  | 'set_opening_cash';
 
 export interface AiActionItemInput {
   menuItemId?: string;
@@ -742,6 +748,75 @@ export function parseLocalPosCommand(
           ? 'Bank Transfer'
           : 'Cash';
 
+  // 0a. Opening Cash / Daraz Cash Float ("Opening time hai daraz Cash 5000 add akro", "5000 cash add karo", "Rs 5,000")
+  const rawNumberMatches = Array.from(processed.matchAll(/\b(\d{1,3}(?:,\d{3})+|\d{2,7})\b/g)).map((m) =>
+    Number(m[1].replace(/,/g, '')),
+  );
+  const cashAmountCandidate = rawNumberMatches.find((n) => Number.isFinite(n) && n > 0);
+  if (
+    !primaryTableNum &&
+    cashAmountCandidate &&
+    /\b(daraz|daraj|drawer|opening|float|cash)\b/i.test(lower) &&
+    /\b(add|set|open|opening|rakho|rakh|daal|dal|daldo|daaldo|karo|kardo|kro|akro|krdo|kr|kar|update|shuru|start|save|enter|likh|float|daraz|daraj)\b/i.test(
+      lower,
+    ) &&
+    !/\b(expense|kharcha|kharche|gas|bijli|electricity|salary|tankhwa|rent|kiraya|delete|remove|reset|order|delivery|takeaway|parcel|rider|settle|bill|paid|status_query|kitna|kitne)\b/i.test(
+      lower,
+    )
+  ) {
+    return {
+      type: 'set_opening_cash',
+      amountPkr: Math.round(cashAmountCandidate),
+    };
+  }
+
+  // 0b. Explicit Expense Add ("Gas bill 3500 expense add kar do", "doodh 1200 kharcha add karo")
+  if (
+    !primaryTableNum &&
+    cashAmountCandidate &&
+    /\b(expense|kharcha|kharche)\b/i.test(lower) &&
+    /\b(add|save|likh|daal|dal|karo|kardo|kro|akro|krdo|kar|kr|enter)\b/i.test(lower) &&
+    !/\b(delete|remove|hata|hatao|reset|clear|saare|sab|all)\b/i.test(lower)
+  ) {
+    const cleanedTitle = rawPrompt
+      .replace(/\b(expense|expenses|kharcha|kharche|add|save|likh|daal|dal|karo|kardo|kro|akro|krdo|kar|kr|do|dena|please|plz|rs\.?|pkr|rupees?|ka|ki|ke|mein|me|enter)\b/gi, ' ')
+      .replace(/\b\d{1,7}\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return {
+      type: 'add_expense',
+      expenseTitle: cleanedTitle || 'General Expense',
+      amountPkr: Math.round(cashAmountCandidate),
+      expenseCategory: 'Operations',
+    };
+  }
+
+  // 0c. Explicit Staff Access Grant or Remove by Email
+  const emailMatch = rawPrompt.match(/([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/i);
+  if (emailMatch && !primaryTableNum) {
+    const targetEmail = normalizeEmailLower(emailMatch[1]);
+    if (/\b(remove|delete|revoke|hata|hatao|band|khatam|nikal|disable)\b/i.test(lower)) {
+      return {
+        type: 'delete_staff_access',
+        targetEmail,
+      };
+    }
+    if (/\b(access|grant|add|allow|de\s*do|dedo|banao|bana|enable|role|staff)\b/i.test(lower)) {
+      const detectedRoles: string[] = [];
+      for (const r of ['manager', 'counter', 'cashier', 'waiter', 'kitchen', 'rider']) {
+        if (new RegExp(`\\b${r}\\b`, 'i').test(lower)) detectedRoles.push(r);
+      }
+      if (/\badmin\b/i.test(lower) && !detectedRoles.includes('manager')) {
+        detectedRoles.push('manager');
+      }
+      return {
+        type: 'grant_staff_access',
+        targetEmail,
+        staffRoles: detectedRoles.length > 0 ? detectedRoles : ['counter'],
+      };
+    }
+  }
+
   // 1. Kitchen queue query
   if (
     /\b(kitchen|kds)\b/i.test(lower) &&
@@ -1091,6 +1166,10 @@ export function isDeterministicFastPathEligible(action: AiPosAction | null): boo
     'update_order_status',
     'verify_payment',
     'generate_pdf_report',
+    'set_opening_cash',
+    'add_expense',
+    'grant_staff_access',
+    'delete_staff_access',
   ].includes(action.type);
 }
 
@@ -1165,6 +1244,7 @@ const SUPER_ADMIN_MANAGEMENT_ACTIONS: AiActionType[] = [
   'reset_records',
   'add_expense',
   'update_menu_item',
+  'set_opening_cash',
 ];
 
 const RESET_SCOPE_LABELS: Record<AiResetScope, string> = {
@@ -1892,6 +1972,41 @@ export function evaluateAgentActionPlan(input: AgentEvaluationInput): AgentPlan 
       status: action.confirmed ? 'ready' : 'needs_confirmation',
       action: patchedAction,
       interpretedIntent: `Update Menu · ${dish.name}`,
+      confidence,
+      confirmationPrompt: promptMsg,
+      matchedLines: [],
+      unmatchedItems: [],
+      riderMatches: [],
+      orderMatches: [],
+      idempotencyKey,
+      replyPreview: promptMsg,
+    };
+  }
+
+  if (action.type === 'set_opening_cash') {
+    const amountPkr = Math.round(Number(action.amountPkr) || 0);
+    if (amountPkr <= 0 || amountPkr > 50_000_000) {
+      const msg = 'Valid positive PKR amount is required to set Opening Cash / Daraz Float (e.g. "Daraz cash 5000 add karo").';
+      return {
+        status: 'blocked',
+        action,
+        interpretedIntent: 'Set Opening Cash / Daraz Float',
+        confidence,
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    const patchedAction: AiPosAction = {...action, amountPkr};
+    const promptMsg = `Confirm setting Opening Cash / Daraz Float to ${formatPkr(amountPkr)} (updates Cash Drawer & Settings)?`;
+    return {
+      status: action.confirmed ? 'ready' : 'needs_confirmation',
+      action: patchedAction,
+      interpretedIntent: `Set Opening Cash · ${formatPkr(amountPkr)}`,
       confidence,
       confirmationPrompt: promptMsg,
       matchedLines: [],
@@ -2679,6 +2794,11 @@ export interface AgentStoragePort {
     pricePkr?: number;
     available?: boolean;
   }) => Promise<{ok: true; message: string} | {ok: false; error: string}>;
+
+  setOpeningCashTx?: (params: {
+    amountPkr: number;
+    actorEmail: string;
+  }) => Promise<{ok: true; message: string; sessionId?: string} | {ok: false; error: string}>;
 
   writeAuditLog: (log: AiActionLog) => Promise<void>;
 }
@@ -3975,10 +4095,162 @@ export async function executeAgentPlan(
     );
   }
 
+  if (action.type === 'set_opening_cash') {
+    const amountPkr = Math.round(Number(action.amountPkr) || 0);
+    if (!storage.setOpeningCashTx || amountPkr <= 0) {
+      return finishAndRecord({
+        badge: 'BLOCKED',
+        title: 'Opening Cash Update Failed',
+        subtitle: 'Valid opening cash amount and storage handler are required.',
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    const res = await storage.setOpeningCashTx({amountPkr, actorEmail: ctx.actorEmail});
+    if (!res.ok) {
+      return finishAndRecord({
+        badge: 'FAILED',
+        title: 'Could not update Opening Cash',
+        subtitle: res.error,
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    return finishAndRecord(
+      {
+        badge: 'OPENING CASH SET',
+        title: `Daraz / Opening Cash · ${formatPkr(amountPkr)}`,
+        subtitle: res.message,
+        itemsSummary: [
+          `Opening Float: ${formatPkr(amountPkr)}`,
+          `Updated by: ${ctx.actorEmail}`,
+          ...(res.sessionId ? [`Cash Session: ${res.sessionId}`] : []),
+        ],
+        totalPkr: amountPkr,
+      },
+      `openingCash=${ctx.settings.openingCashPkr ?? 0}`,
+      `openingCash=${amountPkr}`,
+    );
+  }
+
   return finishAndRecord({
     badge: 'INFO',
     title: 'Command Processed',
     subtitle: 'No database changes required.',
     itemsSummary: [],
   });
+}
+
+export interface LocalQuestionFallbackParams {
+  prompt: string;
+  isOwner: boolean;
+  canViewSalesAndReports: boolean;
+  orders: OrderRecord[];
+  tables: DiningTable[];
+  expenses: ExpenseRecord[];
+  riders: RiderRecord[];
+  customers: CustomerRecord[];
+  authorizedEmails: AuthorizedStaffEmail[];
+  settings: RestaurantSettings;
+  cashSessions: CashSession[];
+  todayKey: string;
+}
+
+/**
+ * Built-in local restaurant assistant fallback that answers live-data questions directly
+ * from Firestore snapshots whenever the cloud AI server is unreachable, cold-starting, or
+ * running on a static domain.
+ */
+export function answerRestaurantQuestionLocally(params: LocalQuestionFallbackParams): string {
+  const {
+    prompt,
+    isOwner,
+    canViewSalesAndReports,
+    orders,
+    tables,
+    expenses,
+    riders,
+    customers,
+    authorizedEmails,
+    settings,
+    cashSessions,
+    todayKey,
+  } = params;
+
+  const lower = preprocessCommandText(prompt).toLowerCase();
+  const validOrders = orders.filter((o) => o.status !== 'cancelled');
+  const todayOrders = validOrders.filter((o) => getKarachiDateKey(o.createdAt ?? '') === todayKey);
+  const dineInToday = todayOrders.filter((o) => o.orderType === 'dine_in');
+  const takeawayToday = todayOrders.filter((o) => o.orderType === 'takeaway');
+  const deliveryToday = todayOrders.filter((o) => o.orderType === 'delivery');
+  const dineInGuests = dineInToday.reduce((sum, o) => sum + Math.max(1, Number(o.guestCount) || 1), 0);
+  const estimatedVisitors = dineInGuests + takeawayToday.length + deliveryToday.length;
+
+  const openingCashPkr = resolveOpeningCashPkr(settings, cashSessions);
+  const todayExpenses = expenses.filter((e) => e.dateKey === todayKey);
+  const drawer = computeCashDrawerSummary({
+    orders: todayOrders,
+    expenses: todayExpenses,
+    openingCashPkr,
+  });
+
+  // 1. Visitors / guests / people today
+  if (/\b(visit|visitor|visitors|guest|guests|people|person|bande|log|mehman|customer|customers)\b/i.test(lower)) {
+    return (
+      `Aaj (${todayKey}) ka live visitor summary:\n` +
+      `• Estimated Total Visitors: ${estimatedVisitors}\n` +
+      `• Dine-In Guests: ${dineInGuests} (${dineInToday.length} tables/orders)\n` +
+      `• Takeaway Orders: ${takeawayToday.length} | Delivery Orders: ${deliveryToday.length}\n` +
+      `• Total Orders Today: ${todayOrders.length} | Registered Customers: ${customers.length}`
+    );
+  }
+
+  // 2. Daraz / Cash Drawer / Opening Float query
+  if (/\b(daraz|daraj|drawer|opening|float|cash|paisa|paise)\b/i.test(lower)) {
+    if (!canViewSalesAndReports && !isOwner) {
+      return `Opening Cash / Daraz Float abhi ${formatPkr(openingCashPkr)} par set hai. Mukammal cash sales summary sirf Master Owner dekh sakta hai.`;
+    }
+    return (
+      `Live Cash Drawer / Daraz Summary (${todayKey}):\n` +
+      `• Opening Cash (Daraz): ${formatPkr(drawer.openingCashPkr)}\n` +
+      `• Today Cash Sales: ${formatPkr(drawer.cashSalesPkr)} | Digital: ${formatPkr(drawer.digitalSalesPkr)}\n` +
+      `• Today Cash Expenses: ${formatPkr(drawer.cashOutExpensesPkr)}\n` +
+      `• Expected Cash in Drawer: ${formatPkr(drawer.expectedCashInDrawerPkr)}\n` +
+      `Tip: Opening cash badalne ke liye likhein: "Daraz cash 5000 add karo".`
+    );
+  }
+
+  // 3. Staff access / directory query
+  if (/\b(staff|access|directory|admins?|team|account|accounts)\b/i.test(lower)) {
+    if (!isOwner) {
+      return 'Staff Access Directory sirf Master Super Admin dekh aur manage kar sakta hai.';
+    }
+    const list = authorizedEmails
+      .slice(0, 10)
+      .map((a) => `• ${a.name || a.email} (${a.email}) — ${(a.roles || [a.role]).join(', ')} [${a.status || (a.active ? 'active' : 'suspended')}]`)
+      .join('\n');
+    return `Staff Directory (${authorizedEmails.length} accounts):\n${list || 'No staff accounts found.'}`;
+  }
+
+  // 4. General live restaurant snapshot (never dead-end!)
+  const occupiedTables = tables.filter((t) => Boolean(resolveActiveOrderForTable(t, orders)) || t.status === 'occupied').length;
+  const activeOrders = orders.filter((o) => ['new', 'pending', 'accepted', 'preparing', 'ready', 'dispatched'].includes(o.status)).length;
+  const riderSummary = classifyRiderLiveStatuses(riders, orders);
+  const freeRiders = riderSummary.filter((r) => r.state === 'free').length;
+
+  const lines = [
+    `Live Restaurant Snapshot (${todayKey}):`,
+    `• Orders Today: ${todayOrders.length} (${activeOrders} active) | Visitors: ${estimatedVisitors}`,
+    `• Tables: ${occupiedTables}/${tables.length} occupied | Riders: ${freeRiders}/${riders.length} free`,
+    `• Opening Cash (Daraz): ${formatPkr(openingCashPkr)}`,
+  ];
+  if (canViewSalesAndReports || isOwner) {
+    lines.push(
+      `• Today Net Sales: ${formatPkr(drawer.netSalesPkr)} | Expenses: ${formatPkr(drawer.totalExpensesPkr)} | Drawer: ${formatPkr(drawer.expectedCashInDrawerPkr)}`,
+    );
+  }
+  lines.push(
+    'Direct commands ready: "Daraz cash 5000 add karo", "Gas bill 3500 expense add karo", "Table 2 par 1 chicken karahi laga do", ya "ali@gmail.com ko counter access de do".',
+  );
+  return lines.join('\n');
 }

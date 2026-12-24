@@ -28,6 +28,7 @@ import {
 import {auth} from '../firebase';
 import {useAdminData} from '../context/AdminDataContext';
 import {
+  answerRestaurantQuestionLocally,
   classifyRiderLiveStatuses,
   CommandIdempotencyGuard,
   evaluateAgentActionPlan,
@@ -43,6 +44,7 @@ import {
 } from '../lib/aiAgentEngine';
 import {createFirestoreAgentStorage} from '../lib/aiAgentFirebase';
 import {safeApiJsonFetch} from '../lib/apiClient';
+import {resolveOpeningCashPkr} from '../lib/businessDay';
 import {formatKarachiTime, formatPkr, getKarachiDateKey} from '../lib/format';
 import {
   computeDepartmentSalesBreakdown,
@@ -106,6 +108,7 @@ const DEFAULT_OWNER_INSTRUCTIONS =
   'Always reply concisely in the operator language (Urdu, Roman Urdu, or English). You have full live access to restaurant visitors, sales, staff access, orders, riders, customers, expenses, tables, and menu. Always require confirmation before granting/removing access or deleting any record.';
 
 const EXAMPLE_COMMANDS = [
+  'Opening time hai daraz cash 5000 add karo.',
   'Aaj kitne log visit kiye aur total orders kitne hain?',
   'ali@gmail.com ko counter aur rider ka access de do.',
   'Staff member ali@gmail.com ka access remove kar do.',
@@ -131,6 +134,7 @@ export const AiAgentView: React.FC = () => {
     connectDirectPrinter,
     orders,
     expenses,
+    cashSessions,
     inventoryItems,
     stockMovements,
     attendance,
@@ -210,6 +214,7 @@ export const AiAgentView: React.FC = () => {
         authorizedEmailsSnapshot: authorizedEmails,
         waitersSnapshot: waiters,
         ridersSnapshot: riders,
+        cashSessionsSnapshot: cashSessions,
         safeSetDoc,
         safeUpdateDoc,
         safeDeleteDoc,
@@ -228,6 +233,7 @@ export const AiAgentView: React.FC = () => {
       authorizedEmails,
       waiters,
       riders,
+      cashSessions,
       safeSetDoc,
       safeUpdateDoc,
       safeDeleteDoc,
@@ -867,6 +873,11 @@ export const AiAgentView: React.FC = () => {
             isSuperAdmin: isOwner,
             printerConnected: printerStatus.directHardwareReady,
             printerMode: printerStatus.modeLabel,
+            openingCash: {
+              settingsOpeningCashPkr: Number(settings.openingCashPkr) || 0,
+              activeOpeningCashPkr: resolveOpeningCashPkr(settings, cashSessions),
+              hasOpenCashSession: cashSessions.some((s) => s.status === 'open'),
+            },
             todayVisitors,
             menuCatalog,
             liveTables,
@@ -1022,15 +1033,43 @@ export const AiAgentView: React.FC = () => {
             }
           } else if (localParsedAction) {
             chosenAction = localParsedAction;
+          } else if (result.serverUnavailable || result.isStaticHost) {
+            aiReply = answerRestaurantQuestionLocally({
+              prompt,
+              isOwner,
+              canViewSalesAndReports: roleCaps.canViewSalesAndReports,
+              orders,
+              tables,
+              expenses,
+              riders,
+              customers,
+              authorizedEmails,
+              settings,
+              cashSessions,
+              todayKey,
+            });
+            interpretedIntent = 'Built-in Local Restaurant Assistant';
           } else {
             throw new Error(result.error || 'AI request failed');
           }
         } else if (localParsedAction) {
           chosenAction = localParsedAction;
         } else {
-          throw new Error(
-            'Offline or signed-out mode: use table, rider, payment, or report commands directly.',
-          );
+          aiReply = answerRestaurantQuestionLocally({
+            prompt,
+            isOwner,
+            canViewSalesAndReports: roleCaps.canViewSalesAndReports,
+            orders,
+            tables,
+            expenses,
+            riders,
+            customers,
+            authorizedEmails,
+            settings,
+            cashSessions,
+            todayKey,
+          });
+          interpretedIntent = 'Built-in Local Restaurant Assistant';
         }
       }
 

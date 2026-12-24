@@ -3,6 +3,7 @@ export interface SafeApiResult<T> {
   data?: T;
   error?: string;
   isStaticHost?: boolean;
+  serverUnavailable?: boolean;
   statusCode?: number;
 }
 
@@ -30,7 +31,11 @@ export function isStaticHostEnvironment(): boolean {
     host.endsWith('.github.io') ||
     host === 'github.io' ||
     host.endsWith('.netlify.app') ||
-    host.endsWith('.pages.dev')
+    host.endsWith('.pages.dev') ||
+    host.endsWith('.web.app') ||
+    host.endsWith('.firebaseapp.com') ||
+    host === 'derashanwariss.cc.cd' ||
+    host === 'www.derashanwariss.cc.cd'
   );
 }
 
@@ -46,6 +51,7 @@ export async function safeApiJsonFetch<T>(
   const maxAttempts = staticHost ? 1 : 2;
   let lastResult: SafeApiResult<T> = {
     ok: false,
+    serverUnavailable: true,
     error: 'Unable to reach AI server. Please try again.',
   };
 
@@ -60,17 +66,19 @@ export async function safeApiJsonFetch<T>(
             ok: false,
             statusCode: resp.status,
             isStaticHost: true,
+            serverUnavailable: true,
             error:
-              'Server AI endpoint is only available when the Node.js server is running. Local POS commands, tables, KDS, printing, reports, and Firebase live sync work directly in static GitHub Pages mode.',
+              'Cloud AI server is not attached on this static domain. Built-in local POS & Admin commands work directly with Firebase.',
           };
         }
         lastResult = {
           ok: false,
           statusCode: resp.status,
           isStaticHost: false,
+          serverUnavailable: true,
           error:
-            resp.status === 502 || resp.status === 503 || resp.status === 504
-              ? `AI server is waking up or temporarily busy (HTTP ${resp.status}). Please retry in a moment.`
+            resp.status === 502 || resp.status === 503 || resp.status === 504 || resp.status === 404
+              ? `AI server is waking up or temporarily unreachable (HTTP ${resp.status}).`
               : `Unexpected non-JSON response from AI server (HTTP ${resp.status}). Please refresh or retry.`,
         };
         if (attempt < maxAttempts) {
@@ -85,6 +93,7 @@ export async function safeApiJsonFetch<T>(
         lastResult = {
           ok: false,
           statusCode: resp.status,
+          serverUnavailable: resp.status === 502 || resp.status === 503 || resp.status === 504,
           error: parsed?.error || `Request failed with HTTP ${resp.status}`,
         };
         if (
@@ -101,6 +110,7 @@ export async function safeApiJsonFetch<T>(
     } catch (err) {
       lastResult = {
         ok: false,
+        serverUnavailable: true,
         error: err instanceof Error ? err.message : 'Network error',
       };
       if (attempt < maxAttempts) {
