@@ -1,0 +1,633 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // =========================================================================
+    // DERA SHANWARI SUPER APP — HARDENED FIREBASE-ONLY SECURITY RULES
+    // =========================================================================
+    // Target Project:        gen-lang-client-0720723059
+    // Target Named Database: ai-studio-android-derashan-98dceec4-93fc-4e01-84ca-3f9b56493693
+    // Keep /firestore.rules and /database/firestore.rules byte-identical.
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function callerEmail() {
+      return hasVerifiedEmail() ? request.auth.token.email.lower() : '';
+    }
+
+    // Verified Super Admin / Owner lock
+    function isOwner() {
+      return hasVerifiedEmail()
+        && callerEmail() == 'derashanwariresturantfastfood@gmail.com';
+    }
+
+    function staffAuthDocPath() {
+      return /databases/$(database)/documents/authorizedEmails/$(callerEmail());
+    }
+
+    function hasActiveStaffAuth() {
+      return hasVerifiedEmail()
+        && exists(staffAuthDocPath())
+        && 'active' in get(staffAuthDocPath()).data
+        && get(staffAuthDocPath()).data.active == true
+        && (!('status' in get(staffAuthDocPath()).data) || get(staffAuthDocPath()).data.status == 'active');
+    }
+
+    function staffHasRole(roleName) {
+      return hasActiveStaffAuth()
+        && (
+          ('role' in get(staffAuthDocPath()).data && get(staffAuthDocPath()).data.role == roleName)
+          || (
+            'roles' in get(staffAuthDocPath()).data
+            && get(staffAuthDocPath()).data.roles is list
+            && roleName in get(staffAuthDocPath()).data.roles
+          )
+        );
+    }
+
+    function isAdmin() {
+      return isOwner()
+        || staffHasRole('owner')
+        || staffHasRole('admin')
+        || (
+          hasVerifiedEmail()
+          && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+          && 'active' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data
+          && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true
+        );
+    }
+
+    function isCounter() {
+      return isAdmin()
+        || staffHasRole('counter')
+        || staffHasRole('manager')
+        || staffHasRole('cashier')
+        || staffHasRole('kitchen');
+    }
+
+    function isWaiter() {
+      return isCounter()
+        || staffHasRole('waiter')
+        || (
+          isSignedIn()
+          && exists(/databases/$(database)/documents/waiters/$(request.auth.uid))
+          && 'status' in get(/databases/$(database)/documents/waiters/$(request.auth.uid)).data
+          && get(/databases/$(database)/documents/waiters/$(request.auth.uid)).data.status == 'approved'
+        );
+    }
+
+    function isRider() {
+      return isAdmin()
+        || staffHasRole('rider')
+        || (
+          isSignedIn()
+          && exists(/databases/$(database)/documents/riders/$(request.auth.uid))
+          && 'status' in get(/databases/$(database)/documents/riders/$(request.auth.uid)).data
+          && get(/databases/$(database)/documents/riders/$(request.auth.uid)).data.status == 'approved'
+        );
+    }
+
+    function isStaff() {
+      return isAdmin() || isCounter() || isWaiter() || isRider();
+    }
+
+    function canReleaseTables() {
+      return isAdmin()
+        || isCounter()
+        || (hasActiveStaffAuth() && get(staffAuthDocPath()).data.canReleaseTables == true);
+    }
+
+    function menuRoleDocPath() {
+      return /databases/$(database)/documents/menuManagers/$(callerEmail());
+    }
+
+    function hasActiveMenuRoleDoc() {
+      return hasVerifiedEmail()
+        && exists(menuRoleDocPath())
+        && get(menuRoleDocPath()).data.active == true;
+    }
+
+    function canManageMenu() {
+      return isAdmin()
+        || (
+          hasActiveMenuRoleDoc()
+          && (
+            get(menuRoleDocPath()).data.manageMenu == true
+            || get(menuRoleDocPath()).data.role == 'manager'
+          )
+        );
+    }
+
+    function canManageOffers() {
+      return isAdmin()
+        || canManageMenu()
+        || (hasActiveStaffAuth() && get(staffAuthDocPath()).data.canManageOffers == true)
+        || (hasActiveMenuRoleDoc() && get(menuRoleDocPath()).data.manageOffers == true);
+    }
+
+    function isValidNonEmptyString(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    function isValidMenuCategory(data) {
+      return data.keys().hasAll(['name'])
+        && isValidNonEmptyString(data.name, 120)
+        && (!('active' in data) || data.active is bool)
+        && (!('sortOrder' in data) || data.sortOrder is number);
+    }
+
+    function isValidMenuItem(data) {
+      return data.keys().hasAll(['name', 'pricePkr'])
+        && isValidNonEmptyString(data.name, 160)
+        && data.pricePkr is number
+        && data.pricePkr >= 0
+        && data.pricePkr <= 500000
+        && (!('available' in data) || data.available is bool)
+        && (!('categoryName' in data) || (data.categoryName is string && data.categoryName.size() <= 120));
+    }
+
+    function isValidDailyOffer(data) {
+      return data.keys().hasAll(['title', 'discountedPricePkr'])
+        && isValidNonEmptyString(data.title, 160)
+        && data.discountedPricePkr is number
+        && data.discountedPricePkr >= 0
+        && data.discountedPricePkr <= 500000
+        && (!('regularPricePkr' in data) || (data.regularPricePkr is number && data.regularPricePkr >= 0))
+        && (!('published' in data) || data.published is bool)
+        && (!('available' in data) || data.available is bool);
+    }
+
+    function isValidPublicSettings(data) {
+      return data.keys().size() <= 60
+        && (!('name' in data) || (data.name is string && data.name.size() <= 160))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 60))
+        && (!('officialWhatsApp' in data) || (data.officialWhatsApp is string && data.officialWhatsApp.size() <= 60));
+    }
+
+    function isValidNewCustomerOrder(data) {
+      return data.keys().hasAll(['orderNumber', 'items', 'totalPkr', 'status'])
+        && isValidNonEmptyString(data.orderNumber, 80)
+        && data.items is list
+        && data.items.size() > 0
+        && data.items.size() <= 150
+        && data.totalPkr is number
+        && data.totalPkr > 0
+        && data.totalPkr <= 5000000
+        && (!('paidPkr' in data) || (data.paidPkr is number && data.paidPkr == 0))
+        && data.status in ['new', 'pending']
+        && (!('paymentStatus' in data) || data.paymentStatus in ['unpaid', 'verification_pending', 'pending'])
+        && (!isSignedIn() || !('customerUid' in data) || data.customerUid == request.auth.uid);
+    }
+
+    function isValidPublicTrackingWrite(data) {
+      return data.keys().hasAll(['orderNumber', 'status'])
+        && isValidNonEmptyString(data.orderNumber, 80)
+        && data.status in ['new', 'pending']
+        && (!('paidPkr' in data) || (data.paidPkr is number && data.paidPkr == 0))
+        && (!isSignedIn() || !('customerUid' in data) || data.customerUid == request.auth.uid);
+    }
+
+    function isValidCustomerProfileWrite(data) {
+      return data.keys().hasAll(['phone', 'name'])
+        && isValidNonEmptyString(data.phone, 40)
+        && isValidNonEmptyString(data.name, 140)
+        && (!('address' in data) || (data.address is string && data.address.size() <= 450));
+    }
+
+    function isValidOrderReview(data) {
+      return data.keys().hasAll(['orderId'])
+        && isValidNonEmptyString(data.orderId, 120)
+        && (!('foodRating' in data) || (data.foodRating is number && data.foodRating >= 1 && data.foodRating <= 5))
+        && (!('riderRating' in data) || (data.riderRating is number && data.riderRating >= 1 && data.riderRating <= 5));
+    }
+
+    function isOwningCustomer(data) {
+      return isSignedIn()
+        && 'customerUid' in data
+        && data.customerUid is string
+        && data.customerUid == request.auth.uid;
+    }
+
+    function isWithinCustomerCancelWindow(data) {
+      return !('createdAtTs' in data)
+        || (data.createdAtTs is timestamp && request.time <= data.createdAtTs + duration.value(5, 'm'));
+    }
+
+    // 1. Connectivity probe document (read-only public health ping)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // 2. Staff RBAC & Admin ACL (Owner-only mutations; strict self/Admin reads)
+    match /authorizedEmails/{emailId} {
+      allow get: if isAdmin() || (hasVerifiedEmail() && callerEmail() == emailId.lower());
+      allow list: if isAdmin();
+      allow create, update, delete: if isOwner();
+    }
+
+    match /admins/{adminId} {
+      allow get: if isAdmin() || (isSignedIn() && request.auth.uid == adminId);
+      allow list: if isAdmin();
+      allow create, update, delete: if isOwner();
+    }
+
+    match /menuManagers/{emailId} {
+      allow get: if isOwner() || (hasVerifiedEmail() && callerEmail() == emailId.lower());
+      allow list: if isOwner();
+      allow create, update, delete: if isOwner();
+    }
+
+    // 3. Public storefront branding/settings & Menu Catalog
+    match /publicSettings/{docId} {
+      allow get, list: if true;
+      allow create, update: if isAdmin() && isValidPublicSettings(request.resource.data);
+      allow delete: if isOwner();
+    }
+
+    match /settings/{docId} {
+      allow get, list: if isAdmin() || isCounter() || isWaiter();
+      allow create, update: if isAdmin();
+      allow delete: if isOwner();
+    }
+
+    match /restaurantSettings/{docId} {
+      allow get, list: if isAdmin() || isCounter() || isWaiter();
+      allow create, update: if isAdmin();
+      allow delete: if isOwner();
+      match /private/{privDoc} {
+        allow read, write: if isOwner();
+      }
+    }
+
+    match /menuCategories/{categoryId} {
+      allow get, list: if true;
+      allow create, update: if canManageMenu() && isValidMenuCategory(request.resource.data);
+      allow delete: if canManageMenu();
+    }
+
+    match /menuItems/{itemId} {
+      allow get, list: if true;
+      allow create, update: if canManageMenu() && isValidMenuItem(request.resource.data);
+      allow delete: if canManageMenu();
+    }
+
+    match /dailyOffers/{offerId} {
+      allow get, list: if true;
+      allow create, update: if canManageOffers() && isValidDailyOffer(request.resource.data);
+      allow delete: if canManageOffers();
+    }
+
+    // 4. Dining floors & tables (QR reads public; Waiter CANNOT release occupied tables)
+    match /floors/{floorId} {
+      allow get, list: if true;
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /tables/{tableId} {
+      allow get, list: if true;
+      allow create: if isAdmin() || isCounter();
+      allow update: if isAdmin()
+        || isCounter()
+        || (
+          isWaiter()
+          && (
+            canReleaseTables()
+            || resource.data.status != 'occupied'
+            || request.resource.data.status != 'free'
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    // 5. Orders & immutable event timeline (strict role & ownership isolation)
+    match /orders/{orderId} {
+      allow get: if isAdmin()
+        || isCounter()
+        || isWaiter()
+        || (isRider() && resource.data.riderId == request.auth.uid)
+        || isOwningCustomer(resource.data);
+      allow list: if isAdmin()
+        || isCounter()
+        || isWaiter()
+        || (isRider() && resource.data.riderId == request.auth.uid)
+        || isOwningCustomer(resource.data);
+      allow create: if ((isAdmin() || isCounter() || isWaiter())
+          && request.resource.data.totalPkr is number
+          && request.resource.data.totalPkr >= 0)
+        || isValidNewCustomerOrder(request.resource.data);
+      allow update: if isCounter()
+        || (
+          isWaiter()
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['items', 'subtotalPkr', 'totalPkr', 'guestCount', 'notes', 'lastAddOnId', 'lastAddOnItems', 'lastAddOnAt', 'tableId', 'tableLabel', 'orderRevision', 'updatedBy', 'updatedAt'])
+        )
+        || (
+          isRider()
+          && resource.data.riderId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'operationalState', 'riderAcceptedAt', 'dispatchedAt', 'deliveredAt', 'completedAt', 'completedBy', 'riderFailureReason', 'codCollectedPkr', 'codCollectedByRiderPkr', 'codCollectionStatus', 'updatedAt'])
+          && (!('status' in request.resource.data.diff(resource.data).affectedKeys())
+            || request.resource.data.status in ['ready', 'dispatched', 'delivered', 'completed'])
+          && (!('codCollectedPkr' in request.resource.data.diff(resource.data).affectedKeys())
+            || (request.resource.data.codCollectedPkr is number && request.resource.data.codCollectedPkr >= 0 && request.resource.data.codCollectedPkr <= resource.data.totalPkr))
+          && (!('codCollectedByRiderPkr' in request.resource.data.diff(resource.data).affectedKeys())
+            || (request.resource.data.codCollectedByRiderPkr is number && request.resource.data.codCollectedByRiderPkr >= 0 && request.resource.data.codCollectedByRiderPkr <= resource.data.totalPkr))
+          && (
+            request.resource.data.status != 'completed'
+            || resource.data.paymentStatus == 'paid'
+            || resource.data.totalPkr <= 0
+          )
+        )
+        || (
+          // Customer payment proof resubmission ONLY (cannot mark paid or tamper totals)
+          isOwningCustomer(resource.data)
+          && resource.data.paymentStatus != 'paid'
+          && !(resource.data.status in ['completed', 'delivered', 'cancelled'])
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['transactionId', 'paymentProofUrl', 'paymentVerificationStatus', 'paymentStatus', 'updatedAt'])
+          && request.resource.data.paymentStatus == 'verification_pending'
+        )
+        || (
+          // Customer self-cancellation ONLY within 5-minute window while still new/pending
+          isOwningCustomer(resource.data)
+          && resource.data.status in ['new', 'pending']
+          && isWithinCustomerCancelWindow(resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'operationalState', 'cancelReason', 'cancelledAt', 'updatedAt'])
+          && request.resource.data.status == 'cancelled'
+        );
+      allow delete: if isOwner();
+
+      match /events/{eventId} {
+        allow get, list: if isAdmin() || isCounter() || isWaiter();
+        allow create: if isStaff();
+        allow update, delete: if false;
+      }
+    }
+
+    // 6. Non-PII public order tracking (get by exact orderId only; NO anonymous public cancel)
+    match /publicOrderTracking/{orderId} {
+      allow get: if true;
+      allow list: if isAdmin() || isCounter() || isWaiter();
+      allow create: if isStaff() || isValidPublicTrackingWrite(request.resource.data);
+      allow update: if isStaff()
+        || (
+          isOwningCustomer(resource.data)
+          && resource.data.status in ['new', 'pending']
+          && isWithinCustomerCancelWindow(resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && request.resource.data.status == 'cancelled'
+        );
+      allow delete: if isOwner();
+    }
+
+    // 7. Customers & reviews (strict self-owned profile writes; no financial field tampering)
+    match /customers/{customerId} {
+      allow get: if isAdmin() || isCounter() || isOwningCustomer(resource.data);
+      allow list: if isAdmin() || isCounter();
+      allow create: if isAdmin()
+        || isCounter()
+        || (
+          isSignedIn()
+          && request.resource.data.customerUid == request.auth.uid
+          && isValidCustomerProfileWrite(request.resource.data)
+          && request.resource.data.keys()
+            .hasOnly(['id', 'customerUid', 'phone', 'name', 'address', 'deliveryInstructions', 'addressLabel', 'lastLat', 'lastLng', 'locationMapUrl', 'locationUpdatedAt', 'websiteLoggedIn', 'loggedInAt', 'lastOrderAt', 'updatedAt'])
+        );
+      allow update: if isAdmin()
+        || isCounter()
+        || (
+          isOwningCustomer(resource.data)
+          && request.resource.data.customerUid == resource.data.customerUid
+          && isValidCustomerProfileWrite(request.resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['phone', 'name', 'address', 'deliveryInstructions', 'addressLabel', 'lastLat', 'lastLng', 'locationMapUrl', 'locationUpdatedAt', 'websiteLoggedIn', 'loggedInAt', 'lastOrderAt', 'updatedAt'])
+        );
+      allow delete: if isOwner();
+    }
+
+    match /orderReviews/{reviewId} {
+      allow get, list: if true;
+      allow create: if isValidOrderReview(request.resource.data);
+      allow update, delete: if isAdmin();
+    }
+
+    match /reviews/{reviewId} {
+      allow get, list: if isAdmin() || isCounter();
+      allow create: if isValidOrderReview(request.resource.data);
+      allow update, delete: if isAdmin();
+    }
+
+    // 8. Riders, Waiters & Delivery Assignments (strict self-isolation; no privilege escalation)
+    match /riders/{riderId} {
+      allow get: if (isSignedIn() && request.auth.uid == riderId)
+        || (resource != null && hasVerifiedEmail() && 'email' in resource.data && resource.data.email is string && resource.data.email == callerEmail())
+        || isAdmin()
+        || isCounter();
+      allow list: if (hasVerifiedEmail() && resource.data.email == callerEmail())
+        || isAdmin()
+        || isCounter();
+      allow create: if (
+          isSignedIn()
+          && request.auth.uid == riderId
+          && request.resource.data.status == 'pending'
+        )
+        || isAdmin()
+        || (
+          hasVerifiedEmail()
+          && request.auth.uid == riderId
+          && request.resource.data.status == 'approved'
+          && (isOwner() || staffHasRole('rider'))
+        );
+      allow update: if (
+          (
+            (isSignedIn() && request.auth.uid == riderId)
+            || (hasVerifiedEmail() && 'email' in resource.data && resource.data.email is string && resource.data.email == callerEmail())
+          )
+          && !('status' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('role' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('roles' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('active' in request.resource.data.diff(resource.data).affectedKeys())
+        )
+        || isAdmin();
+      allow delete: if isOwner();
+    }
+
+    match /waiters/{waiterId} {
+      allow get: if (isSignedIn() && request.auth.uid == waiterId) || isAdmin() || isCounter();
+      allow list: if isAdmin() || isCounter();
+      allow create: if (
+          hasVerifiedEmail()
+          && request.auth.uid == waiterId
+          && (isOwner() || request.resource.data.status == 'pending' || staffHasRole('waiter'))
+        )
+        || isAdmin();
+      allow update: if (
+          isSignedIn()
+          && request.auth.uid == waiterId
+          && !('status' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('role' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('roles' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('active' in request.resource.data.diff(resource.data).affectedKeys())
+        )
+        || isAdmin();
+      allow delete: if isOwner();
+    }
+
+    match /riderAssignments/{assignmentId} {
+      allow get, list: if (isSignedIn() && resource.data.riderId == request.auth.uid)
+        || isAdmin()
+        || isCounter();
+      allow create: if isAdmin() || isCounter();
+      allow update: if (
+          isSignedIn()
+          && resource.data.riderId == request.auth.uid
+          && !('riderId' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('orderId' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('totalPkr' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('paymentStatus' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('paymentMethod' in request.resource.data.diff(resource.data).affectedKeys())
+        )
+        || isAdmin()
+        || isCounter();
+      allow delete: if isOwner();
+    }
+
+    match /riderSOS/{sosId} {
+      allow get, list: if isAdmin() || isCounter();
+      allow create: if isRider() && request.resource.data.riderId == request.auth.uid;
+      allow update: if isAdmin() || isCounter();
+      allow delete: if isOwner();
+    }
+
+    match /riderDevices/{deviceId} {
+      allow get: if isAdmin() || isCounter() || (isSignedIn() && request.auth.uid == deviceId);
+      allow list: if isAdmin() || isCounter();
+      allow create, update: if isAdmin() || isCounter() || (isRider() && request.auth.uid == deviceId);
+      allow delete: if isAdmin() || (isSignedIn() && request.auth.uid == deviceId);
+    }
+
+    // 9. Print jobs, notifications & device sync state
+    match /printJobs/{jobId} {
+      allow get, list: if isAdmin() || isCounter() || isWaiter();
+      allow create, update: if isCounter() || isWaiter();
+      allow delete: if isAdmin();
+    }
+
+    match /notifications/{notifId} {
+      allow get, list: if isAdmin() || isCounter() || isWaiter();
+      allow create: if isStaff();
+      allow update: if isAdmin() || isCounter() || isWaiter();
+      allow delete: if isAdmin();
+    }
+
+    match /deviceSyncState/{deviceId} {
+      allow get, list: if isAdmin() || isCounter() || isWaiter();
+      allow create, update: if isStaff();
+      allow delete: if isAdmin();
+    }
+
+    // 10. Private Finance, Cash Drawer & Khata (STRICT ADMIN / OWNER ONLY — NO Counter, Waiter, or Rider)
+    match /khataTransactions/{txId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin();
+      allow delete: if isOwner();
+    }
+
+    match /expenses/{expenseId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin();
+      allow delete: if isOwner();
+    }
+
+    match /cashSessions/{sessionId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin();
+      allow delete: if isOwner();
+    }
+
+    match /customSales/{saleId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin();
+      allow delete: if isOwner();
+    }
+
+    match /heldSales/{saleId} {
+      allow get, list, create, update, delete: if isAdmin() || isCounter();
+    }
+
+    match /inventoryItems/{itemId} {
+      allow get, list: if isAdmin() || isCounter();
+      allow create, update: if isAdmin() || isCounter();
+      allow delete: if isAdmin();
+    }
+
+    match /stockMovements/{movId} {
+      allow get, list: if isAdmin() || isCounter();
+      allow create: if isAdmin() || isCounter();
+      allow update, delete: if isOwner();
+    }
+
+    match /suppliers/{supplierId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /staff/{staffId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /attendance/{attId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin();
+      allow delete: if isOwner();
+    }
+
+    // 11. Security, Audit & Backups (strictly immutable logs)
+    match /auditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isStaff();
+      allow update, delete: if false;
+    }
+
+    match /permissionAuditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isOwner();
+      allow update, delete: if false;
+    }
+
+    match /securityAlerts/{alertId} {
+      allow get, list: if isAdmin();
+      allow create: if isSignedIn();
+      allow update: if isAdmin();
+      allow delete: if isOwner();
+    }
+
+    match /backupLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    match /aiActionLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    // 12. Strict default deny for all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
