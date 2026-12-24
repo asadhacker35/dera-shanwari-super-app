@@ -47,7 +47,7 @@ import {
   resolveOpeningCashPkr,
   type BusinessCycleBounds,
 } from '../lib/businessDay';
-import {compareDateAsc, compareDateDesc, normalizePkPhone, toSafeDate, toSafeIsoString} from '../lib/format';
+import {compareDateAsc, compareDateDesc, getKarachiDateKey, normalizePkPhone, toSafeDate, toSafeIsoString} from '../lib/format';
 import {getTableActiveOrder} from '../lib/counterOperations';
 import {buildMarkServedPatches} from '../lib/dineInTracking';
 import {
@@ -167,6 +167,7 @@ import type {
   AuthorizedStaffEmail,
   BackupLog,
   CashSession,
+  CustomSaleRecord,
   CustomerRecord,
   DailyOffer,
   DailyReportRecord,
@@ -324,6 +325,7 @@ interface AdminDataContextValue {
   suppliers: SupplierRecord[];
   expenses: ExpenseRecord[];
   cashSessions: CashSession[];
+  customSales: CustomSaleRecord[];
   staff: StaffMember[];
   attendance: AttendanceRecord[];
   notifications: NotificationLog[];
@@ -516,6 +518,7 @@ interface AdminDataContextValue {
   ) => Promise<void>;
   safeUpdateDoc: (collectionName: string, docId: string, data: Record<string, unknown>) => Promise<void>;
   safeDeleteDoc: (collectionName: string, docId: string) => Promise<void>;
+  setOpeningCashAmount: (amountPkr: number) => Promise<void>;
 
   seedInitialFloorsAndTables: () => Promise<void>;
   runDryRunMenuAudit: () => Promise<DryRunSummary>;
@@ -889,6 +892,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const [suppliers, setSuppliers] = useState<SupplierRecord[]>(() => initialSnapshot?.suppliers || []);
   const [expenses, setExpenses] = useState<ExpenseRecord[]>(() => initialSnapshot?.expenses || []);
   const [cashSessions, setCashSessions] = useState<CashSession[]>(() => initialSnapshot?.cashSessions || []);
+  const [customSales, setCustomSales] = useState<CustomSaleRecord[]>(() => initialSnapshot?.customSales || []);
   const [staff, setStaff] = useState<StaffMember[]>(() => initialSnapshot?.staff || []);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>(() => initialSnapshot?.attendance || []);
   const [notifications, setNotifications] = useState<NotificationLog[]>(
@@ -2475,6 +2479,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         case 'cashSessions':
           patchList(setCashSessions, true);
           break;
+        case 'customSales':
+          patchList(setCustomSales, true);
+          break;
         case 'staff':
           patchList(setStaff);
           break;
@@ -3642,6 +3649,18 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           }),
           (a, b) => compareDateDesc(a.openedAt, b.openedAt),
         );
+        listen<CustomSaleRecord>(
+          'customSales',
+          query(collection(db, 'customSales'), orderBy('createdAt', 'desc'), limit(200)),
+          setCustomSales,
+          (id, d) => ({
+            ...(d as unknown as CustomSaleRecord),
+            id,
+            createdAt: toSafeIsoString(d.createdAt),
+            dateKey: String(d.dateKey || ''),
+          }),
+          (a, b) => compareDateDesc(a.createdAt, b.createdAt),
+        );
         listen<StaffMember>('staff', query(collection(db, 'staff'), limit(100)), setStaff);
         listen<AttendanceRecord>(
           'attendance',
@@ -3939,6 +3958,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         suppliers,
         expenses,
         cashSessions,
+        customSales,
         staff,
         attendance,
         notifications,
@@ -3973,6 +3993,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     suppliers,
     expenses,
     cashSessions,
+    customSales,
     staff,
     attendance,
     notifications,
@@ -7787,6 +7808,49 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     [isOnline, pendingSyncCount, isSyncing, lastSyncError],
   );
 
+  const setOpeningCashAmount = useCallback(
+    async (amountPkr: number) => {
+      if (!isAuthorizedAdmin && !isOwner) {
+        throw new Error('Only authorized Admin or Owner accounts can update opening cash.');
+      }
+      const safeAmount = Math.min(50_000_000, Math.max(0, Math.round(Number(amountPkr) || 0)));
+      const nowIso = new Date().toISOString();
+      const actorEmail = user?.email || adminProfile?.email || 'admin';
+
+      // Sync both restaurantSettings/default and private/config so reloads always agree
+      await safeSetDoc('restaurantSettings', 'default', {
+        openingCashPkr: safeAmount,
+        updatedAt: nowIso,
+      });
+      await safeSetDoc('restaurantSettings/default/private', 'config', {
+        openingCashPkr: safeAmount,
+        updatedAt: nowIso,
+      }).catch(() => {});
+
+      const openSession = cashSessions.find((s) => s.status === 'open');
+      if (openSession) {
+        await safeUpdateDoc('cashSessions', openSession.id, {
+          openingBalancePkr: safeAmount,
+          updatedAt: nowIso,
+        });
+      } else {
+        const todayKey = getKarachiDateKey();
+        const sessionId = `cash_${todayKey}`;
+        const newSession: CashSession = {
+          id: sessionId,
+          openedBy: actorEmail,
+          openingBalancePkr: safeAmount,
+          cashInPkr: 0,
+          cashOutPkr: 0,
+          status: 'open',
+          openedAt: nowIso,
+        };
+        await safeSetDoc('cashSessions', sessionId, newSession as unknown as Record<string, unknown>);
+      }
+    },
+    [isAuthorizedAdmin, isOwner, user, adminProfile, cashSessions, safeSetDoc, safeUpdateDoc],
+  );
+
   const value: AdminDataContextValue = {
     authReady,
     user,
@@ -7852,6 +7916,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     suppliers,
     expenses,
     cashSessions,
+    customSales,
     staff,
     attendance,
     notifications,
@@ -7917,6 +7982,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     safeSetDoc,
     safeUpdateDoc,
     safeDeleteDoc,
+    setOpeningCashAmount,
     seedInitialFloorsAndTables,
     runDryRunMenuAudit,
     executeMenuResetAndImport,

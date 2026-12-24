@@ -36,6 +36,7 @@ service cloud.firestore {
     function hasActiveStaffAuth() {
       return hasVerifiedEmail()
         && exists(staffAuthDocPath())
+        && 'active' in get(staffAuthDocPath()).data
         && get(staffAuthDocPath()).data.active == true
         && (!('status' in get(staffAuthDocPath()).data) || get(staffAuthDocPath()).data.status == 'active');
     }
@@ -43,7 +44,7 @@ service cloud.firestore {
     function staffHasRole(roleName) {
       return hasActiveStaffAuth()
         && (
-          get(staffAuthDocPath()).data.role == roleName
+          ('role' in get(staffAuthDocPath()).data && get(staffAuthDocPath()).data.role == roleName)
           || (
             'roles' in get(staffAuthDocPath()).data
             && get(staffAuthDocPath()).data.roles is list
@@ -59,6 +60,7 @@ service cloud.firestore {
         || (
           hasVerifiedEmail()
           && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+          && 'active' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data
           && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true
         );
     }
@@ -77,6 +79,7 @@ service cloud.firestore {
         || (
           isSignedIn()
           && exists(/databases/$(database)/documents/waiters/$(request.auth.uid))
+          && 'status' in get(/databases/$(database)/documents/waiters/$(request.auth.uid)).data
           && get(/databases/$(database)/documents/waiters/$(request.auth.uid)).data.status == 'approved'
         );
     }
@@ -87,6 +90,7 @@ service cloud.firestore {
         || (
           isSignedIn()
           && exists(/databases/$(database)/documents/riders/$(request.auth.uid))
+          && 'status' in get(/databases/$(database)/documents/riders/$(request.auth.uid)).data
           && get(/databases/$(database)/documents/riders/$(request.auth.uid)).data.status == 'approved'
         );
     }
@@ -425,68 +429,66 @@ service cloud.firestore {
 
     // 8. Riders, Waiters & Delivery Assignments (strict self-isolation; no privilege escalation)
     match /riders/{riderId} {
-      allow get: if isAdmin()
-        || isCounter()
-        || (isSignedIn() && request.auth.uid == riderId)
-        || (hasVerifiedEmail() && resource.data.email == callerEmail());
-      allow list: if isAdmin()
-        || isCounter()
-        || (hasVerifiedEmail() && resource.data.email == callerEmail());
-      allow create: if isAdmin()
-        || (
+      allow get: if (isSignedIn() && request.auth.uid == riderId)
+        || (resource != null && hasVerifiedEmail() && 'email' in resource.data && resource.data.email is string && resource.data.email == callerEmail())
+        || isAdmin()
+        || isCounter();
+      allow list: if (hasVerifiedEmail() && resource.data.email == callerEmail())
+        || isAdmin()
+        || isCounter();
+      allow create: if (
           isSignedIn()
           && request.auth.uid == riderId
           && request.resource.data.status == 'pending'
         )
+        || isAdmin()
         || (
           hasVerifiedEmail()
           && request.auth.uid == riderId
           && request.resource.data.status == 'approved'
           && (isOwner() || staffHasRole('rider'))
         );
-      allow update: if isAdmin()
-        || (
+      allow update: if (
           (
             (isSignedIn() && request.auth.uid == riderId)
-            || (hasVerifiedEmail() && resource.data.email == callerEmail())
+            || (hasVerifiedEmail() && 'email' in resource.data && resource.data.email is string && resource.data.email == callerEmail())
           )
           && !('status' in request.resource.data.diff(resource.data).affectedKeys())
           && !('role' in request.resource.data.diff(resource.data).affectedKeys())
           && !('roles' in request.resource.data.diff(resource.data).affectedKeys())
           && !('active' in request.resource.data.diff(resource.data).affectedKeys())
-        );
+        )
+        || isAdmin();
       allow delete: if isOwner();
     }
 
     match /waiters/{waiterId} {
-      allow get: if isAdmin() || isCounter() || (isSignedIn() && request.auth.uid == waiterId);
+      allow get: if (isSignedIn() && request.auth.uid == waiterId) || isAdmin() || isCounter();
       allow list: if isAdmin() || isCounter();
-      allow create: if isAdmin()
-        || (
+      allow create: if (
           hasVerifiedEmail()
           && request.auth.uid == waiterId
           && (isOwner() || request.resource.data.status == 'pending' || staffHasRole('waiter'))
-        );
-      allow update: if isAdmin()
-        || (
+        )
+        || isAdmin();
+      allow update: if (
           isSignedIn()
           && request.auth.uid == waiterId
           && !('status' in request.resource.data.diff(resource.data).affectedKeys())
           && !('role' in request.resource.data.diff(resource.data).affectedKeys())
           && !('roles' in request.resource.data.diff(resource.data).affectedKeys())
           && !('active' in request.resource.data.diff(resource.data).affectedKeys())
-        );
+        )
+        || isAdmin();
       allow delete: if isOwner();
     }
 
     match /riderAssignments/{assignmentId} {
-      allow get, list: if isAdmin()
-        || isCounter()
-        || (isSignedIn() && resource.data.riderId == request.auth.uid);
+      allow get, list: if (isSignedIn() && resource.data.riderId == request.auth.uid)
+        || isAdmin()
+        || isCounter();
       allow create: if isAdmin() || isCounter();
-      allow update: if isAdmin()
-        || isCounter()
-        || (
+      allow update: if (
           isSignedIn()
           && resource.data.riderId == request.auth.uid
           && !('riderId' in request.resource.data.diff(resource.data).affectedKeys())
@@ -494,7 +496,9 @@ service cloud.firestore {
           && !('totalPkr' in request.resource.data.diff(resource.data).affectedKeys())
           && !('paymentStatus' in request.resource.data.diff(resource.data).affectedKeys())
           && !('paymentMethod' in request.resource.data.diff(resource.data).affectedKeys())
-        );
+        )
+        || isAdmin()
+        || isCounter();
       allow delete: if isOwner();
     }
 
@@ -546,6 +550,12 @@ service cloud.firestore {
     }
 
     match /cashSessions/{sessionId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin();
+      allow delete: if isOwner();
+    }
+
+    match /customSales/{saleId} {
       allow get, list: if isAdmin();
       allow create, update: if isAdmin();
       allow delete: if isOwner();

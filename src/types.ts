@@ -1273,6 +1273,27 @@ export interface CashSession {
   closedAt?: string;
 }
 
+export type CustomSalePaymentMethod = 'Cash' | 'JazzCash' | 'EasyPaisa' | 'Card / Bank';
+
+export type CustomSaleCategory =
+  | 'Opening Balance / Day Start'
+  | 'Manual Sale'
+  | 'Cash Top-Up'
+  | 'Catering / Bulk Order'
+  | 'Other Income';
+
+export interface CustomSaleRecord {
+  id: string;
+  title: string;
+  amountPkr: number;
+  paymentMethod: CustomSalePaymentMethod;
+  category: CustomSaleCategory;
+  dateKey: string;
+  notes?: string;
+  actorEmail?: string;
+  createdAt: string;
+}
+
 export interface StaffMember {
   id: string;
   name: string;

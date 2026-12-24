@@ -4,6 +4,7 @@ import type {
   AttendanceRecord,
   BackupLog,
   CashSession,
+  CustomSaleRecord,
   CustomerRecord,
   DiningTable,
   ExpenseRecord,
@@ -70,6 +71,7 @@ export interface CachedWorkspaceSnapshot {
   suppliers?: SupplierRecord[];
   expenses?: ExpenseRecord[];
   cashSessions?: CashSession[];
+  customSales?: CustomSaleRecord[];
   staff?: StaffMember[];
   attendance?: AttendanceRecord[];
   notifications?: NotificationLog[];
@@ -296,6 +298,7 @@ export function writeWorkspaceSnapshot(snapshot: CachedWorkspaceSnapshot): void 
         customers: snapshot.customers?.slice(0, 120),
         riders: snapshot.riders,
         cashSessions: snapshot.cashSessions?.slice(0, 20),
+        customSales: snapshot.customSales?.slice(0, 100),
         lastSyncedAt: snapshot.lastSyncedAt,
         savedAt: new Date().toISOString(),
       };
