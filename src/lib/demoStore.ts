@@ -52,11 +52,15 @@ export interface DemoTable {
   number: string;
   label: string;
   floor: 'Main Hall' | 'Family Lounge';
+  shape?: 'round' | 'square';
   seats: number;
   status: 'free' | 'occupied' | 'reserved';
   guestCount?: number;
   activeOrderId?: string;
   waiterName?: string;
+  posX?: number;
+  posY?: number;
+  rotationDeg?: number;
 }
 
 export interface DemoRider {
@@ -124,6 +128,7 @@ export interface DemoOrder {
   codCollectedPkr?: number;
   codHandedOverPkr?: number;
   codDiscrepancyPkr?: number;
+  isServed?: boolean;
   notes?: string;
   createdAt: string;
   updatedAt: string;
@@ -429,6 +434,7 @@ export function createInitialDemoState(): DemoState {
       paymentMethod: 'Cash',
       paymentStatus: 'partial',
       codStatus: 'not_applicable',
+      isServed: false,
       notes: 'Serve kabab as starter first',
       createdAt: minutesAgoIso(18),
       updatedAt: minutesAgoIso(12),
@@ -568,42 +574,45 @@ export function createInitialDemoState(): DemoState {
       paymentMethod: 'Cash',
       paymentStatus: 'unpaid',
       codStatus: 'not_applicable',
+      isServed: true,
       createdAt: minutesAgoIso(22),
       updatedAt: minutesAgoIso(5),
     },
   ];
 
   const tables: DemoTable[] = [
-    {id: 'demo-tbl-1', number: '1', label: 'Table T1', floor: 'Main Hall', seats: 4, status: 'free'},
+    {id: 'demo-tbl-1', number: '1', label: 'Table T1', floor: 'Main Hall', shape: 'round', seats: 4, status: 'free'},
     {
       id: 'demo-tbl-2',
       number: '2',
       label: 'Table T2',
       floor: 'Main Hall',
+      shape: 'square',
       seats: 6,
       status: 'occupied',
       guestCount: 4,
       activeOrderId: 'demo-ord-1002',
       waiterName: 'Sajid Floor Waiter (Demo)',
     },
-    {id: 'demo-tbl-3', number: '3', label: 'Table T3', floor: 'Main Hall', seats: 4, status: 'free'},
-    {id: 'demo-tbl-4', number: '4', label: 'Table T4', floor: 'Main Hall', seats: 4, status: 'reserved', guestCount: 4},
+    {id: 'demo-tbl-3', number: '3', label: 'Table T3', floor: 'Main Hall', shape: 'round', seats: 3, status: 'free'},
+    {id: 'demo-tbl-4', number: '4', label: 'Table T4', floor: 'Main Hall', shape: 'square', seats: 4, status: 'reserved', guestCount: 4},
     {
       id: 'demo-tbl-5',
       number: '5',
       label: 'Table T5',
       floor: 'Main Hall',
+      shape: 'round',
       seats: 2,
       status: 'occupied',
       guestCount: 2,
       activeOrderId: 'demo-ord-1007',
       waiterName: 'Adeel Waiter (Demo)',
     },
-    {id: 'demo-tbl-6', number: '6', label: 'Table T6', floor: 'Main Hall', seats: 6, status: 'free'},
-    {id: 'demo-tbl-7', number: '7', label: 'Table F1', floor: 'Family Lounge', seats: 6, status: 'free'},
-    {id: 'demo-tbl-8', number: '8', label: 'Table F2', floor: 'Family Lounge', seats: 8, status: 'free'},
-    {id: 'demo-tbl-9', number: '9', label: 'Table F3', floor: 'Family Lounge', seats: 6, status: 'reserved', guestCount: 6},
-    {id: 'demo-tbl-10', number: '10', label: 'Table F4', floor: 'Family Lounge', seats: 8, status: 'free'},
+    {id: 'demo-tbl-6', number: '6', label: 'Table T6', floor: 'Main Hall', shape: 'round', seats: 5, status: 'free'},
+    {id: 'demo-tbl-7', number: '7', label: 'Table F1', floor: 'Family Lounge', shape: 'round', seats: 6, status: 'free'},
+    {id: 'demo-tbl-8', number: '8', label: 'Table F2', floor: 'Family Lounge', shape: 'square', seats: 8, status: 'free'},
+    {id: 'demo-tbl-9', number: '9', label: 'Table F3', floor: 'Family Lounge', shape: 'round', seats: 8, status: 'reserved', guestCount: 6},
+    {id: 'demo-tbl-10', number: '10', label: 'Table F4', floor: 'Family Lounge', shape: 'square', seats: 10, status: 'free'},
   ];
 
   const payments: DemoPaymentRecord[] = [

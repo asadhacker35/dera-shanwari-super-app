@@ -494,7 +494,7 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
     const nowIso = new Date().toISOString();
     const rider: RiderRecord = {
       id,
-      email: rEmail.trim() || undefined,
+      email: rEmail.trim().toLowerCase() || undefined,
       name: rName.trim(),
       phone: rPhone.trim(),
       vehicleType: 'Bike',
@@ -1231,30 +1231,40 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
                         {rider.status !== 'approved' && (
                           <button
                             type="button"
-                            onClick={() =>
-                              safeUpdateDoc('riders', rider.id, {
+                            onClick={() => {
+                              void safeUpdateDoc('riders', rider.id, {
                                 status: 'approved',
                                 updatedAt: new Date().toISOString(),
-                              })
-                            }
+                              });
+                              pushToast(
+                                'success',
+                                rider.status === 'suspended'
+                                  ? `${rider.name} reinstated & approved for deliveries.`
+                                  : `${rider.name} approved for deliveries.`,
+                              );
+                            }}
                             className="h-8 px-2.5 rounded-lg bg-[#16A34A] hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Approve</span>
+                            <span>{rider.status === 'suspended' ? 'Reinstate & Approve' : 'Approve'}</span>
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            safeUpdateDoc('riders', rider.id, {
-                              status: rider.status === 'suspended' ? 'approved' : 'suspended',
-                              updatedAt: new Date().toISOString(),
-                            })
-                          }
-                          className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 text-[#344054] dark:text-slate-300 font-semibold cursor-pointer"
-                        >
-                          {rider.status === 'suspended' ? 'Reinstate' : 'Suspend'}
-                        </button>
+                        {rider.status === 'approved' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void safeUpdateDoc('riders', rider.id, {
+                                status: 'suspended',
+                                isOnline: false,
+                                updatedAt: new Date().toISOString(),
+                              });
+                              pushToast('warning', `${rider.name} paused — rider access suspended.`);
+                            }}
+                            className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 text-[#344054] dark:text-slate-300 font-semibold cursor-pointer"
+                          >
+                            Pause / Suspend
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {

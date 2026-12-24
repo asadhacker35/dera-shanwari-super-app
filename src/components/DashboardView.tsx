@@ -1,4 +1,4 @@
-import React, {useMemo} from 'react';
+import React, {useMemo, useState} from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -8,8 +8,10 @@ import {
   ChefHat,
   Clock,
   CreditCard,
+  Edit3,
   KeyRound,
   Monitor,
+  Plus,
   Printer,
   Radio,
   RefreshCw,
@@ -21,6 +23,7 @@ import {
   UtensilsCrossed,
   Wallet,
   WifiOff,
+  X,
 } from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
 import {formatKarachiTime, formatPkr, toSafeDate} from '../lib/format';
@@ -28,7 +31,11 @@ import {getOfferStatusLabel} from '../lib/offers';
 import {resolveCounterBoardStage} from '../lib/orderStateMachine';
 import {computeAccurateDailyRevenue} from '../lib/revenueAccuracy';
 import {isTableCurrentlyOccupied} from '../lib/counterOperations';
-import type {AdminTab, OrderRecord} from '../types';
+import {resolveTableState} from '../lib/tableOperations';
+import {TableFloorPlan} from './tables/TableFloorPlan';
+import {Table3DRenderer} from './tables/Table3DRenderer';
+import {TableCustomizerModal} from './tables/TableCustomizerModal';
+import type {AdminTab, DiningTable, OrderRecord} from '../types';
 
 interface DashboardViewProps {
   onNavigate: (tab: AdminTab) => void;
@@ -56,7 +63,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
     ordersCacheStatus,
     ordersCacheLastSyncedAt,
     refreshOrdersNow,
+    isOwner,
+    isAuthorizedAdmin,
+    safeSetDoc,
+    safeUpdateDoc,
+    safeDeleteDoc,
+    pushToast,
   } = useAdminData();
+
+  const canManageTables = Boolean(isOwner || isAuthorizedAdmin);
+  const [selectedInspectorTableId, setSelectedInspectorTableId] = useState<string | null>(null);
+  const [customizerState, setCustomizerState] = useState<
+    {mode: 'create'} | {mode: 'edit'; table: DiningTable} | null
+  >(null);
 
   const nonDeletedOrders = useMemo(() => orders.filter((o) => !o.deletedAt), [orders]);
 
@@ -188,15 +207,94 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
     cycleStartMs,
   ]);
 
-  const activeOrdersByTableId = useMemo(() => {
-    const map = new Map<string, OrderRecord>();
-    for (const o of orders) {
-      if (o.tableId && !['completed', 'cancelled'].includes(o.status)) {
-        map.set(o.tableId, o);
-      }
+  const resolvedTables = useMemo(
+    () => tables.map((tbl) => resolveTableState(tbl, orders)),
+    [tables, orders],
+  );
+
+  const tableStats = useMemo(() => {
+    const counts = {free: 0, occupied: 0, reserved: 0, cleaning: 0, orphan: 0};
+    for (const st of resolvedTables) {
+      counts[st.visualStatus] += 1;
     }
-    return map;
-  }, [orders]);
+    return counts;
+  }, [resolvedTables]);
+
+  const inspectedTableState = useMemo(
+    () => resolvedTables.find((st) => st.table.id === selectedInspectorTableId) || null,
+    [resolvedTables, selectedInspectorTableId],
+  );
+
+  const handleSaveAdminTablePosition = async (
+    tableId: string,
+    patch: {posX: number; posY: number; rotationDeg?: number},
+  ) => {
+    if (!canManageTables) return;
+    try {
+      await safeUpdateDoc('tables', tableId, {
+        posX: patch.posX,
+        posY: patch.posY,
+        ...(typeof patch.rotationDeg === 'number' ? {rotationDeg: patch.rotationDeg} : {}),
+      });
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Unable to save table layout position.');
+    }
+  };
+
+  const handleResetAdminFloorLayout = async (tableIds: string[]) => {
+    if (!canManageTables) return;
+    const idSet = new Set(tableIds);
+    const targets = tables.filter((t) => idSet.has(t.id));
+    try {
+      for (const tbl of targets) {
+        if (tbl.posX !== undefined || tbl.posY !== undefined || tbl.rotationDeg !== undefined) {
+          await safeUpdateDoc('tables', tbl.id, {
+            posX: null,
+            posY: null,
+            rotationDeg: 0,
+          });
+        }
+      }
+      pushToast('success', '3D hall layout reset to balanced default spacing.');
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Unable to reset floor layout.');
+    }
+  };
+
+  const handleCreateAdminTable = async (record: DiningTable) => {
+    if (!canManageTables) {
+      pushToast('warning', 'Only authorized Admin/Owner accounts can create dining tables.');
+      return;
+    }
+    await safeSetDoc('tables', record.id, record as unknown as Record<string, unknown>);
+    pushToast('success', `Created 3D Table ${record.number} (${record.seats} seats).`);
+    setCustomizerState(null);
+  };
+
+  const handleEditAdminTable = async (tableId: string, patch: Partial<DiningTable>) => {
+    if (!canManageTables) {
+      pushToast('warning', 'Only authorized Admin/Owner accounts can edit dining tables.');
+      return;
+    }
+    await safeUpdateDoc('tables', tableId, patch as unknown as Record<string, unknown>);
+    pushToast('success', 'Updated 3D table configuration.');
+    setCustomizerState(null);
+  };
+
+  const handleDeleteAdminTable = async (tableId: string) => {
+    if (!canManageTables) {
+      pushToast('warning', 'Only authorized Admin/Owner accounts can delete dining tables.');
+      return;
+    }
+    const target = resolvedTables.find((st) => st.table.id === tableId);
+    if (target && (target.visualStatus === 'occupied' || target.activeOrder)) {
+      throw new Error('Settle or transfer active order before deleting this table.');
+    }
+    await safeDeleteDoc('tables', tableId);
+    pushToast('success', `Deleted ${target ? `Table ${target.table.number}` : 'table'}.`);
+    setCustomizerState(null);
+    setSelectedInspectorTableId(null);
+  };
 
   const operationalStatus = useMemo(() => {
     if (!isOnline) {
@@ -640,74 +738,66 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
         </button>
       </div>
 
-      {/* Read-Only Floor & Table Occupancy Monitor + Latest Activity */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-7 bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                Live Floor &amp; Table Status (Read-Only Monitor)
-              </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {metrics.occupiedTables.length} occupied · {tables.length - metrics.occupiedTables.length} free across{' '}
-                {floors.length || 1} floor(s)
-              </p>
-            </div>
-            <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded bg-stone-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-              Waiter / Counter Controlled
-            </span>
+      {/* Live 3D Floor & Table Management Monitor */}
+      <div
+        className="bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs space-y-3"
+        data-testid="admin-3d-floor-section"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <UtensilsCrossed className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+              <span>3D Restaurant Floor &amp; Table Monitor</span>
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {tableStats.free} free · {tableStats.occupied} occupied · {tableStats.reserved} reserved ·{' '}
+              {tableStats.cleaning} cleaning
+              {tableStats.orphan > 0 ? ` · ${tableStats.orphan} orphan` : ''} across {floors.length || 1} floor(s)
+            </p>
           </div>
-
-          {tables.length === 0 ? (
-            <div className="text-xs text-slate-500 py-6 text-center">No dining tables configured yet.</div>
-          ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
-              {tables.map((tbl) => {
-                const activeOrder = activeOrdersByTableId.get(tbl.id);
-                const occupied = tbl.status === 'occupied' || Boolean(activeOrder);
-                return (
-                  <div
-                    key={tbl.id}
-                    className={`rounded-xl border p-2.5 text-xs ${
-                      occupied
-                        ? 'bg-amber-50/75 dark:bg-amber-500/10 border-amber-300 dark:border-amber-500/40'
-                        : 'bg-stone-50/80 dark:bg-slate-800/40 border-stone-200 dark:border-slate-800'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="font-bold text-slate-900 dark:text-white">Table {tbl.number}</span>
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
-                          occupied
-                            ? 'bg-amber-200/80 text-amber-900 dark:bg-amber-500/30 dark:text-amber-200'
-                            : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
-                        }`}
-                      >
-                        {occupied ? 'Occupied' : 'Free'}
-                      </span>
-                    </div>
-                    {occupied ? (
-                      <div className="mt-1.5 space-y-0.5 text-[11px] text-slate-700 dark:text-slate-300">
-                        <div className="font-mono font-bold text-slate-900 dark:text-white">
-                          {activeOrder ? formatPkr(activeOrder.totalPkr) : 'Active'}
-                        </div>
-                        <div className="truncate text-slate-500 dark:text-slate-400">
-                          {tbl.serverName || activeOrder?.serverName || 'Waiter'} · {tbl.guestCount || activeOrder?.guestCount || 1}g
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                        {tbl.seats} seats · {tbl.floorName || 'Main Hall'}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          <div className="flex items-center gap-2 flex-wrap">
+            {canManageTables && (
+              <button
+                type="button"
+                onClick={() => setCustomizerState({mode: 'create'})}
+                className="min-h-[34px] px-3 rounded-xl bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-95 transition"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add 3D Table</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate('counter_monitor')}
+              className="min-h-[34px] px-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-stone-50 dark:bg-slate-800/70 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-stone-100 dark:hover:bg-slate-800 cursor-pointer transition"
+            >
+              Counter Monitor →
+            </button>
+          </div>
         </div>
 
-        <div className="lg:col-span-5 bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3">
+        <TableFloorPlan
+          tables={resolvedTables}
+          floors={floors}
+          selectedTableId={selectedInspectorTableId}
+          onSelectTable={(st) => setSelectedInspectorTableId(st.table.id)}
+          defaultViewMode="hall"
+          canEditLayout={canManageTables}
+          onSaveTablePosition={handleSaveAdminTablePosition}
+          onResetFloorLayout={handleResetAdminFloorLayout}
+          showFinancialTotal={true}
+          showReservationDetails={true}
+          emptySlot={
+            <div className="text-xs text-slate-500 py-6 text-center">
+              No dining tables configured yet. Add a 3D table or seed floors in Settings.
+            </div>
+          }
+        />
+      </div>
+
+      {/* Latest Activity Stream */}
+      <div className="grid grid-cols-1 gap-4">
+        <div className="bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
               <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
@@ -799,6 +889,174 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
           </div>
         </div>
       </div>
+
+      {/* Admin 3D Table Inspector Modal */}
+      {inspectedTableState && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Inspect Table ${inspectedTableState.table.number}`}
+          onClick={() => setSelectedInspectorTableId(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-stone-200 dark:border-slate-700 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-stone-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h4 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                  Table {inspectedTableState.table.number}
+                  {inspectedTableState.table.label ? ` · ${inspectedTableState.table.label}` : ''}
+                </h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {inspectedTableState.table.floorName || 'Main Hall'} · {inspectedTableState.table.seats} seats ·{' '}
+                  {inspectedTableState.table.shape === 'round' ? 'Round' : 'Square'} 3D
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close table inspector"
+                onClick={() => setSelectedInspectorTableId(null)}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-500 hover:bg-stone-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-4">
+              <div className="rounded-2xl bg-stone-50 dark:bg-slate-950 border border-stone-200 dark:border-slate-800 py-4 flex flex-col items-center justify-center gap-2">
+                <Table3DRenderer
+                  tableNumberLabel={`T${inspectedTableState.table.number}`}
+                  centerSubtext={
+                    inspectedTableState.activeOrder
+                      ? inspectedTableState.activeOrder.orderNumber
+                      : `${inspectedTableState.table.seats} seats`
+                  }
+                  shape={inspectedTableState.table.shape}
+                  seats={inspectedTableState.table.seats}
+                  status={inspectedTableState.visualStatus}
+                  stageSize={164}
+                  rotationDeg={inspectedTableState.table.rotationDeg || 0}
+                  isPreview
+                />
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                  Status: {inspectedTableState.visualStatus}
+                </div>
+              </div>
+
+              {inspectedTableState.activeOrder ? (
+                <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/25 p-3 space-y-1 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-extrabold text-slate-900 dark:text-white">
+                      {inspectedTableState.activeOrder.orderNumber}
+                    </span>
+                    <span className="font-mono font-extrabold text-rose-700 dark:text-rose-300 tabular-nums">
+                      {formatPkr(inspectedTableState.activeOrder.totalPkr)}
+                    </span>
+                  </div>
+                  <div className="text-slate-600 dark:text-slate-300">
+                    {inspectedTableState.activeOrder.items.length} item(s) ·{' '}
+                    {inspectedTableState.activeOrder.guestCount || inspectedTableState.table.guestCount || 1} guest(s) ·{' '}
+                    {inspectedTableState.activeOrder.serverName || inspectedTableState.table.serverName || 'Waiter'}
+                  </div>
+                  {inspectedTableState.elapsedMinutes > 0 && (
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Elapsed dining time: {inspectedTableState.elapsedMinutes} min
+                    </div>
+                  )}
+                </div>
+              ) : inspectedTableState.visualStatus === 'reserved' ? (
+                <div className="rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/25 p-3 text-xs space-y-0.5">
+                  <div className="font-bold text-blue-900 dark:text-blue-200">
+                    Reserved
+                    {inspectedTableState.table.reservedFor?.guestName
+                      ? ` · ${inspectedTableState.table.reservedFor.guestName}`
+                      : ''}
+                  </div>
+                  <div className="text-blue-800/80 dark:text-blue-300/80">
+                    Party of {inspectedTableState.table.reservedFor?.partySize || inspectedTableState.table.seats}
+                    {inspectedTableState.table.reservedFor?.time
+                      ? ` · ${inspectedTableState.table.reservedFor.time}`
+                      : ''}
+                  </div>
+                </div>
+              ) : (
+                <div className="text-xs text-slate-600 dark:text-slate-300">
+                  {inspectedTableState.visualStatus === 'orphan'
+                    ? 'Orphan order link detected — open Counter Monitor to safely repair.'
+                    : inspectedTableState.visualStatus === 'cleaning'
+                      ? 'Table is marked for cleaning before seating the next party.'
+                      : 'Table is free and ready for immediate seating.'}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {canManageTables && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = inspectedTableState.table;
+                      setSelectedInspectorTableId(null);
+                      setCustomizerState({mode: 'edit', table: target});
+                    }}
+                    className="flex-1 min-h-[38px] px-3 rounded-xl bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Edit 3D Table</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedInspectorTableId(null);
+                    onNavigate('orders');
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  View Orders
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedInspectorTableId(null);
+                    onNavigate('counter_monitor');
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl border border-stone-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  Counter Monitor
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Create / Edit 3D Table Customizer Modal */}
+      {customizerState && (
+        <TableCustomizerModal
+          open={true}
+          mode={customizerState.mode}
+          initialTable={customizerState.mode === 'edit' ? customizerState.table : null}
+          existingTables={tables}
+          floors={floors}
+          canDelete={canManageTables}
+          isOccupied={
+            customizerState.mode === 'edit'
+              ? Boolean(
+                  resolvedTables.find((st) => st.table.id === customizerState.table.id)
+                    ?.visualStatus === 'occupied' ||
+                    resolvedTables.find((st) => st.table.id === customizerState.table.id)
+                      ?.activeOrder,
+                )
+              : false
+          }
+          onClose={() => setCustomizerState(null)}
+          onSaveCreate={handleCreateAdminTable}
+          onSaveEdit={handleEditAdminTable}
+          onDelete={handleDeleteAdminTable}
+        />
+      )}
     </div>
   );
 };

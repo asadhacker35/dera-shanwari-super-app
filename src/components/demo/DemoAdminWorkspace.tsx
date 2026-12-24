@@ -42,6 +42,15 @@ import {
 } from '../staff-ui/StaffDesignSystem';
 import {StaffDemoBanner} from '../staff-ui/StaffDemoBanner';
 import type {InternalStaffPortal} from '../staff-ui/StaffLoginShell';
+import {TableFloorPlan} from '../tables/TableFloorPlan';
+import {TableCustomizerModal} from '../tables/TableCustomizerModal';
+import {
+  DEMO_FLOORS,
+  demoTableToDiningTable,
+  mapFloorIdToDemoFloor,
+  resolveDemoTables,
+} from './demoTableAdapter';
+import type {DiningTable} from '../../types';
 
 type AdminDemoTab = 'overview' | 'orders' | 'tables' | 'riders' | 'payments' | 'staff' | 'reports';
 
@@ -86,6 +95,25 @@ export const DemoAdminWorkspace: React.FC<{
   const [statusFilter, setStatusFilter] = useState<'all' | DemoOrderStatus>('all');
   const [assignModalOrder, setAssignModalOrder] = useState<DemoOrder | null>(null);
   const [selectedRiderId, setSelectedRiderId] = useState<string>(state.riders[0]?.id || '');
+  const [selectedDemoTableId, setSelectedDemoTableId] = useState<string | null>(
+    state.tables[0]?.id || null,
+  );
+  const [tableCustomizer, setTableCustomizer] = useState<
+    {mode: 'create'} | {mode: 'edit'; table: DiningTable} | null
+  >(null);
+
+  const resolvedDemoTables = useMemo(
+    () => resolveDemoTables(state.tables, state.orders),
+    [state.tables, state.orders],
+  );
+  const existingDiningTables = useMemo(
+    () => state.tables.map(demoTableToDiningTable),
+    [state.tables],
+  );
+  const selectedDemoTable = useMemo(
+    () => state.tables.find((t) => t.id === selectedDemoTableId) || state.tables[0] || null,
+    [state.tables, selectedDemoTableId],
+  );
 
   const metrics = useMemo(() => {
     const activeOrders = state.orders.filter(
@@ -543,63 +571,196 @@ export const DemoAdminWorkspace: React.FC<{
             )}
 
             {activeTab === 'tables' && (
-              <>
+              <div className="space-y-4">
                 <StaffSectionHeader
-                  eyebrow="Floor Monitoring"
-                  title="Table Occupancy & Settlement"
-                  subtitle="Monitor Main Hall and Family Lounge occupancy live from Demo Waiter and Counter."
+                  eyebrow="3D Floor Monitoring"
+                  title="3D Table Occupancy & Configuration"
+                  subtitle="Monitor Main Hall and Family Lounge in 3D, customize round/square tables and exact chair counts, and settle open dine-in tabs."
+                  action={
+                    <StaffActionButton
+                      variant="primary"
+                      size="sm"
+                      onClick={() => setTableCustomizer({mode: 'create'})}
+                    >
+                      + Add 3D Table
+                    </StaffActionButton>
+                  }
                 />
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
-                  {state.tables.map((table) => {
-                    const activeOrder = table.activeOrderId
-                      ? state.orders.find((o) => o.id === table.activeOrderId)
-                      : undefined;
-                    return (
-                      <StaffSurfaceCard key={table.id} className="space-y-3 flex flex-col justify-between">
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-sm font-bold text-slate-900 dark:text-white">
-                              {table.label}
-                            </span>
-                            <StaffStatusIndicator
-                              label={table.status.toUpperCase()}
-                              tone={mapOrderStatusToTone(table.status)}
-                            />
-                          </div>
-                          <div className="text-xs text-slate-500 dark:text-slate-400">
-                            {table.floor} · {table.seats} seats
-                          </div>
-                          {activeOrder && (
-                            <div className="pt-1.5 text-xs space-y-0.5 border-t border-slate-100 dark:border-slate-800">
-                              <div className="font-mono font-semibold text-slate-800 dark:text-slate-200">
-                                {activeOrder.orderNumber}
-                              </div>
-                              <div className="font-bold text-slate-900 dark:text-white tabular-nums">
-                                {formatPkr(activeOrder.totalPkr)}
-                              </div>
-                            </div>
-                          )}
+
+                <TableFloorPlan
+                  tables={resolvedDemoTables}
+                  floors={DEMO_FLOORS}
+                  selectedTableId={selectedDemoTable?.id || null}
+                  onSelectTable={(st) => setSelectedDemoTableId(st.table.id)}
+                  defaultViewMode="hall"
+                  canEditLayout={true}
+                  onSaveTablePosition={async (tableId, patch) => {
+                    updateState((prev) => ({
+                      ...prev,
+                      tables: prev.tables.map((t) =>
+                        t.id === tableId
+                          ? {
+                              ...t,
+                              posX: patch.posX,
+                              posY: patch.posY,
+                              ...(typeof patch.rotationDeg === 'number' ? {rotationDeg: patch.rotationDeg} : {}),
+                            }
+                          : t,
+                      ),
+                    }));
+                  }}
+                  onResetFloorLayout={async () => {
+                    updateState((prev) => ({
+                      ...prev,
+                      tables: prev.tables.map((t) => ({...t, posX: undefined, posY: undefined, rotationDeg: 0})),
+                    }));
+                    pushDemoToast('success', '3D hall layout reset.');
+                  }}
+                  showFinancialTotal={true}
+                  showReservationDetails={true}
+                />
+
+                {selectedDemoTable && (() => {
+                  const activeOrder = selectedDemoTable.activeOrderId
+                    ? state.orders.find((o) => o.id === selectedDemoTable.activeOrderId)
+                    : undefined;
+                  return (
+                    <StaffSurfaceCard className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-bold text-slate-900 dark:text-white">
+                            {selectedDemoTable.label}
+                          </span>
+                          <StaffStatusIndicator
+                            label={selectedDemoTable.status.toUpperCase()}
+                            tone={mapOrderStatusToTone(selectedDemoTable.status)}
+                          />
+                          <span className="text-xs text-slate-500 dark:text-slate-400">
+                            {selectedDemoTable.floor} · {selectedDemoTable.seats} exact chairs ·{' '}
+                            {selectedDemoTable.shape === 'round' ? 'Round' : 'Square'}
+                          </span>
                         </div>
-                        {table.status === 'occupied' && (
+                        {activeOrder && (
+                          <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                            <span className="font-mono font-semibold">{activeOrder.orderNumber}</span> ·{' '}
+                            {formatPkr(activeOrder.totalPkr)}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <StaffActionButton
+                          variant="secondary"
+                          size="sm"
+                          onClick={() =>
+                            setTableCustomizer({
+                              mode: 'edit',
+                              table: demoTableToDiningTable(selectedDemoTable),
+                            })
+                          }
+                        >
+                          Edit 3D Table
+                        </StaffActionButton>
+                        {selectedDemoTable.status === 'occupied' && (
                           <StaffActionButton
-                            variant="secondary"
+                            variant="success"
                             size="sm"
-                            fullWidth
                             onClick={() => {
                               updateState((prev) =>
-                                demoSettleAndReleaseTable(prev, table.id, 'Cash', 'admin'),
+                                demoSettleAndReleaseTable(prev, selectedDemoTable.id, 'Cash', 'admin'),
                               );
-                              pushDemoToast('success', `${table.label} settled and released.`);
+                              pushDemoToast('success', `${selectedDemoTable.label} settled and released.`);
                             }}
                           >
                             Settle &amp; Free
                           </StaffActionButton>
                         )}
-                      </StaffSurfaceCard>
-                    );
-                  })}
-                </div>
-              </>
+                      </div>
+                    </StaffSurfaceCard>
+                  );
+                })()}
+
+                {tableCustomizer && (
+                  <TableCustomizerModal
+                    open={true}
+                    mode={tableCustomizer.mode}
+                    initialTable={tableCustomizer.mode === 'edit' ? tableCustomizer.table : null}
+                    existingTables={existingDiningTables}
+                    floors={DEMO_FLOORS}
+                    onClose={() => setTableCustomizer(null)}
+                    onSaveCreate={async (record) => {
+                      updateState((prev) => ({
+                        ...prev,
+                        tables: [
+                          ...prev.tables,
+                          {
+                            id: record.id,
+                            number: record.number,
+                            label: record.label || `Table T${record.number}`,
+                            floor: mapFloorIdToDemoFloor(record.floorId),
+                            shape: record.shape === 'round' ? 'round' : 'square',
+                            seats: record.seats,
+                            status: 'free',
+                            rotationDeg: record.rotationDeg || 0,
+                          },
+                        ],
+                      }));
+                      setSelectedDemoTableId(record.id);
+                      pushDemoToast('success', `Added 3D Table ${record.number}.`);
+                      setTableCustomizer(null);
+                    }}
+                    onSaveEdit={async (tableId, patch) => {
+                      updateState((prev) => ({
+                        ...prev,
+                        tables: prev.tables.map((t) =>
+                          t.id === tableId
+                            ? {
+                                ...t,
+                                number: patch.number || t.number,
+                                label: patch.label || `Table T${patch.number || t.number}`,
+                                floor: patch.floorId
+                                  ? mapFloorIdToDemoFloor(patch.floorId)
+                                  : t.floor,
+                                shape:
+                                  patch.shape === 'round' || patch.shape === 'square'
+                                    ? patch.shape
+                                    : t.shape,
+                                seats: patch.seats ?? t.seats,
+                                rotationDeg: patch.rotationDeg ?? t.rotationDeg,
+                              }
+                            : t,
+                        ),
+                      }));
+                      pushDemoToast('success', 'Updated 3D table configuration.');
+                      setTableCustomizer(null);
+                    }}
+                    canDelete={true}
+                    isOccupied={
+                      tableCustomizer.mode === 'edit'
+                        ? Boolean(
+                            state.tables.find((t) => t.id === tableCustomizer.table.id)?.status ===
+                              'occupied',
+                          )
+                        : false
+                    }
+                    onDelete={async (tableId) => {
+                      const target = state.tables.find((t) => t.id === tableId);
+                      if (target?.status === 'occupied') {
+                        throw new Error('Settle or transfer active order before deleting this table.');
+                      }
+                      updateState((prev) => ({
+                        ...prev,
+                        tables: prev.tables.filter((t) => t.id !== tableId),
+                      }));
+                      setSelectedDemoTableId((prevId) => (prevId === tableId ? '' : prevId));
+                      pushDemoToast(
+                        'success',
+                        `Deleted ${target?.label || `Table ${target?.number || ''}`}.`,
+                      );
+                      setTableCustomizer(null);
+                    }}
+                  />
+                )}
+              </div>
             )}
 
             {activeTab === 'riders' && (

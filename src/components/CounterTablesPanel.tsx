@@ -21,9 +21,11 @@ import {
 } from 'lucide-react';
 import {
   StaffEmptyState,
-  StaffStatusIndicator,
-  mapOrderStatusToTone,
 } from './staff-ui/StaffDesignSystem';
+import {TableFloorPlan} from './tables/TableFloorPlan';
+import {Table3DRenderer} from './tables/Table3DRenderer';
+import {TableCustomizerModal} from './tables/TableCustomizerModal';
+import {clampSeatCount, resolveFloorTablePosition} from './tables/TableSeatLayout';
 import type {
   AuthorizedStaffEmail,
   DiningTable,
@@ -37,7 +39,9 @@ import {
   computeSplitBillByItems,
   formatElapsedCompact,
   getTableDisplayLabel,
+  resolveTableServingStatus,
   resolveTableState,
+  summarizeTableServingCounts,
   type ResolvedTableState,
   type TableVisualStatus,
 } from '../lib/tableOperations';
@@ -46,7 +50,7 @@ import {db} from '../firebase';
 import {recordOpsError, formatActionableOpsError} from '../lib/opsDiagnostics';
 
 type BusyPaymentMethod = 'Cash' | 'EasyPaisa' | 'JazzCash';
-type StatusFilterKey = 'all' | TableVisualStatus;
+type StatusFilterKey = 'all' | TableVisualStatus | 'not_served' | 'ready_to_serve' | 'served';
 
 interface CounterTablesPanelProps {
   open: boolean;
@@ -69,6 +73,9 @@ interface CounterTablesPanelProps {
   onMarkServed: (table: DiningTable, order: OrderRecord) => Promise<void>;
   onTransferTable: (from: DiningTable, to: DiningTable, order: OrderRecord) => Promise<void>;
   onLocalTableUpdate: (tableId: string, patch: Partial<DiningTable>) => Promise<void>;
+  onCreateTable?: (record: DiningTable) => Promise<void>;
+  onDeleteTable?: (tableId: string) => Promise<void>;
+  canDeleteTables?: boolean;
   onPatchLocalTables?: (patches: Array<{tableId: string; patch: Partial<DiningTable>}>) => void;
   onRefreshOps: () => Promise<void>;
   pushToast: (type: 'success' | 'error' | 'warning' | 'info', msg: string) => void;
@@ -96,6 +103,9 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
   onMarkServed,
   onTransferTable,
   onLocalTableUpdate,
+  onCreateTable,
+  onDeleteTable,
+  canDeleteTables = false,
   onPatchLocalTables,
   onRefreshOps,
   pushToast,
@@ -125,6 +135,10 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
   const [metaLabel, setMetaLabel] = useState('');
   const [metaSeats, setMetaSeats] = useState('4');
   const [metaShape, setMetaShape] = useState<'round' | 'square'>('square');
+  const [metaFloorId, setMetaFloorId] = useState('hall');
+  const [metaRotation, setMetaRotation] = useState(0);
+  const [createTableOpen, setCreateTableOpen] = useState(false);
+  const [confirmDeleteMeta, setConfirmDeleteMeta] = useState(false);
   const [showOrphanPreview, setShowOrphanPreview] = useState(false);
 
   // 8-second Undo toast state for freeing orphan table
@@ -173,17 +187,36 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
 
   const orphanPlan = useMemo(() => buildOrphanRepairPlan(tables, orders), [tables, orders]);
 
-  const counts = useMemo(() => {
-    const c = {all: resolvedTables.length, free: 0, occupied: 0, reserved: 0, cleaning: 0, orphan: 0};
-    for (const r of resolvedTables) c[r.visualStatus]++;
-    return c;
-  }, [resolvedTables]);
+  const servingSummary = useMemo(
+    () => summarizeTableServingCounts(resolvedTables),
+    [resolvedTables],
+  );
+
+  const counts = useMemo(
+    () => ({
+      all: servingSummary.total,
+      free: servingSummary.free,
+      occupied: servingSummary.occupied,
+      reserved: servingSummary.reserved,
+      cleaning: servingSummary.cleaning,
+      orphan: servingSummary.orphan,
+      seatedGuests: servingSummary.seatedGuests,
+      not_served: servingSummary.notServed,
+      ready_to_serve: servingSummary.readyToServe,
+      served: servingSummary.served,
+    }),
+    [servingSummary],
+  );
 
   const filteredTables = useMemo(() => {
     const q = search.trim().toLowerCase();
     return resolvedTables.filter((r) => {
       if (floorFilter !== 'all' && r.table.floorId !== floorFilter) return false;
-      if (statusFilter !== 'all' && r.visualStatus !== statusFilter) return false;
+      if (statusFilter === 'not_served' || statusFilter === 'ready_to_serve' || statusFilter === 'served') {
+        if (resolveTableServingStatus(r) !== statusFilter) return false;
+      } else if (statusFilter !== 'all' && r.visualStatus !== statusFilter) {
+        return false;
+      }
       if (q) {
         const hay = `${r.table.number} ${r.table.label || ''} ${r.activeOrder?.orderNumber || ''} ${r.table.serverName || ''} ${r.table.reservedFor?.guestName || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
@@ -212,10 +245,13 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
     setMetaLabel(getTableDisplayLabel(state.table));
     setMetaSeats(String(state.table.seats || 4));
     setMetaShape(state.table.shape || 'square');
+    setMetaFloorId(state.table.floorId || 'hall');
+    setMetaRotation(Number(state.table.rotationDeg) || 0);
     setSelectedSplitLineIds([]);
     setMoveLineId(state.activeOrder?.items?.[0]?.lineId || '');
     setForceReason('');
     setAckUnpaid(false);
+    setConfirmDeleteMeta(false);
     setTargetTableId('');
   };
 
@@ -454,6 +490,17 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
             </p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            {can('edit_meta') && onCreateTable && (
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => setCreateTableOpen(true)}
+                className="h-8 px-2.5 rounded-lg bg-[var(--ds-primary)] text-[var(--ds-primary-text)] text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>New Table</span>
+              </button>
+            )}
             {can('repair_orphans') && (
               <button
                 type="button"
@@ -550,10 +597,17 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <span className="px-2 py-1 rounded-lg text-[11px] font-bold border border-stone-300/70 dark:border-slate-700 bg-stone-100/80 dark:bg-slate-800/80 text-slate-800 dark:text-slate-200 inline-flex items-center gap-1 shrink-0 tabular-nums">
+              <Users className="w-3 h-3" />
+              {counts.seatedGuests} Seated
+            </span>
             {([
               ['all', `All (${counts.all})`],
-              ['free', `Free (${counts.free})`],
               ['occupied', `Occupied (${counts.occupied})`],
+              ['not_served', `Not Served (${counts.not_served})`],
+              ['ready_to_serve', `Ready (${counts.ready_to_serve})`],
+              ['served', `Served (${counts.served})`],
+              ['free', `Free (${counts.free})`],
               ['reserved', `Reserved (${counts.reserved})`],
               ['cleaning', `Cleaning (${counts.cleaning})`],
               ['orphan', `Orphan (${counts.orphan})`],
@@ -566,7 +620,13 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                   statusFilter === key
                     ? key === 'orphan'
                       ? 'bg-orange-500 text-slate-950 border-orange-500'
-                      : 'bg-slate-200 text-slate-950 border-slate-300'
+                      : key === 'served'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : key === 'ready_to_serve'
+                          ? 'bg-amber-500 text-slate-950 border-amber-500'
+                          : key === 'not_served'
+                            ? 'bg-rose-600 text-white border-rose-600'
+                            : 'bg-slate-200 text-slate-950 border-slate-300'
                     : btnNeutral
                 }`}
               >
@@ -576,96 +636,63 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
           </div>
         </div>
 
-        {/* Grid Body */}
+        {/* 3D Interactive Floor Plan Body */}
         <div className="p-4 overflow-y-auto flex-1">
-          {filteredTables.length === 0 ? (
-            <StaffEmptyState
-              icon={<Users className="w-5 h-5" />}
-              title="No tables match your filters"
-              description="Switch the floor or status filter above, or clear your search to see all dining tables."
-            />
-          ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-              {filteredTables.map((state) => {
-                const {table, visualStatus, activeOrder, elapsedMinutes} = state;
-                const badge = statusBadgeMeta(visualStatus);
-                const isSelected = selectedTableId === table.id;
-                const borderTone =
-                  visualStatus === 'occupied'
-                    ? isDark
-                      ? 'border-rose-500/45 bg-rose-950/20 hover:bg-rose-950/30'
-                      : 'border-red-300 bg-red-50/50 hover:bg-red-50'
-                    : visualStatus === 'orphan'
-                      ? isDark
-                        ? 'border-orange-500/60 bg-orange-950/25 hover:bg-orange-950/35'
-                        : 'border-orange-300 bg-orange-50/60 hover:bg-orange-50'
-                      : visualStatus === 'reserved'
-                        ? isDark
-                          ? 'border-blue-500/45 bg-blue-950/20 hover:bg-blue-950/30'
-                          : 'border-blue-300 bg-blue-50/50 hover:bg-blue-50'
-                        : visualStatus === 'cleaning'
-                          ? isDark
-                            ? 'border-amber-500/45 bg-amber-950/20 hover:bg-amber-950/30'
-                            : 'border-amber-300 bg-amber-50/50 hover:bg-amber-50'
-                          : isDark
-                            ? 'border-slate-700/80 bg-[#111827] hover:border-emerald-500/50'
-                            : 'border-slate-200 bg-white hover:border-emerald-400';
-                return (
-                  <button
-                    key={table.id}
-                    type="button"
-                    onClick={() => openTableSheet(state)}
-                    className={`min-h-[96px] text-left flex flex-col justify-between gap-2 p-3.5 rounded-xl border transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500/50 ${borderTone} ${
-                      isSelected ? 'ring-2 ring-orange-500' : ''
-                    }`}
-                  >
-                    <div className="space-y-1 w-full">
-                      <div className="flex items-center justify-between gap-2 w-full">
-                        <span className="text-sm font-bold tracking-tight truncate">
-                          {getTableDisplayLabel(table)}
-                        </span>
-                        <StaffStatusIndicator
-                          label={badge.label}
-                          tone={
-                            visualStatus === 'occupied'
-                              ? 'danger'
-                              : visualStatus === 'orphan'
-                                ? 'warning'
-                                : mapOrderStatusToTone(visualStatus)
-                          }
-                        />
-                      </div>
-                      <div className={`text-[11px] truncate tabular-nums ${mutedCls}`}>
-                        {floorNameMap.get(table.floorId) || table.floorName || 'Hall'} · {table.seats} seats
-                        {(visualStatus === 'occupied' || visualStatus === 'orphan') && ` · ${formatElapsedCompact(elapsedMinutes)}`}
-                      </div>
-                    </div>
-                    {activeOrder ? (
-                      <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800/80 flex items-center justify-between text-xs font-bold tabular-nums w-full">
-                        <span className={`font-mono ${mutedCls}`}>#{activeOrder.orderNumber}</span>
-                        <span className="text-orange-600 dark:text-orange-400">{formatPkr(activeOrder.totalPkr)}</span>
-                      </div>
-                    ) : visualStatus === 'reserved' && table.reservedFor ? (
-                      <div className="pt-1 text-[11px] text-blue-600 dark:text-blue-300 truncate">
-                        {table.reservedFor.guestName} {table.reservedFor.time ? `· ${table.reservedFor.time}` : ''}
-                      </div>
-                    ) : visualStatus === 'orphan' ? (
-                      <div className="pt-1 text-[11px] font-semibold text-orange-600 dark:text-orange-300">
-                        No live order — tap to free
-                      </div>
-                    ) : (
-                      <div className={`pt-1 text-[11px] ${mutedCls}`}>Tap to open or assign</div>
-                    )}
-                    {cartCount > 0 && visualStatus === 'free' && (
-                      <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
-                        Send {cartCount} cart item(s)
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          <TableFloorPlan
+            tables={filteredTables}
+            floors={floors}
+            selectedTableId={selectedTableId}
+            activeFloorFilter={floorFilter}
+            onFloorFilterChange={setFloorFilter}
+            defaultViewMode="hall"
+            showFinancialTotal
+            showReservationDetails
+            pendingCartCount={cartCount}
+            canEditLayout={can('edit_meta')}
+            onSaveTablePosition={async (tableId, pos) => {
+              await runAction('table_save_layout', async () => {
+                onPatchLocalTables?.([{tableId, patch: pos}]);
+                await onLocalTableUpdate(tableId, {
+                  posX: pos.posX,
+                  posY: pos.posY,
+                  rotationDeg: pos.rotationDeg,
+                  updatedBy: actorEmail,
+                });
+              });
+            }}
+            onResetFloorLayout={async (tableIds) => {
+              await runAction(
+                'table_reset_layout',
+                async () => {
+                  const patches: Array<{tableId: string; patch: Partial<DiningTable>}> = [];
+                  for (let idx = 0; idx < tableIds.length; idx++) {
+                    const tid = tableIds[idx];
+                    const defPos = resolveFloorTablePosition({}, idx, tableIds.length);
+                    const patch = {
+                      posX: defPos.posX,
+                      posY: defPos.posY,
+                      rotationDeg: 0,
+                      updatedBy: actorEmail,
+                    };
+                    patches.push({tableId: tid, patch});
+                  }
+                  onPatchLocalTables?.(patches);
+                  for (const item of patches) {
+                    await onLocalTableUpdate(item.tableId, item.patch);
+                  }
+                },
+                'Floor layout reset to balanced default spacing.',
+              );
+            }}
+            onSelectTable={openTableSheet}
+            emptySlot={
+              <StaffEmptyState
+                icon={<Users className="w-5 h-5" />}
+                title="No tables match your filters"
+                description="Switch the floor or status filter above, or clear your search to see all dining tables."
+              />
+            }
+          />
         </div>
 
         {/* 8-Second Undo Toast */}
@@ -1470,25 +1497,137 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                 </div>
               )}
 
-              {/* Sub-mode: Rename / Seats */}
+              {/* Sub-mode: Rename / Seats / 3D Shape with Live 3D Preview */}
               {subMode === 'meta' && (
-                <div className="space-y-2.5">
-                  <input value={metaLabel} onChange={(e) => setMetaLabel(e.target.value)} placeholder="Table Label (e.g. VIP-1)" className={`w-full h-9 px-3 rounded-xl border ${cardCls}`} />
+                <div className="space-y-3">
+                  <div className="t3d-hall-surface rounded-xl p-3 flex flex-col items-center gap-1.5">
+                    <div className="w-full flex items-center justify-between text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                      <span>Live 3D Preview</span>
+                      <span className="font-mono tabular-nums">
+                        {metaShape === 'round' ? 'Round' : 'Square'} · {clampSeatCount(metaSeats)} chairs
+                      </span>
+                    </div>
+                    <Table3DRenderer
+                      tableId={`edit-preview-${activeState.table.id}`}
+                      shape={metaShape}
+                      seats={clampSeatCount(metaSeats)}
+                      status={activeState.visualStatus}
+                      tableNumberLabel={metaLabel.trim() || `T${activeState.table.number}`}
+                      centerSubtext={`${clampSeatCount(metaSeats)} seats`}
+                      stageSize={156}
+                      rotationDeg={metaRotation}
+                      isPreview
+                    />
+                  </div>
+                  <input
+                    value={metaLabel}
+                    onChange={(e) => setMetaLabel(e.target.value)}
+                    placeholder="Table Label (e.g. VIP-1)"
+                    className={`w-full h-9 px-3 rounded-xl border ${cardCls}`}
+                  />
                   <div className="grid grid-cols-2 gap-2">
-                    <input type="number" min={1} max={40} value={metaSeats} onChange={(e) => setMetaSeats(e.target.value)} placeholder="Seats" className={`h-9 px-3 rounded-xl border ${cardCls}`} />
-                    <select value={metaShape} onChange={(e) => setMetaShape(e.target.value as 'round' | 'square')} className={`h-9 px-3 rounded-xl border ${cardCls}`}>
-                      <option value="square">Square</option>
-                      <option value="round">Round</option>
+                    <select
+                      value={metaFloorId}
+                      onChange={(e) => setMetaFloorId(e.target.value)}
+                      className={`h-9 px-3 rounded-xl border ${cardCls}`}
+                    >
+                      {(floors.length
+                        ? floors
+                        : [
+                            {id: 'hall', name: 'Hall'},
+                            {id: 'second_floor', name: '2nd Floor'},
+                          ]
+                      ).map((fl) => (
+                        <option key={fl.id} value={fl.id}>
+                          {fl.name}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={metaShape}
+                      onChange={(e) => setMetaShape(e.target.value as 'round' | 'square')}
+                      className={`h-9 px-3 rounded-xl border ${cardCls}`}
+                    >
+                      <option value="round">Round Table</option>
+                      <option value="square">Square Table</option>
                     </select>
                   </div>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        aria-label="Decrease seats"
+                        onClick={() => setMetaSeats(String(clampSeatCount(Number(metaSeats) - 1)))}
+                        className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer ${btnNeutral}`}
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <input
+                        type="number"
+                        min={1}
+                        max={40}
+                        value={metaSeats}
+                        onChange={(e) => setMetaSeats(e.target.value)}
+                        placeholder="Seats (1-40)"
+                        className={`flex-1 h-9 px-3 rounded-xl border text-center font-mono font-bold tabular-nums ${cardCls}`}
+                      />
+                      <button
+                        type="button"
+                        aria-label="Increase seats"
+                        onClick={() => setMetaSeats(String(clampSeatCount(Number(metaSeats) + 1)))}
+                        className={`w-9 h-9 rounded-xl border flex items-center justify-center cursor-pointer ${btnNeutral}`}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {[2, 3, 4, 5, 6, 8, 10, 12].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => setMetaSeats(String(n))}
+                          className={`h-7 min-w-[32px] px-2 rounded-lg border text-[11px] font-bold tabular-nums cursor-pointer ${
+                            clampSeatCount(metaSeats) === n
+                              ? 'bg-amber-500 text-slate-950 border-amber-500'
+                              : btnNeutral
+                          }`}
+                        >
+                          {n}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {[0, 45, 90, 135].map((deg) => (
+                      <button
+                        key={deg}
+                        type="button"
+                        onClick={() => setMetaRotation(deg)}
+                        className={`h-8 rounded-lg border text-[11px] font-bold tabular-nums cursor-pointer ${
+                          metaRotation === deg ? 'bg-orange-500 text-white border-orange-500' : btnNeutral
+                        }`}
+                      >
+                        {deg}°
+                      </button>
+                    ))}
+                  </div>
                   <div className="flex gap-2">
-                    <button type="button" onClick={() => setSubMode('main')} className={`flex-1 py-2.5 rounded-xl border font-bold cursor-pointer ${btnNeutral}`}>Back</button>
+                    <button type="button" onClick={() => { setConfirmDeleteMeta(false); setSubMode('main'); }} className={`flex-1 py-2.5 rounded-xl border font-bold cursor-pointer ${btnNeutral}`}>Back</button>
                     <button
                       type="button"
                       disabled={busyAction}
                       onClick={() =>
                         void runAction('table_update_meta', async () => {
-                          const patch = {label: metaLabel.trim() || `Table ${activeState.table.number}`, seats: Math.max(1, Number(metaSeats) || 4), shape: metaShape};
+                          const fl = floors.find((f) => f.id === metaFloorId);
+                          const patch: Partial<DiningTable> = {
+                            label: metaLabel.trim() || `Table ${activeState.table.number}`,
+                            seats: clampSeatCount(metaSeats),
+                            shape: metaShape,
+                            floorId: metaFloorId,
+                            floorName: fl?.name || (metaFloorId === 'second_floor' ? '2nd Floor' : 'Hall'),
+                            rotationDeg: metaRotation,
+                            updatedBy: actorEmail,
+                          };
                           await onLocalTableUpdate(activeState.table.id, patch);
                           setSubMode('main');
                         }, 'Table metadata updated.')
@@ -1498,11 +1637,91 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                       Save Changes
                     </button>
                   </div>
+
+                  {/* Safe Delete Table Control (Admin/Owner only — matches firestore.rules allow delete: if isAdmin()) */}
+                  <div className={`pt-2.5 border-t ${isDark ? 'border-slate-800' : 'border-stone-200'}`}>
+                    {canDeleteTables && onDeleteTable ? (
+                      activeState.visualStatus === 'occupied' || activeState.activeOrder ? (
+                        <p className="text-[11px] font-medium text-amber-600 dark:text-amber-300">
+                          Settle or transfer active order before deleting this table.
+                        </p>
+                      ) : confirmDeleteMeta ? (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            data-testid="counter-confirm-delete-table-btn"
+                            onClick={() =>
+                              void runAction(
+                                'table_delete',
+                                async () => {
+                                  const tblLabel = getTableDisplayLabel(activeState.table);
+                                  await onDeleteTable(activeState.table.id);
+                                  setConfirmDeleteMeta(false);
+                                  setActiveTableId(null);
+                                  setSubMode('main');
+                                  pushToast('success', `Deleted ${tblLabel}.`);
+                                },
+                              )
+                            }
+                            className="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Confirm Delete Table</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={() => setConfirmDeleteMeta(false)}
+                            className={`px-3 py-2 rounded-xl border font-bold cursor-pointer ${btnNeutral}`}
+                          >
+                            Keep
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          data-testid="counter-delete-table-btn"
+                          onClick={() => setConfirmDeleteMeta(true)}
+                          className="w-full py-2 rounded-xl border border-rose-500/45 bg-rose-50 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-900/45 text-rose-700 dark:text-rose-300 font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete Table</span>
+                        </button>
+                      )
+                    ) : (
+                      <p className={`text-[11px] ${mutedCls}`}>
+                        Table deletion requires Admin/Owner role.
+                      </p>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
           </div>
         </div>
+      )}
+
+      {/* Create New 3D Table Modal */}
+      {onCreateTable && (
+        <TableCustomizerModal
+          open={createTableOpen}
+          mode="create"
+          floors={floors}
+          existingTables={tables}
+          actorEmail={actorEmail}
+          onClose={() => setCreateTableOpen(false)}
+          onSaveCreate={async (record) => {
+            await runAction(
+              'table_create',
+              async () => {
+                await onCreateTable(record);
+              },
+              `Created ${getTableDisplayLabel(record)} (${record.seats} seats, ${record.shape}).`,
+            );
+          }}
+        />
       )}
     </div>
   );

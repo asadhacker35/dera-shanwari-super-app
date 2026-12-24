@@ -14,12 +14,15 @@ import React, {useMemo, useState} from 'react';
 import {
   CheckCircle2,
   ClipboardList,
+  Clock,
+  LayoutGrid,
   Lock,
   Minus,
   Plus,
   RefreshCw,
   Search,
   Send,
+  Users,
   UtensilsCrossed,
   Wifi,
   WifiOff,
@@ -48,8 +51,18 @@ import {
 } from '../staff-ui/StaffDesignSystem';
 import {StaffDemoBanner} from '../staff-ui/StaffDemoBanner';
 import type {InternalStaffPortal} from '../staff-ui/StaffLoginShell';
+import {TableFloorPlan} from '../tables/TableFloorPlan';
+import {Table3DRenderer} from '../tables/Table3DRenderer';
+import {
+  getTableDisplayLabel,
+  getTableServingMeta,
+  resolveTableServingStatus,
+  summarizeTableServingCounts,
+  type ResolvedTableState,
+} from '../../lib/tableOperations';
+import {DEMO_FLOORS, resolveDemoTables} from './demoTableAdapter';
 
-type WaiterDemoTab = 'order' | 'history';
+type WaiterDemoTab = 'order' | 'tables' | 'history';
 
 function formatPkr(n: number): string {
   return `Rs ${Math.round(n).toLocaleString()}`;
@@ -68,11 +81,53 @@ export const DemoWaiterWorkspace: React.FC<{
   const [cart, setCart] = useState<DemoOrderItem[]>([]);
   const [orderNotes, setOrderNotes] = useState<string>('');
   const [confirmedOrder, setConfirmedOrder] = useState<DemoOrder | null>(null);
+  const [tableFilter, setTableFilter] = useState<
+    'all' | 'occupied' | 'not_served' | 'ready_to_serve' | 'served' | 'free' | 'reserved'
+  >('all');
+  const [inspectedTableId, setInspectedTableId] = useState<string | null>(null);
 
   const selectedTable = useMemo(
     () => state.tables.find((t) => t.id === selectedTableId) || state.tables[0],
     [state.tables, selectedTableId],
   );
+
+  const resolvedDemoTables = useMemo(
+    () => resolveDemoTables(state.tables, state.orders),
+    [state.tables, state.orders],
+  );
+
+  const demoTableSummary = useMemo(
+    () => summarizeTableServingCounts(resolvedDemoTables),
+    [resolvedDemoTables],
+  );
+
+  const filteredDemoTables = useMemo(() => {
+    if (tableFilter === 'all') return resolvedDemoTables;
+    return resolvedDemoTables.filter((st) => {
+      if (tableFilter === 'occupied') return st.visualStatus === 'occupied';
+      if (tableFilter === 'free') return st.visualStatus === 'free';
+      if (tableFilter === 'reserved') return st.visualStatus === 'reserved';
+      return resolveTableServingStatus(st) === tableFilter;
+    });
+  }, [resolvedDemoTables, tableFilter]);
+
+  const inspectedTableState = useMemo<ResolvedTableState | null>(
+    () =>
+      inspectedTableId
+        ? resolvedDemoTables.find((st) => st.table.id === inspectedTableId) || null
+        : null,
+    [inspectedTableId, resolvedDemoTables],
+  );
+
+  const handleMarkDemoOrderServed = (orderId: string) => {
+    updateState((prev) => ({
+      ...prev,
+      orders: prev.orders.map((o) =>
+        o.id === orderId ? {...o, isServed: true, updatedAt: new Date().toISOString()} : o,
+      ),
+    }));
+    pushDemoToast('success', 'Order marked as Served (food reached table).');
+  };
 
   const categories = useMemo(
     () => ['All', ...Array.from(new Set(state.menu.map((m) => m.category)))],
@@ -251,9 +306,10 @@ export const DemoWaiterWorkspace: React.FC<{
               <button
                 type="button"
                 role="tab"
+                data-testid="demo-waiter-tab-order"
                 aria-selected={activeTab === 'order'}
                 onClick={() => setActiveTab('order')}
-                className={`min-h-[34px] px-3 rounded-md text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                className={`min-h-[34px] px-2.5 sm:px-3 rounded-md text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                   activeTab === 'order'
                     ? STAFF_UI_TOKENS.segmentedItemActive
                     : STAFF_UI_TOKENS.segmentedItemIdle
@@ -265,16 +321,34 @@ export const DemoWaiterWorkspace: React.FC<{
               <button
                 type="button"
                 role="tab"
+                data-testid="demo-waiter-tab-tables"
+                aria-selected={activeTab === 'tables'}
+                onClick={() => setActiveTab('tables')}
+                className={`min-h-[34px] px-2.5 sm:px-3 rounded-md text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                  activeTab === 'tables'
+                    ? STAFF_UI_TOKENS.segmentedItemActive
+                    : STAFF_UI_TOKENS.segmentedItemIdle
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                <span>
+                  Tables ({demoTableSummary.occupied}/{demoTableSummary.total})
+                </span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="demo-waiter-tab-history"
                 aria-selected={activeTab === 'history'}
                 onClick={() => setActiveTab('history')}
-                className={`min-h-[34px] px-3 rounded-md text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                className={`min-h-[34px] px-2.5 sm:px-3 rounded-md text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                   activeTab === 'history'
                     ? STAFF_UI_TOKENS.segmentedItemActive
                     : STAFF_UI_TOKENS.segmentedItemIdle
                 }`}
               >
                 <ClipboardList className="w-3.5 h-3.5" />
-                <span>Table Orders ({tableHistoryOrders.length})</span>
+                <span>Orders ({tableHistoryOrders.length})</span>
               </button>
             </div>
           </div>
@@ -298,78 +372,183 @@ export const DemoWaiterWorkspace: React.FC<{
           </div>
         )}
 
-        {activeTab === 'order' ? (
+        {activeTab === 'tables' ? (
+          <div className="space-y-4" data-testid="demo-waiter-dedicated-tables-view">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Restaurant Tables (3D Floor View)
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  See seated customers and food serving status (Served / Ready / Not Served).
+                </p>
+              </div>
+              <StaffActionButton variant="accent" size="sm" onClick={() => setActiveTab('order')}>
+                ← Back to Menu
+              </StaffActionButton>
+            </div>
+
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-center">
+                <div className="text-base font-black tabular-nums text-rose-600 dark:text-rose-400">
+                  {demoTableSummary.occupied}
+                </div>
+                <div className="text-[11px] font-semibold text-slate-500">Occupied</div>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-center">
+                <div className="text-base font-black tabular-nums text-slate-900 dark:text-white">
+                  {demoTableSummary.seatedGuests}
+                </div>
+                <div className="text-[11px] font-semibold text-slate-500">Guests</div>
+              </div>
+              <div className="rounded-xl border border-emerald-400/50 bg-emerald-50/70 dark:bg-emerald-950/25 px-3 py-2 text-center">
+                <div className="text-base font-black tabular-nums text-emerald-700 dark:text-emerald-300">
+                  {demoTableSummary.served}
+                </div>
+                <div className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">Served</div>
+              </div>
+              <div className="rounded-xl border border-amber-400/60 bg-amber-50/70 dark:bg-amber-950/25 px-3 py-2 text-center">
+                <div className="text-base font-black tabular-nums text-amber-700 dark:text-amber-300">
+                  {demoTableSummary.readyToServe}
+                </div>
+                <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">Ready</div>
+              </div>
+              <div className="rounded-xl border border-rose-400/50 bg-rose-50/70 dark:bg-rose-950/25 px-3 py-2 text-center">
+                <div className="text-base font-black tabular-nums text-rose-700 dark:text-rose-300">
+                  {demoTableSummary.notServed}
+                </div>
+                <div className="text-[11px] font-semibold text-rose-800 dark:text-rose-300">Not Served</div>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-center">
+                <div className="text-base font-black tabular-nums text-emerald-600 dark:text-emerald-400">
+                  {demoTableSummary.free}
+                </div>
+                <div className="text-[11px] font-semibold text-slate-500">Free</div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {([
+                ['all', `All (${demoTableSummary.total})`],
+                ['occupied', `Occupied (${demoTableSummary.occupied})`],
+                ['not_served', `Not Served (${demoTableSummary.notServed})`],
+                ['ready_to_serve', `Ready (${demoTableSummary.readyToServe})`],
+                ['served', `Served (${demoTableSummary.served})`],
+                ['free', `Free (${demoTableSummary.free})`],
+                ['reserved', `Reserved (${demoTableSummary.reserved})`],
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setTableFilter(key)}
+                  className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer whitespace-nowrap shrink-0 ${
+                    tableFilter === key
+                      ? 'bg-[#0F172A] text-white border-[#0F172A] dark:bg-teal-600 dark:border-teal-600'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <StaffSurfaceCard>
+              <TableFloorPlan
+                tables={filteredDemoTables}
+                floors={DEMO_FLOORS}
+                selectedTableId={selectedTable?.id || null}
+                onSelectTable={(st) => setInspectedTableId(st.table.id)}
+                defaultViewMode="hall"
+                compact={false}
+                canEditLayout={false}
+                showFinancialTotal={false}
+                showReservationDetails={false}
+              />
+            </StaffSurfaceCard>
+          </div>
+        ) : activeTab === 'order' ? (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            {/* Left: Table Selector + Menu */}
-            <div className="lg:col-span-8 space-y-5">
-              {/* Tables Grid */}
-              <StaffSurfaceCard className="space-y-3">
+            {/* Left: Compact Quick Table Strip + Menu */}
+            <div className="lg:col-span-8 space-y-4">
+              {/* Compact 1-Row Quick Table Selector (Full 3D Floor moved to dedicated Tables tab) */}
+              <StaffSurfaceCard className="space-y-2.5 p-3" data-testid="demo-waiter-quick-table-strip">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                      1. Select Dining Table
-                    </h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Main Hall &amp; Family Lounge · Table release remains locked to Counter/Admin
-                    </p>
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      Table: {selectedTable?.label || 'Pick'}
+                    </span>
+                    <span className="text-slate-500 tabular-nums">
+                      · {demoTableSummary.occupied} busy · {demoTableSummary.seatedGuests}g seated
+                    </span>
                   </div>
-                  <div className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
-                    <span>Guests:</span>
-                    {[1, 2, 4, 6].map((g) => (
-                      <button
-                        key={g}
-                        type="button"
-                        onClick={() => setGuestCount(g)}
-                        className={`w-8 h-8 rounded-lg text-xs font-semibold cursor-pointer transition-colors tabular-nums ${
-                          guestCount === g
-                            ? 'bg-[#0F172A] text-white dark:bg-teal-600'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        {g}
-                      </button>
-                    ))}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="inline-flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300">
+                      <span>Guests:</span>
+                      {[1, 2, 4, 6].map((g) => (
+                        <button
+                          key={g}
+                          type="button"
+                          onClick={() => setGuestCount(g)}
+                          className={`w-7 h-7 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors tabular-nums ${
+                            guestCount === g
+                              ? 'bg-[#0F172A] text-white dark:bg-teal-600'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {g}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="demo-waiter-open-tables-btn"
+                      onClick={() => setActiveTab('tables')}
+                      className="h-7 px-2.5 rounded-lg border border-amber-500/50 bg-amber-50 dark:bg-amber-950/35 text-amber-800 dark:text-amber-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <LayoutGrid className="w-3 h-3" />
+                      <span>All Tables (3D) →</span>
+                    </button>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-                  {state.tables.map((table) => {
-                    const selected = table.id === selectedTable?.id;
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                  {resolvedDemoTables.map((st) => {
+                    const isSelected = st.table.id === selectedTable?.id;
+                    const isBusy = st.visualStatus === 'occupied';
+                    const serving = resolveTableServingStatus(st);
+                    const guests = st.activeOrder?.guestCount || st.table.guestCount || 0;
+                    const mark =
+                      serving === 'served'
+                        ? '✓'
+                        : serving === 'ready_to_serve'
+                          ? '!'
+                          : serving === 'not_served'
+                            ? '…'
+                            : '';
                     return (
                       <button
-                        key={table.id}
+                        key={st.table.id}
                         type="button"
-                        data-testid={`demo-waiter-table-${table.number}`}
-                        onClick={() => setSelectedTableId(table.id)}
-                        className={`min-h-[68px] p-2.5 rounded-xl border text-left cursor-pointer transition-colors flex flex-col justify-between ${
-                          selected
-                            ? 'bg-[#0F172A] text-white border-[#0F172A] dark:bg-teal-600 dark:border-teal-500'
-                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                        onClick={() => {
+                          setSelectedTableId(st.table.id);
+                          if (guests > 0) setGuestCount(guests);
+                        }}
+                        className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap transition ${
+                          isSelected
+                            ? 'bg-[#0F172A] text-white border-[#0F172A] dark:bg-teal-600 dark:border-teal-600'
+                            : isBusy
+                              ? serving === 'served'
+                                ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-400/60 text-emerald-800 dark:text-emerald-200'
+                                : 'bg-rose-50 dark:bg-rose-950/35 border-rose-400/60 text-rose-800 dark:text-rose-200'
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-xs font-bold">{table.label}</span>
-                          <span
-                            className={`text-[10px] font-semibold uppercase ${
-                              selected
-                                ? 'text-teal-200'
-                                : table.status === 'occupied'
-                                  ? 'text-amber-700 dark:text-amber-400'
-                                  : table.status === 'reserved'
-                                    ? 'text-blue-700 dark:text-blue-400'
-                                    : 'text-emerald-700 dark:text-emerald-400'
-                            }`}
-                          >
-                            {table.status}
+                        <span>T{st.table.number}</span>
+                        {isBusy && (
+                          <span className="text-[10px] font-mono opacity-90">
+                            {guests || st.table.seats}g{mark ? ` ${mark}` : ''}
                           </span>
-                        </div>
-                        <div
-                          className={`text-[11px] ${
-                            selected ? 'text-slate-300' : 'text-slate-500 dark:text-slate-400'
-                          }`}
-                        >
-                          {table.floor} · {table.seats}p
-                        </div>
+                        )}
                       </button>
                     );
                   })}
@@ -639,6 +818,107 @@ export const DemoWaiterWorkspace: React.FC<{
           </div>
         )}
       </StaffModal>
+
+      {/* Waiter Demo Table Detail Modal */}
+      {inspectedTableState && (() => {
+        const ord = inspectedTableState.activeOrder;
+        const serving = resolveTableServingStatus(inspectedTableState);
+        const servingMeta = getTableServingMeta(serving);
+        const seatedGuests = ord?.guestCount || inspectedTableState.table.guestCount || 0;
+        const canMarkServed = Boolean(ord && !ord.isServed);
+
+        return (
+          <StaffModal
+            open={true}
+            onClose={() => setInspectedTableId(null)}
+            title={getTableDisplayLabel(inspectedTableState.table)}
+            subtitle={`${inspectedTableState.table.floorName || 'Main Hall'} · ${inspectedTableState.table.seats || 4} seats`}
+            maxWidthClass="max-w-md"
+            footer={
+              <>
+                {canMarkServed && ord && (
+                  <StaffActionButton
+                    variant="success"
+                    size="sm"
+                    onClick={() => handleMarkDemoOrderServed(ord.id)}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Mark Food Served</span>
+                  </StaffActionButton>
+                )}
+                <StaffActionButton
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    setSelectedTableId(inspectedTableState.table.id);
+                    if (seatedGuests > 0) setGuestCount(seatedGuests);
+                    setInspectedTableId(null);
+                    setActiveTab('order');
+                  }}
+                >
+                  {ord ? 'Add Items on Menu' : 'Select & Open Menu'}
+                </StaffActionButton>
+              </>
+            }
+          >
+            <div className="space-y-3 text-xs">
+              <div className="t3d-hall-surface rounded-2xl p-3 flex flex-col items-center gap-2">
+                <Table3DRenderer
+                  tableId={`demo-waiter-modal-${inspectedTableState.table.id}`}
+                  shape={inspectedTableState.table.shape}
+                  seats={inspectedTableState.table.seats || 4}
+                  status={inspectedTableState.visualStatus}
+                  tableNumberLabel={`T${inspectedTableState.table.number}`}
+                  centerSubtext={
+                    inspectedTableState.visualStatus === 'occupied'
+                      ? `${seatedGuests || inspectedTableState.table.seats || 4}g`
+                      : `${inspectedTableState.table.seats || 4}s`
+                  }
+                  stageSize={140}
+                  rotationDeg={inspectedTableState.table.rotationDeg || 0}
+                  isPreview
+                />
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <span className="inline-flex items-center gap-1 rounded-lg bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 px-2.5 py-1 font-bold text-slate-800 dark:text-slate-100">
+                    <Users className="w-3.5 h-3.5" />
+                    {inspectedTableState.visualStatus === 'occupied'
+                      ? `${seatedGuests || 1} guests seated`
+                      : inspectedTableState.visualStatus === 'reserved'
+                        ? 'Reserved'
+                        : 'Free'}
+                  </span>
+                  {serving !== 'none' && (
+                    <span className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-bold ${servingMeta.badgeCls}`}>
+                      {serving === 'served' ? (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      ) : (
+                        <Clock className="w-3.5 h-3.5" />
+                      )}
+                      {servingMeta.label}
+                    </span>
+                  )}
+                </div>
+              </div>
+              {ord && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-2.5 space-y-1">
+                  <div className="font-mono font-bold text-slate-900 dark:text-white">
+                    #{ord.orderNumber}
+                  </div>
+                  {ord.items.map((li, idx) => (
+                    <div key={`${li.lineId}_${idx}`} className="text-slate-700 dark:text-slate-300">
+                      <strong>{li.quantity}×</strong> {li.name}
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>Adding/deleting tables and freeing bills is locked to Counter/Admin.</span>
+              </div>
+            </div>
+          </StaffModal>
+        );
+      })()}
 
       <StaffToastStack toasts={toasts} onDismiss={dismissDemoToast} />
     </div>

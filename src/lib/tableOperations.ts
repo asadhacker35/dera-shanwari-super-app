@@ -84,6 +84,125 @@ export function formatElapsedCompact(minutes: number): string {
   return m === 0 ? `${h}h` : `${h}h ${m}m`;
 }
 
+export type TableServingStatus = 'none' | 'not_served' | 'ready_to_serve' | 'served';
+
+export interface TableServingMeta {
+  status: TableServingStatus;
+  label: string;
+  shortLabel: string;
+  badgeCls: string;
+  textCls: string;
+  dotCls: string;
+}
+
+export interface TableServingSummary {
+  total: number;
+  free: number;
+  occupied: number;
+  reserved: number;
+  cleaning: number;
+  orphan: number;
+  seatedGuests: number;
+  served: number;
+  readyToServe: number;
+  notServed: number;
+}
+
+/**
+ * Resolves whether food has been served / delivered to an occupied table.
+ * Authoritative across Waiter, Counter, Admin, and Demo views.
+ */
+export function resolveTableServingStatus(
+  state: Pick<ResolvedTableState, 'visualStatus' | 'activeOrder'>,
+): TableServingStatus {
+  const ord = state.activeOrder;
+  if (!ord && state.visualStatus !== 'occupied') return 'none';
+  if (ord?.isServed || ord?.status === 'delivered' || ord?.status === 'completed') {
+    return 'served';
+  }
+  if (ord?.status === 'ready') {
+    return 'ready_to_serve';
+  }
+  return 'not_served';
+}
+
+export function getTableServingMeta(status: TableServingStatus): TableServingMeta {
+  switch (status) {
+    case 'served':
+      return {
+        status,
+        label: 'Served',
+        shortLabel: 'Served',
+        badgeCls:
+          'bg-emerald-100/90 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border-emerald-400/50',
+        textCls: 'text-emerald-700 dark:text-emerald-400',
+        dotCls: 'bg-emerald-500',
+      };
+    case 'ready_to_serve':
+      return {
+        status,
+        label: 'Ready — Serve',
+        shortLabel: 'Ready',
+        badgeCls:
+          'bg-amber-100 dark:bg-amber-500/25 text-amber-900 dark:text-amber-200 border-amber-500/60',
+        textCls: 'text-amber-700 dark:text-amber-300',
+        dotCls: 'bg-amber-500',
+      };
+    case 'not_served':
+      return {
+        status,
+        label: 'Not Served',
+        shortLabel: 'Waiting',
+        badgeCls:
+          'bg-rose-100/90 dark:bg-rose-500/20 text-rose-800 dark:text-rose-200 border-rose-400/50',
+        textCls: 'text-rose-700 dark:text-rose-300',
+        dotCls: 'bg-rose-500',
+      };
+    default:
+      return {
+        status: 'none',
+        label: '—',
+        shortLabel: '—',
+        badgeCls:
+          'bg-stone-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-stone-200 dark:border-slate-700',
+        textCls: 'text-slate-500 dark:text-slate-400',
+        dotCls: 'bg-slate-400',
+      };
+  }
+}
+
+export function summarizeTableServingCounts(
+  states: readonly ResolvedTableState[],
+): TableServingSummary {
+  const summary: TableServingSummary = {
+    total: states.length,
+    free: 0,
+    occupied: 0,
+    reserved: 0,
+    cleaning: 0,
+    orphan: 0,
+    seatedGuests: 0,
+    served: 0,
+    readyToServe: 0,
+    notServed: 0,
+  };
+  for (const st of states) {
+    summary[st.visualStatus] += 1;
+    if (st.visualStatus === 'occupied' || st.activeOrder) {
+      const g = Math.max(
+        0,
+        Math.round(Number(st.activeOrder?.guestCount || st.table.guestCount || 0)),
+      );
+      summary.seatedGuests += g;
+      const serving = resolveTableServingStatus(st);
+      if (serving === 'served') summary.served += 1;
+      else if (serving === 'ready_to_serve') summary.readyToServe += 1;
+      else if (serving === 'not_served') summary.notServed += 1;
+    }
+  }
+  return summary;
+}
+
 /**
  * Single authoritative resolver for every table's visual status and active order.
  * Shared across Counter table grid, Counter bump strip, Waiter view, and Admin Health panel.

@@ -4977,14 +4977,26 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
       for (const rId of riderIds) {
         const ref = doc(db, 'riders', rId);
-        const existsInState = riders.some((r) => r.id === rId);
-        if (existsInState || isOnline) {
-          const snap = existsInState ? null : await getDoc(ref).catch(() => null);
-          if (existsInState || snap?.exists()) {
+        const existingRider = riders.find((r) => r.id === rId);
+        if (existingRider || isOnline) {
+          const snap = existingRider ? null : await getDoc(ref).catch(() => null);
+          const snapData = snap?.exists() ? (snap.data() as Record<string, unknown>) : null;
+          if (existingRider || snapData) {
+            const currentStatus = String(existingRider?.status || snapData?.status || 'pending');
+            // Only suspend a rider when the staff entry itself is deactivated/suspended,
+            // never accidentally flip an active pending rider request into "Account Paused"
+            // just because the admin approved another role (e.g. counter/waiter).
+            const nextRiderStatus = shouldHaveRider
+              ? 'approved'
+              : !isActive
+                ? 'suspended'
+                : currentStatus === 'pending'
+                  ? 'pending'
+                  : 'suspended';
             const riderPatch = stripUndefined({
               name,
-              status: shouldHaveRider ? 'approved' : 'suspended',
-              isOnline: shouldHaveRider ? undefined : false,
+              status: nextRiderStatus,
+              isOnline: nextRiderStatus === 'approved' ? undefined : false,
               updatedAt: nowIso,
             });
             await updateDoc(ref, riderPatch).catch(() => {});
@@ -5416,22 +5428,41 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       // 2. Always sync matching rider doc(s) to status: 'approved' so rider unlocks immediately!
       if (includesRider && isOnline && canSyncCloud) {
         const matchedIds = new Set<string>();
+        const targetPhones = new Set<string>();
         if (input.sourceType === 'rider' && input.sourceUid) {
           matchedIds.add(input.sourceUid);
+          const sourceRider = riders.find((r) => r.id === input.sourceUid || r.uid === input.sourceUid);
+          if (sourceRider?.phone) targetPhones.add(sourceRider.phone.replace(/\D/g, ''));
         }
         for (const r of riders) {
           const rEmail = normalizeAuthorizedEmailKey(r.email || '');
-          if ((emailKey && rEmail && rEmail === emailKey) || (input.sourceUid && (r.id === input.sourceUid || r.uid === input.sourceUid))) {
+          const rPhone = String(r.phone || '').replace(/\D/g, '');
+          if (
+            (emailKey && rEmail && rEmail === emailKey) ||
+            (input.sourceUid && (r.id === input.sourceUid || r.uid === input.sourceUid)) ||
+            (rPhone && targetPhones.has(rPhone))
+          ) {
             matchedIds.add(r.id);
           }
         }
+        const failedRiderIds: string[] = [];
         for (const riderDocId of matchedIds) {
-          await setDoc(
-            doc(db, 'riders', riderDocId),
-            {status: 'approved', updatedAt: nowIso},
-            {merge: true},
-          ).catch(() => {});
-          applyOptimisticMutation('riders', riderDocId, 'update', {status: 'approved', updatedAt: nowIso});
+          try {
+            await setDoc(
+              doc(db, 'riders', riderDocId),
+              {status: 'approved', updatedAt: nowIso},
+              {merge: true},
+            );
+            applyOptimisticMutation('riders', riderDocId, 'update', {status: 'approved', updatedAt: nowIso});
+          } catch (err) {
+            failedRiderIds.push(riderDocId);
+            console.error('[AdminData] Failed to approve rider doc:', riderDocId, err);
+          }
+        }
+        if (failedRiderIds.length > 0) {
+          throw new Error(
+            `Could not update rider approval in Firestore (${failedRiderIds.join(', ')}). Check Owner/Admin permissions and try again.`,
+          );
         }
       }
       if (!emailKey && includesRider) {

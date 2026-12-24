@@ -117,6 +117,16 @@ import {
   type PortalKey,
 } from '../types';
 import {PortalSwitcherModal} from './PortalSwitcherModal';
+import {TableFloorPlan} from './tables/TableFloorPlan';
+import {Table3DRenderer} from './tables/Table3DRenderer';
+import {
+  getTableDisplayLabel,
+  getTableServingMeta,
+  resolveTableServingStatus,
+  resolveTableState,
+  summarizeTableServingCounts,
+  type ResolvedTableState,
+} from '../lib/tableOperations';
 
 const WAITER_BUMP_QUEUE_KEY = 'dera_waiter_bump_queue_v1';
 
@@ -166,6 +176,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     isApprovedWaiter,
     isAuthorizedAdmin,
     menuItems,
+    floors,
     tables,
     orders,
     printJobs,
@@ -398,7 +409,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     }
   };
 
-  const [activeView, setActiveView] = useState<'menu' | 'orders'>('menu');
+  const [activeView, setActiveView] = useState<'menu' | 'tables' | 'orders'>('menu');
   const [waiterName, setWaiterName] = useState<string>(() => {
     try {
       return localStorage.getItem('dera_waiter_name_v1') || 'Waiter';
@@ -495,6 +506,10 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
   // Modals & sheets
   const [variantModalItem, setVariantModalItem] = useState<MenuItem | null>(null);
   const [trayExpanded, setTrayExpanded] = useState(false);
+  const [waiterTableFilter, setWaiterTableFilter] = useState<
+    'all' | 'occupied' | 'not_served' | 'ready_to_serve' | 'served' | 'free' | 'reserved'
+  >('all');
+  const [inspectedTableId, setInspectedTableId] = useState<string | null>(null);
 
   // True when offline OR cloud auth token is temporarily absent while using cached approved offline session
   const isLocalOfflineMode = !isOnline || !user || !user.emailVerified;
@@ -650,9 +665,35 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     return set;
   }, [printJobs]);
 
-  const occupiedCount = useMemo(
-    () => selectableTables.filter((t) => isTableCurrentlyOccupied(t, orders)).length,
+  const resolvedWaiterTables = useMemo(
+    () => selectableTables.map((tb) => resolveTableState(tb, orders)),
     [selectableTables, orders],
+  );
+
+  const waiterTableSummary = useMemo(
+    () => summarizeTableServingCounts(resolvedWaiterTables),
+    [resolvedWaiterTables],
+  );
+
+  const occupiedCount = waiterTableSummary.occupied;
+  const reservedCount = waiterTableSummary.reserved;
+
+  const filteredWaiterTables = useMemo(() => {
+    if (waiterTableFilter === 'all') return resolvedWaiterTables;
+    return resolvedWaiterTables.filter((st) => {
+      if (waiterTableFilter === 'occupied') return st.visualStatus === 'occupied';
+      if (waiterTableFilter === 'free') return st.visualStatus === 'free';
+      if (waiterTableFilter === 'reserved') return st.visualStatus === 'reserved';
+      return resolveTableServingStatus(st) === waiterTableFilter;
+    });
+  }, [resolvedWaiterTables, waiterTableFilter]);
+
+  const inspectedTableState = useMemo<ResolvedTableState | null>(
+    () =>
+      inspectedTableId
+        ? resolvedWaiterTables.find((st) => st.table.id === inspectedTableId) || null
+        : null,
+    [inspectedTableId, resolvedWaiterTables],
   );
 
   const visibleItems = useMemo(() => {
@@ -1477,24 +1518,51 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           embedded ? 'pt-0.5' : 'px-3 sm:px-5 pt-3'
         }`}
       >
-        {/* Top Mode Switcher: Take Order (Menu) vs Active & Completed Orders (Offline Print + Complete) */}
-        <div className="w-full min-w-0 grid grid-cols-2 gap-2 p-1 rounded-2xl bg-[var(--ds-surface)] border border-[var(--ds-border)]">
+        {/* Top Mode Switcher: Menu (main ordering), Tables (dedicated 3D hall & serving status), Orders */}
+        <div
+          className="w-full min-w-0 grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-[var(--ds-surface)] border border-[var(--ds-border)]"
+          role="tablist"
+          aria-label="Waiter workspace views"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={activeView === 'menu'}
+            data-testid="waiter-tab-menu"
             onClick={() => setActiveView('menu')}
-            className={`h-10 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+            className={`h-10 px-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
               activeView === 'menu'
                 ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)] shadow-sm'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
             <UtensilsCrossed className="w-3.5 h-3.5 shrink-0" />
-            <span>Menu & Order</span>
+            <span>Menu</span>
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={activeView === 'tables'}
+            data-testid="waiter-tab-tables"
+            onClick={() => setActiveView('tables')}
+            className={`h-10 px-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
+              activeView === 'tables'
+                ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)] shadow-sm'
+                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              Tables ({occupiedCount}/{selectableTables.length})
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'orders'}
+            data-testid="waiter-tab-orders"
             onClick={() => setActiveView('orders')}
-            className={`h-10 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+            className={`h-10 px-1.5 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 transition cursor-pointer whitespace-nowrap ${
               activeView === 'orders'
                 ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)] shadow-sm'
                 : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -1504,7 +1572,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             <span>Orders ({activeDineInOrders.length})</span>
             {pendingSyncCount > 0 && (
               <span
-                className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold ${
+                className={`px-1 py-0.5 rounded-md text-[10px] font-mono font-extrabold ${
                   activeView === 'orders'
                     ? 'bg-slate-950 text-amber-300'
                     : 'bg-amber-100 dark:bg-amber-500/25 text-amber-900 dark:text-amber-200 border border-amber-400/40'
@@ -1615,7 +1683,109 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           </div>
         )}
 
-        {activeView === 'orders' ? (
+        {activeView === 'tables' ? (
+          /* ===================== DEDICATED 3D TABLES SECTION ===================== */
+          <div className="w-full min-w-0 space-y-3" data-testid="waiter-dedicated-tables-view">
+            {/* Live Floor Summary KPIs: Guests, Served, Ready, Not Served, Free */}
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+              <div className="rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] px-2.5 py-2 text-center">
+                <div className="text-base font-black tabular-nums text-rose-600 dark:text-rose-400">
+                  {waiterTableSummary.occupied}
+                </div>
+                <div className="text-[10px] font-bold text-[var(--ds-text-muted)]">Occupied</div>
+              </div>
+              <div className="rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] px-2.5 py-2 text-center">
+                <div className="text-base font-black tabular-nums text-[var(--ds-text)]">
+                  {waiterTableSummary.seatedGuests}
+                </div>
+                <div className="text-[10px] font-bold text-[var(--ds-text-muted)]">Guests</div>
+              </div>
+              <div className="rounded-xl border border-emerald-500/35 bg-emerald-50/70 dark:bg-emerald-950/25 px-2.5 py-2 text-center">
+                <div className="text-base font-black tabular-nums text-emerald-700 dark:text-emerald-300">
+                  {waiterTableSummary.served}
+                </div>
+                <div className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300">Served</div>
+              </div>
+              <div className="rounded-xl border border-amber-500/40 bg-amber-50/70 dark:bg-amber-950/25 px-2.5 py-2 text-center">
+                <div className="text-base font-black tabular-nums text-amber-700 dark:text-amber-300">
+                  {waiterTableSummary.readyToServe}
+                </div>
+                <div className="text-[10px] font-bold text-amber-800 dark:text-amber-300">Ready</div>
+              </div>
+              <div className="rounded-xl border border-rose-400/40 bg-rose-50/70 dark:bg-rose-950/25 px-2.5 py-2 text-center">
+                <div className="text-base font-black tabular-nums text-rose-700 dark:text-rose-300">
+                  {waiterTableSummary.notServed}
+                </div>
+                <div className="text-[10px] font-bold text-rose-800 dark:text-rose-300">Not Served</div>
+              </div>
+              <div className="rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] px-2.5 py-2 text-center">
+                <div className="text-base font-black tabular-nums text-emerald-600 dark:text-emerald-400">
+                  {waiterTableSummary.free}
+                </div>
+                <div className="text-[10px] font-bold text-[var(--ds-text-muted)]">Free</div>
+              </div>
+            </div>
+
+            {/* Serving Status Filter Chips */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {([
+                ['all', `All (${waiterTableSummary.total})`],
+                ['occupied', `Occupied (${waiterTableSummary.occupied})`],
+                ['not_served', `Not Served (${waiterTableSummary.notServed})`],
+                ['ready_to_serve', `Ready to Serve (${waiterTableSummary.readyToServe})`],
+                ['served', `Served (${waiterTableSummary.served})`],
+                ['free', `Free (${waiterTableSummary.free})`],
+                ['reserved', `Reserved (${waiterTableSummary.reserved})`],
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setWaiterTableFilter(key)}
+                  className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer whitespace-nowrap shrink-0 ${
+                    waiterTableFilter === key
+                      ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)] border-[var(--ds-primary)]'
+                      : 'bg-[var(--ds-surface)] text-[var(--ds-text-muted)] border-[var(--ds-border)] hover:text-[var(--ds-text)]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {/* Full Interactive 3D Restaurant Floor View (Role-safe: no financials, no layout edit, no delete) */}
+            <section className="rounded-2xl bg-[var(--ds-surface)]/95 border border-[var(--ds-border)] p-3 space-y-2.5 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div>
+                  <h2 className="text-sm font-extrabold text-[var(--ds-text)]">
+                    Dining Room 3D View
+                  </h2>
+                  <p className="text-[11px] text-[var(--ds-text-muted)]">
+                    Tap any table to see seated guests, food status, mark served, or open menu.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveView('menu')}
+                  className="h-8 px-3 rounded-lg bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
+                >
+                  ← Back to Menu
+                </button>
+              </div>
+
+              <TableFloorPlan
+                tables={filteredWaiterTables}
+                floors={floors}
+                selectedTableId={activeTable?.id || null}
+                onSelectTable={(st) => setInspectedTableId(st.table.id)}
+                defaultViewMode="hall"
+                compact={false}
+                canEditLayout={false}
+                showFinancialTotal={false}
+                showReservationDetails={false}
+              />
+            </section>
+          </div>
+        ) : activeView === 'orders' ? (
           /* ===================== ACTIVE TABLE ORDERS ONLY (NO COMPLETE/TABLE-FREE, NO HISTORY) ===================== */
           <div className="w-full min-w-0 space-y-4">
             <div className="rounded-2xl bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/35 px-3.5 py-2.5 text-xs text-amber-950 dark:text-amber-100">
@@ -1879,48 +2049,83 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                 </div>
               )}
 
-              {/* Row 2: 1-Tap Horizontal Table Selector Strip (RED = Occupied, GREEN = Free) */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] text-[var(--ds-text-muted)]">
-                  <span className="font-semibold">Select Table ({selectableTables.length})</span>
-                  <span className="tabular-nums">
-                    <span className="text-rose-700 dark:text-rose-300 font-bold">RED: {occupiedCount} Occupied</span>
-                    {' · '}
-                    <span className="text-emerald-700 dark:text-emerald-300 font-bold">
-                      GREEN: {selectableTables.length - occupiedCount} Free
-                    </span>
+              {/* Compact 1-Row Quick Table Strip — full 3D view lives in the dedicated Tables tab */}
+              <div className="space-y-1.5" data-testid="waiter-quick-table-strip">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-bold text-slate-700 dark:text-slate-200 truncate">
+                    Quick Table Select ·{' '}
+                    <span className="text-rose-600 dark:text-rose-400">{occupiedCount} Occupied</span>
+                    {waiterTableSummary.seatedGuests > 0 ? (
+                      <span className="text-[var(--ds-text-muted)]"> · {waiterTableSummary.seatedGuests}g</span>
+                    ) : null}
                   </span>
+                  <button
+                    type="button"
+                    data-testid="waiter-open-tables-btn"
+                    onClick={() => setActiveView('tables')}
+                    className="h-7 px-2.5 rounded-lg bg-[var(--ds-accent-soft)] border border-[var(--ds-accent)]/40 text-[var(--ds-accent-text)] font-extrabold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <LayoutGrid className="w-3 h-3" />
+                    <span>All Tables →</span>
+                  </button>
                 </div>
-                <div className="w-full min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                  {selectableTables.map((tb) => {
-                    const isSelected = String(tb.number) === String(selectedTableNumber);
-                    const liveOrder = getTableActiveOrder(tb, orders);
-                    const isOcc = tb.status === 'occupied' || Boolean(liveOrder);
+
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                  {resolvedWaiterTables.map((st) => {
+                    const isSelected = String(st.table.number) === String(selectedTableNumber);
+                    const isBusy = st.visualStatus === 'occupied';
+                    const isReserved = st.visualStatus === 'reserved';
+                    const serving = resolveTableServingStatus(st);
+                    const guests = st.activeOrder?.guestCount || st.table.guestCount || 0;
+                    const servingMark =
+                      serving === 'served'
+                        ? '✓'
+                        : serving === 'ready_to_serve'
+                          ? '!'
+                          : serving === 'not_served'
+                            ? '…'
+                            : '';
+
                     return (
                       <button
-                        key={tb.id}
+                        key={st.table.id}
                         type="button"
-                        onClick={() => handleSelectTable(tb)}
-                        className={`shrink-0 min-w-[58px] h-11 px-2.5 rounded-xl border flex flex-col items-center justify-center transition cursor-pointer ${
+                        onClick={() => handleSelectTable(st.table)}
+                        className={`h-9 px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition whitespace-nowrap ${
                           isSelected
-                            ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)] border-[var(--ds-primary)] shadow-sm ring-2 ring-[var(--ds-accent)]/40'
-                            : isOcc
-                              ? 'bg-rose-100 dark:bg-rose-950/70 text-rose-950 dark:text-rose-100 border-rose-500/70 hover:border-rose-500'
-                              : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-950 dark:text-emerald-100 border-emerald-500/60 hover:border-emerald-500'
+                            ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)] border-[var(--ds-primary)] shadow-xs'
+                            : isBusy
+                              ? serving === 'served'
+                                ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-400/60 text-emerald-800 dark:text-emerald-200'
+                                : serving === 'ready_to_serve'
+                                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-500/60 text-amber-900 dark:text-amber-200'
+                                  : 'bg-rose-50 dark:bg-rose-950/35 border-rose-400/55 text-rose-800 dark:text-rose-200'
+                              : isReserved
+                                ? 'bg-sky-50 dark:bg-sky-950/35 border-sky-400/50 text-sky-800 dark:text-sky-200'
+                                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-400'
                         }`}
                       >
-                        <span className="text-xs font-extrabold leading-none">T{tb.number}</span>
                         <span
-                          className={`text-[9px] font-bold leading-tight mt-0.5 ${
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                             isSelected
-                              ? 'text-[var(--ds-primary-text)] opacity-85'
-                              : isOcc
-                                ? 'text-rose-700 dark:text-rose-300'
-                                : 'text-emerald-700 dark:text-emerald-300'
+                              ? 'bg-amber-300'
+                              : isBusy
+                                ? serving === 'served'
+                                  ? 'bg-emerald-500'
+                                  : serving === 'ready_to_serve'
+                                    ? 'bg-amber-500'
+                                    : 'bg-rose-500'
+                                : isReserved
+                                  ? 'bg-sky-500'
+                                  : 'bg-emerald-500'
                           }`}
-                        >
-                          {isOcc ? `${liveOrder?.guestCount || tb.guestCount || tb.seats}g RED` : 'GREEN'}
-                        </span>
+                        />
+                        <span>T{st.table.number}</span>
+                        {isBusy && (
+                          <span className="text-[10px] font-mono opacity-90">
+                            {guests || st.table.seats}g{servingMark ? ` ${servingMark}` : ''}
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -2427,6 +2632,177 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           </div>
         </div>
       )}
+
+      {/* Waiter Table Details Sheet (from Dedicated Tables Tab — Role-safe: no financials, no delete) */}
+      {inspectedTableState && (() => {
+        const ord = inspectedTableState.activeOrder;
+        const serving = resolveTableServingStatus(inspectedTableState);
+        const servingMeta = getTableServingMeta(serving);
+        const seatedGuests = ord?.guestCount || inspectedTableState.table.guestCount || 0;
+        const canMarkServed =
+          Boolean(ord) &&
+          (ord?.status === 'preparing' || ord?.status === 'ready') &&
+          !ord?.isServed;
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/75 backdrop-blur-sm"
+            onClick={() => setInspectedTableId(null)}
+            data-testid="waiter-table-detail-modal"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-t-3xl sm:rounded-2xl bg-[var(--ds-surface)] border border-[var(--ds-border)] p-4 space-y-3.5 shadow-2xl max-h-[88vh] overflow-y-auto"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="text-base font-extrabold text-[var(--ds-text)]">
+                    {getTableDisplayLabel(inspectedTableState.table)}
+                  </h3>
+                  <p className="text-xs text-[var(--ds-text-muted)]">
+                    {inspectedTableState.table.floorName || 'Hall'} · {inspectedTableState.table.seats || 4} seats ·{' '}
+                    {inspectedTableState.table.shape === 'round' ? 'Round' : 'Square'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close table details"
+                  onClick={() => setInspectedTableId(null)}
+                  className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="t3d-hall-surface rounded-2xl p-3 flex flex-col items-center justify-center gap-2">
+                <Table3DRenderer
+                  tableId={`waiter-modal-${inspectedTableState.table.id}`}
+                  shape={inspectedTableState.table.shape}
+                  seats={inspectedTableState.table.seats || 4}
+                  status={inspectedTableState.visualStatus}
+                  tableNumberLabel={`T${inspectedTableState.table.number}`}
+                  centerSubtext={
+                    inspectedTableState.visualStatus === 'occupied'
+                      ? `${seatedGuests || inspectedTableState.table.seats || 4}g`
+                      : `${inspectedTableState.table.seats || 4}s`
+                  }
+                  stageSize={148}
+                  rotationDeg={inspectedTableState.table.rotationDeg || 0}
+                  isPreview
+                />
+                <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1 rounded-lg bg-white/90 dark:bg-slate-900/90 border border-stone-200 dark:border-slate-700 px-2.5 py-1 font-bold text-slate-800 dark:text-slate-100">
+                    <Users className="w-3.5 h-3.5" />
+                    {inspectedTableState.visualStatus === 'occupied'
+                      ? `${seatedGuests || 1} customer(s) seated`
+                      : inspectedTableState.visualStatus === 'reserved'
+                        ? 'Reserved'
+                        : 'Free — ready to seat'}
+                  </span>
+                  {serving !== 'none' && (
+                    <span className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-bold ${servingMeta.badgeCls}`}>
+                      {serving === 'served' ? (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      ) : (
+                        <Clock className="w-3.5 h-3.5" />
+                      )}
+                      {servingMeta.label}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {ord && (
+                <div className="rounded-xl border border-[var(--ds-border)] bg-slate-50 dark:bg-slate-900/70 p-3 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-bold text-[var(--ds-accent-text)]">
+                      Order #{ord.orderNumber}
+                    </span>
+                    <span className="font-bold uppercase text-[10px] text-[var(--ds-text-muted)]">
+                      {ord.isServed ? 'Food Delivered' : ord.status}
+                    </span>
+                  </div>
+                  <div className="space-y-1 max-h-36 overflow-y-auto">
+                    {ord.items.map((li, idx) => (
+                      <div key={`${li.lineId}_${idx}`} className="flex items-center justify-between gap-2">
+                        <span className="text-slate-800 dark:text-slate-200 truncate">
+                          <strong>{li.quantity}×</strong> {li.name}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {canMarkServed && ord && (
+                  <button
+                    type="button"
+                    onClick={() => void markDineInOrderServed(ord)}
+                    className="h-11 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer sm:col-span-2"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Mark Food Served (Reached Table)</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleSelectTable(inspectedTableState.table);
+                    setInspectedTableId(null);
+                    setActiveView('menu');
+                  }}
+                  className="h-11 px-3 rounded-xl bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <UtensilsCrossed className="w-4 h-4" />
+                  <span>{ord ? 'Add Items on Menu' : 'Select & Open Menu'}</span>
+                </button>
+
+                {ord ? (
+                  <button
+                    type="button"
+                    disabled={busyOrderId === ord.id}
+                    onClick={() => void handleDirectPrintOrder(ord, true)}
+                    className="h-11 px-3 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Printer className="w-4 h-4 text-[var(--ds-accent-text)]" />
+                    <span>Print KOT</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setInspectedTableId(null)}
+                    className="h-11 px-3 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] text-xs font-bold cursor-pointer"
+                  >
+                    Close
+                  </button>
+                )}
+
+                {ord && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleSelectTable(inspectedTableState.table);
+                      setInspectedTableId(null);
+                      openTransferModal();
+                    }}
+                    className="h-10 px-3 rounded-xl border border-amber-500/45 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer sm:col-span-2"
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5" />
+                    <span>Transfer to Another Table</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 text-[11px] text-[var(--ds-text-muted)] pt-1 border-t border-[var(--ds-border)]">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>Adding/deleting tables and freeing bills is restricted to Counter/Admin.</span>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Portion / Variant Selector Modal */}
       {variantModalItem && (

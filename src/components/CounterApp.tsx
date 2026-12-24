@@ -102,6 +102,7 @@ import {
 import {LocationShareControls} from './LocationShareControls';
 import {OffersManagerView} from './OffersManagerView';
 import {CounterTablesPanel} from './CounterTablesPanel';
+import {resolveTableServingStatus, resolveTableState} from '../lib/tableOperations';
 import {WhatsAppOrderBotView} from './WhatsAppOrderBotView';
 import {AlertSoundPickerModal} from './AlertSoundPickerModal';
 import {PortalSyncHistoryModal} from './PortalSyncHistoryModal';
@@ -239,6 +240,7 @@ export const CounterApp: React.FC<{
     collectOrderPayment,
     safeSetDoc,
     safeUpdateDoc,
+    safeDeleteDoc,
     pushToast,
     toasts,
     dismissToast,
@@ -2651,6 +2653,17 @@ export const CounterApp: React.FC<{
             updatedAt: new Date().toISOString(),
           });
         }}
+        onCreateTable={async (record) => {
+          await safeSetDoc('tables', record.id, record as unknown as Record<string, unknown>);
+        }}
+        canDeleteTables={Boolean(isOwner || isAuthorizedAdmin)}
+        onDeleteTable={
+          isOwner || isAuthorizedAdmin
+            ? async (tblId) => {
+                await safeDeleteDoc('tables', tblId);
+              }
+            : undefined
+        }
         onPatchLocalTables={patchLocalTables}
         onRefreshOps={async () => {
           await refreshOrdersNow();
@@ -2893,38 +2906,57 @@ export const CounterApp: React.FC<{
               {orderType === 'dine_in' && (
                 <>
                   <div>
-                    <div className={`text-[11px] font-bold mb-1.5 ${ui.muted}`}>
-                      Select Table (Dine-In)
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <span className={`text-[11px] font-bold ${ui.muted}`}>
+                        Select Table (Quick)
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="counter-open-tables-btn"
+                        onClick={() => setTablesModalOpen(true)}
+                        className="text-[11px] font-extrabold text-[var(--ds-accent-text)] hover:underline cursor-pointer whitespace-nowrap"
+                      >
+                        All Tables (3D) →
+                      </button>
                     </div>
-                    <div className="grid grid-cols-5 gap-2">
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
                       {sortedTables.map((tbl) => {
+                        const resolved = resolveTableState(tbl, orders);
                         const occupied =
-                          tbl.status === 'occupied' || Boolean(getTableActiveOrder(tbl, orders));
+                          resolved.visualStatus === 'occupied' || resolved.visualStatus === 'orphan';
+                        const serving = resolveTableServingStatus(resolved);
+                        const guests = resolved.activeOrder?.guestCount || tbl.guestCount || 0;
                         const selected = selectedTableId === tbl.id;
+                        const servingTag =
+                          serving === 'served'
+                            ? '✓'
+                            : serving === 'ready_to_serve'
+                              ? '!'
+                              : serving === 'not_served'
+                                ? '…'
+                                : '';
                         return (
                           <button
                             key={tbl.id}
                             type="button"
                             onClick={() => setSelectedTableId(tbl.id)}
-                            className={`flex flex-col items-center py-2 px-1 rounded-xl border text-xs font-extrabold cursor-pointer ${
+                            className={`shrink-0 h-9 px-2.5 rounded-xl border text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap ${
                               selected
-                                ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white'
+                                ? 'bg-[var(--ds-accent)] text-white border-[var(--ds-accent)] shadow-xs'
                                 : occupied
-                                  ? 'border-[var(--ds-danger)]/50 bg-[var(--ds-danger)]/15'
-                                  : 'border-[var(--ds-success)]/50 bg-[var(--ds-success)]/12'
+                                  ? serving === 'served'
+                                    ? 'border-emerald-500/50 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                    : serving === 'ready_to_serve'
+                                      ? 'border-amber-500/60 bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                                      : 'border-[var(--ds-danger)]/50 bg-[var(--ds-danger)]/10 text-red-700 dark:text-rose-300'
+                                  : 'border-[var(--ds-success)]/45 bg-[var(--ds-success)]/8 text-emerald-700 dark:text-emerald-300'
                             }`}
                           >
                             <span>T{tbl.number}</span>
-                            <span
-                              className={`text-[10px] ${
-                                selected
-                                  ? 'text-white'
-                                  : occupied
-                                    ? 'text-red-400'
-                                    : 'text-[var(--ds-success)]'
-                              }`}
-                            >
-                              {occupied ? 'Busy' : 'Free'}
+                            <span className="text-[10px] font-mono font-bold opacity-90">
+                              {occupied
+                                ? `${guests || tbl.seats || 4}g${servingTag ? ` ${servingTag}` : ''}`
+                                : `Free · ${tbl.seats || 4}s`}
                             </span>
                           </button>
                         );

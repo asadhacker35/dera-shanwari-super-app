@@ -54,9 +54,13 @@ import {
   printTableQrCards,
   type TableQrCardItem,
 } from '../lib/qrHelper';
+import {Table3DRenderer} from './tables/Table3DRenderer';
+import {TableCustomizerModal} from './tables/TableCustomizerModal';
+import {clampSeatCount} from './tables/TableSeatLayout';
 import type {
   AdminRole,
   AdminTab,
+  DiningTable,
   OrderRecord,
   ReceiptSectionKey,
   ReceiptTemplateConfig,
@@ -167,6 +171,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
     disconnectDirectPrinter,
     checkPrintBridgeStatus,
     safeSetDoc,
+    safeUpdateDoc,
     safeDeleteDoc,
     seedInitialFloorsAndTables,
     pushToast,
@@ -194,7 +199,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
   const [newTableNum, setNewTableNum] = useState('');
   const [newTableSeats, setNewTableSeats] = useState('4');
   const [newTableFloor, setNewTableFloor] = useState('hall');
-  const [newTableShape] = useState<'round' | 'square'>('square');
+  const [newTableShape, setNewTableShape] = useState<'round' | 'square'>('round');
+  const [tableModalState, setTableModalState] = useState<
+    {mode: 'create'} | {mode: 'edit'; table: DiningTable} | null
+  >(null);
 
   const [staffUid, setStaffUid] = useState('');
   const [staffEmail, setStaffEmail] = useState('');
@@ -435,20 +443,52 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
 
   const handleAddTable = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTableNum.trim()) return;
+    const cleaned = newTableNum.trim();
+    if (!cleaned) return;
+    const duplicate = tables.some(
+      (t) =>
+        (t.floorId || 'hall') === newTableFloor &&
+        String(t.number).trim().toLowerCase() === cleaned.toLowerCase(),
+    );
+    if (duplicate) {
+      pushToast('warning', `Table ${cleaned} already exists on this floor.`);
+      return;
+    }
     const fl = floors.find((f) => f.id === newTableFloor);
-    const id = `table_${sanitizeId(newTableFloor)}_${sanitizeId(newTableNum)}`;
+    const id = `table_${sanitizeId(newTableFloor)}_${sanitizeId(cleaned)}`;
     await safeSetDoc('tables', id, {
       id,
       floorId: newTableFloor,
       floorName: fl?.name || newTableFloor,
-      number: newTableNum.trim(),
+      number: cleaned,
       shape: newTableShape,
-      seats: Math.max(1, Number(newTableSeats) || 4),
+      seats: clampSeatCount(Number(newTableSeats) || 4),
       status: 'free',
     });
     setNewTableNum('');
-    pushToast('success', `Table ${newTableNum} added.`);
+    pushToast('success', `3D Table ${cleaned} (${newTableShape}, ${clampSeatCount(Number(newTableSeats) || 4)} seats) added.`);
+  };
+
+  const handleCreateSettingsTable = async (record: DiningTable) => {
+    await safeSetDoc('tables', record.id, record as unknown as Record<string, unknown>);
+    pushToast('success', `Created 3D Table ${record.number} (${record.seats} seats).`);
+    setTableModalState(null);
+  };
+
+  const handleEditSettingsTable = async (tableId: string, patch: Partial<DiningTable>) => {
+    await safeUpdateDoc('tables', tableId, patch as unknown as Record<string, unknown>);
+    pushToast('success', 'Updated 3D table configuration.');
+    setTableModalState(null);
+  };
+
+  const handleDeleteSettingsTable = async (tableId: string) => {
+    const target = tables.find((t) => t.id === tableId);
+    if (target && target.status === 'occupied' && target.activeOrderId) {
+      throw new Error('Settle or transfer active order before deleting this table.');
+    }
+    await safeDeleteDoc('tables', tableId);
+    pushToast('success', `Deleted ${target ? `Table ${target.number}` : 'table'}.`);
+    setTableModalState(null);
   };
 
   const handleSaveAdminUser = async (e: React.FormEvent) => {
@@ -1646,64 +1686,170 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
       {/* SUB-SCREEN: TABLE & FLOOR CONFIG + STAFF RBAC */}
       {activeSubScreen === 'tables_rbac' && (
       <div id="security-rbac-section" className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="glass-panel rounded-2xl p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-white">Dining Tables ({tables.length})</h3>
-            <button
-              type="button"
-              onClick={seedInitialFloorsAndTables}
-              className="px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-amber-200 cursor-pointer"
-            >
-              Seed Hall &amp; 2nd Floor
-            </button>
+        <div className="glass-panel rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-white">3D Dining Tables ({tables.length})</h3>
+              <p className="text-[11px] text-slate-400">
+                Customize round or square 3D shapes and exact chair counts (1–40 seats).
+              </p>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setTableModalState({mode: 'create'})}
+                className="px-3 py-1.5 rounded-lg bg-amber-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>3D Designer</span>
+              </button>
+              <button
+                type="button"
+                onClick={seedInitialFloorsAndTables}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-amber-200 cursor-pointer"
+              >
+                Seed Hall &amp; 2nd Floor
+              </button>
+            </div>
           </div>
-          <form onSubmit={handleAddTable} className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-            <select
-              value={newTableFloor}
-              onChange={(e) => setNewTableFloor(e.target.value)}
-              className="px-2 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white"
-            >
-              {(floors.length ? floors : [{id: 'hall', name: 'Hall'}, {id: 'second_floor', name: '2nd Floor'}]).map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                </option>
-              ))}
-            </select>
-            <input
-              type="text"
-              value={newTableNum}
-              onChange={(e) => setNewTableNum(e.target.value)}
-              placeholder="Table #"
-              className="px-2 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white"
-              required
-            />
-            <input
-              type="number"
-              value={newTableSeats}
-              onChange={(e) => setNewTableSeats(e.target.value)}
-              placeholder="Seats"
-              className="px-2 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white"
-            />
-            <button type="submit" className="px-3 py-2 rounded-xl bg-amber-400 text-slate-950 font-bold cursor-pointer">
-              <Plus className="w-4 h-4 mx-auto" />
-            </button>
+
+          <form onSubmit={handleAddTable} className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              <select
+                value={newTableFloor}
+                onChange={(e) => setNewTableFloor(e.target.value)}
+                aria-label="Table floor"
+                className="px-2 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white"
+              >
+                {(floors.length ? floors : [{id: 'hall', name: 'Hall'}, {id: 'second_floor', name: '2nd Floor'}]).map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={newTableNum}
+                onChange={(e) => setNewTableNum(e.target.value)}
+                placeholder="Table #"
+                aria-label="Table number"
+                className="px-2 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white"
+                required
+              />
+              <select
+                value={newTableShape}
+                onChange={(e) => setNewTableShape(e.target.value as 'round' | 'square')}
+                aria-label="Table shape"
+                className="px-2 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white"
+              >
+                <option value="round">Round 3D</option>
+                <option value="square">Square 3D</option>
+              </select>
+              <input
+                type="number"
+                min={1}
+                max={40}
+                value={newTableSeats}
+                onChange={(e) => setNewTableSeats(e.target.value)}
+                placeholder="Seats"
+                aria-label="Seat count"
+                className="px-2 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white"
+              />
+              <button
+                type="submit"
+                aria-label="Quick add 3D table"
+                className="px-3 py-2 rounded-xl bg-amber-400 text-slate-950 font-bold cursor-pointer inline-flex items-center justify-center gap-1 col-span-2 sm:col-span-1"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add</span>
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 flex items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="text-[11px] font-bold text-white">Live 3D Preview</div>
+                <div className="text-[10px] text-slate-400">
+                  Table {newTableNum.trim() || 'New'} · {newTableShape === 'round' ? 'Round' : 'Square'} ·{' '}
+                  {clampSeatCount(Number(newTableSeats) || 4)} exact chairs
+                </div>
+              </div>
+              <Table3DRenderer
+                tableNumberLabel={`T${newTableNum.trim() || 'NEW'}`}
+                shape={newTableShape}
+                seats={clampSeatCount(Number(newTableSeats) || 4)}
+                status="free"
+                stageSize={96}
+                isPreview
+              />
+            </div>
           </form>
-          <div className="grid grid-cols-2 gap-2 max-h-56 overflow-y-auto text-xs">
-            {tables.map((t) => (
-              <div key={t.id} className="clay-card rounded-xl p-2.5 flex items-center justify-between">
-                <span>
-                  Table {t.number} · {t.floorName} ({t.seats}s)
-                </span>
-                <button
-                  type="button"
-                  onClick={() => safeDeleteDoc('tables', t.id)}
-                  className="text-slate-500 hover:text-rose-400 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-80 overflow-y-auto text-xs pr-0.5">
+            {sortedTables.map((t) => (
+              <div key={t.id} className="clay-card rounded-xl p-2.5 flex items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Table3DRenderer
+                    tableNumberLabel={`T${t.number}`}
+                    shape={t.shape}
+                    seats={t.seats}
+                    status={t.status === 'occupied' ? 'occupied' : t.status === 'reserved' ? 'reserved' : 'free'}
+                    stageSize={68}
+                    rotationDeg={t.rotationDeg || 0}
+                  />
+                  <div className="min-w-0">
+                    <div className="font-bold text-white truncate">
+                      Table {t.number}
+                      {t.label ? ` · ${t.label}` : ''}
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      {t.floorName || 'Main Hall'} · {t.seats} chairs · {t.shape === 'round' ? 'Round' : 'Square'}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    aria-label={`Edit 3D Table ${t.number}`}
+                    onClick={() => setTableModalState({mode: 'edit', table: t})}
+                    className="p-1.5 rounded-lg bg-slate-800 text-amber-300 hover:bg-slate-700 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete Table ${t.number}`}
+                    onClick={() => safeDeleteDoc('tables', t.id)}
+                    className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-rose-400 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
+
+          {tableModalState && (
+            <TableCustomizerModal
+              open={true}
+              mode={tableModalState.mode}
+              initialTable={tableModalState.mode === 'edit' ? tableModalState.table : null}
+              existingTables={tables}
+              floors={floors}
+              canDelete={true}
+              isOccupied={
+                tableModalState.mode === 'edit'
+                  ? Boolean(
+                      tableModalState.table.status === 'occupied' &&
+                        tableModalState.table.activeOrderId,
+                    )
+                  : false
+              }
+              onClose={() => setTableModalState(null)}
+              onSaveCreate={handleCreateSettingsTable}
+              onSaveEdit={handleEditSettingsTable}
+              onDelete={handleDeleteSettingsTable}
+            />
+          )}
         </div>
 
         <div className="glass-panel rounded-2xl p-5 space-y-3">

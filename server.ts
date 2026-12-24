@@ -21,6 +21,7 @@ import {
   type CatalogItemPriceRef,
   type CatalogOfferPriceRef,
 } from './src/lib/orderFlowHardening.ts';
+import {formatRiderPhoneServerError} from './src/lib/riderAccountState.ts';
 import {
   buildAdminPushPayload,
   buildCounterPushPayload,
@@ -3002,9 +3003,11 @@ app.post('/api/rider/phone/request', async (req: Request, res: Response) => {
       riderSessionToken: sessionToken,
     });
   } catch (err) {
-    res.status(500).json({
+    const formatted = formatRiderPhoneServerError(err, 'Unable to submit rider request.');
+    res.status(formatted.status).json({
       ok: false,
-      error: err instanceof Error ? err.message : 'Unable to submit rider request.',
+      ...(formatted.code ? {code: formatted.code} : {}),
+      error: formatted.error,
     });
   }
 });
@@ -3043,9 +3046,11 @@ app.get('/api/rider/phone/status', async (req: Request, res: Response) => {
     }
     res.json({ok: true, status, rider, assignments});
   } catch (err) {
-    res.status(500).json({
+    const formatted = formatRiderPhoneServerError(err, 'Unable to check rider status.');
+    res.status(formatted.status).json({
       ok: false,
-      error: err instanceof Error ? err.message : 'Unable to check rider status.',
+      ...(formatted.code ? {code: formatted.code} : {}),
+      error: formatted.error,
     });
   }
 });
@@ -3080,7 +3085,12 @@ app.post('/api/rider/phone/online', async (req: Request, res: Response) => {
     await riderRef.set(patch, {merge: true});
     res.json({ok: true, patch});
   } catch (err) {
-    res.status(500).json({ok: false, error: err instanceof Error ? err.message : 'Failed to update online state.'});
+    const formatted = formatRiderPhoneServerError(err, 'Failed to update online state.');
+    res.status(formatted.status).json({
+      ok: false,
+      ...(formatted.code ? {code: formatted.code} : {}),
+      error: formatted.error,
+    });
   }
 });
 
@@ -3179,7 +3189,12 @@ app.post('/api/rider/phone/assignment/:id', async (req: Request, res: Response) 
     }
     res.json({ok: true, status: nextStatus, updatedAt: nowIso});
   } catch (err) {
-    res.status(500).json({ok: false, error: err instanceof Error ? err.message : 'Unable to update delivery.'});
+    const formatted = formatRiderPhoneServerError(err, 'Unable to update delivery.');
+    res.status(formatted.status).json({
+      ok: false,
+      ...(formatted.code ? {code: formatted.code} : {}),
+      error: formatted.error,
+    });
   }
 });
 

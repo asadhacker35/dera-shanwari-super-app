@@ -40,6 +40,8 @@ import {
 import {
   collection,
   doc,
+  getDocs,
+  limit,
   onSnapshot,
   query,
   setDoc,
@@ -50,8 +52,11 @@ import {
   auth,
   authPersistenceReady,
   db,
+  formatStaffFriendlyError,
   googleProvider,
   isPrimaryOwnerEmail,
+  logFirestoreDiagnostic,
+  OperationType,
 } from '../firebase';
 import {
   compareDateDesc,
@@ -63,6 +68,11 @@ import {
 import {checkServerConnectivity} from '../lib/offlineSyncEngine';
 import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
 import {resolveEffectiveRoles} from '../lib/staffRoles';
+import {
+  buildGoogleRiderOnlineWrite,
+  formatRiderClientError,
+  resolveRiderApprovalState,
+} from '../lib/riderAccountState';
 import {
   getNotificationPermissionState,
   registerNotificationServiceWorker,
@@ -156,6 +166,36 @@ function playRiderChime() {
 }
 
 const RIDER_PHONE_SESSION_KEY = 'dera_rider_phone_session_v1';
+const RIDER_GOOGLE_PROFILE_CACHE_PREFIX = 'dera_rider_google_profile_v1_';
+
+function readCachedGoogleRiderProfile(emailLower: string): RiderRecord | null {
+  if (!emailLower) return null;
+  try {
+    const raw = window.localStorage.getItem(`${RIDER_GOOGLE_PROFILE_CACHE_PREFIX}${emailLower}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<RiderRecord>;
+    if (parsed && typeof parsed.id === 'string' && typeof parsed.name === 'string') {
+      return parsed as RiderRecord;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function saveCachedGoogleRiderProfile(emailLower: string, record: RiderRecord | null): void {
+  if (!emailLower) return;
+  try {
+    const key = `${RIDER_GOOGLE_PROFILE_CACHE_PREFIX}${emailLower}`;
+    if (!record) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, JSON.stringify(record));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface RiderPhoneSession {
   riderId: string;
@@ -212,6 +252,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
   const [profile, setProfile] = useState<RiderRecord | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(false);
+  const [authEntryLoaded, setAuthEntryLoaded] = useState(false);
   const [phoneSession, setPhoneSession] = useState<RiderPhoneSession | null>(() =>
     readStoredRiderPhoneSession(),
   );
@@ -284,31 +325,27 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     getNotificationPermissionState(),
   );
 
-  const riderEffectiveRoles = useMemo(
-    () => (gmailAuthEntry ? resolveEffectiveRoles(gmailAuthEntry) : []),
-    [gmailAuthEntry],
+  const isOwnerEmail = Boolean(user?.email && isPrimaryOwnerEmail(user.email));
+  const approvalState = useMemo(
+    () =>
+      resolveRiderApprovalState({
+        hasUser: Boolean(user),
+        isOwnerEmail,
+        effectiveProfile,
+        gmailAuthEntry,
+      }),
+    [effectiveProfile, gmailAuthEntry, isOwnerEmail, user],
   );
-  const isGmailPreAuthorizedRider = Boolean(
-    user &&
-      gmailAuthEntry &&
-      gmailAuthEntry.active === true &&
-      gmailAuthEntry.status === 'active' &&
-      (riderEffectiveRoles.includes('rider') || riderEffectiveRoles.includes('owner')),
-  );
-  const isEffectiveApproved = Boolean(
-    effectiveProfile?.status === 'approved' ||
-      (user?.email && isPrimaryOwnerEmail(user.email)) ||
-      isGmailPreAuthorizedRider,
-  );
+  const {isGmailPreAuthorizedRider, isEffectiveApproved, canSelfHealStatus} = approvalState;
 
-  // Persist fast session marker & self-heal stale rider status doc when Gmail RBAC is already active
+  // Persist fast session marker & self-heal stale rider status doc for Owner/Admin (permitted by firestore.rules)
   useEffect(() => {
     if (!authReady) return;
     if (!user) {
       if (!phoneSession) clearFastSessionMarker('rider');
       return;
     }
-    if (profileLoaded && user.email) {
+    if (profileLoaded && authEntryLoaded && user.email) {
       if (isEffectiveApproved) {
         saveFastSessionMarker({
           uid: user.uid,
@@ -316,7 +353,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           role: 'rider',
           portal: 'rider',
         });
-        if (profile && profile.status !== 'approved' && isGmailPreAuthorizedRider) {
+        if (canSelfHealStatus) {
           void updateDoc(doc(db, 'riders', user.uid), {
             status: 'approved',
             updatedAt: new Date().toISOString(),
@@ -326,7 +363,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         clearFastSessionMarker('rider');
       }
     }
-  }, [authReady, isEffectiveApproved, isGmailPreAuthorizedRider, phoneSession, profile, profileLoaded, user]);
+  }, [authEntryLoaded, authReady, canSelfHealStatus, isEffectiveApproved, phoneSession, profileLoaded, user]);
 
   const seenAssignmentIdsRef = useRef<Set<string>>(new Set());
   const initialAssignmentsLoadedRef = useRef(false);
@@ -362,7 +399,12 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           status?: string;
           rider?: RiderRecord;
           assignments?: RiderAssignment[];
+          error?: string;
         };
+        if (!res.ok && data.error) {
+          setRiderLastSyncError(formatRiderClientError(data.error));
+          return;
+        }
         if (res.ok && data.ok && data.rider) {
           const nextStatus = data.rider.status || (data.status as RiderRecord['status']) || 'pending';
           const updatedSession: RiderPhoneSession = {
@@ -607,6 +649,8 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   // Clear cached Gmail authorization when switching accounts
   useEffect(() => {
     setGmailAuthEntry(null);
+    setAuthEntryLoaded(false);
+    setProfileLoaded(false);
   }, [user?.email]);
 
   // Real-time Firestore listeners for rider profile, Gmail RBAC, and assigned deliveries
@@ -625,27 +669,100 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             } else {
               setGmailAuthEntry(null);
             }
+            setAuthEntryLoaded(true);
           },
-          () => {},
+          () => {
+            setAuthEntryLoaded(true);
+          },
         ),
       );
+    } else {
+      setAuthEntryLoaded(true);
     }
     unsubs.push(
       onSnapshot(
         doc(db, 'riders', user.uid),
         (snap) => {
           if (snap.exists()) {
-            setProfile({id: snap.id, ...(snap.data() as Omit<RiderRecord, 'id'>)});
-          } else {
-            setProfile(null);
+            const loadedProfile: RiderRecord = {
+              id: snap.id,
+              ...(snap.data() as Omit<RiderRecord, 'id'>),
+            };
+            setProfile(loadedProfile);
+            if (emailLower) saveCachedGoogleRiderProfile(emailLower, loadedProfile);
+            setRegName((prev) => prev || loadedProfile.name || '');
+            setRegPhone((prev) => prev || loadedProfile.phone || '');
+            setRegVehicle((prev) => prev || loadedProfile.vehicleType || 'Bike');
+            setRegPlate((prev) => prev || loadedProfile.plateNumber || '');
+            setRiderHasSyncedOnce(true);
+            setRiderLastSyncError(null);
+            setProfileLoaded(true);
+            return;
           }
+
+          // Fallback: check if this Gmail already has a saved rider profile (e.g. created by Admin with phone ID)
+          if (emailLower) {
+            const emailQuery = query(
+              collection(db, 'riders'),
+              where('email', '==', emailLower),
+              limit(1),
+            );
+            void getDocs(emailQuery)
+              .then((emailSnap) => {
+                if (!emailSnap.empty) {
+                  const found = emailSnap.docs[0];
+                  const existing: RiderRecord = {
+                    id: found.id,
+                    ...(found.data() as Omit<RiderRecord, 'id'>),
+                  };
+                  setProfile(existing);
+                  saveCachedGoogleRiderProfile(emailLower, existing);
+                  setRegName((prev) => prev || existing.name || '');
+                  setRegPhone((prev) => prev || existing.phone || '');
+                  setRegVehicle((prev) => prev || existing.vehicleType || 'Bike');
+                  setRegPlate((prev) => prev || existing.plateNumber || '');
+                  setRiderHasSyncedOnce(true);
+                  setRiderLastSyncError(null);
+                  setProfileLoaded(true);
+                  return;
+                }
+                const cached = readCachedGoogleRiderProfile(emailLower);
+                if (cached) {
+                  setProfile(cached);
+                  setRegName((prev) => prev || cached.name || '');
+                  setRegPhone((prev) => prev || cached.phone || '');
+                  setRegVehicle((prev) => prev || cached.vehicleType || 'Bike');
+                  setRegPlate((prev) => prev || cached.plateNumber || '');
+                } else {
+                  setProfile(null);
+                }
+                setRiderHasSyncedOnce(true);
+                setRiderLastSyncError(null);
+                setProfileLoaded(true);
+              })
+              .catch(() => {
+                const cached = readCachedGoogleRiderProfile(emailLower);
+                setProfile(cached);
+                setRiderHasSyncedOnce(true);
+                setRiderLastSyncError(null);
+                setProfileLoaded(true);
+              });
+            return;
+          }
+
+          setProfile(null);
           setRiderHasSyncedOnce(true);
           setRiderLastSyncError(null);
           setProfileLoaded(true);
         },
         (err) => {
+          logFirestoreDiagnostic(OperationType.GET, `riders/${user.uid}`, err);
           recordOpsError('rider_profile_load', err);
-          setRiderLastSyncError(err.message);
+          const cached = emailLower ? readCachedGoogleRiderProfile(emailLower) : null;
+          if (cached) {
+            setProfile(cached);
+          }
+          setRiderLastSyncError(formatStaffFriendlyError(err, 'Unable to load rider profile.'));
           setProfileLoaded(true);
         },
       ),
@@ -800,7 +917,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       mode: LocationShareMode = 'single_snapshot',
       capturedAtIso?: string,
     ) => {
-      if (!effectiveProfile || !isEffectiveApproved) return;
+      if (!isEffectiveApproved) return;
       if (!isValidLatLng(lat, lng)) return;
       const nowMs = Date.now();
       if (!force && nowMs - lastGpsPushMsRef.current < 9_000) return;
@@ -817,7 +934,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
       try {
         if (isPhoneMode && phoneSession) {
-          await fetch('/api/rider/phone/online', {
+          const gpsRes = await fetch('/api/rider/phone/online', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -825,16 +942,25 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             },
             body: JSON.stringify({lat, lng, accuracy: roundedAccuracy}),
           });
+          if (!gpsRes.ok) {
+            const errData = (await gpsRes.json().catch(() => ({}))) as {error?: string};
+            if (errData.error) setRiderLastSyncError(formatRiderClientError(errData.error));
+          }
           return;
         }
         if (!user) return;
-        await updateDoc(doc(db, 'riders', effectiveProfile.id), {
-          lastLat: lat,
-          lastLng: lng,
-          lastAccuracy: roundedAccuracy,
-          lastLocationAt: nowIso,
-          updatedAt: nowIso,
-        });
+        const targetId = effectiveProfile?.id || user.uid;
+        await setDoc(
+          doc(db, 'riders', targetId),
+          {
+            lastLat: lat,
+            lastLng: lng,
+            lastAccuracy: roundedAccuracy,
+            lastLocationAt: nowIso,
+            updatedAt: nowIso,
+          },
+          {merge: true},
+        );
         const activeOrderId = activeAssignmentsRef.current[0]?.orderId;
         if (activeOrderId) {
           await setDoc(
@@ -977,14 +1103,14 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     prevActiveCountRef.current = activeAssignments.length;
     if (
       isLiveSharing &&
-      ((prevCount > 0 && activeAssignments.length === 0) || !profile?.isOnline)
+      ((prevCount > 0 && activeAssignments.length === 0) || !effectiveProfile?.isOnline)
     ) {
       setIsLiveSharing(false);
       setGpsStatus('idle');
       setLocationMode('stopped');
       showToast('info', 'Delivery complete / offline — live location sharing stopped automatically.');
     }
-  }, [activeAssignments.length, isLiveSharing, profile?.isOnline, showToast]);
+  }, [activeAssignments.length, effectiveProfile?.isOnline, isLiveSharing, showToast]);
 
   const handleGoogleLogin = async () => {
     setAuthBusy(true);
@@ -1049,7 +1175,11 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         error?: string;
       };
       if (!res.ok || !data.ok || !data.rider || !data.riderSessionToken) {
-        setPhoneError(data.error || 'Could not submit request. Please check details and try again.');
+        setPhoneError(
+          formatRiderClientError(
+            data.error || 'Could not submit request. Please check details and try again.',
+          ),
+        );
         return;
       }
       const nextSession: RiderPhoneSession = {
@@ -1114,24 +1244,23 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         gmailAuthEntry.status === 'active' &&
         (riderEffectiveRoles.includes('rider') || riderEffectiveRoles.includes('owner'));
       const initialStatus = (autoApproveForOwner && isOwner) || isGmailPreAuthorizedRider ? 'approved' : 'pending';
-      await setDoc(
-        doc(db, 'riders', user.uid),
-        {
-          id: user.uid,
-          uid: user.uid,
-          email: (user.email || '').trim().toLowerCase().slice(0, 200),
-          name: cleanName.slice(0, 120),
-          phone: cleanPhone.slice(0, 32),
-          vehicleType: (regVehicle.trim() || 'Bike').slice(0, 60),
-          plateNumber: regPlate.trim().slice(0, 40),
-          status: initialStatus,
-          isOnline: false,
-          totalDeliveries: 0,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        },
-        {merge: true},
-      );
+      const riderPayload: RiderRecord = {
+        id: user.uid,
+        uid: user.uid,
+        email: (user.email || '').trim().toLowerCase().slice(0, 200),
+        name: cleanName.slice(0, 120),
+        phone: cleanPhone.slice(0, 32),
+        vehicleType: (regVehicle.trim() || 'Bike').slice(0, 60),
+        plateNumber: regPlate.trim().slice(0, 40),
+        status: initialStatus,
+        isOnline: false,
+        totalDeliveries: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      await setDoc(doc(db, 'riders', user.uid), riderPayload, {merge: true});
+      setProfile(riderPayload);
+      if (riderPayload.email) saveCachedGoogleRiderProfile(riderPayload.email, riderPayload);
       showToast(
         'success',
         initialStatus === 'approved'
@@ -1139,18 +1268,31 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           : 'Registration submitted! Ask Admin to approve your Gmail in Staff Access or Riders.',
       );
     } catch (err) {
+      logFirestoreDiagnostic(OperationType.CREATE, `riders/${user.uid}`, err, {
+        emailVerified: user.emailVerified,
+        hasExistingProfile: Boolean(profile),
+      });
       recordOpsError('rider_register', err);
-      showToast('error', err instanceof Error ? err.message : 'Unable to register rider.');
+      showToast(
+        'error',
+        formatStaffFriendlyError(
+          err,
+          'Unable to submit rider registration. Please refresh and try again.',
+        ),
+      );
     } finally {
       setBusyAction(null);
     }
   };
 
   const handleToggleOnline = async () => {
-    if (!effectiveProfile || !isEffectiveApproved) return;
+    if (!isEffectiveApproved) {
+      showToast('error', 'Your rider account is not approved yet. Ask Admin to approve it first.');
+      return;
+    }
     setBusyAction('online');
     try {
-      const next = !effectiveProfile.isOnline;
+      const next = !Boolean(effectiveProfile?.isOnline);
       const nowIso = new Date().toISOString();
       if (isPhoneMode && phoneSession) {
         const res = await fetch('/api/rider/phone/online', {
@@ -1163,7 +1305,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         });
         const data = (await res.json().catch(() => ({}))) as {ok?: boolean; error?: string};
         if (!res.ok || !data.ok) {
-          throw new Error(data.error || 'Unable to update online status.');
+          throw new Error(formatRiderClientError(data.error || 'Unable to update online status.'));
         }
         const updatedSession: RiderPhoneSession = {
           ...phoneSession,
@@ -1172,15 +1314,27 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         setPhoneSession(updatedSession);
         saveStoredRiderPhoneSession(updatedSession);
       } else {
-        if (!user) return;
-        await updateDoc(doc(db, 'riders', effectiveProfile.id), {
-          isOnline: next,
-          lastSeenAt: nowIso,
-          updatedAt: nowIso,
+        if (!user) {
+          throw new Error('Please sign in first to go online.');
+        }
+        const write = buildGoogleRiderOnlineWrite({
+          uid: user.uid,
+          email: user.email,
+          displayName: user.displayName,
+          gmailName: gmailAuthEntry?.name,
+          existingProfile: profile,
+          nextOnline: next,
+          nowIso,
         });
-        setProfile((prev) => (prev ? {...prev, isOnline: next, lastSeenAt: nowIso} : prev));
+        if (write.mode === 'set') {
+          await setDoc(doc(db, 'riders', write.riderId), write.payload, {merge: true});
+          setProfile(write.payload as unknown as RiderRecord);
+        } else {
+          await updateDoc(doc(db, 'riders', write.riderId), write.payload);
+          setProfile((prev) => (prev ? {...prev, isOnline: next, lastSeenAt: nowIso} : prev));
+        }
       }
-      showToast('success', next ? 'You are now ONLINE & sharing live GPS.' : 'You are now OFFLINE.');
+      showToast('success', next ? 'You are now ONLINE & ready for deliveries.' : 'You are now OFFLINE.');
       if (next && 'geolocation' in navigator) {
         navigator.geolocation.getCurrentPosition(
           (pos) => void pushLiveGpsCoords(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, true),
@@ -1190,7 +1344,8 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       }
     } catch (err) {
       recordOpsError('rider_toggle_online', err);
-      showToast('error', err instanceof Error ? err.message : 'Unable to update rider status.');
+      const raw = err instanceof Error ? err.message : 'Unable to update rider status.';
+      showToast('error', formatRiderClientError(raw));
     } finally {
       setBusyAction(null);
     }
@@ -1277,8 +1432,13 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       );
       showToast('success', 'Order accepted! Customer phone, address & GPS navigation unlocked.');
     } catch (err) {
+      logFirestoreDiagnostic(OperationType.UPDATE, `riderAssignments/${assignment.id}`, err, {
+        assignmentRiderId: assignment.riderId,
+        currentUid: user.uid,
+        action: 'accepted',
+      });
       recordOpsError('rider_accept_assignment', err);
-      showToast('error', err instanceof Error ? err.message : 'Unable to accept delivery.');
+      showToast('error', formatStaffFriendlyError(err, 'Unable to accept delivery.'));
     } finally {
       setBusyAction(null);
     }
@@ -1318,8 +1478,13 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       setSelectedId(null);
       showToast('info', `Order ${assignment.orderNumber} declined and returned to Counter READY queue.`);
     } catch (err) {
+      logFirestoreDiagnostic(OperationType.UPDATE, `riderAssignments/${assignment.id}`, err, {
+        assignmentRiderId: assignment.riderId,
+        currentUid: user.uid,
+        action: 'declined',
+      });
       recordOpsError('rider_decline_assignment', err);
-      showToast('error', err instanceof Error ? err.message : 'Unable to decline delivery.');
+      showToast('error', formatStaffFriendlyError(err, 'Unable to decline delivery.'));
     } finally {
       setBusyAction(null);
     }
@@ -1524,8 +1689,13 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       setDeliveringTarget(null);
       setFailingTarget(null);
     } catch (err) {
+      logFirestoreDiagnostic(OperationType.UPDATE, `riderAssignments/${assignment.id}`, err, {
+        assignmentRiderId: assignment.riderId,
+        currentUid: user.uid,
+        nextStatus,
+      });
       console.error('Status transition error:', err);
-      showToast('error', err instanceof Error ? err.message : 'Failed to update delivery status.');
+      showToast('error', formatStaffFriendlyError(err, 'Failed to update delivery status.'));
     } finally {
       setBusyAction(null);
     }
@@ -1693,8 +1863,8 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     );
   }
 
-  // Wait for Google profile fetch (not needed for phone-only riders)
-  if (!isPhoneMode && !profileLoaded) {
+  // Wait for Google profile & Gmail authorization fetch (prevents false "Account Paused" flash)
+  if (!isPhoneMode && (!profileLoaded || !authEntryLoaded)) {
     return <StaffLoadingScreen label="Loading your Rider profile..." />;
   }
 
@@ -1793,7 +1963,14 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           </form>
 
           {toast && (
-            <div className="rounded-xl bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] p-3 text-xs text-[var(--ds-text)]">
+            <div
+              role={toast.type === 'error' ? 'alert' : 'status'}
+              className={`rounded-xl border p-3 text-xs font-medium ${
+                toast.type === 'error'
+                  ? 'border-[var(--ds-danger)]/40 bg-[var(--ds-danger-bg)] text-[var(--ds-danger)]'
+                  : 'bg-[var(--ds-surface-elevated)] border-[var(--ds-border)] text-[var(--ds-text)]'
+              }`}
+            >
               {toast.text}
             </div>
           )}
@@ -1820,7 +1997,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
   // Pending / Suspended screen (high contrast in both light & dark modes)
   if (!isEffectiveApproved) {
-    const isSuspended = activeProfile.status === 'suspended';
+    const isSuspended = approvalState.isSuspended;
     return (
       <div className="min-h-screen bg-[var(--ds-bg)] text-[var(--ds-text)] flex items-center justify-center p-4">
         <div className="max-w-md w-full rounded-3xl bg-[var(--ds-surface)] border border-[var(--ds-border)] p-6 sm:p-8 text-center space-y-4 shadow-xl">
@@ -1832,23 +2009,38 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           </h1>
           <p className="text-sm text-[var(--ds-text-muted)] leading-relaxed">
             {isSuspended
-              ? 'Your rider access is currently paused. Please contact Dera Shanwari restaurant management.'
+              ? `Your rider access (${activeProfile.name}${activeProfile.phone ? ` · ${activeProfile.phone}` : activeProfile.email ? ` · ${activeProfile.email}` : ''}) is currently paused. Ask Admin to tap "Reinstate & Approve" in Riders, then tap Check Status.`
               : `Assalam-o-Alaikum ${activeProfile.name}! Your request (${activeProfile.phone || activeProfile.email || 'Rider'}${activeProfile.plateNumber ? ` · ${activeProfile.plateNumber}` : ''}) has been sent. Once Admin taps Approve in Staff Access or Riders, this screen unlocks automatically.`}
           </p>
-          {!isSuspended && isPhoneMode && (
+          {riderLastSyncError && isPhoneMode && (
+            <p role="alert" className="rounded-xl border border-[var(--ds-danger)]/40 bg-[var(--ds-danger-bg)] px-3 py-2 text-xs font-medium text-[var(--ds-danger)] text-left">
+              {riderLastSyncError}
+            </p>
+          )}
+          {!isSuspended && isPhoneMode && !riderLastSyncError && (
             <p className="text-xs font-medium text-[var(--ds-text-muted)]">
               {phoneStatusChecked ? 'Auto-checking approval every few seconds...' : 'Checking approval status...'}
             </p>
           )}
           <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
-            {isPhoneMode && !isSuspended && (
+            {isPhoneMode && (
               <button
                 type="button"
                 onClick={() => void refreshPhoneRiderStatus()}
                 className="px-4 h-10 rounded-xl bg-[var(--ds-primary)] text-[var(--ds-primary-text)] text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                <span>Check Now</span>
+                <span>Check Status</span>
+              </button>
+            )}
+            {isPhoneMode && (
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={() => void handleGoogleLogin()}
+                className="px-4 h-10 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {authBusy ? 'Signing in...' : 'Sign in with Google'}
               </button>
             )}
             <button
@@ -1932,16 +2124,17 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              data-testid="rider-online-toggle-btn"
               disabled={busyAction === 'online'}
               onClick={() => void handleToggleOnline()}
-              className={`px-3.5 h-10 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer border transition shrink-0 ${
+              className={`px-3.5 h-10 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer border transition shrink-0 disabled:opacity-60 ${
                 activeProfile.isOnline
                   ? 'bg-emerald-400 text-slate-950 border-emerald-300 shadow-[0_0_20px_rgba(52,211,153,0.5)] hover:bg-emerald-300'
                   : 'bg-slate-900/90 text-white border-slate-600 hover:border-emerald-400/60'
               }`}
             >
               <Power className="w-4 h-4 shrink-0" />
-              <span>{activeProfile.isOnline ? 'ON' : 'OFF'}</span>
+              <span>{busyAction === 'online' ? '...' : activeProfile.isOnline ? 'ON' : 'OFF'}</span>
             </button>
 
             {(onSwitchPortal || onBackToCustomer || onOpenCustomerMenu) && (

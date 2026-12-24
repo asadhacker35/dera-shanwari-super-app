@@ -734,6 +734,10 @@ export interface DiningTable {
   serverName?: string;
   occupiedSince?: string;
   reservedFor?: DiningTableReservation;
+  /** Optional normalized floor-plan coordinates (0–100) and rotation in degrees (backward compatible) */
+  posX?: number;
+  posY?: number;
+  rotationDeg?: number;
   updatedBy?: string;
   version?: number;
   updatedAt?: string;
