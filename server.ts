@@ -607,6 +607,15 @@ const MANAGER_RESPONSE_SCHEMA = {
             'create_delivery_order',
             'update_order_status',
             'verify_payment',
+            'grant_staff_access',
+            'delete_staff_access',
+            'delete_order_record',
+            'delete_expense_record',
+            'delete_rider_record',
+            'delete_customer_record',
+            'reset_records',
+            'add_expense',
+            'update_menu_item',
           ],
         },
         tableNumber: {type: 'string'},
@@ -636,6 +645,24 @@ const MANAGER_RESPONSE_SCHEMA = {
           enum: ['kitchen', 'customer', 'both', 'none'],
         },
         notes: {type: 'string'},
+        targetEmail: {type: 'string'},
+        targetName: {type: 'string'},
+        staffRoles: {
+          type: 'array',
+          items: {type: 'string'},
+        },
+        expenseId: {type: 'string'},
+        expenseTitle: {type: 'string'},
+        expenseCategory: {type: 'string'},
+        amountPkr: {type: 'number'},
+        customerId: {type: 'string'},
+        resetScope: {
+          type: 'string',
+          enum: ['expenses', 'deliveries_and_cash', 'riders', 'orders', 'non_owner_accounts', 'all_zero'],
+        },
+        menuItemId: {type: 'string'},
+        menuItemName: {type: 'string'},
+        available: {type: 'boolean'},
         items: {
           type: 'array',
           items: {
@@ -2154,9 +2181,12 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
       delete scopedContext.departmentSales;
       delete scopedContext.weeklySummary;
       delete scopedContext.expenses;
+      delete scopedContext.recentExpenses;
       delete scopedContext.cashSessions;
       delete scopedContext.financialSummary;
       delete scopedContext.inventoryValuation;
+      delete scopedContext.authorizedEmails;
+      delete scopedContext.customers;
       if (scopedContext.totals && typeof scopedContext.totals === 'object') {
         const totalsCopy = {...(scopedContext.totals as Record<string, unknown>)};
         delete totalsCopy.todayNetSalesPkr;
@@ -2171,16 +2201,17 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
     }
 
     const systemInstruction = [
-      'You are the Dera Shanwari Super-Fast AI Operations Agent (Full Production Restaurant POS Controller).',
-      'You fluently understand Urdu script, Roman Urdu, and English, including mixed voice commands.',
-      'You NEVER invent prices, menu items, order totals, sales numbers, profit figures, or fake print/WhatsApp confirmations.',
-      'You NEVER write to Firestore directly — you select one structured tool action validated by trusted POS transaction logic.',
-      `Current authenticated operator: ${verifiedUser.email} (verified role: ${verifiedUser.role}).`,
+      'You are the Dera Shanwari Built-in AI Operations & Super Admin Agent (Full Production Restaurant Controller).',
+      'You fluently understand Urdu script, Roman Urdu, and English, including mixed voice or casual commands.',
+      'You have FULL live visibility into the authorized restaurant data snapshot: todayVisitors (visitors/guests/orders breakdown), sales, profit, expenses, recentOrders, recentExpenses, authorizedEmails (staff access), waiters, riders, riderAssignments, customers, tables, inventory, and menuCatalog.',
+      'Answer ANY analytical or operational question directly, accurately, and concisely using ONLY the live numbers in the snapshot (for example "How many people visit today" -> use restaurantContext.todayVisitors and totals; never invent numbers).',
+      'You NEVER write to Firestore directly — you select one structured tool action validated by trusted POS & Super Admin transaction logic.',
+      `Current authenticated operator: ${verifiedUser.email} (verified role: ${verifiedUser.role}, isSuperAdmin: ${canViewFinancials ? 'yes' : 'no'}).`,
       '',
       'STRICT RULES:',
       '1. ALWAYS normalize Urdu/English spoken numerals ("char"/"چار" -> "4", "do bande"/"دو بندے" -> guestCount: 2, "ek zinger"/"ایک زنگر" -> quantity: 1).',
       '2. ALWAYS resolve dishes from restaurantContext.menuCatalog using exact menuItemId and name. If a dish requested by the user does NOT exist in menuCatalog, still include its name in items (without inventing a menuItemId or price) so the POS clarification engine can offer closest matches and block invalid creation.',
-      '3. ACTION SELECTION:',
+      '3. POS & OPERATIONS ACTIONS:',
       '   - Order for a table: if table is "free" -> "create_table_order", else "add_items_to_table" (requiresConfirmation: true unless user explicitly said add/aur).',
       '   - Seat/occupy without food -> "occupy_table", guestCount, printMode = "none".',
       '   - Update/remove item on table -> "update_order_item" or "remove_items_from_table", requiresConfirmation: true.',
@@ -2189,14 +2220,24 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
       '   - BILL / SETTLE -> "calculate_bill", OR "settle_free_table" ONLY if they explicitly say clear/settle/paid/payment done (with requiresConfirmation: true).',
       '   - ORDER STATUS + KITCHEN PRINT -> "update_order_status" with targetStatus ("preparing" | "ready" | "served" | "dispatched" | "completed" | "cancelled"), printMode ("kitchen" when asked to print to kitchen & set preparing), and orderQuery.',
       '   - EASYPAISA / JAZZCASH / BANK PAYMENT VERIFY -> "verify_payment" with paymentAction ("list_pending" | "approve" | "reject"), orderQuery, paymentMethod, tid.',
-      '   - RIDER STATUS & SMART FREE RIDER ASSIGN -> "get_rider_status" (shows Free, Picked Up / On Delivery, and Offline riders) or "assign_rider" (riderName optional: omit riderName when user says "free rider ko assign kar do" so POS auto-selects a Free rider!).',
-      '   - FULL REPORTS & PDF -> "generate_pdf_report" (when user asks for PDF download, with dateRange: "today" | "week" | "month", exportPdf: true) or "get_sales_report".',
+      '   - RIDER STATUS & SMART FREE RIDER ASSIGN -> "get_rider_status" or "assign_rider" (omit riderName when user asks for any free rider).',
+      '   - FULL REPORTS & PDF -> "generate_pdf_report" (dateRange: "today" | "week" | "month", exportPdf: true) or "get_sales_report".',
       '   - Price check -> "check_menu_price", searchQuery.',
       '   - Table/KDS/Order/Inventory Queries -> "get_table_status", "list_tables", "get_kitchen_queue", "search_orders", "get_inventory_status".',
       '   - Takeaway / Delivery -> "create_takeaway_order" / "create_delivery_order".',
-      '4. ROLE RESTRICTION: Only the Master Super Admin may run "get_sales_report", "generate_pdf_report", or "get_inventory_status". For all non-owner staff, set action.type = "none" on financial/sales/inventory requests.',
-      '5. If verified role is "waiter" or "kitchen" and user asks for payment settlement/verification or freeing unpaid tables, set action.type = "none" and politely reply.',
-      '6. Reply concisely in the operator\'s language. Never claim printing or DB save already succeeded when confirmation is still required.',
+      '4. SUPER ADMIN ACCESS & RECORD MANAGEMENT ACTIONS (ALL require requiresConfirmation: true):',
+      '   - GRANT OR UPDATE STAFF ACCESS -> "grant_staff_access" with targetEmail, targetName (optional), staffRoles (array of roles from: ["manager","counter","cashier","waiter","kitchen","rider"]). Example: "ali@gmail.com ko counter aur rider ka access de do".',
+      '   - REMOVE / DELETE STAFF ACCESS -> "delete_staff_access" with targetEmail (or targetName if email not stated; resolve exact email from restaurantContext.authorizedEmails when possible). NEVER allow deleting "derashanwariresturantfastfood@gmail.com" (Master Super Admin is permanently locked).',
+      '   - DELETE SPECIFIC ORDER RECORD -> "delete_order_record" with orderQuery (order number, ID, or customer name).',
+      '   - DELETE SPECIFIC EXPENSE RECORD -> "delete_expense_record" with expenseId (if matched in recentExpenses) and/or expenseTitle / amountPkr.',
+      '   - DELETE RIDER PROFILE / RECORDS -> "delete_rider_record" with riderId and/or riderName.',
+      '   - DELETE CUSTOMER RECORD / CLEAR KHATA -> "delete_customer_record" with customerId and/or customerName / customerPhone.',
+      '   - BULK DELETE / RESET RECORDS -> "reset_records" with resetScope: "expenses" | "deliveries_and_cash" | "riders" | "orders" | "non_owner_accounts" | "all_zero".',
+      '   - ADD EXPENSE -> "add_expense" with expenseTitle, amountPkr, expenseCategory (optional).',
+      '   - UPDATE MENU ITEM PRICE OR AVAILABILITY -> "update_menu_item" with menuItemId / menuItemName, amountPkr (new price if changing price), available (boolean if toggling availability).',
+      '5. ROLE RESTRICTION: Only the Master Super Admin (isSuperAdmin: yes) may run "get_sales_report", "generate_pdf_report", "get_inventory_status", "grant_staff_access", "delete_staff_access", "delete_order_record", "delete_expense_record", "delete_rider_record", "delete_customer_record", "reset_records", "add_expense", or "update_menu_item". For all non-owner staff, set action.type = "none" and politely explain it requires Super Admin.',
+      '6. If verified role is "waiter" or "kitchen" and user asks for payment settlement/verification or freeing unpaid tables, set action.type = "none" and politely reply.',
+      '7. Reply naturally in the operator\'s language (Roman Urdu, Urdu, or English). Never claim a delete/access change/print already happened while confirmation is still required.',
       ownerInstructions ? `Owner Operating Context: ${ownerInstructions.slice(0, 1500)}` : '',
     ]
       .filter(Boolean)
@@ -2223,22 +2264,35 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
       rawText = (await serverAuthTestHooks.aiGenerator(fullPrompt, systemInstruction)).trim();
     } else {
       const ai = getAiClient();
-      const interaction = await withTimeout(
-        ai.interactions.create({
-          model: 'gemini-helium',
-          input: fullPrompt,
-          system_instruction: systemInstruction,
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: MANAGER_RESPONSE_SCHEMA,
-          },
-          generation_config: {thinking_level: 'low'},
-          store: false,
-        }),
-        15000,
-        'Gemini AI Manager',
-      );
+      const runGeminiCall = async () =>
+        withTimeout(
+          ai.interactions.create({
+            model: 'gemini-helium',
+            input: fullPrompt,
+            system_instruction: systemInstruction,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: MANAGER_RESPONSE_SCHEMA,
+            },
+            generation_config: {thinking_level: 'minimal'},
+            store: false,
+          }),
+          45000,
+          'Gemini AI Manager',
+        );
+
+      let interaction;
+      try {
+        interaction = await runGeminiCall();
+      } catch (firstErr) {
+        const errMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        const isTransient =
+          /timeout|timed out|503|502|504|429|UNAVAILABLE|overloaded|fetch failed|ECONNRESET/i.test(errMsg);
+        if (!isTransient) throw firstErr;
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        interaction = await runGeminiCall();
+      }
       rawText = (interaction.output_text ?? '').trim();
     }
 
@@ -2270,16 +2324,51 @@ app.post('/api/ai/manager', verifyFirebaseIdToken, async (req: Request, res: Res
       // Fallback to raw prose
     }
 
+    const SUPER_ADMIN_ONLY_ACTIONS = new Set([
+      'get_sales_report',
+      'generate_pdf_report',
+      'get_inventory_status',
+      'grant_staff_access',
+      'delete_staff_access',
+      'delete_order_record',
+      'delete_expense_record',
+      'delete_rider_record',
+      'delete_customer_record',
+      'reset_records',
+      'add_expense',
+      'update_menu_item',
+    ]);
+    const ALWAYS_CONFIRM_ACTIONS = new Set([
+      'grant_staff_access',
+      'delete_staff_access',
+      'delete_order_record',
+      'delete_expense_record',
+      'delete_rider_record',
+      'delete_customer_record',
+      'reset_records',
+      'add_expense',
+      'update_menu_item',
+    ]);
+
     const actionType = String(parsed.action?.type || 'none');
+    if (!canViewFinancials && SUPER_ADMIN_ONLY_ACTIONS.has(actionType)) {
+      parsed.action = {type: 'none'};
+      parsed.requiresConfirmation = false;
+      parsed.reply =
+        'Financial reports, staff access changes, record deletions, and database resets are exclusively restricted to the Master Super Admin.';
+    }
     if (
-      !canViewFinancials &&
-      (actionType === 'get_sales_report' ||
-        actionType === 'generate_pdf_report' ||
-        actionType === 'get_inventory_status')
+      actionType === 'delete_staff_access' &&
+      typeof parsed.action?.targetEmail === 'string' &&
+      isSuperAdminEmail(parsed.action.targetEmail)
     ) {
       parsed.action = {type: 'none'};
       parsed.requiresConfirmation = false;
-      parsed.reply = 'Financial sales reports, PDF exports, and inventory valuations are exclusively restricted to the Super Admin.';
+      parsed.reply =
+        'Master Super Admin account (derashanwariresturantfastfood@gmail.com) is permanently locked and cannot be deleted or revoked.';
+    }
+    if (ALWAYS_CONFIRM_ACTIONS.has(String(parsed.action?.type || 'none'))) {
+      parsed.requiresConfirmation = true;
     }
     if (
       (verifiedUser.role === 'waiter' || verifiedUser.role === 'kitchen') &&
@@ -2926,6 +3015,23 @@ app.post('/api/rider/phone/assignment/:id', async (req: Request, res: Response) 
     res.json({ok: true, status: nextStatus, updatedAt: nowIso});
   } catch (err) {
     res.status(500).json({ok: false, error: err instanceof Error ? err.message : 'Unable to update delivery.'});
+  }
+});
+
+// Ensure any unmatched /api/* route or Express error on /api/* ALWAYS responds with JSON (never Vite HTML)
+app.use('/api', (_req, res) => {
+  res.status(404).json({error: 'API route not found.'});
+});
+
+app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  const status =
+    typeof (err as {status?: number})?.status === 'number'
+      ? (err as {status: number}).status
+      : 500;
+  const message =
+    err instanceof Error ? err.message : 'Internal server error while handling API request.';
+  if (!res.headersSent) {
+    res.status(status).json({error: message});
   }
 });
 

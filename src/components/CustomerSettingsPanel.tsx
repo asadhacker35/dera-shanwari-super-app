@@ -11,6 +11,7 @@ import {
   ChevronRight,
   ClipboardList,
   Clock,
+  Code2,
   Crosshair,
   Edit3,
   FileText,
@@ -60,6 +61,7 @@ import {
   type FastSessionPortal,
 } from '../lib/fastAuthSession';
 import {prefetchPortalChunk} from '../lib/portalPrefetch';
+import {AboutDeveloperSection} from './AboutDeveloperSection';
 import type {AuthorizedStaffEmail, PortalKey, RestaurantSettings} from '../types';
 
 export type CustomerPaymentPreference =
@@ -278,7 +280,7 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
 
   // Expandable sections & modals
   const [openSection, setOpenSection] = useState<
-    null | 'addresses' | 'orders' | 'payment' | 'about' | 'contact' | 'privacy' | 'terms'
+    null | 'addresses' | 'orders' | 'payment' | 'about' | 'contact' | 'privacy' | 'terms' | 'developer'
   >(null);
   const [staffExpanded, setStaffExpanded] = useState(false);
   const [staffAuthRecord, setStaffAuthRecord] = useState<AuthorizedStaffEmail | null>(null);
@@ -1527,6 +1529,38 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                   4. Offline WhatsApp drafts are unconfirmed until acknowledged by Dera Shanwari staff.
                 </p>
               </div>
+            </div>
+          )}
+        </div>
+
+        {/* 8b. About Developer (Fan Studio 17 — accessible to all visitors without admin login) */}
+        <div data-testid="customer-about-developer-section">
+          <button
+            type="button"
+            data-testid="about-developer-toggle"
+            aria-expanded={openSection === 'developer'}
+            onClick={() => setOpenSection(openSection === 'developer' ? null : 'developer')}
+            className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-stone-50 transition cursor-pointer"
+          >
+            <span className="flex items-center gap-3 min-w-0">
+              <Code2 className="w-4 h-4 text-stone-500 shrink-0" />
+              <span className="text-sm font-medium text-stone-900 truncate">About Developer</span>
+            </span>
+            <span className="flex items-center gap-2 shrink-0">
+              <span className="text-[11px] text-stone-500 whitespace-nowrap">Developer Contact</span>
+              {openSection === 'developer' ? (
+                <ChevronDown className="w-4 h-4 text-stone-400 shrink-0" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-stone-400 shrink-0" />
+              )}
+            </span>
+          </button>
+
+          {openSection === 'developer' && (
+            <div className="px-4 pb-4 pt-2 bg-[var(--ds-surface-elevated)]">
+              <AboutDeveloperSection
+                initialLanguage={settings.language === 'ur' ? 'ur' : 'en'}
+              />
             </div>
           )}
         </div>

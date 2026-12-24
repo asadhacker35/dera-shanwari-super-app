@@ -2,16 +2,31 @@ import {doc, runTransaction} from 'firebase/firestore';
 import {db} from '../firebase';
 import type {
   AiActionLog,
+  AuthorizedStaffEmail,
   DiningTable,
   OrderLineItem,
   OrderRecord,
   RiderRecord,
+  StaffRoleOption,
+  WaiterRecord,
 } from '../types';
+import {
+  deleteAllDeliveriesAndCashInFirestore,
+  deleteAllExpensesInFirestore,
+  deleteAllNonOwnerAccountsInFirestore,
+  deleteAllOrdersAndHistoryInFirestore,
+  deleteAllRidersInFirestore,
+  deleteStaffAccountCompletely,
+  freshStartZeroEverythingInFirestore,
+} from './adminResetActions';
+import {isLockedOwnerEmail, normalizeEmailLower} from './adminResetHelpers';
+import {getKarachiDateKey} from './format';
 import {
   normalizeText,
   preprocessCommandText,
   type AgentStoragePort,
   type AiActionItemInput,
+  type AiResetScope,
   type PrintOutcome,
   type PrinterStatusInfo,
   type UndoDescriptor,
@@ -30,8 +45,24 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<strin
 export interface FirebaseAgentDeps {
   printerStatus: PrinterStatusInfo;
   ordersSnapshot: OrderRecord[];
+  authorizedEmailsSnapshot?: AuthorizedStaffEmail[];
+  waitersSnapshot?: WaiterRecord[];
+  ridersSnapshot?: RiderRecord[];
   safeSetDoc: (collectionName: string, docId: string, data: Record<string, unknown>) => Promise<void>;
+  safeUpdateDoc?: (collectionName: string, docId: string, data: Record<string, unknown>) => Promise<void>;
+  safeDeleteDoc?: (collectionName: string, docId: string) => Promise<void>;
   assignRiderToOrder: (order: OrderRecord, rider: RiderRecord) => Promise<void>;
+  grantOrUpdateStaffEmail?: (input: {
+    email: string;
+    name: string;
+    role: AuthorizedStaffEmail['role'];
+    roles?: StaffRoleOption[];
+    notes?: string;
+  }) => Promise<void>;
+  deleteOrderWithCleanup?: (order: OrderRecord, reason?: string) => Promise<void>;
+  deleteRiderProfile?: (riderId: string, reason?: string) => Promise<{ok: boolean; message: string}>;
+  deleteCustomerRecord?: (customerId: string, reason?: string) => Promise<{ok: boolean; message: string}>;
+  refreshOrdersNow?: () => Promise<OrderRecord[]>;
   executeDirectPrint: (
     order: OrderRecord,
     mode?: 'both' | 'kitchen' | 'customer' | 'kitchen_addon',
@@ -734,6 +765,239 @@ export function createFirestoreAgentStorage(deps: FirebaseAgentDeps): AgentStora
         return {
           ok: false,
           error: err instanceof Error ? err.message : 'Payment verification failed.',
+        };
+      }
+    },
+
+    async grantStaffAccessTx({email, name, roles, actorEmail}) {
+      try {
+        const cleanEmail = normalizeEmailLower(email);
+        if (!cleanEmail || isLockedOwnerEmail(cleanEmail)) {
+          return {ok: false, error: 'Invalid or protected email address.'};
+        }
+        const primaryRole: StaffRoleOption = roles[0] || 'counter';
+        if (deps.grantOrUpdateStaffEmail) {
+          await deps.grantOrUpdateStaffEmail({
+            email: cleanEmail,
+            name,
+            role: primaryRole,
+            roles,
+            notes: `Granted via AI Agent by ${actorEmail}`,
+          });
+        } else {
+          const nowIso = new Date().toISOString();
+          await deps.safeSetDoc('authorizedEmails', cleanEmail, {
+            email: cleanEmail,
+            name,
+            role: primaryRole,
+            roles,
+            status: 'active',
+            active: true,
+            notes: `Granted via AI Agent by ${actorEmail}`,
+            createdBy: actorEmail,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+        }
+        return {
+          ok: true,
+          message: `${cleanEmail} now has active [${roles.join(', ')}] access.`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to grant staff access.',
+        };
+      }
+    },
+
+    async deleteStaffAccessTx({email}) {
+      try {
+        const cleanEmail = normalizeEmailLower(email);
+        if (isLockedOwnerEmail(cleanEmail)) {
+          return {ok: false, error: 'Master Super Admin account is permanently locked.'};
+        }
+        const matchedDoc = (deps.authorizedEmailsSnapshot || []).find(
+          (a) => normalizeEmailLower(a.email || a.id) === cleanEmail,
+        );
+        const docId = matchedDoc?.id || cleanEmail;
+        const res = await deleteStaffAccountCompletely({
+          docId,
+          email: cleanEmail,
+          waiters: deps.waitersSnapshot || [],
+          riders: deps.ridersSnapshot || [],
+        });
+        return {
+          ok: true,
+          message: `Permanently removed ${cleanEmail} (${res.deletedDocs} record${res.deletedDocs === 1 ? '' : 's'} deleted).`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to delete staff account.',
+        };
+      }
+    },
+
+    async deleteOrderTx({order, reason}) {
+      try {
+        if (deps.deleteOrderWithCleanup) {
+          await deps.deleteOrderWithCleanup(order, reason);
+        } else if (deps.safeDeleteDoc) {
+          await deps.safeDeleteDoc('orders', order.id);
+        } else {
+          return {ok: false, error: 'Order deletion handler not available.'};
+        }
+        if (deps.refreshOrdersNow) {
+          await deps.refreshOrdersNow().catch(() => {});
+        }
+        return {
+          ok: true,
+          message: `Order #${order.orderNumber} permanently deleted and linked table/rider cleaned up.`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to delete order.',
+        };
+      }
+    },
+
+    async deleteExpenseTx({expenseId, title}) {
+      try {
+        if (!deps.safeDeleteDoc) {
+          return {ok: false, error: 'Expense deletion handler not available.'};
+        }
+        await deps.safeDeleteDoc('expenses', expenseId);
+        return {
+          ok: true,
+          message: `Expense "${title}" permanently deleted from Firestore.`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to delete expense.',
+        };
+      }
+    },
+
+    async deleteRiderTx({riderId, riderName, reason}) {
+      try {
+        if (deps.deleteRiderProfile) {
+          const res = await deps.deleteRiderProfile(riderId, reason);
+          if (!res.ok) return {ok: false, error: res.message};
+          return {ok: true, message: res.message};
+        }
+        if (deps.safeDeleteDoc) {
+          await deps.safeDeleteDoc('riders', riderId);
+          return {ok: true, message: `Rider "${riderName}" deleted.`};
+        }
+        return {ok: false, error: 'Rider deletion handler not available.'};
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to delete rider.',
+        };
+      }
+    },
+
+    async deleteCustomerTx({customerId, customerName, reason}) {
+      try {
+        if (deps.deleteCustomerRecord) {
+          const res = await deps.deleteCustomerRecord(customerId, reason);
+          if (!res.ok) return {ok: false, error: res.message};
+          return {ok: true, message: res.message};
+        }
+        if (deps.safeDeleteDoc) {
+          await deps.safeDeleteDoc('customers', customerId);
+          return {ok: true, message: `Customer "${customerName}" deleted.`};
+        }
+        return {ok: false, error: 'Customer deletion handler not available.'};
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to delete customer.',
+        };
+      }
+    },
+
+    async resetRecordsTx({scope}: {scope: AiResetScope; actorEmail: string}) {
+      try {
+        let res;
+        if (scope === 'expenses') {
+          res = await deleteAllExpensesInFirestore();
+        } else if (scope === 'deliveries_and_cash') {
+          res = await deleteAllDeliveriesAndCashInFirestore();
+        } else if (scope === 'riders') {
+          res = await deleteAllRidersInFirestore();
+        } else if (scope === 'orders') {
+          res = await deleteAllOrdersAndHistoryInFirestore();
+        } else if (scope === 'non_owner_accounts') {
+          res = await deleteAllNonOwnerAccountsInFirestore();
+        } else {
+          res = await freshStartZeroEverythingInFirestore();
+        }
+        if (deps.refreshOrdersNow) {
+          await deps.refreshOrdersNow().catch(() => {});
+        }
+        return {
+          ok: true,
+          deletedCount: res.deletedCount,
+          message: `Cleared ${res.collectionsCleared.join(', ')} (${res.deletedCount} records deleted).`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Bulk reset failed.',
+        };
+      }
+    },
+
+    async addExpenseTx({title, amountPkr, category, actorEmail}) {
+      try {
+        const nowIso = new Date().toISOString();
+        const expenseId = `exp_ai_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        await deps.safeSetDoc('expenses', expenseId, {
+          title,
+          category,
+          amountPkr,
+          dateKey: getKarachiDateKey(),
+          notes: `Added via AI Agent by ${actorEmail}`,
+          createdBy: actorEmail,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        return {
+          ok: true,
+          expenseId,
+          message: `Saved expense "${title}" (${category}) in Firestore.`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to save expense.',
+        };
+      }
+    },
+
+    async updateMenuItemTx({menuItemId, name, pricePkr, available}) {
+      try {
+        const patch: Record<string, unknown> = {updatedAt: new Date().toISOString()};
+        if (typeof pricePkr === 'number' && pricePkr > 0) patch.pricePkr = pricePkr;
+        if (typeof available === 'boolean') patch.available = available;
+        if (deps.safeUpdateDoc) {
+          await deps.safeUpdateDoc('menuItems', menuItemId, patch);
+        } else {
+          await deps.safeSetDoc('menuItems', menuItemId, patch);
+        }
+        return {
+          ok: true,
+          message: `Updated "${name}" live in Firestore menu catalog.`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to update menu item.',
         };
       }
     },

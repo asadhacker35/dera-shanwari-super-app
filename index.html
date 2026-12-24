@@ -121,22 +121,55 @@
               '</div></div></div>';
           };
 
+          function isIgnoredDevNoise(text) {
+            var s = String(text || '').toLowerCase();
+            return (
+              s.indexOf('/@vite/') !== -1 ||
+              s.indexOf('/@react-refresh') !== -1 ||
+              s.indexOf('websocket') !== -1 ||
+              s.indexOf('failed to connect to websocket') !== -1 ||
+              s.indexOf('[vite]') !== -1 ||
+              s.indexOf('hmr') !== -1
+            );
+          }
+
           window.addEventListener('error', function (ev) {
             if (!window.__DERA_APP_MOUNTED__) {
               var target = ev && ev.target;
               if (target && target.tagName === 'SCRIPT') {
-                window.__DERA_SHOW_BOOT_ERROR__('Failed to load app bundle (' + (target.getAttribute('src') || 'script') + '). Check your connection or clear cache.', '');
+                var src = target.getAttribute('src') || '';
+                // Never block startup if Vite's dev/HMR client script or an external helper script fails in preview iframes
+                if (
+                  !src ||
+                  src.indexOf('/@vite/') !== -1 ||
+                  src.indexOf('/@react-refresh') !== -1 ||
+                  src.indexOf('/@id/') !== -1
+                ) {
+                  return;
+                }
+                if (/^https?:\/\//i.test(src) && src.indexOf(window.location.origin) !== 0) {
+                  return;
+                }
+                window.__DERA_SHOW_BOOT_ERROR__('Failed to load app bundle (' + (src || 'script') + '). Check your connection or clear cache.', '');
                 return;
               }
               var err = ev && ev.error;
-              window.__DERA_SHOW_BOOT_ERROR__((ev && (ev.message || (err && err.message))) || 'Startup runtime error', err && err.stack ? err.stack : '');
+              var errMsg = (ev && (ev.message || (err && err.message))) || '';
+              if (isIgnoredDevNoise(errMsg) || isIgnoredDevNoise(ev && ev.filename)) {
+                return;
+              }
+              window.__DERA_SHOW_BOOT_ERROR__(errMsg || 'Startup runtime error', err && err.stack ? err.stack : '');
             }
           }, true);
 
           window.addEventListener('unhandledrejection', function (ev) {
             if (!window.__DERA_APP_MOUNTED__) {
               var reason = ev && ev.reason;
-              window.__DERA_SHOW_BOOT_ERROR__((reason && reason.message) || reason || 'Unhandled startup rejection', reason && reason.stack ? reason.stack : '');
+              var reasonMsg = (reason && reason.message) || reason || '';
+              if (isIgnoredDevNoise(reasonMsg)) {
+                return;
+              }
+              window.__DERA_SHOW_BOOT_ERROR__(reasonMsg || 'Unhandled startup rejection', reason && reason.stack ? reason.stack : '');
             }
           });
 

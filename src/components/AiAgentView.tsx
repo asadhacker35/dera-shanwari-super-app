@@ -103,19 +103,19 @@ interface AiChatMessage {
 type AiSubScreen = 'chat' | 'live' | 'verify_payment' | 'commands' | 'reports' | 'audit' | 'settings';
 
 const DEFAULT_OWNER_INSTRUCTIONS =
-  'Always reply concisely in the operator language (Urdu, Roman Urdu, or English). Use live menu prices, rider live status, and table data only. Confirm before settling unpaid bills or removing items.';
+  'Always reply concisely in the operator language (Urdu, Roman Urdu, or English). You have full live access to restaurant visitors, sales, staff access, orders, riders, customers, expenses, tables, and menu. Always require confirmation before granting/removing access or deleting any record.';
 
 const EXAMPLE_COMMANDS = [
+  'Aaj kitne log visit kiye aur total orders kitne hain?',
+  'ali@gmail.com ko counter aur rider ka access de do.',
+  'Staff member ali@gmail.com ka access remove kar do.',
   'Table 2 par 3 bande hain, 1 zinger burger laga do aur kitchen parchi print kar do.',
   'Kaun sa rider abhi free hai aur kaun delivery par gaya hua hai?',
-  'Free rider ko pending delivery order assign kar do.',
   'Pending EasyPaisa aur JazzCash payments dikhao.',
-  'Table 4 ka bill bana do aur print kar do.',
-  'Table 4 ko free kar do.',
-  'Kitchen mein kaun se orders pending hain?',
+  'Gas bill 3500 expense add kar do.',
   'Aaj ki total sale kitni hui? Daily PDF report bana do.',
-  'Weekly report PDF download kar do.',
-  'Monthly report PDF bana do.',
+  'Order #1024 ka record delete kar do.',
+  'Saare purane expenses delete kar do.',
 ];
 
 export const AiAgentView: React.FC = () => {
@@ -135,13 +135,24 @@ export const AiAgentView: React.FC = () => {
     stockMovements,
     attendance,
     riders,
+    waiters,
+    customers,
+    authorizedEmails,
+    riderAssignments,
     menuItems,
     tables,
     settings,
     aiActionLogs,
     businessCycle,
     safeSetDoc,
+    safeUpdateDoc,
+    safeDeleteDoc,
     assignRiderToOrder,
+    grantOrUpdateStaffEmail,
+    deleteOrderWithCleanup,
+    deleteRiderProfile,
+    deleteCustomerRecord,
+    refreshOrdersNow,
     executeDirectPrint,
     printOrderReceipts,
     pushToast,
@@ -196,12 +207,39 @@ export const AiAgentView: React.FC = () => {
       createFirestoreAgentStorage({
         printerStatus,
         ordersSnapshot: orders,
+        authorizedEmailsSnapshot: authorizedEmails,
+        waitersSnapshot: waiters,
+        ridersSnapshot: riders,
         safeSetDoc,
+        safeUpdateDoc,
+        safeDeleteDoc,
         assignRiderToOrder,
+        grantOrUpdateStaffEmail,
+        deleteOrderWithCleanup,
+        deleteRiderProfile,
+        deleteCustomerRecord,
+        refreshOrdersNow,
         executeDirectPrint,
         printOrderReceipts,
       }),
-    [printerStatus, orders, safeSetDoc, assignRiderToOrder, executeDirectPrint, printOrderReceipts],
+    [
+      printerStatus,
+      orders,
+      authorizedEmails,
+      waiters,
+      riders,
+      safeSetDoc,
+      safeUpdateDoc,
+      safeDeleteDoc,
+      assignRiderToOrder,
+      grantOrUpdateStaffEmail,
+      deleteOrderWithCleanup,
+      deleteRiderProfile,
+      deleteCustomerRecord,
+      refreshOrdersNow,
+      executeDirectPrint,
+      printOrderReceipts,
+    ],
   );
 
   const todayKey = getKarachiDateKey();
@@ -607,7 +645,7 @@ export const AiAgentView: React.FC = () => {
     setLoading(true);
     try {
       const evaluated = evaluateAgentActionPlan({
-        action: overrideAction,
+        action: {...overrideAction, confirmed: true},
         rawPrompt: originalPrompt,
         actorUid: user?.uid || 'admin',
         role: effectiveRole,
@@ -618,6 +656,9 @@ export const AiAgentView: React.FC = () => {
         orders,
         menuItems,
         riders,
+        expenses,
+        authorizedEmails,
+        customers,
         settings,
       });
 
@@ -797,25 +838,62 @@ export const AiAgentView: React.FC = () => {
             };
           });
 
+          const dineInToday = todayOrders.filter((o) => o.orderType === 'dine_in');
+          const takeawayToday = todayOrders.filter((o) => o.orderType === 'takeaway');
+          const deliveryToday = todayOrders.filter((o) => o.orderType === 'delivery');
+          const dineInGuestsToday = dineInToday.reduce((sum, o) => sum + Math.max(1, Number(o.guestCount) || 1), 0);
+          const uniqueCustomerKeys = new Set<string>();
+          for (const ord of todayOrders) {
+            const key = (ord.customerPhone || ord.customerName || ord.tableLabel || ord.id).trim().toLowerCase();
+            if (key) uniqueCustomerKeys.add(key);
+          }
+          const todayVisitors = {
+            totalTodayOrders: todayOrders.length,
+            dineInOrdersToday: dineInToday.length,
+            takeawayOrdersToday: takeawayToday.length,
+            deliveryOrdersToday: deliveryToday.length,
+            dineInGuestsToday,
+            uniqueCustomersToday: uniqueCustomerKeys.size,
+            estimatedVisitorsToday: dineInGuestsToday + takeawayToday.length + deliveryToday.length,
+            totalRegisteredCustomers: customers.length,
+            websiteLoggedInCustomers: customers.filter((c) => c.websiteLoggedIn).length,
+          };
+
           const contextSnapshot = {
             timezone: 'Asia/Karachi',
             todayKey,
             weekRange: `${weekCutoffKey} to ${todayKey}`,
             operatorRole: effectiveRole,
+            isSuperAdmin: isOwner,
             printerConnected: printerStatus.directHardwareReady,
             printerMode: printerStatus.modeLabel,
+            todayVisitors,
             menuCatalog,
             liveTables,
             riders: riderStatuses.map((rs) => ({
               id: rs.rider.id,
               name: rs.rider.name,
               phone: rs.rider.phone,
+              email: rs.rider.email || null,
               status: rs.rider.status,
               liveState: rs.state,
               liveStateLabel: rs.stateLabel,
               isOnline: rs.rider.isOnline,
               activeOrderNumber: rs.activeOrder?.orderNumber || null,
             })),
+            waiters: waiters.slice(0, 30).map((w) => ({
+              id: w.id,
+              name: w.name,
+              email: w.email || null,
+              status: w.status,
+            })),
+            riderAssignmentsSummary: {
+              totalAssignments: riderAssignments.length,
+              activeAssignments: riderAssignments.filter((a) =>
+                ['assigned', 'accepted', 'arrived_restaurant', 'picked_up', 'arrived_customer'].includes(a.status),
+              ).length,
+              deliveredAssignments: riderAssignments.filter((a) => a.status === 'delivered').length,
+            },
             pendingDigitalPayments: pendingDigitalPayments.slice(0, 15).map((o) => ({
               id: o.id,
               orderNumber: o.orderNumber,
@@ -841,8 +919,45 @@ export const AiAgentView: React.FC = () => {
                 itemsSummary: o.items.map((i) => `${i.quantity}x ${i.name}`).join(', '),
                 createdAt: formatKarachiTime(o.createdAt),
               })),
+            recentOrders: orders.slice(0, 35).map((o) => ({
+              id: o.id,
+              orderNumber: o.orderNumber,
+              orderType: o.orderType,
+              status: o.status,
+              tableLabel: o.tableLabel || null,
+              customerName: o.customerName,
+              customerPhone: o.customerPhone || null,
+              riderName: o.riderName || null,
+              totalPkr: o.totalPkr,
+              paymentStatus: o.paymentStatus,
+              paymentMethod: o.paymentMethod,
+              dateKey: getKarachiDateKey(o.createdAt ?? ''),
+            })),
             ...(roleCaps.canViewSalesAndReports
               ? {
+                  authorizedEmails: authorizedEmails.slice(0, 50).map((acc) => ({
+                    email: acc.email,
+                    name: acc.name,
+                    role: acc.role,
+                    roles: acc.roles || [acc.role],
+                    status: acc.status,
+                    active: acc.active,
+                  })),
+                  customers: customers.slice(0, 40).map((c) => ({
+                    id: c.id,
+                    name: c.name,
+                    phone: c.phone,
+                    totalOrders: c.totalOrders,
+                    khataBalancePkr: c.khataBalancePkr || 0,
+                    websiteLoggedIn: Boolean(c.websiteLoggedIn),
+                  })),
+                  recentExpenses: expenses.slice(0, 30).map((e) => ({
+                    id: e.id,
+                    title: e.title,
+                    category: e.category,
+                    amountPkr: e.amountPkr,
+                    dateKey: e.dateKey,
+                  })),
                   departmentSales: todayDeptSales.map((d) => ({
                     department: d.department,
                     totalQty: d.totalQty,
@@ -852,7 +967,10 @@ export const AiAgentView: React.FC = () => {
                   totals: {
                     todayOrdersCount: todayOrders.length,
                     todayNetSalesPkr: todayOrders.reduce((s, o) => s + o.totalPkr, 0),
-                    todayGuestsServed: todayTableStats.reduce((s, t) => s + t.guestsCount, 0),
+                    todayGuestsServed: Math.max(
+                      todayTableStats.reduce((s, t) => s + t.guestsCount, 0),
+                      dineInGuestsToday,
+                    ),
                     todayExpensesPkr: expenses
                       .filter((e) => e.dateKey === todayKey)
                       .reduce((s, e) => s + e.amountPkr, 0),
@@ -930,6 +1048,9 @@ export const AiAgentView: React.FC = () => {
         orders,
         menuItems,
         riders,
+        expenses,
+        authorizedEmails,
+        customers,
         settings,
       });
 
@@ -1543,15 +1664,17 @@ export const AiAgentView: React.FC = () => {
             <div>
               <h3 className="text-base font-bold text-[var(--ds-text)]">Dera Shanwari AI Assistant</h3>
               <p className="text-xs text-[var(--ds-muted)] mt-1">
-                Speak or type in Urdu, Roman Urdu, or English — place orders, print kitchen slips, assign free riders, verify EasyPaisa/JazzCash screenshots, or export PDF reports.
+                Speak or type in Urdu, Roman Urdu, or English — ask anything about live visitors, sales, staff access, orders, riders, expenses, or give direct commands to grant/remove access and delete records safely.
               </p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full">
               {[
+                'Aaj kitne log visit kiye aur total orders kitne hain?',
                 'Kaun sa rider abhi free hai?',
                 'Pending EasyPaisa payments dikhao',
-                'Table 2 par 2 bande, 1 zinger burger laga do',
-                roleCaps.canViewSalesAndReports ? 'Aaj ki report PDF bana do' : 'Kitchen queue dikhao',
+                roleCaps.canManageAdminRecords
+                  ? 'Aaj ki total sale aur staff access list dikhao'
+                  : 'Kitchen queue dikhao',
               ].map((starter) => (
                 <button
                   key={starter}

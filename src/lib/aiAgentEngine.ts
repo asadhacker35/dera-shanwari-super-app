@@ -1,6 +1,8 @@
 import type {
   AdminRole,
   AiActionLog,
+  AuthorizedStaffEmail,
+  CustomerRecord,
   DiningTable,
   ExpenseRecord,
   InventoryItem,
@@ -9,9 +11,19 @@ import type {
   OrderRecord,
   RestaurantSettings,
   RiderRecord,
+  StaffRoleOption,
 } from '../types';
+import {isLockedOwnerEmail, normalizeEmailLower} from './adminResetHelpers';
 import {computeCashDrawerSummary, type BusinessCycleBounds} from './businessDay';
 import {formatKarachiTime, formatPkr, generateOrderNumber, getKarachiDateKey} from './format';
+
+export type AiResetScope =
+  | 'expenses'
+  | 'deliveries_and_cash'
+  | 'riders'
+  | 'orders'
+  | 'non_owner_accounts'
+  | 'all_zero';
 
 export type AiActionType =
   | 'none'
@@ -39,7 +51,16 @@ export type AiActionType =
   | 'create_delivery_order'
   | 'update_order_status'
   | 'verify_payment'
-  | 'generate_pdf_report';
+  | 'generate_pdf_report'
+  | 'grant_staff_access'
+  | 'delete_staff_access'
+  | 'delete_order_record'
+  | 'delete_expense_record'
+  | 'delete_rider_record'
+  | 'delete_customer_record'
+  | 'reset_records'
+  | 'add_expense'
+  | 'update_menu_item';
 
 export interface AiActionItemInput {
   menuItemId?: string;
@@ -71,6 +92,21 @@ export interface AiPosAction {
   printMode?: 'kitchen' | 'customer' | 'both' | 'none';
   notes?: string;
   items?: AiActionItemInput[];
+  /** Super Admin access & record management fields */
+  targetEmail?: string;
+  targetName?: string;
+  staffRoles?: string[];
+  expenseId?: string;
+  expenseTitle?: string;
+  expenseCategory?: string;
+  amountPkr?: number;
+  customerId?: string;
+  resetScope?: AiResetScope;
+  menuItemId?: string;
+  menuItemName?: string;
+  available?: boolean;
+  /** Operator explicitly confirmed a gated/destructive action */
+  confirmed?: boolean;
   /** Operator explicitly resolved conflict (e.g. confirmed adding to occupied table or settling unpaid table) */
   allowAddToOccupied?: boolean;
   confirmUnpaidSettle?: boolean;
@@ -88,6 +124,7 @@ export interface RoleCapabilities {
   canAssignRider: boolean;
   canViewInventory: boolean;
   canViewKitchenQueue: boolean;
+  canManageAdminRecords?: boolean;
 }
 
 export function getRoleCapabilities(role: AdminRole = 'cashier', isOwner = false): RoleCapabilities {
@@ -104,6 +141,7 @@ export function getRoleCapabilities(role: AdminRole = 'cashier', isOwner = false
       canAssignRider: true,
       canViewInventory: true,
       canViewKitchenQueue: true,
+      canManageAdminRecords: true,
     };
   }
   const effectiveRole: AdminRole = role === 'owner' ? 'cashier' : role;
@@ -1077,6 +1115,13 @@ export class CommandIdempotencyGuard {
       action.guestCount ?? '',
       action.riderId || normalizeText(action.riderName || ''),
       action.orderId || normalizeText(action.orderQuery || ''),
+      normalizeEmailLower(action.targetEmail || ''),
+      action.expenseId || normalizeText(action.expenseTitle || ''),
+      action.customerId || normalizeText(action.customerName || ''),
+      action.resetScope || '',
+      action.menuItemId || normalizeText(action.menuItemName || ''),
+      typeof action.amountPkr === 'number' ? String(action.amountPkr) : '',
+      typeof action.available === 'boolean' ? String(action.available) : '',
       itemsSig,
     ].join('::');
   }
@@ -1101,6 +1146,36 @@ export class CommandIdempotencyGuard {
   }
 }
 
+const VALID_GRANTABLE_ROLES: StaffRoleOption[] = [
+  'manager',
+  'counter',
+  'cashier',
+  'waiter',
+  'kitchen',
+  'rider',
+];
+
+const SUPER_ADMIN_MANAGEMENT_ACTIONS: AiActionType[] = [
+  'grant_staff_access',
+  'delete_staff_access',
+  'delete_order_record',
+  'delete_expense_record',
+  'delete_rider_record',
+  'delete_customer_record',
+  'reset_records',
+  'add_expense',
+  'update_menu_item',
+];
+
+const RESET_SCOPE_LABELS: Record<AiResetScope, string> = {
+  expenses: 'All Expenses (expenses)',
+  deliveries_and_cash: 'All Delivery Assignments, SOS & Cash Sessions',
+  riders: 'All Rider Profiles & Devices',
+  orders: 'All Orders, Tracking, Khata History & Held Sales',
+  non_owner_accounts: 'All Non-Owner Staff Access Accounts, Waiters & Riders (Master Owner stays locked)',
+  all_zero: 'Fresh Zero Reset — All Orders, Deliveries, Cash, Expenses & Non-Owner Staff (Master Owner stays locked)',
+};
+
 export interface AgentEvaluationInput {
   action: AiPosAction;
   rawPrompt: string;
@@ -1114,6 +1189,9 @@ export interface AgentEvaluationInput {
   orders: OrderRecord[];
   menuItems: MenuItem[];
   riders: RiderRecord[];
+  expenses?: ExpenseRecord[];
+  authorizedEmails?: AuthorizedStaffEmail[];
+  customers?: CustomerRecord[];
   settings: RestaurantSettings;
 }
 
@@ -1131,6 +1209,9 @@ export function evaluateAgentActionPlan(input: AgentEvaluationInput): AgentPlan 
     orders,
     menuItems,
     riders,
+    expenses = [],
+    authorizedEmails = [],
+    customers = [],
   } = input;
 
   const caps = getRoleCapabilities(role, isOwner);
@@ -1151,6 +1232,12 @@ export function evaluateAgentActionPlan(input: AgentEvaluationInput): AgentPlan 
     idempotencyKey,
     replyPreview: msg,
   });
+
+  if (SUPER_ADMIN_MANAGEMENT_ACTIONS.includes(action.type) && !caps.canManageAdminRecords) {
+    return roleDeny(
+      `Permission denied: only Master Super Admin can run "${action.type}" (access grants, record deletions, resets, expenses, or menu updates).`,
+    );
+  }
 
   if ((action.type === 'get_sales_report' || action.type === 'generate_pdf_report') && !caps.canViewSalesAndReports) {
     return roleDeny(`Permission denied: role "${role}" cannot access sales or profit reports.`);
@@ -1176,6 +1263,644 @@ export function evaluateAgentActionPlan(input: AgentEvaluationInput): AgentPlan 
     !caps.canManageTables
   ) {
     return roleDeny(`Permission denied: role "${role}" cannot manage dining tables.`);
+  }
+
+  // 1B. Super Admin Access & Record Management Planners (all confirmation-gated)
+  if (action.type === 'grant_staff_access') {
+    const email = normalizeEmailLower(action.targetEmail || '');
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      const msg = 'Valid staff Gmail/email address is required to grant access (e.g. ali@gmail.com).';
+      return {
+        status: 'blocked',
+        action,
+        interpretedIntent: 'Grant Staff Access',
+        confidence,
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    if (isLockedOwnerEmail(email)) {
+      const msg = 'Master Super Admin account is permanently locked and already holds full access.';
+      return {
+        status: 'blocked',
+        action,
+        interpretedIntent: 'Grant Staff Access',
+        confidence,
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    const normalizedRoles: StaffRoleOption[] = Array.from(
+      new Set(
+        (action.staffRoles || [])
+          .map((r) => String(r).trim().toLowerCase())
+          .map((r) => (r === 'admin' ? 'manager' : r))
+          .filter((r): r is StaffRoleOption => (VALID_GRANTABLE_ROLES as string[]).includes(r)),
+      ),
+    );
+    const rolesToGrant: StaffRoleOption[] = normalizedRoles.length > 0 ? normalizedRoles : ['counter'];
+    const displayName = (action.targetName || email.split('@')[0] || 'Staff Member').trim();
+    const patchedAction: AiPosAction = {
+      ...action,
+      targetEmail: email,
+      targetName: displayName,
+      staffRoles: rolesToGrant,
+    };
+    const promptMsg = `Confirm granting [${rolesToGrant.join(', ')}] access to ${displayName} (${email})?`;
+    return {
+      status: action.confirmed ? 'ready' : 'needs_confirmation',
+      action: patchedAction,
+      interpretedIntent: `Grant Access (${rolesToGrant.join(', ')}) -> ${email}`,
+      confidence,
+      confirmationPrompt: promptMsg,
+      matchedLines: [],
+      unmatchedItems: [],
+      riderMatches: [],
+      orderMatches: [],
+      idempotencyKey,
+      replyPreview: promptMsg,
+    };
+  }
+
+  if (action.type === 'delete_staff_access') {
+    const emailQuery = normalizeEmailLower(action.targetEmail || '');
+    const nameQuery = normalizeText(action.targetName || action.searchQuery || '');
+    if (isLockedOwnerEmail(emailQuery)) {
+      const msg =
+        'Master Super Admin account (derashanwariresturantfastfood@gmail.com) is permanently locked and cannot be deleted or revoked.';
+      return {
+        status: 'blocked',
+        action,
+        interpretedIntent: 'Protected Master Owner Account',
+        confidence,
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    const matches = authorizedEmails.filter((acc) => {
+      const accEmail = normalizeEmailLower(acc.email || acc.id);
+      if (emailQuery && accEmail === emailQuery) return true;
+      if (emailQuery && accEmail.includes(emailQuery)) return true;
+      if (nameQuery && (normalizeText(acc.name || '').includes(nameQuery) || accEmail.includes(nameQuery))) {
+        return true;
+      }
+      return false;
+    });
+    if (matches.some((m) => isLockedOwnerEmail(m.email) || isLockedOwnerEmail(m.id)) && matches.length === 1) {
+      const msg =
+        'Master Super Admin account (derashanwariresturantfastfood@gmail.com) is permanently locked and cannot be deleted or revoked.';
+      return {
+        status: 'blocked',
+        action,
+        interpretedIntent: 'Protected Master Owner Account',
+        confidence,
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    const deletableMatches = matches.filter((m) => !isLockedOwnerEmail(m.email) && !isLockedOwnerEmail(m.id));
+    if (deletableMatches.length === 0) {
+      const msg = `No removable staff access account matched "${action.targetEmail || action.targetName || '?'}".`;
+      return {
+        status: 'blocked',
+        action,
+        interpretedIntent: 'Delete Staff Access',
+        confidence,
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    if (deletableMatches.length > 1) {
+      const choices: ClarificationChoice[] = deletableMatches.slice(0, 5).map((acc) => ({
+        label: `Delete ${acc.name || acc.email} (${acc.role})`,
+        sublabel: acc.email,
+        patchedAction: {
+          ...action,
+          targetEmail: acc.email,
+          targetName: acc.name,
+          confirmed: true,
+        },
+      }));
+      const msg = 'Multiple staff accounts matched. Select the exact account to permanently remove:';
+      return {
+        status: 'needs_clarification',
+        action,
+        interpretedIntent: 'Select Staff Account to Delete',
+        confidence: 'medium',
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        clarificationChoices: choices,
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    const target = deletableMatches[0];
+    const patchedAction: AiPosAction = {
+      ...action,
+      targetEmail: target.email,
+      targetName: target.name || target.email,
+    };
+    const promptMsg = `Confirm permanently removing staff access for ${target.name || target.email} (${target.email} · ${target.role})?`;
+    return {
+      status: action.confirmed ? 'ready' : 'needs_confirmation',
+      action: patchedAction,
+      interpretedIntent: `Delete Staff Access · ${target.email}`,
+      confidence,
+      confirmationPrompt: promptMsg,
+      matchedLines: [],
+      unmatchedItems: [],
+      riderMatches: [],
+      orderMatches: [],
+      idempotencyKey,
+      replyPreview: promptMsg,
+    };
+  }
+
+  if (action.type === 'delete_order_record') {
+    const q = normalizeText(action.orderQuery || action.searchQuery || action.customerName || '');
+    const candidates = orders.filter((o) => {
+      if (action.orderId && o.id === action.orderId) return true;
+      if (!q) return false;
+      const num = normalizeText(o.orderNumber || '');
+      const cust = normalizeText(o.customerName || '');
+      const phone = normalizeText(o.customerPhone || '');
+      const tbl = normalizeText(o.tableLabel || '');
+      return num.includes(q) || o.id.toLowerCase().includes(q) || cust.includes(q) || phone.includes(q) || tbl.includes(q);
+    });
+    if (candidates.length === 0) {
+      const msg = `No order record matched "${action.orderQuery || action.orderId || '?'}".`;
+      return {
+        status: 'blocked',
+        action,
+        interpretedIntent: 'Delete Order Record',
+        confidence,
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    if (candidates.length > 1) {
+      const choices: ClarificationChoice[] = candidates.slice(0, 5).map((o) => ({
+        label: `Delete #${o.orderNumber} (${formatPkr(o.totalPkr)} · ${o.status})`,
+        sublabel: `${o.customerName} · ${o.tableLabel || o.orderType}`,
+        patchedAction: {
+          ...action,
+          orderId: o.id,
+          orderQuery: o.orderNumber,
+          confirmed: true,
+        },
+      }));
+      const msg = 'Multiple orders matched. Select the exact order to permanently delete:';
+      return {
+        status: 'needs_clarification',
+        action,
+        interpretedIntent: 'Select Order to Delete',
+        confidence: 'medium',
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: candidates,
+        clarificationChoices: choices,
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    const ord = candidates[0];
+    const patchedAction: AiPosAction = {...action, orderId: ord.id, orderQuery: ord.orderNumber};
+    const promptMsg = `Confirm permanently deleting Order #${ord.orderNumber} (${ord.customerName} · ${formatPkr(ord.totalPkr)} · ${ord.status})?`;
+    return {
+      status: action.confirmed ? 'ready' : 'needs_confirmation',
+      action: patchedAction,
+      interpretedIntent: `Delete Order #${ord.orderNumber}`,
+      confidence,
+      confirmationPrompt: promptMsg,
+      activeOrder: ord,
+      matchedLines: [],
+      unmatchedItems: [],
+      riderMatches: [],
+      orderMatches: [ord],
+      idempotencyKey,
+      replyPreview: promptMsg,
+    };
+  }
+
+  if (action.type === 'delete_expense_record') {
+    const titleQ = normalizeText(action.expenseTitle || action.searchQuery || '');
+    const amtQ = typeof action.amountPkr === 'number' && action.amountPkr > 0 ? Math.round(action.amountPkr) : 0;
+    const candidates = expenses.filter((e) => {
+      if (action.expenseId && e.id === action.expenseId) return true;
+      const titleMatch = titleQ ? normalizeText(`${e.title} ${e.category}`).includes(titleQ) : false;
+      const amtMatch = amtQ > 0 ? Math.round(e.amountPkr) === amtQ : false;
+      if (titleQ && amtQ > 0) return titleMatch && amtMatch;
+      return titleMatch || amtMatch;
+    });
+    if (candidates.length === 0) {
+      const msg = `No expense record matched "${action.expenseTitle || action.expenseId || (amtQ ? `Rs ${amtQ}` : '?')}".`;
+      return {
+        status: 'blocked',
+        action,
+        interpretedIntent: 'Delete Expense Record',
+        confidence,
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    if (candidates.length > 1) {
+      const choices: ClarificationChoice[] = candidates.slice(0, 5).map((e) => ({
+        label: `Delete "${e.title}" (${formatPkr(e.amountPkr)})`,
+        sublabel: `${e.category} · ${e.dateKey}`,
+        patchedAction: {
+          ...action,
+          expenseId: e.id,
+          expenseTitle: e.title,
+          amountPkr: e.amountPkr,
+          confirmed: true,
+        },
+      }));
+      const msg = 'Multiple expenses matched. Select the exact expense record to permanently delete:';
+      return {
+        status: 'needs_clarification',
+        action,
+        interpretedIntent: 'Select Expense to Delete',
+        confidence: 'medium',
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        clarificationChoices: choices,
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    const exp = candidates[0];
+    const patchedAction: AiPosAction = {
+      ...action,
+      expenseId: exp.id,
+      expenseTitle: exp.title,
+      amountPkr: exp.amountPkr,
+    };
+    const promptMsg = `Confirm permanently deleting expense "${exp.title}" (${formatPkr(exp.amountPkr)} · ${exp.dateKey})?`;
+    return {
+      status: action.confirmed ? 'ready' : 'needs_confirmation',
+      action: patchedAction,
+      interpretedIntent: `Delete Expense · ${exp.title}`,
+      confidence,
+      confirmationPrompt: promptMsg,
+      matchedLines: [],
+      unmatchedItems: [],
+      riderMatches: [],
+      orderMatches: [],
+      idempotencyKey,
+      replyPreview: promptMsg,
+    };
+  }
+
+  if (action.type === 'delete_rider_record') {
+    const q = normalizeText(action.riderName || action.searchQuery || '');
+    const candidates = riders.filter((r) => {
+      if (action.riderId && r.id === action.riderId) return true;
+      if (!q) return false;
+      return (
+        normalizeText(r.name).includes(q) ||
+        normalizeText(r.phone || '').includes(q) ||
+        normalizeText(r.email || '').includes(q)
+      );
+    });
+    if (candidates.length === 0) {
+      const msg = `No rider profile matched "${action.riderName || action.riderId || '?'}".`;
+      return {
+        status: 'blocked',
+        action,
+        interpretedIntent: 'Delete Rider Profile',
+        confidence,
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    if (candidates.length > 1) {
+      const choices: ClarificationChoice[] = candidates.slice(0, 5).map((r) => ({
+        label: `Delete Rider ${r.name}`,
+        sublabel: `${r.phone}${r.email ? ` · ${r.email}` : ''}`,
+        patchedAction: {
+          ...action,
+          riderId: r.id,
+          riderName: r.name,
+          confirmed: true,
+        },
+      }));
+      const msg = 'Multiple riders matched. Select the rider profile to permanently delete:';
+      return {
+        status: 'needs_clarification',
+        action,
+        interpretedIntent: 'Select Rider to Delete',
+        confidence: 'medium',
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: candidates,
+        orderMatches: [],
+        clarificationChoices: choices,
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    const rider = candidates[0];
+    const patchedAction: AiPosAction = {...action, riderId: rider.id, riderName: rider.name};
+    const promptMsg = `Confirm permanently deleting rider profile "${rider.name}" (${rider.phone})?`;
+    return {
+      status: action.confirmed ? 'ready' : 'needs_confirmation',
+      action: patchedAction,
+      interpretedIntent: `Delete Rider · ${rider.name}`,
+      confidence,
+      confirmationPrompt: promptMsg,
+      matchedLines: [],
+      unmatchedItems: [],
+      riderMatches: [rider],
+      orderMatches: [],
+      idempotencyKey,
+      replyPreview: promptMsg,
+    };
+  }
+
+  if (action.type === 'delete_customer_record') {
+    const q = normalizeText(action.customerName || action.customerPhone || action.searchQuery || '');
+    const candidates = customers.filter((c) => {
+      if (action.customerId && c.id === action.customerId) return true;
+      if (!q) return false;
+      return normalizeText(c.name || '').includes(q) || normalizeText(c.phone || '').includes(q);
+    });
+    if (candidates.length === 0) {
+      const msg = `No customer record matched "${action.customerName || action.customerPhone || action.customerId || '?'}".`;
+      return {
+        status: 'blocked',
+        action,
+        interpretedIntent: 'Delete Customer Record',
+        confidence,
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    if (candidates.length > 1) {
+      const choices: ClarificationChoice[] = candidates.slice(0, 5).map((c) => ({
+        label: `Delete Customer ${c.name}`,
+        sublabel: `${c.phone} · Khata ${formatPkr(c.khataBalancePkr || 0)}`,
+        patchedAction: {
+          ...action,
+          customerId: c.id,
+          customerName: c.name,
+          confirmed: true,
+        },
+      }));
+      const msg = 'Multiple customers matched. Select the exact customer record to delete:';
+      return {
+        status: 'needs_clarification',
+        action,
+        interpretedIntent: 'Select Customer to Delete',
+        confidence: 'medium',
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        clarificationChoices: choices,
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    const cust = candidates[0];
+    const patchedAction: AiPosAction = {...action, customerId: cust.id, customerName: cust.name};
+    const promptMsg = `Confirm permanently deleting customer "${cust.name}" (${cust.phone || 'No phone'} · Khata ${formatPkr(cust.khataBalancePkr || 0)})?`;
+    return {
+      status: action.confirmed ? 'ready' : 'needs_confirmation',
+      action: patchedAction,
+      interpretedIntent: `Delete Customer · ${cust.name}`,
+      confidence,
+      confirmationPrompt: promptMsg,
+      matchedLines: [],
+      unmatchedItems: [],
+      riderMatches: [],
+      orderMatches: [],
+      idempotencyKey,
+      replyPreview: promptMsg,
+    };
+  }
+
+  if (action.type === 'reset_records') {
+    const scope = action.resetScope;
+    if (!scope || !(scope in RESET_SCOPE_LABELS)) {
+      const msg = 'Please specify what records to reset: expenses, deliveries_and_cash, riders, orders, non_owner_accounts, or all_zero.';
+      return {
+        status: 'blocked',
+        action,
+        interpretedIntent: 'Reset Records',
+        confidence,
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    const promptMsg = `DANGER: Confirm permanent delete — ${RESET_SCOPE_LABELS[scope]}? This cannot be undone.`;
+    return {
+      status: action.confirmed ? 'ready' : 'needs_confirmation',
+      action,
+      interpretedIntent: `Bulk Delete / Reset (${scope})`,
+      confidence,
+      confirmationPrompt: promptMsg,
+      matchedLines: [],
+      unmatchedItems: [],
+      riderMatches: [],
+      orderMatches: [],
+      idempotencyKey,
+      replyPreview: promptMsg,
+    };
+  }
+
+  if (action.type === 'add_expense') {
+    const title = (action.expenseTitle || '').trim();
+    const amountPkr = Math.round(Number(action.amountPkr) || 0);
+    if (!title || amountPkr <= 0) {
+      const msg = 'Expense title and a positive PKR amount are required (e.g. "Gas bill 4500 expense add kar do").';
+      return {
+        status: 'blocked',
+        action,
+        interpretedIntent: 'Add Expense',
+        confidence,
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    const category = (action.expenseCategory || 'Operations').trim();
+    const patchedAction: AiPosAction = {...action, expenseTitle: title, amountPkr, expenseCategory: category};
+    const promptMsg = `Confirm adding expense "${title}" for ${formatPkr(amountPkr)} (${category})?`;
+    return {
+      status: action.confirmed ? 'ready' : 'needs_confirmation',
+      action: patchedAction,
+      interpretedIntent: `Add Expense · ${title} (${formatPkr(amountPkr)})`,
+      confidence,
+      confirmationPrompt: promptMsg,
+      matchedLines: [],
+      unmatchedItems: [],
+      riderMatches: [],
+      orderMatches: [],
+      idempotencyKey,
+      replyPreview: promptMsg,
+    };
+  }
+
+  if (action.type === 'update_menu_item') {
+    const q = normalizeText(action.menuItemName || action.searchQuery || '');
+    const candidates = menuItems.filter((m) => {
+      if (action.menuItemId && m.id === action.menuItemId) return true;
+      if (!q) return false;
+      return normalizeText(m.name).includes(q);
+    });
+    if (candidates.length === 0) {
+      const msg = `No menu item matched "${action.menuItemName || action.menuItemId || '?'}".`;
+      return {
+        status: 'blocked',
+        action,
+        interpretedIntent: 'Update Menu Item',
+        confidence,
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    const nextPrice = typeof action.amountPkr === 'number' && action.amountPkr > 0 ? Math.round(action.amountPkr) : undefined;
+    const nextAvail = typeof action.available === 'boolean' ? action.available : undefined;
+    if (nextPrice === undefined && nextAvail === undefined) {
+      const msg = 'Specify a new price (PKR) or availability (available/unavailable) to update this dish.';
+      return {
+        status: 'blocked',
+        action,
+        interpretedIntent: 'Update Menu Item',
+        confidence,
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    if (candidates.length > 1) {
+      const choices: ClarificationChoice[] = candidates.slice(0, 5).map((m) => ({
+        label: `Update ${m.name} (Currently ${formatPkr(m.pricePkr)})`,
+        sublabel: m.categoryName,
+        patchedAction: {
+          ...action,
+          menuItemId: m.id,
+          menuItemName: m.name,
+          confirmed: true,
+        },
+      }));
+      const msg = 'Multiple menu items matched. Select the exact dish to update:';
+      return {
+        status: 'needs_clarification',
+        action,
+        interpretedIntent: 'Select Menu Item to Update',
+        confidence: 'medium',
+        reason: msg,
+        matchedLines: [],
+        unmatchedItems: [],
+        riderMatches: [],
+        orderMatches: [],
+        clarificationChoices: choices,
+        idempotencyKey,
+        replyPreview: msg,
+      };
+    }
+    const dish = candidates[0];
+    const changeSummary = [
+      nextPrice !== undefined ? `Price: ${formatPkr(dish.pricePkr)} -> ${formatPkr(nextPrice)}` : '',
+      nextAvail !== undefined ? `Available: ${nextAvail ? 'Yes (In Stock)' : 'No (Out of Stock)'}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    const patchedAction: AiPosAction = {
+      ...action,
+      menuItemId: dish.id,
+      menuItemName: dish.name,
+      amountPkr: nextPrice,
+      available: nextAvail,
+    };
+    const promptMsg = `Confirm updating "${dish.name}" (${changeSummary})?`;
+    return {
+      status: action.confirmed ? 'ready' : 'needs_confirmation',
+      action: patchedAction,
+      interpretedIntent: `Update Menu · ${dish.name}`,
+      confidence,
+      confirmationPrompt: promptMsg,
+      matchedLines: [],
+      unmatchedItems: [],
+      riderMatches: [],
+      orderMatches: [],
+      idempotencyKey,
+      replyPreview: promptMsg,
+    };
   }
 
   // 2. Table validation for table-scoped operations
@@ -1900,6 +2625,60 @@ export interface AgentStoragePort {
     actorEmail: string;
     note?: string;
   }) => Promise<{ok: true; order: OrderRecord} | {ok: false; error: string}>;
+
+  grantStaffAccessTx?: (params: {
+    email: string;
+    name: string;
+    roles: StaffRoleOption[];
+    actorEmail: string;
+  }) => Promise<{ok: true; message: string} | {ok: false; error: string}>;
+
+  deleteStaffAccessTx?: (params: {
+    email: string;
+    name: string;
+    actorEmail: string;
+  }) => Promise<{ok: true; message: string} | {ok: false; error: string}>;
+
+  deleteOrderTx?: (params: {
+    order: OrderRecord;
+    reason: string;
+  }) => Promise<{ok: true; message: string} | {ok: false; error: string}>;
+
+  deleteExpenseTx?: (params: {
+    expenseId: string;
+    title: string;
+  }) => Promise<{ok: true; message: string} | {ok: false; error: string}>;
+
+  deleteRiderTx?: (params: {
+    riderId: string;
+    riderName: string;
+    reason: string;
+  }) => Promise<{ok: true; message: string} | {ok: false; error: string}>;
+
+  deleteCustomerTx?: (params: {
+    customerId: string;
+    customerName: string;
+    reason: string;
+  }) => Promise<{ok: true; message: string} | {ok: false; error: string}>;
+
+  resetRecordsTx?: (params: {
+    scope: AiResetScope;
+    actorEmail: string;
+  }) => Promise<{ok: true; deletedCount: number; message: string} | {ok: false; error: string}>;
+
+  addExpenseTx?: (params: {
+    title: string;
+    amountPkr: number;
+    category: string;
+    actorEmail: string;
+  }) => Promise<{ok: true; expenseId: string; message: string} | {ok: false; error: string}>;
+
+  updateMenuItemTx?: (params: {
+    menuItemId: string;
+    name: string;
+    pricePkr?: number;
+    available?: boolean;
+  }) => Promise<{ok: true; message: string} | {ok: false; error: string}>;
 
   writeAuditLog: (log: AiActionLog) => Promise<void>;
 }
@@ -2851,6 +3630,348 @@ export async function executeAgentPlan(
       },
       'none',
       `order=${orderNumber},total=${totalPkr}`,
+    );
+  }
+
+  // 11. Super Admin Access & Record Management Executors
+  if (action.type === 'grant_staff_access') {
+    const email = normalizeEmailLower(action.targetEmail || '');
+    const roles = (action.staffRoles || ['counter']) as StaffRoleOption[];
+    const name = (action.targetName || email.split('@')[0] || 'Staff').trim();
+    if (!storage.grantStaffAccessTx || !email || isLockedOwnerEmail(email)) {
+      return finishAndRecord({
+        badge: 'BLOCKED',
+        title: 'Grant Staff Access Failed',
+        subtitle: 'Valid non-owner email and Super Admin storage port required.',
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    const res = await storage.grantStaffAccessTx({email, name, roles, actorEmail: ctx.actorEmail});
+    if (!res.ok) {
+      return finishAndRecord({
+        badge: 'FAILED',
+        title: `Could not grant access to ${email}`,
+        subtitle: res.error,
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    return finishAndRecord(
+      {
+        badge: 'ACCESS GRANTED',
+        title: `Staff Access Active · ${name}`,
+        subtitle: res.message,
+        itemsSummary: [`Email: ${email}`, `Roles: ${roles.join(', ')}`],
+      },
+      'staff=unchanged',
+      `staff=${email},roles=${roles.join(',')}`,
+    );
+  }
+
+  if (action.type === 'delete_staff_access') {
+    const email = normalizeEmailLower(action.targetEmail || '');
+    const name = (action.targetName || email).trim();
+    if (isLockedOwnerEmail(email)) {
+      return finishAndRecord({
+        badge: 'PROTECTED',
+        title: 'Master Super Admin Locked',
+        subtitle: 'derashanwariresturantfastfood@gmail.com cannot be deleted.',
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    if (!storage.deleteStaffAccessTx || !email) {
+      return finishAndRecord({
+        badge: 'BLOCKED',
+        title: 'Delete Staff Access Failed',
+        subtitle: 'Storage handler or staff email missing.',
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    const res = await storage.deleteStaffAccessTx({email, name, actorEmail: ctx.actorEmail});
+    if (!res.ok) {
+      return finishAndRecord({
+        badge: 'FAILED',
+        title: `Could not remove ${email}`,
+        subtitle: res.error,
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    return finishAndRecord(
+      {
+        badge: 'STAFF REMOVED',
+        title: `Access Deleted · ${name}`,
+        subtitle: res.message,
+        itemsSummary: [`Removed Email: ${email}`],
+      },
+      `staff=${email}`,
+      'staff=deleted',
+    );
+  }
+
+  if (action.type === 'delete_order_record') {
+    const ord = plan.activeOrder || ctx.orders.find((o) => o.id === action.orderId);
+    if (!storage.deleteOrderTx || !ord) {
+      return finishAndRecord({
+        badge: 'BLOCKED',
+        title: 'Delete Order Failed',
+        subtitle: 'Target order was not found.',
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    const res = await storage.deleteOrderTx({
+      order: ord,
+      reason: `Deleted via AI Operations Agent by ${ctx.actorEmail}`,
+    });
+    if (!res.ok) {
+      return finishAndRecord({
+        badge: 'FAILED',
+        title: `Could not delete #${ord.orderNumber}`,
+        subtitle: res.error,
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    return finishAndRecord(
+      {
+        badge: 'ORDER DELETED',
+        title: `Order #${ord.orderNumber} Deleted`,
+        subtitle: res.message,
+        itemsSummary: [`Customer: ${ord.customerName}`, `Amount: ${formatPkr(ord.totalPkr)}`],
+      },
+      `order=${ord.orderNumber}`,
+      'order=deleted',
+    );
+  }
+
+  if (action.type === 'delete_expense_record') {
+    if (!storage.deleteExpenseTx || !action.expenseId) {
+      return finishAndRecord({
+        badge: 'BLOCKED',
+        title: 'Delete Expense Failed',
+        subtitle: 'Target expense ID was not found.',
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    const res = await storage.deleteExpenseTx({
+      expenseId: action.expenseId,
+      title: action.expenseTitle || action.expenseId,
+    });
+    if (!res.ok) {
+      return finishAndRecord({
+        badge: 'FAILED',
+        title: 'Could not delete expense',
+        subtitle: res.error,
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    return finishAndRecord(
+      {
+        badge: 'EXPENSE DELETED',
+        title: `Expense Removed · ${action.expenseTitle || action.expenseId}`,
+        subtitle: res.message,
+        itemsSummary: [
+          action.amountPkr ? `Amount: ${formatPkr(action.amountPkr)}` : 'Record removed from Firestore',
+        ],
+      },
+      `expense=${action.expenseId}`,
+      'expense=deleted',
+    );
+  }
+
+  if (action.type === 'delete_rider_record') {
+    if (!storage.deleteRiderTx || !action.riderId) {
+      return finishAndRecord({
+        badge: 'BLOCKED',
+        title: 'Delete Rider Failed',
+        subtitle: 'Target rider ID was not found.',
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    const res = await storage.deleteRiderTx({
+      riderId: action.riderId,
+      riderName: action.riderName || action.riderId,
+      reason: `Deleted via AI Operations Agent by ${ctx.actorEmail}`,
+    });
+    if (!res.ok) {
+      return finishAndRecord({
+        badge: 'FAILED',
+        title: `Could not delete rider ${action.riderName || ''}`,
+        subtitle: res.error,
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    return finishAndRecord(
+      {
+        badge: 'RIDER DELETED',
+        title: `Rider Removed · ${action.riderName || action.riderId}`,
+        subtitle: res.message,
+        itemsSummary: ['Rider profile permanently deleted from Firestore'],
+      },
+      `rider=${action.riderId}`,
+      'rider=deleted',
+    );
+  }
+
+  if (action.type === 'delete_customer_record') {
+    if (!storage.deleteCustomerTx || !action.customerId) {
+      return finishAndRecord({
+        badge: 'BLOCKED',
+        title: 'Delete Customer Failed',
+        subtitle: 'Target customer ID was not found.',
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    const res = await storage.deleteCustomerTx({
+      customerId: action.customerId,
+      customerName: action.customerName || action.customerId,
+      reason: `Deleted via AI Operations Agent by ${ctx.actorEmail}`,
+    });
+    if (!res.ok) {
+      return finishAndRecord({
+        badge: 'FAILED',
+        title: `Could not delete customer ${action.customerName || ''}`,
+        subtitle: res.error,
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    return finishAndRecord(
+      {
+        badge: 'CUSTOMER DELETED',
+        title: `Customer Removed · ${action.customerName || action.customerId}`,
+        subtitle: res.message,
+        itemsSummary: ['Customer record permanently deleted from Firestore'],
+      },
+      `customer=${action.customerId}`,
+      'customer=deleted',
+    );
+  }
+
+  if (action.type === 'reset_records') {
+    if (!storage.resetRecordsTx || !action.resetScope) {
+      return finishAndRecord({
+        badge: 'BLOCKED',
+        title: 'Reset Records Failed',
+        subtitle: 'Reset scope or storage handler missing.',
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    const res = await storage.resetRecordsTx({
+      scope: action.resetScope,
+      actorEmail: ctx.actorEmail,
+    });
+    if (!res.ok) {
+      return finishAndRecord({
+        badge: 'FAILED',
+        title: 'Reset Failed',
+        subtitle: res.error,
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    return finishAndRecord(
+      {
+        badge: 'RECORDS CLEARED',
+        title: `Bulk Delete Completed (${res.deletedCount} records)`,
+        subtitle: res.message,
+        itemsSummary: [
+          `Scope: ${action.resetScope}`,
+          'Master Super Admin account remains permanently locked & safe.',
+        ],
+      },
+      `scope=${action.resetScope}`,
+      `deleted=${res.deletedCount}`,
+    );
+  }
+
+  if (action.type === 'add_expense') {
+    const title = (action.expenseTitle || '').trim();
+    const amountPkr = Math.round(Number(action.amountPkr) || 0);
+    const category = (action.expenseCategory || 'Operations').trim();
+    if (!storage.addExpenseTx || !title || amountPkr <= 0) {
+      return finishAndRecord({
+        badge: 'BLOCKED',
+        title: 'Add Expense Failed',
+        subtitle: 'Valid title and amount are required.',
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    const res = await storage.addExpenseTx({title, amountPkr, category, actorEmail: ctx.actorEmail});
+    if (!res.ok) {
+      return finishAndRecord({
+        badge: 'FAILED',
+        title: 'Could not save expense',
+        subtitle: res.error,
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    return finishAndRecord(
+      {
+        badge: 'EXPENSE SAVED',
+        title: `${title} · ${formatPkr(amountPkr)}`,
+        subtitle: res.message,
+        itemsSummary: [`Category: ${category}`, `Recorded by: ${ctx.actorEmail}`],
+        totalPkr: amountPkr,
+      },
+      'expense=none',
+      `expense=${res.expenseId},amount=${amountPkr}`,
+    );
+  }
+
+  if (action.type === 'update_menu_item') {
+    if (!storage.updateMenuItemTx || !action.menuItemId) {
+      return finishAndRecord({
+        badge: 'BLOCKED',
+        title: 'Menu Update Failed',
+        subtitle: 'Menu item ID or storage handler missing.',
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    const res = await storage.updateMenuItemTx({
+      menuItemId: action.menuItemId,
+      name: action.menuItemName || action.menuItemId,
+      pricePkr: typeof action.amountPkr === 'number' && action.amountPkr > 0 ? Math.round(action.amountPkr) : undefined,
+      available: typeof action.available === 'boolean' ? action.available : undefined,
+    });
+    if (!res.ok) {
+      return finishAndRecord({
+        badge: 'FAILED',
+        title: `Could not update ${action.menuItemName || 'menu item'}`,
+        subtitle: res.error,
+        itemsSummary: [],
+        blocked: true,
+      });
+    }
+    return finishAndRecord(
+      {
+        badge: 'MENU UPDATED',
+        title: `Menu Updated · ${action.menuItemName || action.menuItemId}`,
+        subtitle: res.message,
+        itemsSummary: [
+          ...(typeof action.amountPkr === 'number' && action.amountPkr > 0
+            ? [`New Price: ${formatPkr(action.amountPkr)}`]
+            : []),
+          ...(typeof action.available === 'boolean'
+            ? [`Status: ${action.available ? 'Available' : 'Unavailable'}`]
+            : []),
+        ],
+      },
+      `menu=${action.menuItemId}`,
+      'menu=updated',
     );
   }
 

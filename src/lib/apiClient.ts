@@ -34,40 +34,84 @@ export function isStaticHostEnvironment(): boolean {
   );
 }
 
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function safeApiJsonFetch<T>(
   url: string,
   options?: RequestInit,
 ): Promise<SafeApiResult<T>> {
-  try {
-    const resp = await fetch(apiUrl(url), options);
-    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+  const staticHost = isStaticHostEnvironment();
+  const maxAttempts = staticHost ? 1 : 2;
+  let lastResult: SafeApiResult<T> = {
+    ok: false,
+    error: 'Unable to reach AI server. Please try again.',
+  };
 
-    if (!contentType.includes('application/json')) {
-      return {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const resp = await fetch(apiUrl(url), options);
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+
+      if (!contentType.includes('application/json')) {
+        if (staticHost) {
+          return {
+            ok: false,
+            statusCode: resp.status,
+            isStaticHost: true,
+            error:
+              'Server AI endpoint is only available when the Node.js server is running. Local POS commands, tables, KDS, printing, reports, and Firebase live sync work directly in static GitHub Pages mode.',
+          };
+        }
+        lastResult = {
+          ok: false,
+          statusCode: resp.status,
+          isStaticHost: false,
+          error:
+            resp.status === 502 || resp.status === 503 || resp.status === 504
+              ? `AI server is waking up or temporarily busy (HTTP ${resp.status}). Please retry in a moment.`
+              : `Unexpected non-JSON response from AI server (HTTP ${resp.status}). Please refresh or retry.`,
+        };
+        if (attempt < maxAttempts) {
+          await sleepMs(900);
+          continue;
+        }
+        return lastResult;
+      }
+
+      const parsed = (await resp.json()) as T & {error?: string};
+      if (!resp.ok) {
+        lastResult = {
+          ok: false,
+          statusCode: resp.status,
+          error: parsed?.error || `Request failed with HTTP ${resp.status}`,
+        };
+        if (
+          attempt < maxAttempts &&
+          (resp.status === 502 || resp.status === 503 || resp.status === 504)
+        ) {
+          await sleepMs(900);
+          continue;
+        }
+        return lastResult;
+      }
+
+      return {ok: true, data: parsed, statusCode: resp.status};
+    } catch (err) {
+      lastResult = {
         ok: false,
-        statusCode: resp.status,
-        isStaticHost: true,
-        error:
-          'Server AI endpoint is only available when the Node.js server is running. Local POS commands, tables, KDS, printing, reports, and Firebase live sync work directly in static GitHub Pages mode.',
+        error: err instanceof Error ? err.message : 'Network error',
       };
+      if (attempt < maxAttempts) {
+        await sleepMs(900);
+        continue;
+      }
+      return lastResult;
     }
-
-    const parsed = (await resp.json()) as T & {error?: string};
-    if (!resp.ok) {
-      return {
-        ok: false,
-        statusCode: resp.status,
-        error: parsed?.error || `Request failed with HTTP ${resp.status}`,
-      };
-    }
-
-    return {ok: true, data: parsed, statusCode: resp.status};
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : 'Network error',
-    };
   }
+
+  return lastResult;
 }
 
 export const PRINT_BRIDGE_MJS_SCRIPT = `// Dera Shanwari Local Thermal Print Bridge (Windows / macOS / Linux)
