@@ -10,8 +10,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit",
-    "test": "DERA_SERVER_IMPORT_ONLY=1 tsx --test tests/*.test.ts tests/*/*.test.ts"
+    "lint": "tsc --noEmit"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

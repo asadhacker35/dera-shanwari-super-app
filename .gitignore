@@ -1,0 +1,43 @@
+# Dependencies & build outputs
+node_modules/
+build/
+dist/
+coverage/
+.gmp_cache/
+
+# OS & editor temporary files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+*.log
+
+# Local secrets & environment files
+.env
+.env*
+!.env.example
+*service-account*.json
+*firebase-adminsdk*.json
+*.pem
+*.key
+*.p12
+!firebase-applet-config.example.json
+
+# Private AI Studio chat uploads & test artifacts (never publish to GitHub or dist/)
+public/assets/aistudio/
+.playwright-cli/
+.aistudio/
+
+# Generated archives & temporary backups (keep aide-pro-zips tracked only if explicitly released)
+debug/
+backups/
+release/
+counter-app/www/
+waiter-app/www/
+*.zip
+*.tar.gz
+*.bak
+*.tmp
