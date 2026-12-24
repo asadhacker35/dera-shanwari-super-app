@@ -26,6 +26,7 @@ import {
   buildAdminPushPayload,
   buildCounterPushPayload,
   buildCustomerPushPayload,
+  buildOfferPushPayload,
   buildRiderPushPayload,
   dispatchPushNotification,
   dispatchRiderAssignmentWithReassign,
@@ -177,23 +178,95 @@ interface ServiceAccountJson {
   private_key?: string;
 }
 
+export function diagnoseServiceAccountEnv(
+  rawJson: string = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '',
+): {ok: boolean; reason: string; parsed: ServiceAccountJson | null} {
+  let raw = rawJson.trim();
+  if (!raw) {
+    return {
+      ok: false,
+      reason:
+        'FIREBASE_SERVICE_ACCOUNT_JSON is not set in the running backend environment. Apply secrets & restart/redeploy the server.',
+      parsed: null,
+    };
+  }
+
+  // Strip wrapping single/double quotes if pasted as a quoted env string
+  if ((raw.startsWith("'") && raw.endsWith("'")) || (raw.startsWith('"') && raw.endsWith('"'))) {
+    const inner = raw.slice(1, -1).trim();
+    if (inner.startsWith('{') || inner.startsWith('{\\"') || inner.startsWith('ew')) {
+      raw = inner;
+    }
+  }
+
+  const tryParseCandidate = (candidate: string): ServiceAccountJson | null => {
+    try {
+      const first = JSON.parse(candidate) as unknown;
+      const obj = typeof first === 'string' ? (JSON.parse(first) as unknown) : first;
+      if (!obj || typeof obj !== 'object') return null;
+      const sa = obj as ServiceAccountJson;
+      if (sa.client_email && sa.private_key) {
+        return {
+          ...sa,
+          private_key: String(sa.private_key).replace(/\\n/g, '\n'),
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  // Attempt 1: direct JSON (or double-encoded JSON string)
+  let parsed = tryParseCandidate(raw);
+  // Attempt 2: unescape \" sequences if pasted escaped from a config string
+  if (!parsed && raw.includes('\\"')) {
+    parsed = tryParseCandidate(raw.replace(/\\"/g, '"').replace(/\\\\n/g, '\\n'));
+  }
+  // Attempt 3: base64-encoded service account JSON
+  if (!parsed && !raw.startsWith('{') && /^[A-Za-z0-9+/=_\-\s]+$/.test(raw) && raw.length > 80) {
+    try {
+      const decoded = Buffer.from(raw.replace(/\s+/g, ''), 'base64').toString('utf8').trim();
+      if (decoded.startsWith('{')) {
+        parsed = tryParseCandidate(decoded);
+      }
+    } catch {
+      // ignore base64 decode failure
+    }
+  }
+  // Attempt 4: replace literal newlines inside JSON string values
+  if (!parsed && raw.startsWith('{') && /[\r\n]/.test(raw)) {
+    parsed = tryParseCandidate(raw.replace(/\r?\n/g, '\\n'));
+  }
+
+  if (!parsed) {
+    return {
+      ok: false,
+      reason:
+        'FIREBASE_SERVICE_ACCOUNT_JSON is set but could not be parsed as a valid Firebase service account JSON (must include client_email and private_key).',
+      parsed: null,
+    };
+  }
+
+  if (!String(parsed.private_key).includes('BEGIN PRIVATE KEY')) {
+    return {
+      ok: false,
+      reason: 'FIREBASE_SERVICE_ACCOUNT_JSON private_key is malformed (missing BEGIN PRIVATE KEY header).',
+      parsed: null,
+    };
+  }
+
+  return {
+    ok: true,
+    reason: 'Configured (FCM HTTP v1)',
+    parsed,
+  };
+}
+
 export function parseServiceAccountFromEnv(
   rawJson: string = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '',
 ): ServiceAccountJson | null {
-  const raw = rawJson.trim();
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as ServiceAccountJson;
-    if (parsed.client_email && parsed.private_key) {
-      return {
-        ...parsed,
-        private_key: String(parsed.private_key).replace(/\\n/g, '\n'),
-      };
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  return diagnoseServiceAccountEnv(rawJson).parsed;
 }
 
 export function getOrInitAdminApp(): FirebaseAdminApp | null {
@@ -891,6 +964,7 @@ function buildHealthPayload() {
     uptimeSeconds: Math.round((Date.now() - SERVER_START_MS) / 1000),
     hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
     fcmPushConfigured: isFcmPushConfigured(),
+    fcmConfigReason: diagnoseServiceAccountEnv().reason,
     adminCredentialMode: sa ? 'service_account' : 'adc_or_none',
     appCheckEnforced: process.env.REQUIRE_APP_CHECK === 'true',
   };
@@ -1250,7 +1324,13 @@ app.get('/api/push/status', verifyFirebaseIdToken, async (req: Request, res: Res
       deviceId,
       fcmPushConfigured: isFcmPushConfigured(),
     });
-    res.json({ok: true, portal, ...status});
+    const saDiag = diagnoseServiceAccountEnv();
+    res.json({
+      ok: true,
+      portal,
+      ...status,
+      fcmConfigReason: saDiag.ok ? undefined : saDiag.reason,
+    });
   } catch (err) {
     res.status(500).json({
       ok: false,
@@ -1291,14 +1371,23 @@ app.post('/api/push/test', verifyFirebaseIdToken, async (req: Request, res: Resp
               orderSource: 'counter_test',
               orderType: 'test',
             })
-          : buildAdminPushPayload({
-              eventId,
-              orderId: 'test-order',
-              orderNumber: 'TEST',
-              eventType: 'operational_alert',
-              title: 'Dera Shanwari Admin Test Notification',
-              body: 'Real FCM push test for your authorized Owner Admin device.',
-            });
+          : portal === 'customer'
+            ? buildCustomerPushPayload({
+                eventId,
+                orderId: 'test-order',
+                orderNumber: 'TEST',
+                statusLabel: 'Test Alert',
+                title: 'Dera Shanwari Customer Test Notification',
+                body: 'Order updates and new offer alerts are working on this phone.',
+              })
+            : buildAdminPushPayload({
+                eventId,
+                orderId: 'test-order',
+                orderNumber: 'TEST',
+                eventType: 'operational_alert',
+                title: 'Dera Shanwari Admin Test Notification',
+                body: 'Real FCM push test for your authorized Owner Admin device.',
+              });
 
     const summary = await dispatchPushNotification({
       eventId,
@@ -1340,6 +1429,159 @@ app.post('/api/push/ack-order', verifyFirebaseIdToken, createRateLimiter(60, 60_
   markOrderPushAcknowledged(orderId);
   res.json({ok: true, orderId});
 });
+
+// Customer Order Update Push (accepted, kitchen/KOT, preparing, ready, rider assigned w/ phone & live tracking, delivered)
+app.post(
+  '/api/push/notify-customer-order',
+  verifyFirebaseIdToken,
+  createRateLimiter(60, 60_000),
+  async (req: Request, res: Response) => {
+    try {
+      const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
+      if (
+        !verifiedUser.isOwner &&
+        !['owner', 'admin', 'manager', 'counter', 'cashier', 'kitchen', 'rider'].includes(verifiedUser.role)
+      ) {
+        res.status(403).json({error: 'Only authorized staff may send customer order status updates.'});
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        eventId?: unknown;
+        orderId?: unknown;
+        orderNumber?: unknown;
+        customerUid?: unknown;
+        customerEmail?: unknown;
+        statusLabel?: unknown;
+        title?: unknown;
+        body?: unknown;
+        riderName?: unknown;
+        riderPhone?: unknown;
+        trackingUrl?: unknown;
+      };
+
+      const orderId = String(body.orderId || '').trim().slice(0, 128);
+      const orderNumber = String(body.orderNumber || orderId).trim().slice(0, 40);
+      const statusLabel = String(body.statusLabel || 'Updated').trim().slice(0, 60);
+      const customerUid = typeof body.customerUid === 'string' && body.customerUid.trim() ? body.customerUid.trim() : null;
+      const customerEmail =
+        typeof body.customerEmail === 'string' && body.customerEmail.includes('@') && !body.customerEmail.startsWith('customer:')
+          ? body.customerEmail.trim().toLowerCase()
+          : null;
+
+      if (!orderId) {
+        res.status(400).json({error: 'orderId is required.'});
+        return;
+      }
+      if (!customerUid && !customerEmail) {
+        res.json({
+          ok: true,
+          delivered: false,
+          deliveryMode: 'no_tokens',
+          status: 'failed',
+          sentCount: 0,
+          tokenCount: 0,
+          prunedCount: 0,
+          reason: 'No customerUid or customerEmail attached to order for targeted push delivery.',
+        });
+        return;
+      }
+
+      const eventId = String(body.eventId || `cust_${orderId}_${statusLabel}_${Date.now()}`).trim().slice(0, 140);
+      const fcmPayload = buildCustomerPushPayload({
+        eventId,
+        orderId,
+        orderNumber,
+        statusLabel,
+        title: typeof body.title === 'string' ? body.title.trim() : undefined,
+        body: typeof body.body === 'string' ? body.body.trim() : undefined,
+        riderName: typeof body.riderName === 'string' ? body.riderName.trim() : undefined,
+        riderPhone: typeof body.riderPhone === 'string' ? body.riderPhone.trim() : undefined,
+        trackingUrl: typeof body.trackingUrl === 'string' ? body.trackingUrl.trim() : undefined,
+      });
+
+      const summary = await dispatchPushNotification({
+        eventId,
+        portal: 'customer',
+        onlyUserUid: customerUid,
+        onlyUserEmail: customerEmail,
+        orderId,
+        orderNumber,
+        orderSource: 'customer_order_update',
+        fcmPayload,
+        fcmPushConfigured: isFcmPushConfigured(),
+        sendTransport: createFcmSendTransport(),
+      });
+      res.json(summary);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        delivered: false,
+        deliveryMode: 'failed',
+        status: 'failed',
+        error: err instanceof Error ? err.message : 'Failed to send customer order update push.',
+      });
+    }
+  },
+);
+
+// New Daily Offer Broadcast Push -> Registered Customer Devices
+app.post(
+  '/api/push/notify-offer',
+  verifyFirebaseIdToken,
+  createRateLimiter(15, 60_000),
+  async (req: Request, res: Response) => {
+    try {
+      const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
+      if (!verifiedUser.isOwner && !['owner', 'admin', 'manager', 'counter'].includes(verifiedUser.role)) {
+        res.status(403).json({error: 'Only authorized admins or managers may broadcast offer notifications.'});
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        eventId?: unknown;
+        offerId?: unknown;
+        title?: unknown;
+        discountedPricePkr?: unknown;
+        regularPricePkr?: unknown;
+      };
+
+      const offerId = String(body.offerId || '').trim().slice(0, 128);
+      const title = String(body.title || '').trim().slice(0, 100);
+      if (!offerId || !title) {
+        res.status(400).json({error: 'offerId and title are required.'});
+        return;
+      }
+
+      const eventId = String(body.eventId || `offer_${offerId}`).trim().slice(0, 140);
+      const fcmPayload = buildOfferPushPayload({
+        eventId,
+        offerId,
+        title,
+        discountedPricePkr: typeof body.discountedPricePkr === 'number' ? body.discountedPricePkr : undefined,
+        regularPricePkr: typeof body.regularPricePkr === 'number' ? body.regularPricePkr : undefined,
+      });
+
+      const summary = await dispatchPushNotification({
+        eventId,
+        portal: 'customer',
+        orderSource: 'daily_offer',
+        fcmPayload,
+        fcmPushConfigured: isFcmPushConfigured(),
+        sendTransport: createFcmSendTransport(),
+      });
+      res.json(summary);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        delivered: false,
+        deliveryMode: 'failed',
+        status: 'failed',
+        error: err instanceof Error ? err.message : 'Failed to broadcast offer push.',
+      });
+    }
+  },
+);
 
 // New Order Push Notification Dispatch -> Counter & Admin Devices (idempotent `push_new_<orderId>`)
 app.post('/api/push/notify-new-order', createRateLimiter(30, 60_000), async (req: Request, res: Response) => {
@@ -3348,9 +3590,6 @@ export async function startServer() {
       // Ignore listener startup failure on non-IAM environments.
     }
   }
-
-  // Keep reference to buildCustomerPushPayload available for future customer status pushes
-  void buildCustomerPushPayload;
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Dera Shanwari Admin server running on http://0.0.0.0:${PORT}`);

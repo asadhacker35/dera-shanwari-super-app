@@ -277,12 +277,12 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
                 ? 'Closed-app alerts are not enabled yet.'
                 : 'Background / closed-app FCM push is NOT active on this device yet.'}
           </p>
-          {!backgroundPushReady && !isFriendlyPortal && status?.reason && (
-            <p className="mt-0.5 opacity-90">{status.reason}</p>
+          {!backgroundPushReady && status?.reason && (
+            <p className="mt-0.5 opacity-95 font-medium">{status.reason}</p>
           )}
           <p className="mt-0.5 opacity-90">
             {isFriendlyPortal
-              ? 'In-app bell & sound alerts work while the app is open. Ask the owner if you need closed-app alerts enabled.'
+              ? 'In-app bell & sound alerts work while the app is open.'
               : 'In-app sound/realtime alerts work only while open and are never counted as background push delivery.'}
           </p>
         </div>
@@ -314,10 +314,10 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
                 ? isFriendlyPortal
                   ? 'Registered on this phone'
                   : `Registered (${status.tokenPreview || 'active'})`
-                : isFriendlyPortal
-                  ? 'Not registered yet'
-                  : status?.vapidConfigured === false
-                    ? 'Not registered (VAPID key missing)'
+                : status?.vapidConfigured === false
+                  ? 'Not registered (VAPID key missing)'
+                  : isFriendlyPortal
+                    ? 'Not registered yet'
                     : 'Not registered'}
             </span>
           </div>
@@ -439,21 +439,19 @@ export const NotificationSettingsPanel: React.FC<NotificationSettingsPanelProps>
                 : 'Enable & Register Device'}
         </button>
 
-        {portal === 'admin' && (
-          <button
-            type="button"
-            disabled={busyAction !== null || !status?.tokenRegistered}
-            onClick={() => void handleSendTestPush()}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border font-extrabold text-xs cursor-pointer transition disabled:opacity-45 disabled:cursor-not-allowed ${
-              isDark
-                ? 'border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-100'
-                : 'border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-stone-50 dark:hover:bg-slate-700'
-            }`}
-          >
-            <Send className="w-3.5 h-3.5" />
-            {busyAction === 'test' ? 'Sending Test...' : 'Send Real Test Push'}
-          </button>
-        )}
+        <button
+          type="button"
+          disabled={busyAction !== null || !status?.tokenRegistered}
+          onClick={() => void handleSendTestPush()}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border font-extrabold text-xs cursor-pointer transition disabled:opacity-45 disabled:cursor-not-allowed ${
+            isDark
+              ? 'border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-100'
+              : 'border-stone-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-stone-50 dark:hover:bg-slate-700'
+          }`}
+        >
+          <Send className="w-3.5 h-3.5" />
+          {busyAction === 'test' ? 'Sending Test...' : isFriendlyPortal ? 'Send Test Alert' : 'Send Real Test Push'}
+        </button>
       </div>
     </div>
   );

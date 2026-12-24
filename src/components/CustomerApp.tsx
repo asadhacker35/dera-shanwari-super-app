@@ -1,6 +1,8 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   AlertTriangle,
+  Bell,
+  BellOff,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -151,7 +153,22 @@ import {
   type RestaurantSettings,
 } from '../types';
 import {recordOpsError} from '../lib/opsDiagnostics';
-import {triggerNewOrderPushNotification} from '../lib/pushNotifications';
+import {
+  buildCustomerOfferNotification,
+  buildCustomerOrderUpdateNotification,
+} from '../lib/lifecycleNotifications';
+import {
+  getNotificationPermissionState,
+  registerNotificationServiceWorker,
+  requestSystemNotificationPermission,
+  showSystemNotification,
+  type SystemNotificationPermission,
+} from '../lib/notifications';
+import {
+  subscribeForegroundFcmMessages,
+  syncPortalPushRegistration,
+  triggerNewOrderPushNotification,
+} from '../lib/pushNotifications';
 
 const PENDING_TRACKING_QUEUE_KEY = 'dera_pending_tracking_v1';
 
@@ -349,6 +366,12 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
   const [resubmittingProof, setResubmittingProof] = useState(false);
   const [cancellingOrder, setCancellingOrder] = useState(false);
   const [customerUid, setCustomerUid] = useState<string>(() => auth.currentUser?.uid || '');
+  const [customerNotifPerm, setCustomerNotifPerm] = useState<SystemNotificationPermission>(() =>
+    getNotificationPermissionState(),
+  );
+  const prevTrackingRef = useRef<PublicOrderTracking | null>(null);
+  const offersBootstrappedRef = useRef(false);
+  const seenOfferIdsRef = useRef<Set<string>>(new Set());
   const submitLockRef = useRef(false);
 
   useEffect(() => {
@@ -509,6 +532,74 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     }, 3500);
   }, []);
 
+  const enableCustomerNotifications = useCallback(async () => {
+    const perm = await requestSystemNotificationPermission();
+    setCustomerNotifPerm(perm);
+    if (perm !== 'granted') {
+      showToast(
+        perm === 'denied'
+          ? 'Notifications are blocked in browser settings.'
+          : 'Notification permission not enabled.',
+      );
+      return;
+    }
+    await registerNotificationServiceWorker();
+    const currentUser = auth.currentUser;
+    if (currentUser) {
+      try {
+        const idToken = await currentUser.getIdToken();
+        const res = await syncPortalPushRegistration({
+          idToken,
+          portal: 'customer',
+          requestPermissionIfDefault: false,
+          enabled: true,
+        });
+        showToast(
+          res.ok && res.tokenRegistered
+            ? 'Alerts enabled! You will get live order, rider & new offer notifications.'
+            : 'Live in-app order & offer alerts enabled!',
+        );
+        return;
+      } catch {
+        // Fallback toast below
+      }
+    }
+    showToast('Live order & offer alerts enabled on this device!');
+  }, [showToast]);
+
+  // Auto-sync Customer FCM token & foreground messages when permission is already granted
+  useEffect(() => {
+    if (customerNotifPerm !== 'granted' || !customerUid) return;
+    let cancelled = false;
+    let unsubFg: (() => void) | undefined;
+    void (async () => {
+      const currentUser = auth.currentUser;
+      if (!currentUser) return;
+      try {
+        const idToken = await currentUser.getIdToken();
+        if (!cancelled) {
+          await syncPortalPushRegistration({
+            idToken,
+            portal: 'customer',
+            requestPermissionIfDefault: false,
+            enabled: true,
+          });
+        }
+      } catch {
+        // non-fatal
+      }
+      const fn = await subscribeForegroundFcmMessages('customer', (payload) => {
+        showToast(`${payload.title}: ${payload.body}`);
+      });
+      if (cancelled) fn();
+      else unsubFg = fn;
+    })();
+    return () => {
+      cancelled = true;
+      unsubFg?.();
+    };
+  }, [customerNotifPerm, customerUid, showToast]);
+
   const [catalogSyncedAt, setCatalogSyncedAt] = useState<string | null>(
     () => readPublicCatalogCache()?.cachedAt || null,
   );
@@ -537,7 +628,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     };
   }, []);
 
-  // Subscribe to real-time published Daily Offers from Firebase Firestore
+  // Subscribe to real-time published Daily Offers from Firebase Firestore + notify on newly published deals
   useEffect(() => {
     const unsub = subscribePublicDailyOffers((offers, meta) => {
       setLiveOffers(offers);
@@ -549,9 +640,30 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
         }
         return next;
       });
+      if (!offersBootstrappedRef.current) {
+        for (const o of offers) {
+          seenOfferIdsRef.current.add(o.id);
+        }
+        offersBootstrappedRef.current = true;
+        return;
+      }
+      for (const o of offers) {
+        if (seenOfferIdsRef.current.has(o.id)) continue;
+        seenOfferIdsRef.current.add(o.id);
+        const alert = buildCustomerOfferNotification(o);
+        if (!alert) continue;
+        showToast(`${alert.title} — ${alert.body}`);
+        void showSystemNotification({
+          title: alert.title,
+          body: alert.body,
+          tag: alert.tag,
+          mode: 'customer',
+          url: alert.url,
+        });
+      }
     });
     return unsub;
-  }, []);
+  }, [showToast]);
 
   // Re-detect table QR params on navigation/hash change & notify diner cleanly
   useEffect(() => {
@@ -886,18 +998,22 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     };
   }, [isOnline, showToast, isOfflineLikeCheckoutError]);
 
-  // Subscribe to active tracked order non-PII status updates
+  // Subscribe to active tracked order non-PII status updates + fire live Customer notifications (status & rider info)
   useEffect(() => {
     if (!activeTrackOrderId || !isOnline) {
       setLiveTracking(null);
+      prevTrackingRef.current = null;
       return;
     }
 
+    prevTrackingRef.current = null;
     const unsub = onSnapshot(
       doc(db, 'publicOrderTracking', activeTrackOrderId),
       (snap) => {
         if (!snap.exists()) return;
         const data = snap.data() as PublicOrderTracking;
+        const prev = prevTrackingRef.current;
+        prevTrackingRef.current = data;
         setLiveTracking(data);
         setOrderHistory(
           updateLocalOrderStatus(activeTrackOrderId, data.status, {
@@ -906,13 +1022,25 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
             riderName: data.riderName,
           }),
         );
+        const alert = buildCustomerOrderUpdateNotification(prev, {...data, id: activeTrackOrderId});
+        if (alert) {
+          showToast(`${alert.title} — ${alert.body}`);
+          void showSystemNotification({
+            title: alert.title,
+            body: alert.body,
+            tag: alert.tag,
+            orderId: activeTrackOrderId,
+            mode: 'customer',
+            url: alert.url,
+          });
+        }
       },
       (err) => {
         recordOpsError('order_tracking_fetch', err);
       },
     );
     return () => unsub();
-  }, [activeTrackOrderId, isOnline]);
+  }, [activeTrackOrderId, isOnline, showToast]);
 
   const toggleFavorite = (itemId: string) => {
     setFavorites((prev) => {
@@ -3201,8 +3329,31 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
             </button>
           </nav>
 
-          {/* Zone 3: Theme Toggle + Cart CTA (Uncluttered on Mobile) */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Zone 3: Alerts + Theme Toggle + Cart CTA (Uncluttered on Mobile) */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {customerNotifPerm !== 'unsupported' && (
+              <button
+                type="button"
+                onClick={() => void enableCustomerNotifications()}
+                title={
+                  customerNotifPerm === 'granted'
+                    ? 'Order & Offer alerts ON'
+                    : 'Enable Order & Offer alerts'
+                }
+                aria-label="Enable order and offer notifications"
+                className={`p-2 rounded-xl border cursor-pointer transition shrink-0 ${
+                  customerNotifPerm === 'granted'
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100'
+                    : 'bg-amber-50 border-amber-300 text-amber-700 hover:bg-amber-100'
+                }`}
+              >
+                {customerNotifPerm === 'granted' ? (
+                  <Bell className="w-4 h-4" />
+                ) : (
+                  <BellOff className="w-4 h-4" />
+                )}
+              </button>
+            )}
             <ThemeToggleButton defaultMode="light" />
             <button
               type="button"
@@ -3780,6 +3931,22 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                       </div>
                     );
                   })()}
+
+                  {/* Opt-in banner for instant mobile order & rider alerts */}
+                  {customerNotifPerm === 'default' && (
+                    <div className="rounded-2xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                      <span className="text-amber-900 font-semibold">
+                        Get instant alerts for kitchen updates, rider contact &amp; offers.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void enableCustomerNotifications()}
+                        className="px-3 py-1.5 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold whitespace-nowrap cursor-pointer shrink-0"
+                      >
+                        Enable Alerts
+                      </button>
+                    </div>
+                  )}
 
                   {/* Assigned Rider Call + WhatsApp Card & Live Rider Tracking Map */}
                   {liveTracking?.riderName && (

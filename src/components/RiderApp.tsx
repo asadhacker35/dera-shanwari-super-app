@@ -92,6 +92,7 @@ import {
 import {NotificationSettingsPanel} from './NotificationSettingsPanel';
 import {AlertSoundPickerModal} from './AlertSoundPickerModal';
 import {playConfiguredAlertSound} from '../lib/alertSounds';
+import {buildRiderAssignmentNotification} from '../lib/lifecycleNotifications';
 import {
   createOutboxRecord,
   listOutboxItems,
@@ -895,6 +896,36 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       // ignore URL parsing errors
     }
   }, [activeAssignments]);
+
+  // Real-time privacy-safe notification + sound whenever a new delivery is assigned to this rider
+  useEffect(() => {
+    if (!isEffectiveApproved) return;
+    if (!initialAssignmentsLoadedRef.current) {
+      for (const a of activeAssignments) {
+        seenAssignmentIdsRef.current.add(a.id);
+      }
+      if (assignments.length > 0 || activeAssignments.length > 0) {
+        initialAssignmentsLoadedRef.current = true;
+      }
+      return;
+    }
+
+    for (const a of activeAssignments) {
+      if (seenAssignmentIdsRef.current.has(a.id)) continue;
+      seenAssignmentIdsRef.current.add(a.id);
+      const alert = buildRiderAssignmentNotification(a);
+      showToast('info', `${alert.title} — ${alert.body}`);
+      playConfiguredAlertSound({portal: 'rider', kind: 'rider_dispatch'});
+      void showSystemNotification({
+        title: alert.title,
+        body: alert.body,
+        tag: alert.tag,
+        orderId: a.orderId || a.id,
+        mode: 'rider',
+        url: alert.url,
+      });
+    }
+  }, [activeAssignments, assignments.length, isEffectiveApproved, showToast]);
 
   const selectedAssignment = useMemo(
     () => assignments.find((a) => a.id === selectedId) || null,

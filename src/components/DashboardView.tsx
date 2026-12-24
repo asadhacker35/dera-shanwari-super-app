@@ -837,6 +837,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
           selectedTableId={selectedInspectorTableId}
           onSelectTable={(st) => setSelectedInspectorTableId(st.table.id)}
           defaultViewMode="hall"
+          persistKey="admin_tables"
           canEditLayout={canManageTables}
           onSaveTablePosition={handleSaveAdminTablePosition}
           onResetFloorLayout={handleResetAdminFloorLayout}

@@ -19,7 +19,13 @@ import {getTableDisplayLabel} from '../../lib/tableOperations';
 import {resolveFloorTablePosition} from './TableSeatLayout';
 import {RestaurantTable3D} from './RestaurantTable3D';
 
-export type FloorPlanViewMode = 'hall' | 'grid';
+import {
+  readPersistedFloorPlanViewMode,
+  savePersistedFloorPlanViewMode,
+  type FloorPlanViewMode,
+} from '../../lib/tableViewPersistence';
+
+export {readPersistedFloorPlanViewMode, savePersistedFloorPlanViewMode, type FloorPlanViewMode};
 
 export interface TableFloorPlanProps {
   tables: readonly ResolvedTableState[];
@@ -29,6 +35,8 @@ export interface TableFloorPlanProps {
   onFloorFilterChange?: (floorId: string) => void;
   /** Default view mode ('hall' = interactive 3D spatial hall, 'grid' = 3D responsive card grid) */
   defaultViewMode?: FloorPlanViewMode;
+  /** Optional localStorage key to remember the last-selected 'hall' vs 'grid' view mode */
+  persistKey?: string;
   /** Compact mode for Waiter inline selector */
   compact?: boolean;
   /** Whether to show order total PKR on tables (false for Waiter) */
@@ -62,6 +70,7 @@ export const TableFloorPlan: React.FC<TableFloorPlanProps> = ({
   activeFloorFilter,
   onFloorFilterChange,
   defaultViewMode = 'hall',
+  persistKey,
   compact = false,
   showFinancialTotal = true,
   showReservationDetails = true,
@@ -72,7 +81,16 @@ export const TableFloorPlan: React.FC<TableFloorPlanProps> = ({
   onSelectTable,
   emptySlot,
 }) => {
-  const [viewMode, setViewMode] = useState<FloorPlanViewMode>(defaultViewMode);
+  const [viewMode, setViewMode] = useState<FloorPlanViewMode>(() =>
+    readPersistedFloorPlanViewMode(persistKey, defaultViewMode),
+  );
+  const handleSelectViewMode = (nextMode: FloorPlanViewMode) => {
+    setViewMode(nextMode);
+    savePersistedFloorPlanViewMode(persistKey, nextMode);
+    if (nextMode === 'grid') {
+      setLayoutEditMode(false);
+    }
+  };
   const [zoom, setZoom] = useState<number>(1);
   const [layoutEditMode, setLayoutEditMode] = useState(false);
   const [selectedDragId, setSelectedDragId] = useState<string | null>(null);
@@ -317,7 +335,7 @@ export const TableFloorPlan: React.FC<TableFloorPlanProps> = ({
           <div className="inline-flex items-center p-0.5 rounded-lg bg-stone-100 dark:bg-slate-800/90 border border-stone-200 dark:border-slate-700">
             <button
               type="button"
-              onClick={() => setViewMode('hall')}
+              onClick={() => handleSelectViewMode('hall')}
               aria-pressed={viewMode === 'hall'}
               className={`h-7 px-2.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap ${
                 viewMode === 'hall'
@@ -330,10 +348,7 @@ export const TableFloorPlan: React.FC<TableFloorPlanProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => {
-                setViewMode('grid');
-                setLayoutEditMode(false);
-              }}
+              onClick={() => handleSelectViewMode('grid')}
               aria-pressed={viewMode === 'grid'}
               className={`h-7 px-2.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition whitespace-nowrap ${
                 viewMode === 'grid'

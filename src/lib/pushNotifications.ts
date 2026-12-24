@@ -350,6 +350,7 @@ export async function fetchPortalPushStatus(params: {
     }
     const data = (await resp.json()) as {
       fcmPushConfigured?: boolean;
+      fcmConfigReason?: string;
       tokenRegistered?: boolean;
       enabled?: boolean;
       tokenPreview?: string | null;
@@ -365,11 +366,14 @@ export async function fetchPortalPushStatus(params: {
     } else if (permission !== 'granted') {
       reason = 'Notification permission has not been granted yet.';
     } else if (!vapidConfigured) {
-      reason = 'VITE_FIREBASE_VAPID_KEY is not configured in frontend build environment.';
+      reason =
+        'VITE_FIREBASE_VAPID_KEY is missing in this website build environment (redeploy after adding it to your host env vars).';
     } else if (!data.tokenRegistered) {
-      reason = 'This device does not have an active FCM token registered yet.';
+      reason = 'This device does not have an active FCM token registered yet. Tap Enable Alerts below.';
     } else if (!data.fcmPushConfigured) {
-      reason = 'Push notification server credentials are not configured yet for FCM HTTP v1 delivery.';
+      reason =
+        data.fcmConfigReason ||
+        'Push notification server credentials (FIREBASE_SERVICE_ACCOUNT_JSON) are not configured on the running backend server.';
     }
 
     return {
@@ -550,5 +554,82 @@ export async function triggerNewOrderPushNotification(params: {
     });
   } catch {
     // Non-blocking: order creation already persisted in Firebase Firestore
+  }
+}
+
+/**
+ * Triggers a targeted customer FCM push notification when an order moves stages
+ * (accepted, sent to kitchen / KOT, ready, dispatched, delivered) or when a rider is assigned.
+ */
+export async function triggerCustomerOrderUpdatePush(params: {
+  eventId?: string;
+  orderId: string;
+  orderNumber: string;
+  customerUid?: string | null;
+  customerEmail?: string | null;
+  statusLabel: string;
+  title: string;
+  body: string;
+  riderName?: string;
+  riderPhone?: string;
+  trackingUrl?: string;
+  idToken?: string | null;
+}): Promise<void> {
+  if (!params.orderId || !params.idToken) return;
+  if (!params.customerUid && !params.customerEmail) return;
+  try {
+    await fetch(apiUrl('/api/push/notify-customer-order'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.idToken}`,
+      },
+      body: JSON.stringify({
+        eventId: params.eventId,
+        orderId: params.orderId,
+        orderNumber: params.orderNumber,
+        customerUid: params.customerUid || undefined,
+        customerEmail: params.customerEmail || undefined,
+        statusLabel: params.statusLabel,
+        title: params.title,
+        body: params.body,
+        riderName: params.riderName || undefined,
+        riderPhone: params.riderPhone || undefined,
+        trackingUrl: params.trackingUrl || undefined,
+      }),
+    });
+  } catch {
+    // Non-blocking: publicOrderTracking realtime listener delivers live alerts while open
+  }
+}
+
+/**
+ * Broadcasts a newly published Daily Offer push notification to registered customer devices.
+ */
+export async function triggerNewOfferPushNotification(params: {
+  offerId: string;
+  title: string;
+  discountedPricePkr?: number;
+  regularPricePkr?: number;
+  idToken?: string | null;
+}): Promise<void> {
+  if (!params.offerId || !params.title || !params.idToken) return;
+  try {
+    await fetch(apiUrl('/api/push/notify-offer'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.idToken}`,
+      },
+      body: JSON.stringify({
+        eventId: `offer_${params.offerId}`,
+        offerId: params.offerId,
+        title: params.title,
+        discountedPricePkr: params.discountedPricePkr,
+        regularPricePkr: params.regularPricePkr,
+      }),
+    });
+  } catch {
+    // Non-blocking: live Firestore offer listener updates active customers immediately
   }
 }

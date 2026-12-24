@@ -71,8 +71,16 @@ import {
   type SystemNotificationPermission,
 } from '../lib/notifications';
 import {
+  buildCounterNewOrderNotification,
+  buildCustomerKitchenSentNotification,
+  buildCustomerOrderUpdateNotification,
+  buildCustomerRiderAssignedNotification,
+} from '../lib/lifecycleNotifications';
+import {
   subscribeForegroundFcmMessages,
   syncPortalPushRegistration,
+  triggerCustomerOrderUpdatePush,
+  triggerNewOfferPushNotification,
   unregisterPortalPush,
 } from '../lib/pushNotifications';
 import {clearAllFastSessionMarkers} from '../lib/fastAuthSession';
@@ -4107,6 +4115,25 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         });
       }
 
+      if ((mode === 'kitchen' || mode === 'both') && isOnline && user) {
+        const custKitchen = buildCustomerKitchenSentNotification(printedOrder);
+        void user
+          .getIdToken()
+          .then((idToken) =>
+            triggerCustomerOrderUpdatePush({
+              eventId: custKitchen.eventId,
+              orderId: printedOrder.id,
+              orderNumber: printedOrder.orderNumber,
+              customerUid: printedOrder.customerUid || null,
+              statusLabel: 'Sent to Kitchen',
+              title: custKitchen.title,
+              body: custKitchen.body,
+              idToken,
+            }),
+          )
+          .catch(() => {});
+      }
+
       const combinedText = jobs.map((j) => j.text).join('\n\n================================\n\n');
       const serialStatus = getSerialPrinterStatus();
       const isKitchenOnly = mode === 'kitchen' || mode === 'kitchen_addon';
@@ -4467,6 +4494,25 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             updatedAt: nowIso,
           });
           await safeUpdateDoc('riders', rider.id, {activeOrderId: orderDocId, updatedAt: nowIso});
+          void setDoc(
+            doc(db, 'publicOrderTracking', orderDocId),
+            stripUndefined({
+              id: orderDocId,
+              orderNumber: order.orderNumber,
+              orderType: order.orderType,
+              status: nextStatus,
+              riderId: rider.id,
+              riderName: rider.name,
+              riderPhone: rider.phone,
+              riderLat: rider.lastLat,
+              riderLng: rider.lastLng,
+              riderLocationUpdatedAt: rider.lastSeenAt,
+              deliveryLat: order.deliveryLat,
+              deliveryLng: order.deliveryLng,
+              updatedAt: nowIso,
+            }),
+            {merge: true},
+          ).catch(() => {});
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to assign rider.';
@@ -4567,6 +4613,34 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             updatedAt: new Date().toISOString(),
           }).catch(() => {});
         }
+      }
+
+      // Notify the Customer immediately with Rider's name, phone number, and live tracking URL
+      if (isOnline && user && liveOrderForPush.customerUid) {
+        const custRider = buildCustomerRiderAssignedNotification({
+          orderId: orderDocId,
+          orderNumber: liveOrderForPush.orderNumber,
+          riderId: rider.id,
+          riderName: rider.name,
+          riderPhone: rider.phone,
+        });
+        void user
+          .getIdToken()
+          .then((idToken) =>
+            triggerCustomerOrderUpdatePush({
+              eventId: custRider.eventId,
+              orderId: orderDocId,
+              orderNumber: liveOrderForPush.orderNumber,
+              customerUid: liveOrderForPush.customerUid || null,
+              statusLabel: 'Rider Assigned',
+              title: custRider.title,
+              body: custRider.body,
+              riderName: rider.name,
+              riderPhone: rider.phone,
+              idToken,
+            }),
+          )
+          .catch(() => {});
       }
 
       await safeSetDoc(`orders/${orderDocId}/events`, `evt_${Date.now()}`, {
@@ -5253,9 +5327,24 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         updatedBy: actorEmail,
       };
       await saveDailyOfferToFirestore(record);
+      const newlyPublished = record.published && (!existing || !existing.published);
+      if (newlyPublished && isOnline && user) {
+        void user
+          .getIdToken()
+          .then((idToken) =>
+            triggerNewOfferPushNotification({
+              offerId: record.id,
+              title: record.title,
+              discountedPricePkr: record.discountedPricePkr,
+              regularPricePkr: record.regularPricePkr,
+              idToken,
+            }),
+          )
+          .catch(() => {});
+      }
       pushToast('success', existing ? `Updated offer "${record.title}".` : `Created offer "${record.title}".`);
     },
-    [canManageOffers, dailyOffers, user, adminProfile, pushToast],
+    [canManageOffers, dailyOffers, isOnline, user, adminProfile, pushToast],
   );
 
   const deleteDailyOffer = useCallback(
@@ -5282,9 +5371,23 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         updatedBy: user?.email || adminProfile?.email || 'staff',
         updatedAt: new Date().toISOString(),
       });
+      if (published && !existing.published && isOnline && user) {
+        void user
+          .getIdToken()
+          .then((idToken) =>
+            triggerNewOfferPushNotification({
+              offerId: existing.id,
+              title: existing.title,
+              discountedPricePkr: existing.discountedPricePkr,
+              regularPricePkr: existing.regularPricePkr,
+              idToken,
+            }),
+          )
+          .catch(() => {});
+      }
       pushToast('success', published ? `Published "${existing.title}".` : `Unpublished "${existing.title}".`);
     },
-    [canManageOffers, dailyOffers, user, adminProfile, pushToast],
+    [canManageOffers, dailyOffers, isOnline, user, adminProfile, pushToast],
   );
 
   const setStaffEmailStatus = useCallback(
@@ -6035,16 +6138,51 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       if (user && isOnline && built.nextLegacyStatus !== 'pending') {
         void user
           .getIdToken()
-          .then((idToken) =>
-            fetch(apiUrl('/api/push/ack-order'), {
+          .then((idToken) => {
+            void fetch(apiUrl('/api/push/ack-order'), {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${idToken}`,
               },
               body: JSON.stringify({orderId: verifiedDocId, status: built.nextLegacyStatus}),
-            }),
-          )
+            }).catch(() => {});
+
+            const custUpdate = buildCustomerOrderUpdateNotification(
+              {
+                id: verifiedDocId,
+                orderNumber: liveOrder.orderNumber,
+                orderType: liveOrder.orderType,
+                status: liveOrder.status,
+                riderId: liveOrder.riderId,
+                riderName: liveOrder.riderName,
+                riderPhone: liveOrder.riderPhone,
+              },
+              {
+                id: verifiedDocId,
+                orderNumber: liveOrder.orderNumber,
+                orderType: liveOrder.orderType,
+                status: built.nextLegacyStatus,
+                riderId: liveOrder.riderId,
+                riderName: liveOrder.riderName,
+                riderPhone: liveOrder.riderPhone,
+              },
+            );
+            if (custUpdate && liveOrder.customerUid) {
+              void triggerCustomerOrderUpdatePush({
+                eventId: custUpdate.eventId,
+                orderId: verifiedDocId,
+                orderNumber: liveOrder.orderNumber,
+                customerUid: liveOrder.customerUid || null,
+                statusLabel: custUpdate.statusKey,
+                title: custUpdate.title,
+                body: custUpdate.body,
+                riderName: custUpdate.riderName,
+                riderPhone: custUpdate.riderPhone,
+                idToken,
+              });
+            }
+          })
           .catch(() => {});
       }
 
@@ -7286,11 +7424,13 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     [isOnline, canSyncCloud, user, waiterProfile, adminProfile, pendingSyncCount, lastSyncedAt],
   );
 
-  // Automatic direct print & background OS notifications for incoming Website / Waiter App orders & QR Add-Ons
+  // Live top/mobile notifications & sound alerts for BOTH Admin and Counter (auto-print remains strictly guarded)
   useEffect(() => {
-    if (disableAutoPrint) return;
-    if (!authReady || !isAuthorizedAdmin) return;
+    const canAlertIncoming = isAuthorizedAdmin || isCounterAuthorized;
+    if (!authReady || !canAlertIncoming) return;
     if (orders.length === 0) return;
+    const allowAutoPrint = !disableAutoPrint && isAuthorizedAdmin;
+    const alertPortalMode: 'admin' | 'counter' = isAuthorizedAdmin && !disableAutoPrint ? 'admin' : 'counter';
 
     const persistAutoPrinted = () => {
       try {
@@ -7388,10 +7528,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         body: `${addedSummary}\nUpdated Bill: Rs ${order.totalPkr}`,
         tag: `addon-${order.id}-${order.lastAddOnId}`,
         orderId: order.id,
-        mode: 'admin',
-        url: `./?mode=admin&orderId=${encodeURIComponent(order.id)}`,
+        mode: alertPortalMode,
+        url: `./?mode=${alertPortalMode}&orderId=${encodeURIComponent(order.id)}`,
       });
-      if (shouldAutoPrint) {
+      if (allowAutoPrint && shouldAutoPrint) {
         const serialStatus = getSerialPrinterStatus();
         if (serialStatus.connected || bridgeOnline) {
           void executeDirectPrint(order, 'kitchen_addon');
@@ -7440,19 +7580,25 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         const guestText = order.guestCount ? ` · ${order.guestCount} Guests` : '';
         pushToast(
           'success',
-          `Waiter Order #${order.orderNumber} (${order.tableLabel || 'Table'}${guestText}) — Auto-printing receipt!`,
+          allowAutoPrint
+            ? `Waiter Order #${order.orderNumber} (${order.tableLabel || 'Table'}${guestText}) — Auto-printing receipt!`
+            : `New Waiter Order #${order.orderNumber} (${order.tableLabel || 'Table'}${guestText})!`,
         );
         void showSystemNotification({
-          title: `Waiter Order #${order.orderNumber} Auto-Printed`,
+          title: allowAutoPrint
+            ? `Waiter Order #${order.orderNumber} Auto-Printed`
+            : `New Waiter Order #${order.orderNumber}`,
           body: `${order.tableLabel || 'Dine-In'}${guestText} · Rs ${order.totalPkr} · Waiter: ${order.serverName || 'Staff'}`,
           tag: `order-${order.id}`,
           orderId: order.id,
-          mode: 'admin',
-          url: `./?mode=admin&orderId=${encodeURIComponent(order.id)}`,
+          mode: alertPortalMode,
+          url: `./?mode=${alertPortalMode}&orderId=${encodeURIComponent(order.id)}`,
         });
 
-        // Automatically print Waiter App receipt directly from Admin (also moves status pending -> preparing)
-        void executeDirectPrint(order, 'both');
+        // Automatically print Waiter App receipt only when auto-print is explicitly enabled
+        if (allowAutoPrint) {
+          void executeDirectPrint(order, 'both');
+        }
         continue;
       }
 
@@ -7461,26 +7607,17 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           prev.some((x) => x.id === order.id) ? prev : [order, ...prev].slice(0, 6),
         );
       }
-      const channelLabel = order.channel === 'customer_web' ? 'Online Customer' : 'WhatsApp';
-      const guestBadge = order.orderType === 'dine_in' && order.guestCount ? ` · ${order.guestCount} Guests` : '';
-      pushToast(
-        'info',
-        `New ${channelLabel} Order ${order.orderNumber} (${order.tableLabel || order.customerName || 'Guest'}${guestBadge} · Rs ${order.totalPkr})`,
-      );
-      const locLine = order.deliveryAddress
-        ? `Location: ${order.deliveryAddress}`
-        : order.tableLabel
-          ? `Table: ${order.tableLabel}${guestBadge}`
-          : `Type: ${order.orderType}`;
+      const counterAlert = buildCounterNewOrderNotification(order, alertPortalMode);
+      pushToast('info', counterAlert.title);
       void showSystemNotification({
-        title: `New ${channelLabel} Order #${order.orderNumber} (Rs ${order.totalPkr})`,
-        body: `${order.customerName || order.serverName || 'Customer'}${order.customerPhone ? ` · ${order.customerPhone}` : ''}\n${locLine}\nTap to open & print receipt`,
-        tag: `order-${order.id}`,
+        title: counterAlert.title,
+        body: `${counterAlert.body}\nTap to open order`,
+        tag: counterAlert.tag,
         orderId: order.id,
-        mode: 'admin',
-        url: `./?mode=admin&orderId=${encodeURIComponent(order.id)}`,
+        mode: alertPortalMode,
+        url: counterAlert.url,
       });
-      if (shouldAutoPrint) {
+      if (allowAutoPrint && shouldAutoPrint) {
         const serialStatus = getSerialPrinterStatus();
         if (serialStatus.connected || bridgeOnline) {
           void executeDirectPrint(order, 'both');
@@ -7491,6 +7628,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     disableAutoPrint,
     authReady,
     isAuthorizedAdmin,
+    isCounterAuthorized,
     orders,
     tables,
     settings.autoPrintWebOrders,

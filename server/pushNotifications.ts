@@ -325,6 +325,9 @@ export function buildCustomerPushPayload(params: {
   statusLabel: string;
   title?: string;
   body?: string;
+  riderName?: string;
+  riderPhone?: string;
+  trackingUrl?: string;
 }): {
   title: string;
   body: string;
@@ -337,24 +340,75 @@ export function buildCustomerPushPayload(params: {
   const safeOrderId = String(params.orderId || '').trim().slice(0, 128);
   const rawNum = String(params.orderNumber || safeOrderId).trim().slice(0, 40);
   const orderNum = rawNum.startsWith('#') ? rawNum : `#${rawNum}`;
-  const targetUrl = `/?mode=customer&orderId=${encodeURIComponent(safeOrderId)}`;
+  const targetUrl = String(
+    params.trackingUrl || `/?mode=customer&orderId=${encodeURIComponent(safeOrderId)}`,
+  ).slice(0, 260);
+  const data: Record<string, string> = {
+    eventId: String(params.eventId || '').slice(0, 128),
+    type: params.riderName ? 'customer_rider_assigned' : 'customer_order_update',
+    mode: 'customer',
+    orderId: safeOrderId,
+    orderNumber: orderNum.replace(/^#/, ''),
+    statusLabel: String(params.statusLabel || '').slice(0, 60),
+    targetUrl,
+    url: targetUrl,
+  };
+  if (params.riderName) data.riderName = String(params.riderName).trim().slice(0, 80);
+  if (params.riderPhone) data.riderPhone = String(params.riderPhone).trim().slice(0, 32);
+
   return {
     title: String(params.title || `Order ${orderNum}: ${params.statusLabel}`).slice(0, 140),
     body: String(
       params.body || `Your Dera Shanwari order ${orderNum} is now ${params.statusLabel}. Tap to track live.`,
     ).slice(0, 260),
     targetUrl,
+    data,
+    androidChannelId: 'dera_customer_orders_high',
+    tag: params.riderName ? `customer_rider_${safeOrderId}` : `customer_order_${safeOrderId}`,
+    icon: './branding/customer/customer-icon-192.png',
+  };
+}
+
+export function buildOfferPushPayload(params: {
+  eventId: string;
+  offerId: string;
+  title: string;
+  discountedPricePkr?: number | null;
+  regularPricePkr?: number | null;
+}): {
+  title: string;
+  body: string;
+  targetUrl: string;
+  data: Record<string, string>;
+  androidChannelId: string;
+  tag: string;
+  icon: string;
+} {
+  const safeOfferId = String(params.offerId || '').trim().slice(0, 128);
+  const cleanTitle = String(params.title || 'Special Daily Offer').trim().slice(0, 80);
+  const disc = Math.max(0, Math.round(Number(params.discountedPricePkr) || 0));
+  const reg = Math.max(0, Math.round(Number(params.regularPricePkr) || 0));
+  const pct = reg > disc && disc > 0 ? Math.round(((reg - disc) / reg) * 100) : 0;
+  const priceLine =
+    disc > 0
+      ? `Rs ${disc.toLocaleString('en-PK')}${pct > 0 ? ` (${pct}% OFF)` : ''} — Tap to view & order now!`
+      : `Fresh deal at Dera Shanwari — Tap to view & order now!`;
+  const targetUrl = `/?mode=customer&view=offers`;
+
+  return {
+    title: `New Offer: ${cleanTitle}`.slice(0, 140),
+    body: priceLine.slice(0, 260),
+    targetUrl,
     data: {
-      eventId: String(params.eventId || '').slice(0, 128),
-      type: 'customer_order_update',
+      eventId: String(params.eventId || `offer_${safeOfferId}`).slice(0, 128),
+      type: 'customer_new_offer',
       mode: 'customer',
-      orderId: safeOrderId,
-      orderNumber: orderNum.replace(/^#/, ''),
+      offerId: safeOfferId,
       targetUrl,
       url: targetUrl,
     },
     androidChannelId: 'dera_customer_orders_high',
-    tag: `customer_order_${safeOrderId}`,
+    tag: `customer_offer_${safeOfferId}`,
     icon: './branding/customer/customer-icon-192.png',
   };
 }
@@ -698,6 +752,7 @@ export async function collectActiveTokensForPortal(
     riderId?: string | null;
     riderEmail?: string | null;
     onlyUserEmail?: string | null;
+    onlyUserUid?: string | null;
     extraTokens?: string[];
     verifyUserStillAuthorized?: (email: string, portal: PushPortal) => Promise<boolean>;
   },
@@ -705,6 +760,7 @@ export async function collectActiveTokensForPortal(
   const collected = new Map<string, {email: string; portal: PushPortal}>();
   const normRiderEmail = params.riderEmail?.trim().toLowerCase() || '';
   const normOnlyEmail = params.onlyUserEmail?.trim().toLowerCase() || '';
+  const normOnlyUid = params.onlyUserUid?.trim() || '';
 
   // Hydrate persisted tokens for this portal when Firestore persistence adapter is active
   if (persistenceAdapter) {
@@ -722,7 +778,13 @@ export async function collectActiveTokensForPortal(
 
   for (const rec of memoryTokenRegistry.values()) {
     if (!rec.active || !rec.enabled || rec.portal !== params.portal) continue;
-    if (normOnlyEmail && rec.userEmail !== normOnlyEmail) continue;
+    if (normOnlyUid && normOnlyEmail) {
+      if (rec.userUid !== normOnlyUid && rec.userEmail !== normOnlyEmail) continue;
+    } else if (normOnlyUid) {
+      if (rec.userUid !== normOnlyUid) continue;
+    } else if (normOnlyEmail && rec.userEmail !== normOnlyEmail) {
+      continue;
+    }
     if (params.portal === 'rider' && (params.riderId || normRiderEmail)) {
       const matchesId = Boolean(params.riderId && rec.riderId === params.riderId);
       const matchesEmail = Boolean(normRiderEmail && rec.userEmail === normRiderEmail);
@@ -769,6 +831,7 @@ export async function dispatchPushNotification(params: {
   riderId?: string | null;
   riderEmail?: string | null;
   onlyUserEmail?: string | null;
+  onlyUserUid?: string | null;
   orderId?: string;
   orderNumber?: string;
   orderSource?: string | null;
@@ -806,6 +869,7 @@ export async function dispatchPushNotification(params: {
     riderId: params.riderId,
     riderEmail: params.riderEmail,
     onlyUserEmail: params.onlyUserEmail,
+    onlyUserUid: params.onlyUserUid,
     extraTokens: params.extraTokens,
     verifyUserStillAuthorized: params.verifyUserStillAuthorized,
   });
