@@ -361,3 +361,142 @@ test('Admin Live UI Editor renames, adds, reorders up/down, deletes buttons, and
   state = r5.next;
   assert.deepEqual(state.customer.customButtons.map((b) => b.id), ['btn_pizza']);
 });
+
+test('strict 5-portal AI isolation: sanitizeContextForPortal and detectPortalBoundaryRefusal block sales/admin data on non-Admin portals', async () => {
+  process.env.DERA_SERVER_IMPORT_ONLY = '1';
+  const srv = await import('../../server.ts');
+
+  const sensitiveSnapshot = {
+    orderType: 'delivery',
+    activeTablesCount: 3,
+    menuCatalog: [{ name: 'Chicken Karahi', pkr: 1850 }],
+    orderInsights: { todayTotalOrders: 42, todayRevenuePkr: 98500 },
+    todayRevenuePkr: 98500,
+    totalSales: 98500,
+    inventorySummary: [{ name: 'Flour', stock: 10 }],
+    trainingMemory: ['secret rule'],
+    expenses: 12000,
+    activeDeliveries: [{ orderNumber: 'DS-101', totalPkr: 1550, codAmount: 1550 }],
+  };
+
+  // Counter gets only Counter POS allowlist, zero financial/admin fields
+  const counterCtx = srv.sanitizeContextForPortal('counter', sensitiveSnapshot);
+  assert.equal(counterCtx.orderType, 'delivery');
+  assert.equal(counterCtx.activeTablesCount, 3);
+  assert.equal(counterCtx.orderInsights, undefined);
+  assert.equal(counterCtx.todayRevenuePkr, undefined);
+  assert.equal(counterCtx.totalSales, undefined);
+  assert.equal(counterCtx.inventorySummary, undefined);
+  assert.equal(counterCtx.trainingMemory, undefined);
+  assert.equal(counterCtx.expenses, undefined);
+
+  // Rider strips financial fields even nested inside activeDeliveries
+  const riderCtx = srv.sanitizeContextForPortal('rider', sensitiveSnapshot);
+  const deliveries = riderCtx.activeDeliveries as Array<Record<string, unknown>>;
+  assert.equal(deliveries[0].orderNumber, 'DS-101');
+  assert.equal(deliveries[0].totalPkr, undefined);
+  assert.equal(deliveries[0].codAmount, undefined);
+
+  // Admin keeps executive snapshot
+  const adminCtx = srv.sanitizeContextForPortal('admin', sensitiveSnapshot);
+  assert.ok(adminCtx.orderInsights);
+  assert.ok(adminCtx.inventorySummary);
+
+  // Boundary refusals block sales/revenue/admin questions across all 4 non-admin portals in English & Urdu
+  for (const portal of ['customer', 'counter', 'waiter', 'rider'] as const) {
+    const enRefusal = srv.detectPortalBoundaryRefusal(portal, 'how many total sales today?', 'en');
+    assert.ok(enRefusal, `${portal} must refuse total sales query`);
+    assert.deepEqual(enRefusal.actions, []);
+
+    const urRefusal = srv.detectPortalBoundaryRefusal(portal, 'آج کی کل سیل کتنی ہے؟', 'ur');
+    assert.ok(urRefusal, `${portal} must refuse Urdu total sales query`);
+    assert.deepEqual(urRefusal.actions, []);
+  }
+
+  // Rider also blocks COD / price queries
+  const riderCodRefusal = srv.detectPortalBoundaryRefusal('rider', 'what is the COD cash amount for this order?', 'en');
+  assert.ok(riderCodRefusal);
+  assert.deepEqual(riderCodRefusal.actions, []);
+
+  // Admin is allowed to ask sales questions
+  assert.equal(srv.detectPortalBoundaryRefusal('admin', 'how many total sales today?', 'en'), null);
+
+  // Counter AI still helps with normal POS actions
+  const counterPosHelp = srv.buildFallbackPortalChatResponse('counter', 'print kitchen slip for DS-101', counterCtx, 'en');
+  assert.equal(counterPosHelp.actions[0]?.type, 'kitchen_print');
+});
+
+test('Counter AI board, Table Modal, Kitchen ticket, and Rider header follow screenshot cleanup rules', async () => {
+  const { formatThermalKitchenTicket } = await import('../../src/lib/rawbtPrint.ts');
+
+  const counterSrc = readProjectFile('src/components/CounterApp.tsx');
+  const botSrc = readProjectFile('src/components/PortalAiChatBot.tsx');
+  const tablesSrc = readProjectFile('src/components/CounterTablesPanel.tsx');
+  const riderSrc = readProjectFile('src/components/RiderApp.tsx');
+
+  // Counter AI chat header/board stripped of extra pills, subtitle, and dock tab strip
+  assert.match(botSrc, /counter:\s*\{[\s\S]{0,80}title:\s*'Counter AI',\s*subtitle:\s*''/);
+  assert.doesNotMatch(counterSrc, /Tables:[\s\S]{0,40}Active:/);
+  assert.doesNotMatch(counterSrc, /Autopilot:\s*\{autopilotEnabled/);
+
+  // Counter Tables modal removed Merge and Move Item
+  assert.doesNotMatch(tablesSrc, /<span>Merge<\/span>/);
+  assert.doesNotMatch(tablesSrc, /<span>Move Item<\/span>/);
+
+  // Rider header removed top-right 4-square portal switcher button
+  assert.doesNotMatch(riderSrc, /data-testid="rider-switch-app-btn"/);
+
+  // Kitchen ticket omits Staff: Counter Lead while keeping real waiter name on waiter_app
+  const counterTicket = formatThermalKitchenTicket(
+    {
+      id: 'ord_k1',
+      orderNumber: 'DS-100',
+      channel: 'counter_app',
+      orderType: 'dine_in',
+      tableLabel: 'Table 2',
+      serverName: 'Counter Lead',
+      status: 'preparing',
+      items: [{ lineId: 'l1', itemId: 'i1', name: 'Beef Kabab', quantity: 1, unitPricePkr: 900, lineTotalPkr: 900 }],
+      subtotalPkr: 900,
+      discountPkr: 0,
+      taxPkr: 0,
+      deliveryFeePkr: 0,
+      extraChargesPkr: 0,
+      totalPkr: 900,
+      paidPkr: 0,
+      paymentMethod: 'Cash',
+      paymentStatus: 'unpaid',
+      createdAt: '2026-12-25T10:00:00.000Z',
+      updatedAt: '2026-12-25T10:00:00.000Z',
+    },
+    '80mm',
+  );
+  assert.doesNotMatch(counterTicket, /Staff:/i);
+
+  const waiterTicket = formatThermalKitchenTicket(
+    {
+      id: 'ord_w1',
+      orderNumber: 'DS-101',
+      channel: 'waiter_app',
+      orderType: 'dine_in',
+      tableLabel: 'Table 4',
+      serverName: 'Bilal',
+      status: 'preparing',
+      items: [{ lineId: 'l1', itemId: 'i1', name: 'Chicken Karahi', quantity: 1, unitPricePkr: 1850, lineTotalPkr: 1850 }],
+      subtotalPkr: 1850,
+      discountPkr: 0,
+      taxPkr: 0,
+      deliveryFeePkr: 0,
+      extraChargesPkr: 0,
+      totalPkr: 1850,
+      paidPkr: 0,
+      paymentMethod: 'Cash',
+      paymentStatus: 'unpaid',
+      createdAt: '2026-12-25T10:00:00.000Z',
+      updatedAt: '2026-12-25T10:00:00.000Z',
+    },
+    '80mm',
+  );
+  assert.match(waiterTicket, /Staff:\s+Bilal/);
+});
+

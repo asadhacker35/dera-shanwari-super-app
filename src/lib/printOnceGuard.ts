@@ -86,3 +86,42 @@ export function shouldBlockDuplicatePrint(params: {
   }
   return false;
 }
+
+export function isOrderSlipPrinted(params: {
+  orderId: string;
+  slipType: CounterSlipType;
+  orderRevision?: number | null;
+  kitchenPrintCount?: number | null;
+  customerPrintCount?: number | null;
+  kitchenPrintedRevision?: number | null;
+  customerPrintedRevision?: number | null;
+  lastAddOnId?: string | null;
+  notes?: string | null;
+  storage?: Pick<Storage, 'getItem'> | null;
+}): boolean {
+  const rev = Math.max(1, Math.floor(Number(params.orderRevision) || 1));
+  const printedRev =
+    params.slipType === 'kitchen'
+      ? Number(params.kitchenPrintedRevision || 0)
+      : Number(params.customerPrintedRevision || 0);
+  if (printedRev > 0) {
+    return printedRev >= rev;
+  }
+  const addOnId =
+    params.slipType === 'kitchen' &&
+    params.lastAddOnId &&
+    String(params.notes || '').includes('ADD-ON')
+      ? params.lastAddOnId
+      : undefined;
+  return shouldBlockDuplicatePrint({
+    target: {
+      orderId: params.orderId,
+      slipType: params.slipType,
+      orderRevision: rev,
+      addOnId,
+    },
+    kitchenPrintCount: params.kitchenPrintCount,
+    customerPrintCount: params.customerPrintCount,
+    storage: params.storage,
+  });
+}

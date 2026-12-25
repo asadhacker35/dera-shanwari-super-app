@@ -49,6 +49,7 @@ import {AlertSoundPickerModal} from './AlertSoundPickerModal';
 import {ReceiptPrintPreviewModal} from './ReceiptPrintPreviewModal';
 import {ReceiptScannerModal} from './ReceiptScannerModal';
 import {PortalSwitcherModal} from './PortalSwitcherModal';
+import {PortalExitButton} from './PortalExitButton';
 import {PortalAiChatBot} from './PortalAiChatBot';
 import {
   addNoteToMemory,
@@ -540,7 +541,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     if (syncHealthState.state === 'sync_failed' || Boolean(lastSyncError)) {
       return {
         label: pendingSyncCount > 0 ? `Sync failed (${pendingSyncCount})` : 'Sync failed',
-        shortLabel: 'Sync failed',
+        shortLabel: 'Failed',
         title: `Sync failed${lastSyncError ? `: ${lastSyncError}` : ''} — Click to retry`,
         cls: 'bg-red-50 hover:bg-red-100 dark:bg-rose-500/15 text-red-700 dark:text-rose-300 border-red-300 dark:border-rose-500/40',
         icon: <AlertOctagon className="w-3.5 h-3.5 shrink-0" />,
@@ -991,22 +992,23 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
         {/* Main Content Shell */}
         <div className="flex-1 min-w-0 flex flex-col">
-          {/* Executive 3-Zone Header */}
-          <header className="sticky top-0 z-30 bg-[var(--ds-surface)]/95 backdrop-blur-md border-b border-[var(--ds-border)] px-3 sm:px-5 h-14 flex items-center justify-between gap-2 no-print">
-            {/* Left: Mobile Drawer Toggle + Page Title + Shift */}
-            <div className="flex items-center gap-2.5 min-w-0">
+          {/* Executive 3-Zone Glassmorphic Header */}
+          <header className="sticky top-0 z-30 ds-glass-header border-b px-2.5 sm:px-5 h-14 flex items-center justify-between gap-1.5 sm:gap-2 no-print overflow-hidden">
+            {/* Left: Top-Left Exit Button + Mobile Drawer Toggle + Page Title + Shift */}
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden">
+              <PortalExitButton onClick={onOpenCustomerStorefront} compact />
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(true)}
-                className="lg:hidden h-9 px-2.5 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-[var(--ds-text)] hover:opacity-90 flex items-center gap-1.5 cursor-pointer shrink-0 font-semibold text-xs"
+                className="lg:hidden ds-glass-btn w-9 h-9 sm:w-auto sm:px-2.5 rounded-xl text-[var(--ds-text)] flex items-center justify-center gap-1.5 cursor-pointer shrink-0 font-semibold text-xs"
                 aria-label="Open navigation menu"
               >
                 <Menu className="w-4 h-4 shrink-0" />
-                <span className="hidden xs:inline">Menu</span>
+                <span className="hidden sm:inline">Menu</span>
               </button>
 
-              <div className="min-w-0 flex items-center gap-2.5">
-                <h1 className="text-sm sm:text-base font-bold text-[var(--ds-text)] truncate">
+              <div className="min-w-0 flex items-center gap-2.5 overflow-hidden">
+                <h1 className="text-sm sm:text-base font-bold text-[var(--ds-text)] truncate min-w-0">
                   {currentNav ? t(currentNav.en, currentNav.ur, language) : 'Admin'}
                 </h1>
                 <button
@@ -1021,7 +1023,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             </div>
 
             {/* Right: 6-State Sync Pill + Utilities */}
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -1034,11 +1036,11 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                   }
                 }}
                 title={syncPillMeta.title}
-                className={`h-8 px-2.5 rounded-lg flex items-center justify-center gap-1.5 border text-[11px] font-semibold shrink-0 cursor-pointer transition tabular-nums ${syncPillMeta.cls}`}
+                className={`h-8 max-w-[92px] sm:max-w-none px-2 sm:px-2.5 rounded-lg flex items-center justify-center gap-1 sm:gap-1.5 border text-[11px] font-semibold shrink-0 cursor-pointer transition tabular-nums truncate ${syncPillMeta.cls}`}
               >
                 {syncPillMeta.icon}
-                <span className="hidden sm:inline">{syncPillMeta.label}</span>
-                <span className="sm:hidden">{syncPillMeta.shortLabel}</span>
+                <span className="hidden sm:inline truncate">{syncPillMeta.label}</span>
+                <span className="sm:hidden truncate">{syncPillMeta.shortLabel}</span>
               </button>
 
               {/* Custom Alert Bell & System Notifications */}
@@ -1053,6 +1055,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                   }
                 }}
                 title="Custom Order Notification Sounds & Alerts"
+                aria-label="Custom Order Notification Sounds & Alerts"
                 className={`relative w-8 h-8 rounded-lg border flex items-center justify-center transition cursor-pointer shrink-0 ${
                   notificationPermission === 'granted'
                     ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
@@ -1066,20 +1069,20 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 )}
               </button>
 
-              {/* Quick Riders Management Button */}
+              {/* Quick Riders Management Button (visible md+, accessible via bottom/drawer nav on mobile) */}
               <button
                 type="button"
                 data-testid="admin-header-riders-btn"
                 onClick={() => onSelectTab('riders')}
                 title="Manage Riders (Approve, Edit, Rename, Delete)"
-                className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap ${
+                className={`hidden md:inline-flex h-8 px-2.5 rounded-lg border text-xs font-semibold items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap ${
                   activeTab === 'riders'
                     ? 'bg-[var(--ds-primary)] border-[var(--ds-primary)] text-[var(--ds-primary-text)]'
-                    : 'bg-white dark:bg-slate-800 border-stone-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-[var(--ds-accent)]'
+                    : 'ds-glass-btn text-[var(--ds-text)] hover:border-[var(--ds-accent)]'
                 }`}
               >
                 <Truck className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">Riders</span>
+                <span>Riders</span>
               </button>
 
               {/* Receipt Scanner */}
@@ -1087,7 +1090,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 type="button"
                 onClick={() => setScanReceiptModalOpen(true)}
                 title="Scan / Lookup Receipt Code"
-                className="hidden sm:flex w-8 h-8 rounded-lg bg-white dark:bg-slate-800 border border-stone-200 dark:border-slate-700 hover:bg-stone-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 items-center justify-center transition cursor-pointer shrink-0"
+                aria-label="Scan or Lookup Receipt Code"
+                className="hidden sm:flex ds-glass-btn w-8 h-8 rounded-lg text-[var(--ds-text)] items-center justify-center transition cursor-pointer shrink-0"
               >
                 <QrCode className="w-3.5 h-3.5" />
               </button>
@@ -1099,8 +1103,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                     unlockAudio();
                     playAlertSound('new_order');
                   }}
-                  className="w-8 h-8 rounded-lg bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/40 text-amber-700 dark:text-amber-300 flex items-center justify-center cursor-pointer shrink-0"
+                  className="hidden md:flex w-8 h-8 rounded-lg bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/40 text-amber-700 dark:text-amber-300 items-center justify-center cursor-pointer shrink-0"
                   title="Click once to enable audible kitchen alerts"
+                  aria-label="Enable audible kitchen alerts"
                 >
                   <Volume2 className="w-3.5 h-3.5" />
                 </button>
@@ -1108,14 +1113,15 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
               <ThemeToggleButton
                 defaultMode="light"
-                className="inline-flex items-center justify-center w-8 h-8 rounded-lg border transition cursor-pointer shrink-0 bg-white dark:bg-slate-800 text-slate-700 dark:text-amber-300 border-stone-200 dark:border-slate-700 hover:bg-stone-50 dark:hover:bg-slate-700"
+                className="ds-glass-btn inline-flex items-center justify-center w-8 h-8 rounded-lg transition cursor-pointer shrink-0 text-[var(--ds-text)] dark:text-amber-300"
               />
 
               <button
                 type="button"
                 onClick={() => setLanguage(language === 'en' ? 'ur' : 'en')}
                 title={language === 'en' ? 'Switch to Urdu' : 'Switch to English'}
-                className="h-8 px-2 rounded-lg bg-white dark:bg-slate-800 border border-stone-200 dark:border-slate-700 hover:bg-stone-50 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer shrink-0"
+                aria-label={language === 'en' ? 'Switch to Urdu' : 'Switch to English'}
+                className="ds-glass-btn h-8 px-2 rounded-lg text-xs font-semibold text-[var(--ds-text)] flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer shrink-0"
               >
                 <Languages className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                 <span className="hidden sm:inline">{language === 'en' ? 'اردو' : 'EN'}</span>
@@ -1292,15 +1298,15 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                       onClick={() => onSelectTab(sub.id)}
                       className={`relative min-h-[40px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                         subActive
-                          ? 'text-white'
-                          : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
+                          ? 'ds-pill-active text-white'
+                          : 'ds-glass-btn text-[var(--ds-text-muted)] hover:text-[var(--ds-text)]'
                       }`}
                     >
                       {subActive && (
                         <motion.span
                           layoutId="admin-subtab-active"
                           transition={DS_SPRING_SNAPPY}
-                          className="absolute inset-0 rounded-xl bg-[#E64A19] shadow-xs"
+                          className="absolute inset-0 rounded-xl bg-[var(--ds-accent)] shadow-sm"
                           aria-hidden="true"
                         />
                       )}

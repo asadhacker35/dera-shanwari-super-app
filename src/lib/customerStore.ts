@@ -31,6 +31,8 @@ export interface LocalCustomerOrderSummary {
   deliveryAddress?: string;
   riderId?: string;
   riderName?: string;
+  orderRevision?: number;
+  lastAddOnId?: string;
   createdAt: string;
   pendingSync?: boolean;
 }

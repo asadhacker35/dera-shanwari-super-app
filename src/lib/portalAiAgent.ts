@@ -37,6 +37,8 @@ export interface AgentActionPayload {
   target?: string;
   query?: string;
   itemName?: string;
+  variantName?: string;
+  variantLabel?: string;
   quantity?: number;
   orderType?: 'dine_in' | 'takeaway' | 'delivery';
   customerName?: string;
@@ -214,6 +216,8 @@ export function filterAllowedAgentActions(
       target: typeof obj.target === 'string' ? obj.target.slice(0, 80) : undefined,
       query: typeof obj.query === 'string' ? obj.query.slice(0, 120) : undefined,
       itemName: typeof obj.itemName === 'string' ? obj.itemName.slice(0, 120) : undefined,
+      variantName: typeof obj.variantName === 'string' ? obj.variantName.slice(0, 60) : undefined,
+      variantLabel: typeof obj.variantLabel === 'string' ? obj.variantLabel.slice(0, 60) : undefined,
       quantity:
         typeof obj.quantity === 'number' && Number.isFinite(obj.quantity)
           ? Math.max(1, Math.min(99, Math.round(obj.quantity)))

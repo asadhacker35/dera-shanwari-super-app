@@ -887,6 +887,16 @@ export interface OrderRecord {
   pendingSync?: boolean;
   // Additive unified operational contract fields (backward-compatible)
   operationalState?: OperationalOrderState;
+  operationalMode?: 'ONLINE_AUTOMATED' | 'LOCAL_HUMAN';
+  orderSource?: string;
+  automationState?: string;
+  autoAcceptedAt?: string;
+  kitchenPrintedAt?: string;
+  prepStartedAt?: string;
+  prepTargetMinutes?: number;
+  prepExtendedMinutes?: number;
+  automationException?: string;
+  riderDispatchAttempts?: number;
   paymentState?: PaymentLifecycleState;
   orderRevision?: number;
   offlinePriceSnapshot?: boolean;
@@ -929,6 +939,8 @@ export interface OrderRecord {
   printCount?: number;
   kitchenPrintCount?: number;
   customerPrintCount?: number;
+  kitchenPrintedRevision?: number;
+  customerPrintedRevision?: number;
   lastPrintJobId?: string;
   lastPrintStatus?: 'queued' | 'sent_to_rawbt' | 'printed' | 'failed';
   lastPrintedAt?: string;
@@ -969,6 +981,14 @@ export interface PublicOrderTracking {
   totalPkr: number;
   preparationStartedAt?: string;
   preparationTargetMinutes?: number;
+  prepStartedAt?: string;
+  prepTargetMinutes?: number;
+  prepExtendedMinutes?: number;
+  autoAcceptedAt?: string;
+  kitchenPrintedAt?: string;
+  automationState?: string;
+  automationException?: string;
+  cancelReason?: string;
   readyAt?: string;
   completedAt?: string;
   riderId?: string;

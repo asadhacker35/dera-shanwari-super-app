@@ -4,9 +4,54 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   isValidCanonicalTransition,
+  isValidUuid,
   sanitizeRiderAssignmentRecord,
   toCanonicalOrderStatus,
 } from '../../server/supabaseAdmin.ts';
+
+function stripSqlCommentsAndStrings(sql: string): string {
+  // Remove -- line comments and single-quoted string literals safely for parenthesis balance checks
+  const withoutComments = sql.replace(/--[^\n]*/g, '');
+  return withoutComments.replace(/'(?:''|[^'])*'/g, "''");
+}
+
+function assertBalancedSql(filePath: string, sql: string): void {
+  const dollarMatches = sql.match(/\$\$/g) || [];
+  assert.equal(
+    dollarMatches.length % 2,
+    0,
+    `${filePath} has unbalanced $$ dollar-quoting (${dollarMatches.length} markers)`,
+  );
+
+  const stripped = stripSqlCommentsAndStrings(sql);
+  let depth = 0;
+  for (let i = 0; i < stripped.length; i++) {
+    const ch = stripped[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    assert.ok(depth >= 0, `${filePath} has unmatched closing parenthesis at offset ${i}`);
+  }
+  assert.equal(depth, 0, `${filePath} has unbalanced parentheses (remaining depth=${depth})`);
+}
+
+const REQUIRED_OPERATIONAL_TABLES = [
+  'profiles',
+  'staff_roles',
+  'staff_permissions',
+  'restaurant_settings',
+  'restaurant_tables',
+  'daily_order_counters',
+  'orders',
+  'order_items',
+  'order_status_history',
+  'rider_assignments',
+  'delivery_records',
+  'payments',
+  'print_jobs',
+  'device_tokens',
+  'notifications',
+  'activity_logs',
+];
 
 test('Canonical order status transitions enforce strict forward workflow', () => {
   assert.equal(toCanonicalOrderStatus('new'), 'NEW');
@@ -26,6 +71,13 @@ test('Canonical order status transitions enforce strict forward workflow', () =>
   assert.equal(isValidCanonicalTransition('COMPLETED', 'NEW'), false);
   assert.equal(isValidCanonicalTransition('CANCELLED', 'PREPARING'), false);
   assert.equal(isValidCanonicalTransition('REJECTED', 'READY'), false);
+});
+
+test('UUID validator strictly accepts RFC 4122 UUIDs and rejects Firestore IDs / filter strings', () => {
+  assert.equal(isValidUuid('550e8400-e29b-41d4-a716-446655440000'), true);
+  assert.equal(isValidUuid('ord_1735000000_abc'), false);
+  assert.equal(isValidUuid('1,id.neq.0'), false);
+  assert.equal(isValidUuid(''), false);
 });
 
 test('Rider assignment sanitizer strips all payment, total, and financial fields', () => {
@@ -69,38 +121,79 @@ test('RiderApp hides payment/COD totals and WaiterApp cannot free tables', () =>
   assert.equal(waiterSrc.includes('const canReleaseOccupiedTables = Boolean(isAuthorizedAdmin);'), true);
 });
 
-test('Supabase SQL migrations cover all 14+ tables, RLS, privacy view, and safe transition history', () => {
+test('Repaired SQL migrations fix 42703 firebase_uid FK order, enforce syntax balance, and forbid destructive DDL', () => {
+  const files = [
+    'supabase/migrations/0001_dera_shanwari_core_schema.sql',
+    'supabase/migrations/0002_dera_shanwari_rls_and_security.sql',
+    'supabase/migrations/0003_dera_shanwari_transactional_functions.sql',
+    'supabase/migrations/0004_verification_and_rollback.sql',
+    'supabase/MASTER_DERA_SHANWARI_SETUP.sql',
+  ];
+
+  for (const rel of files) {
+    const sql = fs.readFileSync(path.resolve(rel), 'utf8');
+    assertBalancedSql(rel, sql);
+    const activeSql = stripSqlCommentsAndStrings(sql);
+    assert.equal(/\bDROP\s+TABLE\b/i.test(activeSql), false, `${rel} must never DROP TABLE`);
+    assert.equal(/\bTRUNCATE\s+TABLE\b/i.test(activeSql), false, `${rel} must never TRUNCATE TABLE`);
+    assert.equal(/REFERENCES\s+auth\.users/i.test(activeSql), false, `${rel} must never reference auth.users`);
+  }
+
   const m1 = fs.readFileSync(path.resolve('supabase/migrations/0001_dera_shanwari_core_schema.sql'), 'utf8');
   const m2 = fs.readFileSync(path.resolve('supabase/migrations/0002_dera_shanwari_rls_and_security.sql'), 'utf8');
   const m3 = fs.readFileSync(path.resolve('supabase/migrations/0003_dera_shanwari_transactional_functions.sql'), 'utf8');
 
-  for (const tbl of [
-    'profiles',
-    'staff_roles',
-    'staff_permissions',
-    'restaurant_tables',
-    'orders',
-    'order_items',
-    'order_status_history',
-    'rider_assignments',
-    'payments',
-    'print_jobs',
-    'device_tokens',
-    'notifications',
-    'activity_logs',
-    'restaurant_settings',
-  ]) {
+  // Verify 42703 root-cause fix: profiles.firebase_uid column repair + UNIQUE constraint happen BEFORE any FK references it
+  const alterProfileFirebaseUidIdx = m1.indexOf('ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS firebase_uid text;');
+  const profileUniqueIdx = m1.indexOf('ADD CONSTRAINT profiles_firebase_uid_unique UNIQUE (firebase_uid);');
+  const staffRolesFkIdx = m1.indexOf('FOREIGN KEY (firebase_uid) REFERENCES public.profiles(firebase_uid)');
+
+  assert.ok(alterProfileFirebaseUidIdx > 0, '0001 must repair pre-existing profiles with ADD COLUMN IF NOT EXISTS firebase_uid');
+  assert.ok(profileUniqueIdx > alterProfileFirebaseUidIdx, '0001 must add UNIQUE(firebase_uid) after adding column');
+  assert.ok(staffRolesFkIdx > profileUniqueIdx, '0001 must attach child FKs AFTER profiles(firebase_uid) UNIQUE constraint');
+
+  // Verify all 16 tables exist in 0001 and have RLS enabled in 0002
+  for (const tbl of REQUIRED_OPERATIONAL_TABLES) {
     assert.equal(m1.includes(`CREATE TABLE IF NOT EXISTS public.${tbl}`), true, `Missing table ${tbl} in 0001`);
     assert.equal(m2.includes(`ALTER TABLE public.${tbl} ENABLE ROW LEVEL SECURITY;`), true, `RLS not enabled on ${tbl} in 0002`);
   }
 
+  // Verify security hardening in 0002
+  const activeM2 = stripSqlCommentsAndStrings(m2);
+  assert.equal(/USING\s*\(\s*true\s*\)/i.test(activeM2), false, '0002 must have ZERO unrestricted USING (true) policies');
+  assert.equal(/WITH\s+CHECK\s*\(\s*true\s*\)/i.test(activeM2), false, '0002 must have ZERO unrestricted WITH CHECK (true) policies');
   assert.equal(m2.includes('CREATE OR REPLACE VIEW public.rider_delivery_assignments'), true);
+  assert.equal(m2.includes('WITH (security_invoker = true)'), true, 'rider_delivery_assignments view must use security_invoker = true');
+  assert.equal(m2.includes("SELECT NULLIF(\n    btrim(COALESCE(NULLIF(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub', '')),\n    ''\n  );"), true, 'firebase_uid() must return NULL when unauthenticated');
+
+  // Verify transactional function fixes & RPC privilege lockdown in 0003
   assert.equal(m3.includes('v_prev_status := v_order.status;'), true);
   assert.equal(m3.includes('FORBIDDEN_TABLE_SETTLEMENT'), true);
+  assert.equal(m3.includes('CREATE OR REPLACE FUNCTION public.record_delivery_milestone'), true);
+  assert.equal(m3.includes('REVOKE ALL ON FUNCTION public.settle_table_bill_atomic'), true);
+  assert.equal(m3.includes('GRANT EXECUTE ON FUNCTION public.settle_table_bill_atomic'), true);
+  assert.equal(m3.includes('REVOKE ALL ON FUNCTION public.assign_rider_atomic'), true);
+  assert.equal(m3.includes('REVOKE ALL ON FUNCTION public.transition_order_status'), true);
   assert.equal(m3.includes('supabase_realtime'), true);
+  assert.equal(m3.includes("'delivery_records'"), true);
 });
 
-test('Environment template declares Supabase and Firebase secrets safely without hardcoded values', () => {
+test('MASTER_DERA_SHANWARI_SETUP.sql is a complete consolidated parity mirror of 0001 + 0002 + 0003', () => {
+  const master = fs.readFileSync(path.resolve('supabase/MASTER_DERA_SHANWARI_SETUP.sql'), 'utf8');
+  const m1 = fs.readFileSync(path.resolve('supabase/migrations/0001_dera_shanwari_core_schema.sql'), 'utf8').trim();
+  const m2 = fs.readFileSync(path.resolve('supabase/migrations/0002_dera_shanwari_rls_and_security.sql'), 'utf8').trim();
+  const m3 = fs.readFileSync(path.resolve('supabase/migrations/0003_dera_shanwari_transactional_functions.sql'), 'utf8').trim();
+
+  const idx1 = master.indexOf(m1);
+  const idx2 = master.indexOf(m2);
+  const idx3 = master.indexOf(m3);
+
+  assert.ok(idx1 >= 0, 'MASTER script must contain complete 0001 migration');
+  assert.ok(idx2 > idx1, 'MASTER script must contain complete 0002 migration after 0001');
+  assert.ok(idx3 > idx2, 'MASTER script must contain complete 0003 migration after 0002');
+});
+
+test('Backend router & frontend Supabase client enforce Firebase auth, profile pre-sync, and secret key isolation', () => {
   const envEx = fs.readFileSync(path.resolve('.env.example'), 'utf8');
   assert.equal(envEx.includes('VITE_SUPABASE_URL=""'), true);
   assert.equal(envEx.includes('VITE_SUPABASE_PUBLISHABLE_KEY=""'), true);
@@ -110,4 +203,64 @@ test('Environment template declares Supabase and Firebase secrets safely without
 
   const clientSrc = fs.readFileSync(path.resolve('src/lib/supabaseClient.ts'), 'utf8');
   assert.equal(clientSrc.includes('SUPABASE_SECRET_KEY'), false, 'Secret key must never appear in browser client');
+  assert.equal(clientSrc.includes('SUPABASE_SERVICE_ROLE_KEY'), false, 'Service role key must never appear in browser client');
+
+  const routerSrc = fs.readFileSync(path.resolve('server/supabaseOrdersRouter.ts'), 'utf8');
+  assert.equal(routerSrc.includes('.or(`id.eq.'), false, 'Router must not interpolate user input into PostgREST .or()');
+  assert.equal(routerSrc.includes('ensureSupabaseProfile(sb,'), true, 'Router must auto-ensure profiles row before FK writes');
+  assert.equal(routerSrc.includes("supabaseOrdersRouter.post('/orders', requireAuth"), true);
+  assert.equal(routerSrc.includes("supabaseOrdersRouter.patch('/rider-assignments/:id/status', requireAuth"), true);
+  assert.equal(routerSrc.includes("supabaseOrdersRouter.put('/staff-roles/:firebaseUid', requireAuth"), true);
+  assert.equal(routerSrc.includes("supabaseOrdersRouter.put('/staff-permissions/:firebaseUid', requireAuth"), true);
+
+  const bridgeSrc = fs.readFileSync(path.resolve('src/lib/supabaseRealtimeBridge.ts'), 'utf8');
+  assert.equal(bridgeSrc.includes('recentEventFingerprints'), true, 'Realtime bridge must deduplicate duplicate events');
+  assert.equal(bridgeSrc.includes("table: 'delivery_records'"), true, 'Realtime bridge must subscribe to delivery_records');
 });
+
+test('Order creation & /api/sql operational routes persist to live Supabase and Realtime sync is wired', () => {
+  const serverSrc = fs.readFileSync(path.resolve('server.ts'), 'utf8');
+  assert.equal(serverSrc.includes('upsertSupabaseOrderFromUiRecord'), true);
+  assert.equal(serverSrc.includes('listSupabaseOrdersForUi'), true);
+  assert.equal(serverSrc.includes('nextSupabaseDailyOrderSequence'), true);
+  assert.equal(serverSrc.includes('isSupabaseAdminConfigured()'), true);
+
+  const ctxSrc = fs.readFileSync(path.resolve('src/context/AdminDataContext.tsx'), 'utf8');
+  assert.equal(ctxSrc.includes('subscribeSupabaseOperationalChanges'), true);
+  assert.equal(ctxSrc.includes('supabaseSqlSynced = true'), true);
+});
+
+test('Counter top Tables bar is removed, Exit button is wired across all staff portals, and Light Glassmorphism tokens exist', () => {
+  const counterSrc = fs.readFileSync(path.resolve('src/components/CounterApp.tsx'), 'utf8');
+  assert.equal(counterSrc.includes('renderBumpChips'), false, 'Counter top table bump strip must be removed');
+  assert.equal(counterSrc.includes('Active table bump strip'), false);
+  assert.equal(counterSrc.includes('PortalExitButton'), true);
+
+  for (const rel of [
+    'src/components/AdminLayout.tsx',
+    'src/components/WaiterApp.tsx',
+    'src/components/RiderApp.tsx',
+    'src/components/KitchenDisplayView.tsx',
+    'src/components/staff-ui/StaffLoginShell.tsx',
+  ]) {
+    const src = fs.readFileSync(path.resolve(rel), 'utf8');
+    assert.equal(src.includes('PortalExitButton'), true, `${rel} must include top-left PortalExitButton`);
+  }
+
+  const css = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
+  assert.equal(css.includes('--ds-canvas-gradient:'), true);
+  assert.equal(css.includes('.ds-glass-header'), true);
+  assert.equal(css.includes('.ds-glass-card'), true);
+  assert.equal(css.includes('.ds-glass-btn'), true);
+});
+
+test('All 5 standalone GitHub portal ZIP bundles exist and are strictly isolated and secret-free', () => {
+  const portals = ['customer', 'counter', 'waiter', 'rider', 'admin'];
+  for (const portal of portals) {
+    const zipPath = path.resolve('public', 'downloads', `dera-shanwari-${portal}-github.zip`);
+    assert.equal(fs.existsSync(zipPath), true, `Missing ZIP bundle: ${zipPath}`);
+    const stat = fs.statSync(zipPath);
+    assert.ok(stat.size > 100_000, `${portal} ZIP bundle unexpectedly small (${stat.size} bytes)`);
+  }
+});
+

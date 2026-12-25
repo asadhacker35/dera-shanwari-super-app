@@ -160,6 +160,7 @@ export default function App() {
   const [demoPortal, setDemoPortal] = useState<InternalStaffPortal | null>(() =>
     detectInitialDemoPortal(detectInitialMode()),
   );
+  const [customerSettingsSignal, setCustomerSettingsSignal] = useState(0);
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
 
   useEffect(() => {
@@ -310,6 +311,25 @@ export default function App() {
     }
   };
 
+  const exitToStaffPortalSettings = () => {
+    setDemoPortal(null);
+    if (ENV_APP_MODE === 'dual') {
+      setAppMode('customer');
+      setCustomerSettingsSignal((n) => n + 1);
+      saveLastUsedPortal('customer');
+      syncBrowserUrl('customer', false);
+      return;
+    }
+    // Standalone portal build: redirect to configured Customer storefront Staff Portal Settings if set
+    const customerUrl = (import.meta.env.VITE_CUSTOMER_WEB_URL || '').trim();
+    if (customerUrl) {
+      window.location.href = customerUrl;
+    } else {
+      setAppMode('customer');
+      setCustomerSettingsSignal((n) => n + 1);
+    }
+  };
+
   const quotaBanner = gmpQuotaExceeded ? (
     <div
       role="alert"
@@ -357,7 +377,10 @@ export default function App() {
         <OfflineBanner />
         <Suspense fallback={<PortalLoadingFallback label="Opening kitchen screen..." />}>
           <AdminDataProvider disableAutoPrint>
-            <KitchenDisplayView />
+            <KitchenDisplayView
+              onBackToCustomer={exitToStaffPortalSettings}
+              onSwitchPortal={(portal) => switchMode(portal)}
+            />
           </AdminDataProvider>
         </Suspense>
       </ErrorBoundary>
@@ -370,7 +393,12 @@ export default function App() {
         <OfflineBanner />
         {quotaBanner}
         <Suspense fallback={<PortalLoadingFallback label="Opening Rider app..." />}>
-          <RiderApp onExploreDemo={() => enterDemoPortal('rider')} />
+          <RiderApp
+            onBackToCustomer={exitToStaffPortalSettings}
+            onOpenCustomerMenu={exitToStaffPortalSettings}
+            onSwitchPortal={(portal) => switchMode(portal)}
+            onExploreDemo={() => enterDemoPortal('rider')}
+          />
         </Suspense>
       </ErrorBoundary>
     );
@@ -383,7 +411,11 @@ export default function App() {
         {quotaBanner}
         <Suspense fallback={<PortalLoadingFallback label="Opening Counter POS..." />}>
           <AdminDataProvider disableAutoPrint>
-            <CounterApp onExploreDemo={() => enterDemoPortal('counter')} />
+            <CounterApp
+              onOpenCustomerMenu={exitToStaffPortalSettings}
+              onSwitchPortal={(portal) => switchMode(portal)}
+              onExploreDemo={() => enterDemoPortal('counter')}
+            />
           </AdminDataProvider>
         </Suspense>
       </ErrorBoundary>
@@ -397,7 +429,12 @@ export default function App() {
         {quotaBanner}
         <Suspense fallback={<PortalLoadingFallback label="Opening Waiter terminal..." />}>
           <AdminDataProvider disableAutoPrint>
-            <WaiterApp onExploreDemo={() => enterDemoPortal('waiter')} />
+            <WaiterApp
+              onBackToCustomer={exitToStaffPortalSettings}
+              onOpenCustomerMenu={exitToStaffPortalSettings}
+              onSwitchPortal={(portal) => switchMode(portal)}
+              onExploreDemo={() => enterDemoPortal('waiter')}
+            />
           </AdminDataProvider>
         </Suspense>
       </ErrorBoundary>
@@ -410,7 +447,10 @@ export default function App() {
         <OfflineBanner />
         {quotaBanner}
         <Suspense fallback={<PortalLoadingFallback label="Loading menu..." />}>
-          <CustomerApp onOpenPortal={(portal) => switchMode(portal)} />
+          <CustomerApp
+            onOpenPortal={(portal) => switchMode(portal)}
+            openSettingsSignal={customerSettingsSignal}
+          />
         </Suspense>
       </ErrorBoundary>
     );
@@ -422,7 +462,13 @@ export default function App() {
       {quotaBanner}
       <Suspense fallback={<PortalLoadingFallback label="Opening Admin Center..." />}>
         <AdminDataProvider disableAutoPrint>
-          <AdminAppShell onExploreDemo={() => enterDemoPortal('admin')} />
+          <AdminAppShell
+            onOpenCustomerStorefront={exitToStaffPortalSettings}
+            onOpenCounterApp={() => switchMode('counter')}
+            onOpenRiderApp={() => switchMode('rider')}
+            onSwitchPortal={(portal) => switchMode(portal)}
+            onExploreDemo={() => enterDemoPortal('admin')}
+          />
         </AdminDataProvider>
       </Suspense>
     </ErrorBoundary>

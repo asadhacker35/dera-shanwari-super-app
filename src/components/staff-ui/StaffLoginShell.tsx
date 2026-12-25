@@ -5,9 +5,10 @@
  */
 
 import React from 'react';
-import {ArrowLeft, LogIn, Play} from 'lucide-react';
+import {LogIn, Play} from 'lucide-react';
 import {ThemeSegmentedControl} from '../../design/theme';
 import {isDemoEnabled} from '../../lib/orderFlowHardening';
+import {PortalExitButton} from '../PortalExitButton';
 import {StaffActionButton} from './StaffDesignSystem';
 
 export type InternalStaffPortal = 'admin' | 'counter' | 'waiter' | 'rider';
@@ -66,25 +67,18 @@ export const StaffLoginShell: React.FC<StaffLoginShellProps> = ({
   };
 
   return (
-    <div className="staff-portal-root min-h-screen bg-[var(--ds-bg)] text-[var(--ds-text)] flex flex-col justify-between p-4 sm:p-6">
+    <div className="staff-portal-root ds-glass-canvas min-h-screen text-[var(--ds-text)] flex flex-col justify-between p-4 sm:p-6">
       <div className="w-full max-w-sm mx-auto flex items-center justify-between gap-3 pt-1">
         {onBackToCustomer ? (
-          <button
-            type="button"
-            onClick={onBackToCustomer}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-2 rounded-[var(--ds-radius-control)] text-xs font-medium text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] cursor-pointer"
-          >
-            <ArrowLeft className="w-4 h-4 shrink-0" />
-            <span>Menu</span>
-          </button>
+          <PortalExitButton onClick={onBackToCustomer} compact />
         ) : (
-          <span className="text-xs font-medium text-[var(--ds-text-muted)]">Dera Shanwari</span>
+          <span className="text-xs font-semibold text-[var(--ds-text-muted)]">Dera Shanwari</span>
         )}
         <ThemeSegmentedControl />
       </div>
 
       <main className="w-full max-w-sm mx-auto my-auto py-8">
-        <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-[var(--ds-radius-card)] p-6 sm:p-7 space-y-6 text-center">
+        <div className="ds-glass-card rounded-[20px] p-6 sm:p-7 space-y-6 text-center">
           <div className="flex flex-col items-center gap-3">
             <img
               src={logoSrc}

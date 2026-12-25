@@ -426,10 +426,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
 
       {/* Mobile Tap-to-Open Hub (Zero Long Scrolling on Phones!) */}
       <div className="lg:hidden space-y-3" data-testid="admin-mobile-hub">
-        <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-2xl p-3.5 flex items-center justify-between gap-2">
+        <div className="ds-glass-card rounded-2xl p-3.5 flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-base font-black text-[var(--ds-text)]">Admin Home</div>
-            <div className="text-[11px] text-[var(--ds-text-muted)] truncate">
+            <div className="text-[11px] font-medium text-[var(--ds-text-muted)] truncate">
               {formatPkr(metrics.grossSalesPkr + todayCustomTotals.totalPkr)} sales · {formatPkr(metrics.cashInDrawerPkr)} drawer
             </div>
           </div>
@@ -437,7 +437,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
             <button
               type="button"
               onClick={() => setShowCustomSaleModal(true)}
-              className="min-h-[42px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+              className="min-h-[42px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 cursor-pointer shadow-sm active:scale-[0.98]"
             >
               <Plus className="w-4 h-4" />
               <span>Custom Sale</span>
@@ -449,7 +449,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
           <button
             type="button"
             onClick={() => setMobileSection('hub')}
-            className="w-full min-h-[46px] px-3.5 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs active:scale-[0.98]"
+            className="ds-glass-btn w-full min-h-[46px] px-3.5 rounded-xl text-[var(--ds-text)] text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98]"
           >
             <span>← Back to Admin Home</span>
           </button>
@@ -462,12 +462,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
               transition={{duration: 0.24, delay: 0.02, ease: DS_EASE}}
               whileTap={{scale: 0.96}}
               onClick={() => setMobileSection('money')}
-              className="min-h-[108px] p-4 rounded-2xl bg-[#059669] hover:bg-[#047857] text-white text-left flex flex-col justify-between shadow-sm hover:shadow-md cursor-pointer transition"
+              className="ds-glass-tile ds-glass-tile-emerald min-h-[112px] p-3.5 rounded-2xl text-left flex flex-col justify-between cursor-pointer"
             >
-              <Wallet className="w-6 h-6" />
+              <span className="ds-glass-tile-icon w-9 h-9 rounded-xl bg-emerald-600 text-white inline-flex items-center justify-center shadow-xs">
+                <Wallet className="w-5 h-5" />
+              </span>
               <div>
-                <div className="text-sm font-black">Money &amp; Sales</div>
-                <div className="text-[11px] font-semibold opacity-95 tabular-nums">{formatPkr(metrics.cashInDrawerPkr)} drawer</div>
+                <div className="text-sm font-black tracking-tight">Money &amp; Sales</div>
+                <div className="text-[11px] font-bold opacity-80 tabular-nums">{formatPkr(metrics.cashInDrawerPkr)} drawer</div>
               </div>
             </motion.button>
             <motion.button
@@ -477,12 +479,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
               transition={{duration: 0.24, delay: 0.06, ease: DS_EASE}}
               whileTap={{scale: 0.96}}
               onClick={() => setMobileSection('tables')}
-              className="min-h-[108px] p-4 rounded-2xl bg-[#111827] hover:bg-[#1F2937] dark:bg-white dark:text-[#111827] text-white text-left flex flex-col justify-between shadow-sm hover:shadow-md cursor-pointer transition"
+              className="ds-glass-tile ds-glass-tile-slate min-h-[112px] p-3.5 rounded-2xl text-left flex flex-col justify-between cursor-pointer"
             >
-              <UtensilsCrossed className="w-6 h-6" />
+              <span className="ds-glass-tile-icon w-9 h-9 rounded-xl bg-slate-800 dark:bg-slate-600 text-white inline-flex items-center justify-center shadow-xs">
+                <UtensilsCrossed className="w-5 h-5" />
+              </span>
               <div>
-                <div className="text-sm font-black">Tables Grid</div>
-                <div className="text-[11px] font-semibold opacity-90 tabular-nums">{tableStats.occupied} occupied · {tableStats.free} free</div>
+                <div className="text-sm font-black tracking-tight">Tables Grid</div>
+                <div className="text-[11px] font-bold opacity-80 tabular-nums">{tableStats.occupied} occupied · {tableStats.free} free</div>
               </div>
             </motion.button>
             <motion.button
@@ -492,12 +496,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
               transition={{duration: 0.24, delay: 0.1, ease: DS_EASE}}
               whileTap={{scale: 0.96}}
               onClick={() => setMobileSection('orders')}
-              className="min-h-[108px] p-4 rounded-2xl bg-[#E64A19] hover:bg-[#D84315] text-white text-left flex flex-col justify-between shadow-sm hover:shadow-md cursor-pointer transition"
+              className="ds-glass-tile ds-glass-tile-terracotta min-h-[112px] p-3.5 rounded-2xl text-left flex flex-col justify-between cursor-pointer"
             >
-              <ChefHat className="w-6 h-6" />
+              <span className="ds-glass-tile-icon w-9 h-9 rounded-xl bg-[#D9480F] text-white inline-flex items-center justify-center shadow-xs">
+                <ChefHat className="w-5 h-5" />
+              </span>
               <div>
-                <div className="text-sm font-black">Orders</div>
-                <div className="text-[11px] font-semibold opacity-95 tabular-nums">{metrics.totalCount} today · {metrics.stages.ready} ready</div>
+                <div className="text-sm font-black tracking-tight">Orders</div>
+                <div className="text-[11px] font-bold opacity-80 tabular-nums">{metrics.totalCount} today · {metrics.stages.ready} ready</div>
               </div>
             </motion.button>
             <motion.button
@@ -507,12 +513,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
               transition={{duration: 0.24, delay: 0.14, ease: DS_EASE}}
               whileTap={{scale: 0.96}}
               onClick={() => setMobileSection('staff')}
-              className="min-h-[108px] p-4 rounded-2xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-left flex flex-col justify-between shadow-sm hover:shadow-md cursor-pointer transition"
+              className="ds-glass-tile ds-glass-tile-cobalt min-h-[112px] p-3.5 rounded-2xl text-left flex flex-col justify-between cursor-pointer"
             >
-              <Users className="w-6 h-6" />
+              <span className="ds-glass-tile-icon w-9 h-9 rounded-xl bg-[#2563EB] text-white inline-flex items-center justify-center shadow-xs">
+                <Users className="w-5 h-5" />
+              </span>
               <div>
-                <div className="text-sm font-black">Staff &amp; Riders</div>
-                <div className="text-[11px] font-semibold opacity-95 tabular-nums">{metrics.onlineRiders} riders live</div>
+                <div className="text-sm font-black tracking-tight">Staff &amp; Riders</div>
+                <div className="text-[11px] font-bold opacity-80 tabular-nums">{metrics.onlineRiders} riders live</div>
               </div>
             </motion.button>
           </div>
@@ -523,21 +531,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
             <button
               type="button"
               onClick={() => onNavigate('offers')}
-              className="min-h-[46px] px-2 rounded-xl border border-[#E64A19]/40 bg-[#E64A19]/10 text-[#C2410C] dark:text-[#FB923C] text-xs font-extrabold cursor-pointer active:scale-[0.98]"
+              className="ds-glass-btn min-h-[46px] px-2 rounded-xl border border-[var(--ds-accent)]/35 bg-[var(--ds-accent-soft)] text-[var(--ds-accent-text)] text-xs font-extrabold cursor-pointer active:scale-[0.98]"
             >
               Offers ({metrics.activeOffersCount})
             </button>
             <button
               type="button"
               onClick={() => onNavigate('finance')}
-              className="min-h-[46px] px-2 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] text-xs font-extrabold cursor-pointer active:scale-[0.98]"
+              className="ds-glass-btn min-h-[46px] px-2 rounded-xl text-[var(--ds-text)] text-xs font-extrabold cursor-pointer active:scale-[0.98]"
             >
               Finance
             </button>
             <button
               type="button"
               onClick={() => onNavigate('access_control')}
-              className="min-h-[46px] px-2 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] text-xs font-extrabold cursor-pointer active:scale-[0.98]"
+              className="ds-glass-btn min-h-[46px] px-2 rounded-xl text-[var(--ds-text)] text-xs font-extrabold cursor-pointer active:scale-[0.98]"
             >
               Access
             </button>

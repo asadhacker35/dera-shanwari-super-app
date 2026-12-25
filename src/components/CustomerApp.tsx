@@ -106,7 +106,11 @@ import {
   submitCustomerOrderToServer,
   type ServerOrderCreatePayload,
 } from '../lib/customerOrderClient';
-import {sqlFetchPublicOrderTracking} from '../lib/sqlOrdersClient';
+import {
+  sqlFetchOrders,
+  sqlFetchPublicOrderTracking,
+  sqlMergeCustomerTableItems,
+} from '../lib/sqlOrdersClient';
 import {
   compareDateDesc,
   formatKarachiTime,
@@ -141,6 +145,12 @@ import {
   subscribePublicDailyOffers,
 } from '../lib/offers';
 import {canCustomerCancelOrder, getLocationFreshness} from '../lib/orderStateMachine';
+import {
+  buildCustomerEightStageTracker,
+  computePrepRemainingSeconds,
+  normalizeCanonicalOrderSource,
+  resolveOperationalMode,
+} from '../lib/onlineAutomation';
 import {
   DINE_IN_STATUS_STEPS,
   resolveDineInTrackingStepIndex,
@@ -219,6 +229,7 @@ type PaymentChoice = CustomerPaymentPreference;
 interface CustomerAppProps {
   onOpenAdminPortal?: () => void;
   onOpenPortal?: (portal: PortalKey | 'kitchen') => void;
+  openSettingsSignal?: number;
 }
 
 const DEFAULT_PUBLIC_SETTINGS: Partial<RestaurantSettings> = {
@@ -320,7 +331,11 @@ function formatTableBadgeLabel(rawTable: string): string {
   return /^table\b/i.test(clean) ? clean : `Table ${clean}`;
 }
 
-export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOpenPortal}) => {
+export const CustomerApp: React.FC<CustomerAppProps> = ({
+  onOpenAdminPortal,
+  onOpenPortal,
+  openSettingsSignal = 0,
+}) => {
   const isOnline = useOnlineStatus();
   const initialCatalog = useMemo(() => readPublicCatalogCache(), []);
   const initialQrParam = useMemo(() => parseQrTableFromLocation(), []);
@@ -340,7 +355,17 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
   });
   const [offerSnapshots, setOfferSnapshots] = useState<Record<string, DailyOffer>>({});
 
-  const [view, setView] = useState<CustomerPageView>('home');
+  const [view, setView] = useState<CustomerPageView>(() =>
+    openSettingsSignal > 0 ? 'settings' : 'home',
+  );
+  useEffect(() => {
+    if (openSettingsSignal > 0) {
+      setView('settings');
+      if (typeof window !== 'undefined') {
+        window.scrollTo({top: 0, behavior: 'smooth'});
+      }
+    }
+  }, [openSettingsSignal]);
   const [orderType, setOrderType] = useState<OrderType>(() =>
     initialQrParam ? 'dine_in' : 'delivery',
   );
@@ -383,6 +408,15 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
   const offersBootstrappedRef = useRef(false);
   const seenOfferIdsRef = useRef<Set<string>>(new Set());
   const submitLockRef = useRef(false);
+  const aiPlaceViaChatbotRef = useRef(false);
+  const [trackingClockMs, setTrackingClockMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (view !== 'track') return;
+    setTrackingClockMs(Date.now());
+    const timer = window.setInterval(() => setTrackingClockMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [view]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (fbUser) => {
@@ -1060,6 +1094,62 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     };
   }, [activeTrackOrderId, isOnline, showToast]);
 
+  // Sync signed-in customer's authoritative order history from Supabase
+  useEffect(() => {
+    if (!customerUid || !isOnline) return;
+    let cancelled = false;
+    const syncMySupabaseOrders = async () => {
+      const rows = await sqlFetchOrders({limit: 40});
+      if (!rows || cancelled) return;
+      setOrderHistory((prev) => {
+        const byId = new Map<string, LocalCustomerOrderSummary>();
+        for (const r of rows) {
+          const rec = r as unknown as OrderRecord;
+          if (!rec.id) continue;
+          byId.set(rec.id, {
+            id: rec.id,
+            orderNumber: rec.orderNumber || rec.id,
+            orderType: rec.orderType || 'delivery',
+            tableLabel: rec.tableLabel,
+            paymentMethod: rec.paymentMethod || 'Cash',
+            transactionId: rec.transactionId,
+            totalPkr: Number(rec.totalPkr || 0),
+            status: rec.status || 'new',
+            isServed: rec.isServed,
+            riderId: rec.riderId,
+            riderName: rec.riderName,
+            items: Array.isArray(rec.items) ? rec.items : [],
+            deliveryAddress: rec.deliveryAddress,
+            createdAt: toSafeIsoString(rec.createdAt),
+            pendingSync: false,
+          });
+        }
+        // Preserve any locally queued / pending-sync orders not yet acknowledged
+        for (const local of prev) {
+          if (!byId.has(local.id) && local.pendingSync) {
+            byId.set(local.id, local);
+          }
+        }
+        const merged = Array.from(byId.values()).sort((a, b) => compareDateDesc(a.createdAt, b.createdAt));
+        try {
+          localStorage.setItem('dera_shanwari_customer_orders_v1', JSON.stringify(merged.slice(0, 40)));
+        } catch {
+          // ignore storage quota errors
+        }
+        return merged;
+      });
+    };
+    void syncMySupabaseOrders();
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void syncMySupabaseOrders();
+    }, 12_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [customerUid, isOnline]);
+
   const toggleFavorite = (itemId: string) => {
     setFavorites((prev) => {
       const next = prev.includes(itemId) ? prev.filter((id) => id !== itemId) : [...prev, itemId];
@@ -1593,8 +1683,9 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     showToast('Dine-In cancelled · Switched to Delivery');
   }, []);
 
-  const handlePlaceOrder = async () => {
+  const handlePlaceOrder = async (placeOptions?: {viaChatbot?: boolean}) => {
     if (submitLockRef.current || submitting) return;
+    const isViaChatbot = Boolean(placeOptions?.viaChatbot || view === 'ai_chat');
     setCheckoutError(null);
     if (settings.pauseOnlineOrders) {
       setCheckoutError(
@@ -1725,11 +1816,24 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       source: 'customer_qr',
     }));
 
+    const canonicalOrderSource = normalizeCanonicalOrderSource(
+      isViaChatbot ? 'CUSTOMER_AI_CHATBOT' : 'customer_web',
+      orderType,
+      orderType === 'dine_in' ? resolvedTableId : undefined,
+    );
+    const resolvedOpMode = resolveOperationalMode({
+      orderSource: canonicalOrderSource,
+      orderType,
+      tableId: orderType === 'dine_in' ? resolvedTableId : undefined,
+    });
+
     const cleanOrderDoc: Record<string, unknown> = {
       id: orderId,
       orderNumber,
       idempotencyKey: orderId,
       channel: 'customer_web',
+      orderSource: canonicalOrderSource,
+      operationalMode: resolvedOpMode,
       orderType,
       status: 'pending',
       customerName: effectiveName.slice(0, 120),
@@ -1807,6 +1911,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     const serverOrderPayload = buildServerOrderCreatePayload({
       clientOrderId: orderId,
       orderType,
+      orderSource: canonicalOrderSource,
       customerName: effectiveName.slice(0, 120),
       customerPhone: effectivePhone.slice(0, 32),
       deliveryAddress: orderType === 'delivery' ? savedProfile.address.slice(0, 400) : undefined,
@@ -1860,28 +1965,64 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
             : undefined;
 
         if (ownActiveTableOrder) {
-          const mergedItems = [...ownActiveTableOrder.items, ...taggedItems];
-          const mergedTotal = ownActiveTableOrder.totalPkr + grandTotalPkr;
-          await updateDoc(doc(db, 'orders', ownActiveTableOrder.id), {
-            items: mergedItems,
-            totalPkr: mergedTotal,
-            subtotalPkr: mergedTotal,
-            guestCount: safeGuests,
-            ...(combinedNote ? {notes: combinedNote} : {}),
-            updatedAt: nowIso,
+          console.info('[CustomerCheckout] merging QR table items into Supabase order', {
+            orderId: ownActiveTableOrder.id,
+            tableId: resolvedTableId,
+            addedItems: taggedItems.length,
           });
-          mergedIntoExistingBill = true;
-          finalOrderId = ownActiveTableOrder.id;
-          finalOrderNumber = ownActiveTableOrder.orderNumber;
-          finalTotalPkr = mergedTotal;
-          finalItems = mergedItems;
-          savedOffline = false;
+          const mergeRes = await sqlMergeCustomerTableItems({
+            orderId: ownActiveTableOrder.id,
+            tableId: resolvedTableId,
+            guestCount: safeGuests,
+            notes: combinedNote || undefined,
+            items: taggedItems as unknown as Array<Record<string, unknown>>,
+          });
+          if (mergeRes.ok) {
+            mergedIntoExistingBill = true;
+            finalOrderId = mergeRes.orderId || ownActiveTableOrder.id;
+            finalOrderNumber = mergeRes.orderNumber || ownActiveTableOrder.orderNumber;
+            finalTotalPkr = mergeRes.totalPkr ?? ownActiveTableOrder.totalPkr + grandTotalPkr;
+            finalItems = (mergeRes.items as OrderLineItem[]) || [...ownActiveTableOrder.items, ...taggedItems];
+            savedOffline = false;
+          } else if (mergeRes.fallbackAllowed) {
+            const mergedItems = [...ownActiveTableOrder.items, ...taggedItems];
+            const mergedTotal = ownActiveTableOrder.totalPkr + grandTotalPkr;
+            await updateDoc(doc(db, 'orders', ownActiveTableOrder.id), {
+              items: mergedItems,
+              totalPkr: mergedTotal,
+              subtotalPkr: mergedTotal,
+              guestCount: safeGuests,
+              ...(combinedNote ? {notes: combinedNote} : {}),
+              updatedAt: nowIso,
+            });
+            mergedIntoExistingBill = true;
+            finalOrderId = ownActiveTableOrder.id;
+            finalOrderNumber = ownActiveTableOrder.orderNumber;
+            finalTotalPkr = mergedTotal;
+            finalItems = mergedItems;
+            savedOffline = false;
+          } else {
+            submitLockRef.current = false;
+            setSubmitting(false);
+            setCheckoutError(mergeRes.error || 'Could not add items to active table bill.');
+            return;
+          }
         } else {
-          // Primary production checkout path: Server-authoritative POST /api/orders/create
+          // Primary production checkout path: Server-authoritative POST /api/orders/create -> Supabase
+          console.info('[CustomerCheckout] submitting order to backend', {
+            orderId,
+            orderType,
+            itemCount: cartLines.length,
+          });
           const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
           const serverRes = await submitCustomerOrderToServer(serverOrderPayload, {idToken});
 
           if (serverRes.ok) {
+            console.info('[CustomerCheckout] order confirmed by database', {
+              orderId: serverRes.orderId,
+              orderNumber: serverRes.orderNumber,
+              duplicate: Boolean(serverRes.duplicate),
+            });
             finalOrderId = serverRes.orderId;
             finalOrderNumber = serverRes.orderNumber;
             finalTotalPkr = serverRes.totalPkr;
@@ -1891,9 +2032,10 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
             }
             savedOffline = false;
           } else if (serverRes.offline) {
+            console.warn('[CustomerCheckout] offline during checkout, queueing locally', {orderId});
             savedOffline = true;
           } else if (serverRes.fallbackAllowed) {
-            // Environment without server Admin credentials yet: fallback to direct Firestore while active rules allow it
+            // Static host without server API only
             await setDoc(doc(db, 'orders', orderId), cleanOrderDoc, {merge: true});
             await setDoc(doc(db, 'publicOrderTracking', orderId), trackingDoc, {merge: true}).catch(() => {});
             void triggerNewOrderPushNotification({
@@ -1907,6 +2049,11 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
             savedOffline = false;
           } else {
             // Real server validation, pause, phone block, or rate-limit rejection: surface honestly
+            console.warn('[CustomerCheckout] order rejected by backend', {
+              orderId,
+              statusCode: serverRes.statusCode,
+              error: serverRes.error,
+            });
             submitLockRef.current = false;
             setSubmitting(false);
             setCheckoutError(serverRes.error || 'Could not place order right now. Please check your details.');
@@ -2001,10 +2148,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     if (!aiAutoPlacePendingRef.current) return;
     if (cartLines.length === 0) {
       aiAutoPlacePendingRef.current = false;
+      aiPlaceViaChatbotRef.current = false;
       return;
     }
+    const viaBot = aiPlaceViaChatbotRef.current;
     aiAutoPlacePendingRef.current = false;
-    void handlePlaceOrder();
+    aiPlaceViaChatbotRef.current = false;
+    void handlePlaceOrder({viaChatbot: viaBot});
   }, [aiAutoPlaceTick, cartLines.length]);
 
   const handleCustomerAiActions = async (
@@ -2052,8 +2202,24 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
         const matched = findBestMenuItemMatch(act.itemName, menuItems);
         if (matched) {
           const qty = Math.max(1, act.quantity || 1);
-          addDishSelectionToCart(matched, null, qty);
-          results.push({type: act.type, ok: true, summary: `Added ${qty}× ${matched.name}`});
+          const wantedVar = (act.variantLabel || act.variantName || '').trim().toLowerCase();
+          const selectableOpts = getSelectableDishOptions(matched);
+          const matchedOpt = wantedVar
+            ? selectableOpts.find(
+                (o) =>
+                  o.label.toLowerCase() === wantedVar ||
+                  o.label.toLowerCase().includes(wantedVar) ||
+                  wantedVar.includes(o.label.toLowerCase()),
+              ) || selectableOpts[0]
+            : selectableOpts[0];
+          addDishSelectionToCart(matched, matchedOpt?.variant || null, qty);
+          results.push({
+            type: act.type,
+            ok: true,
+            summary: matchedOpt
+              ? `Added ${qty}× ${matched.name} (${matchedOpt.label})`
+              : `Added ${qty}× ${matched.name}`,
+          });
         } else {
           results.push({type: act.type, ok: false, summary: `"${act.itemName}" not found in menu`});
         }
@@ -2118,6 +2284,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       }
 
       if (act.type === 'place_order') {
+        aiPlaceViaChatbotRef.current = true;
         aiAutoPlacePendingRef.current = true;
         setView('cart');
         setAiAutoPlaceTick((n) => n + 1);
@@ -2164,10 +2331,12 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
           };
           const mergedItems = [...(activeOrd.items || []), newLine];
           const mergedTotal = (Number(activeOrd.totalPkr) || 0) + newLine.lineTotalPkr;
+          const nextRevision = Math.max(1, Math.floor(Number(activeOrd.orderRevision || 1))) + 1;
           await updateDoc(doc(db, 'orders', activeOrd.id), {
             items: mergedItems,
             totalPkr: mergedTotal,
             subtotalPkr: mergedTotal,
+            orderRevision: nextRevision,
             lastAddOnId: addOnId,
             lastAddOnAt: nowIso,
             lastAddOnItems: [newLine],
@@ -2176,7 +2345,15 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
           });
           setOrderHistory((prev) =>
             prev.map((o) =>
-              o.id === activeOrd.id ? {...o, items: mergedItems, totalPkr: mergedTotal} : o,
+              o.id === activeOrd.id
+                ? {
+                    ...o,
+                    items: mergedItems,
+                    totalPkr: mergedTotal,
+                    orderRevision: nextRevision,
+                    lastAddOnId: addOnId,
+                  }
+                : o,
             ),
           );
           showToast(`Added ${qty}× ${matched.name} to #${activeOrd.orderNumber} — Kitchen Add-On KOT triggered!`);
@@ -3405,7 +3582,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
       <div className="space-y-2.5">
         <button
           type="button"
-          onClick={handlePlaceOrder}
+          onClick={() => void handlePlaceOrder()}
           disabled={submitting || cartLines.length === 0}
           className="w-full min-h-[50px] px-5 py-3 rounded-2xl bg-gradient-to-r from-[#EA580C] to-[#DC2626] hover:from-[#DC4D07] hover:to-[#B91C1C] disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-orange-600/20 active:scale-[0.99] transition cursor-pointer"
         >
@@ -3788,17 +3965,70 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                 }
               }}
               portalUiOverrides={normalizePortalUiOverrides(settings?.portalUiOverrides)}
+              customerVisualControls={{
+                menuItems,
+                cartLines,
+                subtotalPkr,
+                deliveryFeePkr,
+                taxPkr,
+                grandTotalPkr,
+                orderType,
+                onChangeOrderType: (t) => setOrderType(t),
+                customerName: (isEditingAddress ? addrForm.name : savedAddress?.name || addrForm.name) || '',
+                customerPhone: (isEditingAddress ? addrForm.phone : savedAddress?.phone || addrForm.phone) || '',
+                deliveryAddress:
+                  (isEditingAddress ? addrForm.address : savedAddress?.address || addrForm.address) || '',
+                paymentMethod,
+                transactionId,
+                hasPaymentProof: Boolean(paymentProofDataUrl),
+                onUpdateCustomerDetails: (patch) => {
+                  if (patch.name !== undefined || patch.phone !== undefined || patch.address !== undefined) {
+                    setAddrForm((prev) => {
+                      const next = {
+                        ...prev,
+                        ...(patch.name !== undefined ? {name: patch.name} : {}),
+                        ...(patch.phone !== undefined ? {phone: patch.phone} : {}),
+                        ...(patch.address !== undefined ? {address: patch.address} : {}),
+                        updatedAt: new Date().toISOString(),
+                      };
+                      if (next.name.trim() && next.phone.trim()) {
+                        writeSavedCustomerAddress(next);
+                        setSavedAddress(next);
+                      }
+                      return next;
+                    });
+                  }
+                  if (patch.paymentMethod !== undefined) {
+                    setPaymentMethod(patch.paymentMethod as PaymentChoice);
+                  }
+                  if (patch.transactionId !== undefined) {
+                    setTransactionId(patch.transactionId);
+                  }
+                },
+                onAddItemWithVariant: (item, variant, qty) => addDishSelectionToCart(item, variant, qty),
+                onAdjustCartLine: (cartKey, delta) => adjustCart(cartKey, delta),
+                onConfirmPlaceOrder: () => handlePlaceOrder({viaChatbot: true}),
+                submittingOrder: submitting,
+                checkoutError,
+              }}
               context={{
                 restaurant: settings?.name || 'Dera Shanwari',
                 categories: categories.slice(0, 20).map((c) => c.name),
                 menuCatalog: menuItems
                   .filter((m) => m.available !== false)
                   .slice(0, 160)
-                  .map((m) => ({
-                    name: m.name,
-                    cat: categories.find((c) => c.id === m.categoryId)?.name || m.primaryCategory || '',
-                    pkr: m.pricePkr,
-                  })),
+                  .map((m) => {
+                    const opts = getSelectableDishOptions(m);
+                    return {
+                      name: m.name,
+                      cat: categories.find((c) => c.id === m.categoryId)?.name || m.primaryCategory || '',
+                      pkr: m.pricePkr,
+                      variants:
+                        opts.length > 0
+                          ? opts.map((o) => ({label: o.label, pkr: o.pricePkr}))
+                          : undefined,
+                    };
+                  }),
                 activeOffers: liveOffers.slice(0, 12).map((o) => ({title: o.title, pkr: o.discountedPricePkr})),
                 customerProfile: {
                   name: (savedAddress?.name || addrForm.name || '').trim() || null,
@@ -4071,6 +4301,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
             onClearLocalProfile={handleDeleteCustomerProfile}
             onOpenPortal={onOpenPortal}
             onOpenAdminPortal={onOpenAdminPortal}
+            autoExpandStaffPortals={openSettingsSignal > 0}
             kitchenModeEnabled={Boolean(settings.kitchenModeEnabled)}
             onShowToast={showToast}
           />
@@ -4216,10 +4447,18 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                     );
                   })()}
 
-                  {/* Step Progress Bar */}
+                  {/* Step Progress Bar: 3-Step Dine-In vs 8-Stage Online Automation Tracker */}
                   {trackedStatus === 'cancelled' ? (
-                    <div className="rounded-2xl bg-rose-50 border border-rose-200 p-4 text-sm font-semibold text-rose-700">
-                      This order was cancelled. Please contact {settings.phone || settings.officialWhatsApp || 'the restaurant'} for assistance.
+                    <div className="rounded-2xl bg-rose-50 border border-rose-200 p-4 text-sm font-semibold text-rose-700 space-y-1">
+                      <div>
+                        This order was cancelled. Please contact{' '}
+                        {settings.phone || settings.officialWhatsApp || 'the restaurant'} for assistance.
+                      </div>
+                      {liveTracking?.cancelReason && (
+                        <div className="text-xs font-bold text-rose-800">
+                          Reason: {liveTracking.cancelReason}
+                        </div>
+                      )}
                     </div>
                   ) : isDineInTrackedOrder ? (
                     <div className="grid grid-cols-3 gap-2" data-testid="dine-in-order-steps">
@@ -4246,28 +4485,97 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                       })}
                     </div>
                   ) : (
-                    <div className="grid grid-cols-5 gap-1 sm:gap-2">
-                      {STATUS_STEPS.map((st, idx) => {
-                        const done = idx <= trackedStepIdx;
+                    <div className="space-y-3" data-testid="customer-eight-stage-tracker">
+                      {(() => {
+                        const stages = buildCustomerEightStageTracker({
+                          status: trackedStatus,
+                          paymentMethod: liveTracking?.paymentMethod || activeOrderSummary.paymentMethod,
+                          paymentStatus: liveTracking?.paymentStatus,
+                          paymentVerificationStatus: liveTracking?.paymentVerificationStatus,
+                          riderId: liveTracking?.riderId,
+                          kitchenPrintedAt: liveTracking?.kitchenPrintedAt,
+                          autoAcceptedAt: liveTracking?.autoAcceptedAt,
+                        });
+                        const prepStart =
+                          liveTracking?.prepStartedAt || liveTracking?.preparationStartedAt;
+                        const prepTarget =
+                          liveTracking?.prepTargetMinutes ?? liveTracking?.preparationTargetMinutes;
+                        const prepStats =
+                          prepStart && (trackedStatus === 'preparing' || trackedStatus === 'accepted')
+                            ? computePrepRemainingSeconds({
+                                prepStartedAt: prepStart,
+                                prepTargetMinutes: prepTarget,
+                                prepExtendedMinutes: liveTracking?.prepExtendedMinutes,
+                                nowMs: trackingClockMs,
+                              })
+                            : null;
+                        const minsRem = prepStats ? Math.floor(prepStats.remainingSeconds / 60) : 0;
+                        const secsRem = prepStats
+                          ? String(prepStats.remainingSeconds % 60).padStart(2, '0')
+                          : '00';
                         return (
-                          <div key={st.key} className="space-y-1.5 sm:space-y-2 text-center min-w-0">
-                            <div
-                              className={`h-2 sm:h-2.5 rounded-full transition-colors ${
-                                done
-                                  ? 'bg-gradient-to-r from-emerald-500 to-teal-500'
-                                  : 'bg-stone-200'
-                              }`}
-                            />
-                            <div
-                              className={`text-[10px] sm:text-[11px] font-bold leading-tight truncate ${
-                                done ? 'text-stone-900' : 'text-stone-400'
-                              }`}
-                            >
-                              {st.label}
+                          <>
+                            <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
+                              {stages.map((st) => (
+                                <div key={st.key} className="space-y-1 text-center min-w-0">
+                                  <div
+                                    className={`h-2 rounded-full transition-colors ${
+                                      st.completed
+                                        ? 'bg-gradient-to-r from-emerald-500 to-teal-500'
+                                        : st.active
+                                          ? 'bg-amber-400 animate-pulse'
+                                          : 'bg-stone-200'
+                                    }`}
+                                  />
+                                  <div
+                                    className={`text-[10px] font-bold leading-tight truncate ${
+                                      st.completed
+                                        ? 'text-stone-950'
+                                        : st.active
+                                          ? 'text-amber-700'
+                                          : 'text-stone-400'
+                                    }`}
+                                  >
+                                    {st.label}
+                                  </div>
+                                </div>
+                              ))}
                             </div>
-                          </div>
+
+                            {prepStats && (
+                              <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                                <span className="inline-flex items-center gap-1.5 font-bold text-amber-900">
+                                  <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                  <span>
+                                    {prepStats.isOverdue
+                                      ? 'Kitchen taking slightly longer — finalizing soon'
+                                      : 'Estimated Kitchen Preparation Countdown'}
+                                  </span>
+                                </span>
+                                {!prepStats.isOverdue && (
+                                  <span className="font-mono font-black text-amber-950 tabular-nums">
+                                    {minsRem}:{secsRem}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
+                            {liveTracking?.automationException &&
+                              liveTracking.automationException !== 'PAYMENT_VERIFICATION_FAILED' && (
+                                <div className="rounded-xl bg-stone-50 border border-stone-200 px-3 py-2 text-[11px] font-semibold text-stone-700 flex items-center gap-1.5">
+                                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                  <span>
+                                    {liveTracking.automationException === 'NO_AVAILABLE_RIDER'
+                                      ? 'Order is ready — assigning nearest online rider right now.'
+                                      : liveTracking.automationException === 'PREP_DELAYED'
+                                        ? 'Kitchen prep extended slightly to ensure fresh quality.'
+                                        : `Status update: ${liveTracking.automationException.replace(/_/g, ' ').toLowerCase()}`}
+                                  </span>
+                                </div>
+                              )}
+                          </>
                         );
-                      })}
+                      })()}
                     </div>
                   )}
 

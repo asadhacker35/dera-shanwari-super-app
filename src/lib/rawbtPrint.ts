@@ -533,8 +533,14 @@ export function formatThermalKitchenTicket(
   if (order.tableLabel) {
     out.push(`Table:  ${order.tableLabel}${order.guestCount ? ` (${order.guestCount} Guests)` : ''}`);
   }
-  if (order.serverName) {
-    out.push(`Staff:  ${order.serverName}`);
+  const cleanServerName = String(order.serverName || '').trim();
+  const isGenericCounterStaff =
+    !cleanServerName ||
+    /counter\s*(lead|operator|staff|cashier)/i.test(cleanServerName) ||
+    order.channel === 'counter_app' ||
+    order.channel === 'pos_walkin';
+  if (!isGenericCounterStaff) {
+    out.push(`Staff:  ${cleanServerName}`);
   }
   out.push(line);
 
@@ -543,7 +549,20 @@ export function formatThermalKitchenTicket(
       ? order.lastAddOnItems
       : order.items || [];
 
-  for (const item of itemsToPrint) {
+  const isDrinkBarLine = (name: string, dept?: string) =>
+    dept === 'Bar Food' ||
+    /\b(drink|cold drink|beverage|shake|juice|tea|chai|coffee|lassi|water|mineral|pepsi|coke|coca|sprite|7up|fanta|dew|sting|marinda|bottle|soda|fresh lime|margarita|raita|salad|bar)\b/i.test(
+      name,
+    );
+
+  const drinkItems = itemsToPrint.filter((item) =>
+    isDrinkBarLine(String(item.name || ''), (item as unknown as {department?: string}).department),
+  );
+  const kitchenItems = itemsToPrint.filter(
+    (item) => !isDrinkBarLine(String(item.name || ''), (item as unknown as {department?: string}).department),
+  );
+
+  const printTicketItem = (item: (typeof itemsToPrint)[number]) => {
     const prefix = options?.isAddOnOnly ? '+ ' : '';
     out.push(...wrap(`${prefix}${item.quantity}x ${item.name}`));
     if (item.modifiers?.length) {
@@ -551,6 +570,21 @@ export function formatThermalKitchenTicket(
     }
     if (item.note) {
       out.push(...wrap(item.note, '  * '));
+    }
+  };
+
+  if (drinkItems.length > 0 && kitchenItems.length > 0) {
+    out.push(center('[ DRINKS / BAR ]'));
+    drinkItems.forEach(printTicketItem);
+    out.push(line);
+    out.push(center('[ KITCHEN ]'));
+    kitchenItems.forEach(printTicketItem);
+  } else {
+    if (drinkItems.length > 0 && kitchenItems.length === 0) {
+      out.push(center('[ DRINKS / BAR TICKET ]'));
+    }
+    for (const item of itemsToPrint) {
+      printTicketItem(item);
     }
   }
 
@@ -1321,17 +1355,33 @@ export async function dispatchRawBtTextPrint(params: {
       if (rawbtTransport === 'bluetooth' && nativeRes) return nativeRes;
     }
 
-    // 2. Fallback: RawBT Wi-Fi Local WebSocket probe in 'auto' mode (fast 600ms timeout)
+    // 2. Fallback: RawBT Wi-Fi Local WebSocket probe in 'auto' mode (fast 220ms probe + negative session cache)
     if (rawbtTransport === 'auto') {
-      const wsRes = await sendToRawBtWifiWebSocket(escPosBytes, 'ws://localhost:40213/', 600);
-      if (wsRes.ok) {
-        return {
-          ok: true,
-          honestStatus: 'sent_to_rawbt',
-          message: 'Sent via RawBT Wi-Fi Local (ws://localhost:40213/) — confirm paper output.',
-        };
+      let skipWsProbe = false;
+      try {
+        const skipUntil = Number(window.sessionStorage.getItem('dera_rawbt_ws_skip_until') || '0');
+        if (Number.isFinite(skipUntil) && skipUntil > Date.now()) {
+          skipWsProbe = true;
+        }
+      } catch {
+        // ignore storage errors
       }
-      lastError = lastError || wsRes.error;
+      if (!skipWsProbe) {
+        const wsRes = await sendToRawBtWifiWebSocket(escPosBytes, 'ws://localhost:40213/', 220);
+        if (wsRes.ok) {
+          return {
+            ok: true,
+            honestStatus: 'sent_to_rawbt',
+            message: 'Sent via RawBT Wi-Fi Local (ws://localhost:40213/) — confirm paper output.',
+          };
+        }
+        try {
+          window.sessionStorage.setItem('dera_rawbt_ws_skip_until', String(Date.now() + 180_000));
+        } catch {
+          // ignore
+        }
+        lastError = lastError || wsRes.error;
+      }
     }
 
     // If native plugin was attempted in 'auto' mode and WS probe also failed, return the native failure honestly
@@ -1747,7 +1797,7 @@ export async function dispatchRawBtPrint(params: {
     updatedAt: nowIso,
   };
 
-  await savePrintHistoryRecord(job);
+  void savePrintHistoryRecord(job).catch(() => {});
 
   return {
     job,

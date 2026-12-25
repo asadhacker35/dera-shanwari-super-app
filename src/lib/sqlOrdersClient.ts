@@ -1,6 +1,24 @@
 import { auth } from '../firebase';
 import { apiUrl } from './apiClient';
+import { ensureSupabaseClient } from './supabaseClient';
+import {
+  buildSupabaseOrderItemsPayload,
+  buildSupabaseOrderUpsertPayload,
+  isHtmlOrProxyInterstitialResponse,
+  isValidUuidString,
+  mapSupabaseRowToUiOrder,
+  sanitizeRiderAssignmentRow,
+  toCanonicalOrderStatus,
+} from './supabaseOrderMapper';
 import type { OrderRecord, PrintJob } from '../types';
+
+export interface SqlClientErrorInfo {
+  status?: number;
+  message?: string;
+  isProxyHtml?: boolean;
+  isTransient?: boolean;
+  needsFirestoreFallback?: boolean;
+}
 
 async function getBearerHeaders(): Promise<Record<string, string>> {
   await auth.authStateReady().catch(() => {});
@@ -17,15 +35,90 @@ async function getBearerHeaders(): Promise<Record<string, string>> {
   return headers;
 }
 
+let lastSqlClientError: SqlClientErrorInfo | null = null;
+
+export function getLastSqlClientError(): SqlClientErrorInfo | null {
+  return lastSqlClientError;
+}
+
+export function isSqlClientTransientError(err: SqlClientErrorInfo | null): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  if (!err) return false;
+  if (err.isTransient || err.isProxyHtml || err.needsFirestoreFallback) return true;
+  if (err.status === undefined) return true;
+  return err.status === 408 || err.status === 429 || err.status >= 502;
+}
+
+function shouldAttemptDirectSupabaseFallback(err: SqlClientErrorInfo | null): boolean {
+  if (!err) return false;
+  if (err.isProxyHtml || err.status === undefined) return true;
+  return err.status === 404 || err.status === 408 || err.status >= 500;
+}
+
 async function fetchJson<T>(path: string, init?: RequestInit): Promise<T | null> {
   try {
-    const resp = await fetch(apiUrl(path), init);
+    const resp = await fetch(apiUrl(path), {
+      credentials: 'same-origin',
+      ...init,
+    });
     const contentType = (resp.headers.get('content-type') || '').toLowerCase();
-    if (!resp.ok || !contentType.includes('application/json')) return null;
-    return (await resp.json()) as T;
-  } catch {
+    if (isHtmlOrProxyInterstitialResponse(contentType, resp.url)) {
+      lastSqlClientError = {
+        status: resp.status,
+        message: 'Preview proxy or static host blocked API JSON response (HTML interstitial)',
+        isProxyHtml: true,
+        isTransient: true,
+        needsFirestoreFallback: true,
+      };
+      return null;
+    }
+    const parsed = (await resp.json()) as T & { error?: string };
+    if (!resp.ok) {
+      const transient = resp.status === 408 || resp.status === 429 || resp.status >= 502;
+      lastSqlClientError = {
+        status: resp.status,
+        message: parsed?.error || `HTTP ${resp.status}`,
+        isTransient: transient,
+      };
+      return null;
+    }
+    lastSqlClientError = null;
+    return parsed;
+  } catch (err) {
+    lastSqlClientError = {
+      message: err instanceof Error ? err.message : 'Network error',
+      isTransient: true,
+      needsFirestoreFallback: true,
+    };
     return null;
   }
+}
+
+async function findDirectSupabaseOrderRow(cleanId: string): Promise<Record<string, unknown> | null> {
+  const sb = await ensureSupabaseClient();
+  if (!sb || !cleanId) return null;
+  if (isValidUuidString(cleanId)) {
+    const { data, error } = await sb
+      .from('orders')
+      .select('*, order_items(*)')
+      .eq('id', cleanId)
+      .maybeSingle();
+    if (!error && data) return data as unknown as Record<string, unknown>;
+  }
+  const { data: byExt, error: extErr } = await sb
+    .from('orders')
+    .select('*, order_items(*)')
+    .eq('external_id', cleanId)
+    .maybeSingle();
+  if (!extErr && byExt) return byExt as unknown as Record<string, unknown>;
+
+  const { data: byIdem, error: idemErr } = await sb
+    .from('orders')
+    .select('*, order_items(*)')
+    .eq('idempotency_key', cleanId)
+    .maybeSingle();
+  if (!idemErr && byIdem) return byIdem as unknown as Record<string, unknown>;
+  return null;
 }
 
 export async function sqlFetchOrders(options?: {
@@ -44,7 +137,126 @@ export async function sqlFetchOrders(options?: {
     method: 'GET',
     headers,
   });
-  return data?.ok && Array.isArray(data.orders) ? data.orders : null;
+  if (data?.ok && Array.isArray(data.orders)) {
+    return data.orders;
+  }
+
+  // Fallback to Direct Supabase PostgREST (Firebase Third-Party Auth JWT + RLS)
+  if (shouldAttemptDirectSupabaseFallback(lastSqlClientError)) {
+    const sb = await ensureSupabaseClient();
+    if (sb) {
+      try {
+        const limit = Math.max(1, Math.min(250, Number(options?.limit) || 150));
+        let query = sb
+          .from('orders')
+          .select('*, order_items(*)')
+          .eq('is_archived', false)
+          .order('created_at', { ascending: false })
+          .limit(limit);
+        if (options?.orderType && ['dine_in', 'takeaway', 'delivery'].includes(options.orderType)) {
+          query = query.eq('order_type', options.orderType);
+        }
+        const { data: sbRows, error: sbErr } = await query;
+        if (!sbErr && Array.isArray(sbRows)) {
+          lastSqlClientError = null;
+          return sbRows.map(
+            (r) => mapSupabaseRowToUiOrder(r as unknown as Record<string, unknown>) as unknown as OrderRecord,
+          );
+        }
+        if (sbErr) {
+          lastSqlClientError = {
+            status: lastSqlClientError?.status,
+            message: sbErr.message || 'Direct Supabase sync requires cloud backup fallback',
+            isProxyHtml: lastSqlClientError?.isProxyHtml,
+            isTransient: true,
+            needsFirestoreFallback: true,
+          };
+        }
+      } catch (err) {
+        lastSqlClientError = {
+          status: lastSqlClientError?.status,
+          message: err instanceof Error ? err.message : 'Direct Supabase fallback unavailable',
+          isProxyHtml: lastSqlClientError?.isProxyHtml,
+          isTransient: true,
+          needsFirestoreFallback: true,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+export async function sqlGetOrder(orderId: string): Promise<OrderRecord | null> {
+  if (!orderId) return null;
+  const headers = await getBearerHeaders();
+  if (!headers.Authorization) return null;
+  const data = await fetchJson<{ ok?: boolean; order?: OrderRecord }>(
+    `/api/sql/orders/${encodeURIComponent(orderId)}`,
+    { method: 'GET', headers },
+  );
+  if (data?.ok && data.order) return data.order;
+
+  if (shouldAttemptDirectSupabaseFallback(lastSqlClientError)) {
+    const row = await findDirectSupabaseOrderRow(orderId);
+    if (row) {
+      lastSqlClientError = null;
+      return mapSupabaseRowToUiOrder(row) as unknown as OrderRecord;
+    }
+  }
+  return null;
+}
+
+export async function sqlMergeCustomerTableItems(payload: {
+  orderId: string;
+  tableId?: string;
+  guestCount?: number;
+  notes?: string;
+  items: Array<Record<string, unknown>>;
+}): Promise<{
+  ok: boolean;
+  fallbackAllowed?: boolean;
+  orderId?: string;
+  orderNumber?: string;
+  totalPkr?: number;
+  items?: OrderRecord['items'];
+  error?: string;
+}> {
+  const headers = await getBearerHeaders();
+  try {
+    const resp = await fetch(apiUrl('/api/orders/merge-table-items'), {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const ct = (resp.headers.get('content-type') || '').toLowerCase();
+    if (isHtmlOrProxyInterstitialResponse(ct, resp.url)) {
+      return { ok: false, fallbackAllowed: true, error: 'Merge endpoint unavailable.' };
+    }
+    const json = (await resp.json()) as {
+      ok?: boolean;
+      fallbackAllowed?: boolean;
+      orderId?: string;
+      orderNumber?: string;
+      totalPkr?: number;
+      items?: OrderRecord['items'];
+      error?: string;
+    };
+    return {
+      ok: Boolean(resp.ok && json.ok),
+      fallbackAllowed: Boolean(json.fallbackAllowed),
+      orderId: json.orderId,
+      orderNumber: json.orderNumber,
+      totalPkr: json.totalPkr,
+      items: json.items,
+      error: json.error,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network error updating table order.',
+    };
+  }
 }
 
 export async function sqlUpsertOrder(
@@ -58,7 +270,46 @@ export async function sqlUpsertOrder(
     headers,
     body: JSON.stringify(order),
   });
-  return Boolean(data?.ok);
+  if (data?.ok) return true;
+
+  if (shouldAttemptDirectSupabaseFallback(lastSqlClientError)) {
+    const sb = await ensureSupabaseClient();
+    if (sb) {
+      try {
+        const existing = await findDirectSupabaseOrderRow(orderId);
+        const { rowPayload, legacyPayload } = buildSupabaseOrderUpsertPayload(orderId, order, existing);
+        const executeWrite = (payload: Record<string, unknown>) =>
+          existing?.id
+            ? sb.from('orders').update(payload).eq('id', existing.id).select('id').single()
+            : sb.from('orders').upsert(payload, { onConflict: 'idempotency_key' }).select('id').single();
+        let saved = await executeWrite(rowPayload);
+        if (saved.error && /23514|42703|PGRST204|order_source|operational_mode|automation_state/i.test(`${saved.error.code || ''} ${saved.error.message || ''}`)) {
+          saved = await executeWrite(legacyPayload);
+        }
+        if (!saved.error && saved.data?.id) {
+          const sbOrderId = String(saved.data.id);
+          const itemRows = buildSupabaseOrderItemsPayload(sbOrderId, order.items);
+          if (itemRows.length > 0 && (!existing || order.syncOrderItems === true)) {
+            await sb.from('order_items').insert(itemRows).then(() => {});
+          }
+          lastSqlClientError = null;
+          return true;
+        }
+        if (saved.error) {
+          lastSqlClientError = {
+            status: lastSqlClientError?.status,
+            message: saved.error.message || 'Supabase direct write requires cloud fallback',
+            isProxyHtml: lastSqlClientError?.isProxyHtml,
+            isTransient: true,
+            needsFirestoreFallback: true,
+          };
+        }
+      } catch {
+        // Keep lastSqlClientError marked transient for Firestore fallback + offline queue
+      }
+    }
+  }
+  return false;
 }
 
 export async function sqlPatchOrder(
@@ -72,7 +323,34 @@ export async function sqlPatchOrder(
     headers,
     body: JSON.stringify(patch),
   });
-  return Boolean(data?.ok);
+  if (data?.ok) return true;
+
+  if (shouldAttemptDirectSupabaseFallback(lastSqlClientError)) {
+    const sb = await ensureSupabaseClient();
+    if (sb) {
+      try {
+        const existing = await findDirectSupabaseOrderRow(orderId);
+        if (existing?.id) {
+          const { rowPayload, legacyPayload } = buildSupabaseOrderUpsertPayload(orderId, patch, existing);
+          if (patch.status) {
+            rowPayload.status = toCanonicalOrderStatus(patch.status);
+            legacyPayload.status = rowPayload.status;
+          }
+          let upd = await sb.from('orders').update(rowPayload).eq('id', existing.id);
+          if (upd.error && /23514|42703|PGRST204|order_source|operational_mode|automation_state/i.test(`${upd.error.code || ''} ${upd.error.message || ''}`)) {
+            upd = await sb.from('orders').update(legacyPayload).eq('id', existing.id);
+          }
+          if (!upd.error) {
+            lastSqlClientError = null;
+            return true;
+          }
+        }
+      } catch {
+        // fall through to Firestore mirror + offline queue
+      }
+    }
+  }
+  return false;
 }
 
 export async function sqlDeleteOrder(orderId: string): Promise<boolean> {
@@ -82,7 +360,28 @@ export async function sqlDeleteOrder(orderId: string): Promise<boolean> {
     method: 'DELETE',
     headers,
   });
-  return Boolean(data?.ok);
+  if (data?.ok) return true;
+
+  if (shouldAttemptDirectSupabaseFallback(lastSqlClientError)) {
+    const sb = await ensureSupabaseClient();
+    if (sb) {
+      try {
+        const existing = await findDirectSupabaseOrderRow(orderId);
+        if (!existing?.id) {
+          lastSqlClientError = null;
+          return true;
+        }
+        const { error } = await sb.from('orders').delete().eq('id', existing.id);
+        if (!error) {
+          lastSqlClientError = null;
+          return true;
+        }
+      } catch {
+        // fall through
+      }
+    }
+  }
+  return false;
 }
 
 export async function sqlAddOrderEvent(
@@ -100,7 +399,35 @@ export async function sqlAddOrderEvent(
       body: JSON.stringify({ ...eventData, id: eventId }),
     },
   );
-  return Boolean(data?.ok);
+  if (data?.ok) return true;
+
+  if (shouldAttemptDirectSupabaseFallback(lastSqlClientError)) {
+    const sb = await ensureSupabaseClient();
+    if (sb) {
+      try {
+        const orderRow = orderId ? await findDirectSupabaseOrderRow(orderId) : null;
+        if (orderRow?.id) {
+          const { error } = await sb.from('order_status_history').insert({
+            order_id: orderRow.id,
+            previous_status: orderRow.status ? String(orderRow.status) : null,
+            new_status: String(eventData.eventType || eventData.status || orderRow.status || 'UPDATED'),
+            actor_firebase_uid: eventData.actorUid ? String(eventData.actorUid).slice(0, 120) : null,
+            actor_role: eventData.actorRole ? String(eventData.actorRole).slice(0, 40) : 'staff',
+            actor_name: eventData.actorName ? String(eventData.actorName).slice(0, 120) : null,
+            reason: eventData.note ? String(eventData.note).slice(0, 240) : null,
+            metadata: eventData,
+          });
+          if (!error) {
+            lastSqlClientError = null;
+            return true;
+          }
+        }
+      } catch {
+        // fall through
+      }
+    }
+  }
+  return false;
 }
 
 export async function sqlFetchPublicOrderTracking(
@@ -111,7 +438,16 @@ export async function sqlFetchPublicOrderTracking(
     `/api/sql/orders/${encodeURIComponent(orderId)}/tracking`,
     { method: 'GET' },
   );
-  return data?.ok && data.tracking ? data.tracking : null;
+  if (data?.ok && data.tracking) return data.tracking;
+
+  if (shouldAttemptDirectSupabaseFallback(lastSqlClientError)) {
+    const row = await findDirectSupabaseOrderRow(orderId);
+    if (row) {
+      lastSqlClientError = null;
+      return mapSupabaseRowToUiOrder(row);
+    }
+  }
+  return null;
 }
 
 export async function sqlFetchRiderAssignments(
@@ -124,7 +460,148 @@ export async function sqlFetchRiderAssignments(
     `/api/sql/rider-assignments${qs}`,
     { method: 'GET', headers },
   );
-  return data?.ok && Array.isArray(data.assignments) ? data.assignments : null;
+  if (data?.ok && Array.isArray(data.assignments)) return data.assignments;
+
+  if (shouldAttemptDirectSupabaseFallback(lastSqlClientError)) {
+    const sb = await ensureSupabaseClient();
+    if (sb) {
+      try {
+        let query = sb
+          .from('rider_delivery_assignments')
+          .select('*')
+          .order('assigned_at', { ascending: false })
+          .limit(100);
+        if (riderId && riderId.trim()) {
+          query = query.eq('rider_firebase_uid', riderId.trim());
+        }
+        const { data: sbRows, error } = await query;
+        if (!error && Array.isArray(sbRows)) {
+          lastSqlClientError = null;
+          return sbRows.map((r) => sanitizeRiderAssignmentRow(r as Record<string, unknown>));
+        }
+      } catch {
+        // fall through to Firestore fallback
+      }
+    }
+  }
+  return null;
+}
+
+function normalizeRiderAssignmentStatusForDb(raw: unknown): string {
+  const val = String(raw || 'assigned').trim().toLowerCase();
+  if (['assigned', 'accepted', 'picked_up', 'delivered', 'failed', 'declined', 'cancelled'].includes(val)) {
+    return val;
+  }
+  if (val === 'delivery_failed') return 'failed';
+  if (val === 'arrived_restaurant') return 'accepted';
+  if (val === 'arrived_customer' || val === 'on_way' || val === 'out_for_delivery') return 'picked_up';
+  return 'assigned';
+}
+
+function inferOrderIdFromAssignment(assignmentId: string, payload: Record<string, unknown>): string {
+  const direct = String(payload.orderId || payload.order_id || '').trim();
+  if (direct) return direct;
+  const cleanAssign = String(assignmentId || '').trim();
+  if (cleanAssign.startsWith('assign_')) return cleanAssign.slice(7);
+  return '';
+}
+
+async function directUpsertOrPatchRiderAssignment(
+  assignmentId: string,
+  payload: Record<string, unknown>,
+  orderPatch?: Record<string, unknown>,
+): Promise<boolean> {
+  const sb = await ensureSupabaseClient();
+  if (!sb) return false;
+  try {
+    const rawOrderId = inferOrderIdFromAssignment(assignmentId, payload);
+    const orderRow = rawOrderId ? await findDirectSupabaseOrderRow(rawOrderId) : null;
+    const riderUid = String(payload.riderId || payload.riderFirebaseUid || payload.rider_firebase_uid || '').trim();
+    let assignOk = false;
+
+    if (orderRow?.id && riderUid) {
+      const { error } = await sb
+        .from('rider_assignments')
+        .upsert(
+          {
+            order_id: orderRow.id,
+            order_number: String(payload.orderNumber || orderRow.order_number || ''),
+            rider_firebase_uid: riderUid,
+            rider_name: payload.riderName ? String(payload.riderName).slice(0, 120) : null,
+            rider_phone: payload.riderPhone ? String(payload.riderPhone).slice(0, 40) : null,
+            customer_name: payload.customerName
+              ? String(payload.customerName).slice(0, 120)
+              : (orderRow.customer_name ?? null),
+            customer_phone: payload.customerPhone
+              ? String(payload.customerPhone).slice(0, 40)
+              : (orderRow.customer_phone ?? null),
+            delivery_address: payload.deliveryAddress
+              ? String(payload.deliveryAddress).slice(0, 300)
+              : (orderRow.delivery_address ?? null),
+            delivery_instructions: payload.deliveryInstructions
+              ? String(payload.deliveryInstructions).slice(0, 240)
+              : (orderRow.delivery_instructions ?? null),
+            status: normalizeRiderAssignmentStatusForDb(payload.status),
+            failure_reason: payload.failureReason ? String(payload.failureReason).slice(0, 240) : null,
+            decline_reason: payload.declineReason ? String(payload.declineReason).slice(0, 240) : null,
+            ...(payload.acceptedAt ? { accepted_at: String(payload.acceptedAt) } : {}),
+            ...(payload.pickedUpAt ? { picked_up_at: String(payload.pickedUpAt) } : {}),
+            ...(payload.deliveredAt ? { delivered_at: String(payload.deliveredAt) } : {}),
+          },
+          { onConflict: 'order_id,rider_firebase_uid' },
+        );
+      if (!error) assignOk = true;
+    } else if (isValidUuidString(assignmentId) || orderRow?.id) {
+      const patchFields: Record<string, unknown> = {
+        ...(payload.status !== undefined ? { status: normalizeRiderAssignmentStatusForDb(payload.status) } : {}),
+        ...(payload.failureReason !== undefined
+          ? { failure_reason: payload.failureReason ? String(payload.failureReason).slice(0, 240) : null }
+          : {}),
+        ...(payload.declineReason !== undefined
+          ? { decline_reason: payload.declineReason ? String(payload.declineReason).slice(0, 240) : null }
+          : {}),
+        ...(payload.acceptedAt ? { accepted_at: String(payload.acceptedAt) } : {}),
+        ...(payload.pickedUpAt ? { picked_up_at: String(payload.pickedUpAt) } : {}),
+        ...(payload.deliveredAt ? { delivered_at: String(payload.deliveredAt) } : {}),
+      };
+      if (Object.keys(patchFields).length > 0) {
+        const q = isValidUuidString(assignmentId)
+          ? sb.from('rider_assignments').update(patchFields).eq('id', assignmentId)
+          : sb.from('rider_assignments').update(patchFields).eq('order_id', String(orderRow!.id));
+        const { error } = await q;
+        if (!error) assignOk = true;
+      } else {
+        assignOk = true;
+      }
+    }
+
+    let orderOk = !orderPatch;
+    if (orderPatch && rawOrderId) {
+      if (orderRow?.id) {
+        const { rowPayload, legacyPayload } = buildSupabaseOrderUpsertPayload(rawOrderId, orderPatch, orderRow);
+        if (orderPatch.status) {
+          rowPayload.status = toCanonicalOrderStatus(orderPatch.status);
+          legacyPayload.status = rowPayload.status;
+        }
+        let upd = await sb.from('orders').update(rowPayload).eq('id', orderRow.id);
+        if (upd.error && /23514|42703|PGRST204|order_source|operational_mode|automation_state/i.test(`${upd.error.code || ''} ${upd.error.message || ''}`)) {
+          upd = await sb.from('orders').update(legacyPayload).eq('id', orderRow.id);
+        }
+        orderOk = !upd.error;
+      }
+    }
+
+    if (assignOk && orderOk) {
+      lastSqlClientError = null;
+      return true;
+    }
+    if (orderPatch && orderOk && !orderRow?.id) {
+      return false;
+    }
+    return assignOk && orderOk;
+  } catch {
+    return false;
+  }
 }
 
 export async function sqlUpsertRiderAssignment(
@@ -141,7 +618,13 @@ export async function sqlUpsertRiderAssignment(
       body: JSON.stringify(payload),
     },
   );
-  return Boolean(data?.ok);
+  if (data?.ok) return true;
+
+  if (shouldAttemptDirectSupabaseFallback(lastSqlClientError)) {
+    const directOk = await directUpsertOrPatchRiderAssignment(assignmentId, payload);
+    if (directOk) return true;
+  }
+  return false;
 }
 
 export async function sqlPatchRiderAssignment(
@@ -159,7 +642,13 @@ export async function sqlPatchRiderAssignment(
       body: JSON.stringify({ ...payload, ...(orderPatch ? { orderPatch } : {}) }),
     },
   );
-  return Boolean(data?.ok);
+  if (data?.ok) return true;
+
+  if (shouldAttemptDirectSupabaseFallback(lastSqlClientError)) {
+    const directOk = await directUpsertOrPatchRiderAssignment(assignmentId, payload, orderPatch);
+    if (directOk) return true;
+  }
+  return false;
 }
 
 export async function sqlFetchPrintJobs(limit = 60): Promise<PrintJob[] | null> {
@@ -169,7 +658,37 @@ export async function sqlFetchPrintJobs(limit = 60): Promise<PrintJob[] | null> 
     `/api/sql/print-jobs?limit=${limit}`,
     { method: 'GET', headers },
   );
-  return data?.ok && Array.isArray(data.printJobs) ? data.printJobs : null;
+  if (data?.ok && Array.isArray(data.printJobs)) return data.printJobs;
+
+  if (shouldAttemptDirectSupabaseFallback(lastSqlClientError)) {
+    const sb = await ensureSupabaseClient();
+    if (sb) {
+      try {
+        const { data: rows, error } = await sb
+          .from('print_jobs')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(Math.max(1, Math.min(200, Number(limit) || 60)));
+        if (!error && Array.isArray(rows)) {
+          lastSqlClientError = null;
+          return rows.map((row) => ({
+            ...(row.payload && typeof row.payload === 'object'
+              ? (row.payload as Record<string, unknown>)
+              : {}),
+            id: String(row.idempotency_key || row.id || ''),
+            orderId: String(row.order_id || (row.payload as Record<string, unknown>)?.orderId || ''),
+            orderNumber: String(row.order_number || ''),
+            jobType: String(row.job_type || 'kitchen_ticket'),
+            status: String(row.status || 'printed'),
+            createdAt: String(row.created_at || ''),
+          })) as unknown as PrintJob[];
+        }
+      } catch {
+        // fall through
+      }
+    }
+  }
+  return null;
 }
 
 export async function sqlUpsertPrintJob(
@@ -186,5 +705,54 @@ export async function sqlUpsertPrintJob(
       body: JSON.stringify(payload),
     },
   );
-  return Boolean(data?.ok);
+  if (data?.ok) return true;
+
+  if (shouldAttemptDirectSupabaseFallback(lastSqlClientError)) {
+    const sb = await ensureSupabaseClient();
+    if (sb) {
+      try {
+        const rawType = String(payload.jobType || payload.type || 'kitchen_ticket').trim().toLowerCase();
+        const jobType = [
+          'kitchen_ticket',
+          'kitchen_addon',
+          'customer_bill',
+          'table_bill',
+          'takeaway_receipt',
+          'delivery_receipt',
+        ].includes(rawType)
+          ? rawType
+          : rawType.includes('bill') || rawType.includes('customer')
+            ? 'customer_bill'
+            : 'kitchen_ticket';
+        const rawOrderId = String(payload.orderId || '').trim();
+        const orderRow = rawOrderId ? await findDirectSupabaseOrderRow(rawOrderId) : null;
+        const { error } = await sb
+          .from('print_jobs')
+          .upsert(
+            {
+              idempotency_key: String(jobId || `pj_${Date.now()}`).slice(0, 120),
+              order_id: orderRow?.id ?? null,
+              order_number: payload.orderNumber ? String(payload.orderNumber).slice(0, 40) : (orderRow?.order_number ?? null),
+              job_type: jobType,
+              printer_channel: 'rawbt',
+              status: ['queued', 'printing', 'printed', 'failed'].includes(String(payload.status || ''))
+                ? String(payload.status)
+                : 'printed',
+              requested_by_uid: payload.actorUid ? String(payload.actorUid).slice(0, 120) : null,
+              requested_by_name: payload.actorName ? String(payload.actorName).slice(0, 120) : null,
+              payload,
+              printed_at: new Date().toISOString(),
+            },
+            { onConflict: 'idempotency_key' },
+          );
+        if (!error) {
+          lastSqlClientError = null;
+          return true;
+        }
+      } catch {
+        // fall through
+      }
+    }
+  }
+  return false;
 }

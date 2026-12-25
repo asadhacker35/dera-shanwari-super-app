@@ -6,6 +6,7 @@ import {ThemeSegmentedControl} from '../design/theme';
 import {computeStartPreparingPatch} from '../lib/orderFlowHardening';
 import {StaffLoginShell} from './staff-ui/StaffLoginShell';
 import {StaffLoadingScreen} from './staff-ui/StaffDesignSystem';
+import {PortalExitButton} from './PortalExitButton';
 import {PortalSwitcherModal} from './PortalSwitcherModal';
 import type {PortalKey} from '../types';
 
@@ -107,9 +108,10 @@ export const KitchenDisplayView: React.FC<{
   };
 
   return (
-    <div className="min-h-screen bg-[var(--ds-bg)] text-[var(--ds-text)] flex flex-col">
-      <header className="sticky top-0 z-20 h-14 px-4 bg-[var(--ds-surface)] border-b border-[var(--ds-border)] flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
+    <div className="staff-portal-root ds-glass-canvas min-h-screen text-[var(--ds-text)] flex flex-col">
+      <header className="sticky top-0 z-20 h-14 px-3 sm:px-4 ds-glass-header border-b flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2 min-w-0">
+          <PortalExitButton onClick={onBackToCustomer} compact />
           <ChefHat className="w-5 h-5 text-[var(--ds-accent-text)] shrink-0" />
           <h1 className="text-base font-semibold truncate">Kitchen</h1>
           <span className="text-xs text-[var(--ds-text-muted)] tabular-nums">

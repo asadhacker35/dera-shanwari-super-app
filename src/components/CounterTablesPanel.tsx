@@ -5,7 +5,6 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
-  GitMerge,
   Minus,
   Plus,
   Printer,
@@ -33,7 +32,7 @@ import type {
   OrderRecord,
 } from '../types';
 import {formatPkr} from '../lib/format';
-import {hasSlipPrintedOnce} from '../lib/printOnceGuard';
+import {isOrderSlipPrinted} from '../lib/printOnceGuard';
 import {
   buildOrphanRepairPlan,
   canPerformTableAction,
@@ -1088,19 +1087,24 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                       </button>
                     )}
                     {(() => {
-                      const ordDocId = activeState.activeOrder!.firestoreDocId || activeState.activeOrder!.id;
-                      const kotPrinted =
-                        hasSlipPrintedOnce({
-                          orderId: ordDocId,
-                          slipType: 'kitchen',
-                          orderRevision: activeState.activeOrder!.orderRevision || 1,
-                        }) || Number(activeState.activeOrder!.kitchenPrintCount || 0) > 0;
-                      const billPrinted =
-                        hasSlipPrintedOnce({
-                          orderId: ordDocId,
-                          slipType: 'bill',
-                          orderRevision: activeState.activeOrder!.orderRevision || 1,
-                        }) || Number(activeState.activeOrder!.customerPrintCount || 0) > 0;
+                      const activeOrd = activeState.activeOrder!;
+                      const ordDocId = activeOrd.firestoreDocId || activeOrd.id;
+                      const kotPrinted = isOrderSlipPrinted({
+                        orderId: ordDocId,
+                        slipType: 'kitchen',
+                        orderRevision: activeOrd.orderRevision,
+                        kitchenPrintCount: activeOrd.kitchenPrintCount,
+                        kitchenPrintedRevision: activeOrd.kitchenPrintedRevision,
+                        lastAddOnId: activeOrd.lastAddOnId,
+                        notes: activeOrd.notes,
+                      });
+                      const billPrinted = isOrderSlipPrinted({
+                        orderId: ordDocId,
+                        slipType: 'bill',
+                        orderRevision: activeOrd.orderRevision,
+                        customerPrintCount: activeOrd.customerPrintCount,
+                        customerPrintedRevision: activeOrd.customerPrintedRevision,
+                      });
                       return (
                         <>
                           <button
@@ -1160,7 +1164,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                           Bump Table
                         </button>
                       </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                      <div className="grid grid-cols-2 gap-1.5">
                         <button
                           type="button"
                           onClick={() => setSubMode('transfer')}
@@ -1169,16 +1173,6 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                           <ArrowRightLeft className="w-3 h-3" />
                           <span>Transfer</span>
                         </button>
-                        {can('merge') && (
-                          <button
-                            type="button"
-                            onClick={() => setSubMode('merge')}
-                            className={`py-2 rounded-lg border font-bold flex items-center justify-center gap-1 cursor-pointer ${btnNeutral}`}
-                          >
-                            <GitMerge className="w-3 h-3" />
-                            <span>Merge</span>
-                          </button>
-                        )}
                         {can('split_bill') && (
                           <button
                             type="button"
@@ -1187,16 +1181,6 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                           >
                             <Scissors className="w-3 h-3" />
                             <span>Split</span>
-                          </button>
-                        )}
-                        {can('move_item') && (
-                          <button
-                            type="button"
-                            onClick={() => setSubMode('move_item')}
-                            className={`py-2 rounded-lg border font-bold flex items-center justify-center gap-1 cursor-pointer ${btnNeutral}`}
-                          >
-                            <ArrowRightLeft className="w-3 h-3" />
-                            <span>Move Item</span>
                           </button>
                         )}
                       </div>

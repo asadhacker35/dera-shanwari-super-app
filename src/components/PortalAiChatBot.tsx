@@ -10,18 +10,23 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  CreditCard,
   ImagePlus,
   Loader2,
+  MapPin,
   Mic,
+  Minus,
   Plus,
   RefreshCw,
   RotateCcw,
   Send,
   ShieldCheck,
+  ShoppingBag,
   Sliders,
   Sparkles,
   Square,
   Trash2,
+  Truck,
   Volume2,
   VolumeX,
   X,
@@ -29,10 +34,20 @@ import {
 } from 'lucide-react';
 import { auth } from '../firebase';
 import { DS_EASE, DS_SPRING_SNAPPY } from './ui';
+import { resolveDishDisplayImage, resolveDishFallbackImage } from '../lib/dishAssets';
+import { formatPkr } from '../lib/format';
+import {
+  getSelectableDishOptions,
+  type MenuItem,
+  type MenuModifierOption,
+  type OrderLineItem,
+  type OrderType,
+} from '../types';
 import {
   applyPortalUiEditAction,
   clearRuntimeErrors,
   filterAllowedAgentActions,
+  findBestMenuItemMatch,
   getPortalButtonLabel,
   installGlobalRuntimeWatchdog,
   loadPortalUiOverrides,
@@ -56,7 +71,38 @@ interface ChatMessage {
   text: string;
   imagePreview?: string;
   actionResults?: AgentActionResult[];
+  recommendedDishNames?: string[];
+  showCheckoutSummary?: boolean;
   timestamp: string;
+}
+
+export interface CustomerChatVisualControls {
+  menuItems: MenuItem[];
+  cartLines: OrderLineItem[];
+  subtotalPkr: number;
+  deliveryFeePkr: number;
+  taxPkr: number;
+  grandTotalPkr: number;
+  orderType: OrderType;
+  onChangeOrderType: (t: OrderType) => void;
+  customerName: string;
+  customerPhone: string;
+  deliveryAddress: string;
+  paymentMethod: string;
+  transactionId?: string;
+  hasPaymentProof?: boolean;
+  onUpdateCustomerDetails: (patch: {
+    name?: string;
+    phone?: string;
+    address?: string;
+    paymentMethod?: string;
+    transactionId?: string;
+  }) => void;
+  onAddItemWithVariant: (item: MenuItem, variant: MenuModifierOption | null, qty: number) => void;
+  onAdjustCartLine: (cartKey: string, delta: number) => void;
+  onConfirmPlaceOrder: () => Promise<void> | void;
+  submittingOrder?: boolean;
+  checkoutError?: string | null;
 }
 
 export interface CounterAutopilotControls {
@@ -95,6 +141,7 @@ export interface PortalAiChatBotProps {
   onCustomButtonClick?: (button: PortalCustomButton) => void;
   autopilotControls?: CounterAutopilotControls;
   adminControls?: AdminStudioControls;
+  customerVisualControls?: CustomerChatVisualControls;
   portalUiOverrides?: PortalUiOverrides;
 }
 
@@ -115,10 +162,10 @@ const PORTAL_DEFAULTS: Record<
     ],
   },
   counter: {
-    title: 'Counter AI Chat Board',
-    subtitle: 'Direct POS ordering, KOT print & Online Autopilot',
+    title: 'Counter AI',
+    subtitle: '',
     greeting:
-      'Counter AI Chat Board ready! Directly place or remove POS orders, mark orders ready, print kitchen slips, verify payment proofs, or manage Online Order Autopilot.',
+      'Counter AI ready! Place or update POS orders, add items, mark orders ready/served, print KOT or Bills, and verify online payment proofs.',
     prompts: [
       '1 Chicken Karahi aur 4 Naan order lagao, naam Ali, 03001234567',
       'آخری آرڈر ریڈی کر دو',
@@ -269,6 +316,7 @@ export const PortalAiChatBot: React.FC<PortalAiChatBotProps> = ({
   onCustomButtonClick,
   autopilotControls,
   adminControls,
+  customerVisualControls,
   portalUiOverrides: externalUiOverrides,
 }) => {
   const isBoard = mode === 'board';
@@ -287,6 +335,8 @@ export const PortalAiChatBot: React.FC<PortalAiChatBotProps> = ({
   const [pendingImageDataUrl, setPendingImageDataUrl] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [cardVariantMap, setCardVariantMap] = useState<Record<string, string>>({});
+  const [cardQtyMap, setCardQtyMap] = useState<Record<string, number>>({});
   const [localUiOverrides, setLocalUiOverrides] = useState<PortalUiOverrides>(() =>
     loadPortalUiOverrides(),
   );
@@ -310,14 +360,39 @@ export const PortalAiChatBot: React.FC<PortalAiChatBotProps> = ({
     serverChecks?: Record<string, unknown>;
   } | null>(null);
 
-  const [messages, setMessages] = useState<ChatMessage[]>(() => [
-    {
-      id: 'welcome',
-      role: 'assistant',
-      text: defaults.greeting,
-      timestamp: new Date().toISOString(),
-    },
-  ]);
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    try {
+      const saved = sessionStorage.getItem(`dera_chat_session_${portal}`);
+      if (saved) {
+        const parsed = JSON.parse(saved) as ChatMessage[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore sessionStorage errors
+    }
+    return [
+      {
+        id: 'welcome',
+        role: 'assistant',
+        text: defaults.greeting,
+        timestamp: new Date().toISOString(),
+      },
+    ];
+  });
+
+  useEffect(() => {
+    try {
+      const compact = messages.slice(-30).map((m) => ({
+        ...m,
+        imagePreview: undefined,
+      }));
+      sessionStorage.setItem(`dera_chat_session_${portal}`, JSON.stringify(compact));
+    } catch {
+      // ignore quota/private mode errors
+    }
+  }, [messages, portal]);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -438,6 +513,8 @@ export const PortalAiChatBot: React.FC<PortalAiChatBotProps> = ({
         const data = (await resp.json().catch(() => ({}))) as {
           reply?: string;
           actions?: unknown[];
+          recommendedDishNames?: unknown[];
+          showCheckoutSummary?: boolean;
           error?: string;
         };
 
@@ -463,6 +540,13 @@ export const PortalAiChatBot: React.FC<PortalAiChatBotProps> = ({
           }
         }
 
+        const recNames = Array.isArray(data.recommendedDishNames)
+          ? data.recommendedDishNames
+              .map((n) => String(n || '').trim())
+              .filter(Boolean)
+              .slice(0, 6)
+          : [];
+
         setMessages((prev) => [
           ...prev,
           {
@@ -470,6 +554,8 @@ export const PortalAiChatBot: React.FC<PortalAiChatBotProps> = ({
             role: 'assistant',
             text: data.reply || '',
             actionResults: actionResults.length > 0 ? actionResults : undefined,
+            recommendedDishNames: recNames.length > 0 ? recNames : undefined,
+            showCheckoutSummary: Boolean(data.showCheckoutSummary),
             timestamp: new Date().toISOString(),
           },
         ]);
@@ -677,6 +763,11 @@ export const PortalAiChatBot: React.FC<PortalAiChatBotProps> = ({
   const handleReset = () => {
     setErrorMsg(null);
     setPendingImageDataUrl(null);
+    try {
+      sessionStorage.removeItem(`dera_chat_session_${portal}`);
+    } catch {
+      // ignore storage errors
+    }
     setMessages([
       {
         id: `welcome_${Date.now()}`,
@@ -738,7 +829,7 @@ export const PortalAiChatBot: React.FC<PortalAiChatBotProps> = ({
     const tabs: Array<{ id: DockTab; label: string; icon: React.ReactNode }> = [
       { id: 'chat', label: 'AI Chat', icon: <Bot className="w-3.5 h-3.5" aria-hidden="true" /> },
     ];
-    if (autopilotControls) {
+    if (autopilotControls && portal !== 'counter') {
       tabs.push({
         id: 'autopilot',
         label: autopilotControls.config.enabled ? 'Autopilot ON' : 'Autopilot',
@@ -785,16 +876,39 @@ export const PortalAiChatBot: React.FC<PortalAiChatBotProps> = ({
           </div>
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-extrabold truncate leading-tight">{displayTitle}</h2>
-            <p
-              className={`text-[11px] truncate ${
-                isForcedDark || isGold ? 'text-zinc-300' : 'text-[var(--ds-text-muted)]'
-              }`}
-            >
-              {displaySubtitle}
-            </p>
+            {displaySubtitle && (
+              <p
+                className={`text-[11px] truncate ${
+                  isForcedDark || isGold ? 'text-zinc-300' : 'text-[var(--ds-text-muted)]'
+                }`}
+              >
+                {displaySubtitle}
+              </p>
+            )}
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
+          {autopilotControls && portal === 'counter' && (
+            <button
+              type="button"
+              onClick={() => setActiveTab((prev) => (prev === 'autopilot' ? 'chat' : 'autopilot'))}
+              aria-label={activeTab === 'autopilot' ? 'Back to Counter AI Chat' : 'Online Order Autopilot settings'}
+              title={
+                autopilotControls.config.enabled
+                  ? 'Online Autopilot ON (tap to configure)'
+                  : 'Online Autopilot OFF (tap to configure)'
+              }
+              className={`w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer transition ${
+                activeTab === 'autopilot' || autopilotControls.config.enabled
+                  ? 'bg-emerald-500/20 text-emerald-500 dark:text-emerald-300'
+                  : isForcedDark || isGold
+                    ? 'text-zinc-300 hover:bg-white/10 hover:text-white'
+                    : 'text-[var(--ds-text-muted)] hover:bg-[var(--ds-surface-2)]'
+              }`}
+            >
+              <Zap className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setVoiceReplyEnabled((v) => !v)}
@@ -969,6 +1083,368 @@ export const PortalAiChatBot: React.FC<PortalAiChatBotProps> = ({
                                 <span>{ar.summary}</span>
                               </span>
                             ))}
+                          </div>
+                        )}
+
+                        {/* Visual Product Discovery Cards (Customer AI — real menu images, variants & Add to Cart) */}
+                        {portal === 'customer' &&
+                          customerVisualControls &&
+                          msg.recommendedDishNames &&
+                          msg.recommendedDishNames.length > 0 && (() => {
+                            const matchedItems: MenuItem[] = [];
+                            const seenIds = new Set<string>();
+                            for (const rawName of msg.recommendedDishNames) {
+                              const found =
+                                customerVisualControls.menuItems.find(
+                                  (m) => m.name.trim().toLowerCase() === rawName.trim().toLowerCase(),
+                                ) || findBestMenuItemMatch(rawName, customerVisualControls.menuItems);
+                              if (found && !seenIds.has(found.id)) {
+                                seenIds.add(found.id);
+                                matchedItems.push(found);
+                              }
+                              if (matchedItems.length >= 6) break;
+                            }
+                            if (matchedItems.length === 0) return null;
+                            return (
+                              <div
+                                className="mt-2 w-full max-w-full grid grid-cols-1 sm:grid-cols-2 items-start gap-2.5"
+                                data-testid="customer-ai-product-cards"
+                              >
+                                {matchedItems.map((item) => {
+                                  const options = getSelectableDishOptions(item);
+                                  const cardKey = `${msg.id}::${item.id}`;
+                                  const selectedKey = cardVariantMap[cardKey] || (options[0]?.key ?? '');
+                                  const activeOpt = options.find((o) => o.key === selectedKey) || options[0] || null;
+                                  const qty = Math.max(1, cardQtyMap[cardKey] || 1);
+                                  const displayPrice = activeOpt ? activeOpt.pricePkr : item.pricePkr;
+                                  const isAvailable = item.available !== false;
+                                  const imgSrc = resolveDishDisplayImage(item);
+                                  return (
+                                    <div
+                                      key={cardKey}
+                                      className="rounded-2xl border border-[var(--ds-border)] bg-[var(--ds-surface)]/95 backdrop-blur-md p-2.5 shadow-sm flex flex-col gap-2"
+                                    >
+                                      <div className="flex items-start gap-2.5">
+                                        <img
+                                          src={imgSrc}
+                                          alt={item.name}
+                                          referrerPolicy="no-referrer"
+                                          onError={(e) => {
+                                            const fb = resolveDishFallbackImage(item);
+                                            if (e.currentTarget.src !== fb) e.currentTarget.src = fb;
+                                          }}
+                                          className="w-16 h-16 rounded-xl object-cover border border-[var(--ds-border)] shrink-0 bg-amber-50/70 dark:bg-slate-800"
+                                        />
+                                        <div className="min-w-0 flex-1">
+                                          <div className="flex items-start justify-between gap-1.5">
+                                            <h4 className="text-xs font-extrabold text-[var(--ds-text)] leading-snug line-clamp-2">
+                                              {item.name}
+                                            </h4>
+                                            <span
+                                              className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold shrink-0 ${
+                                                isAvailable
+                                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                                  : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                              }`}
+                                            >
+                                              {isAvailable ? 'Available' : 'Sold Out'}
+                                            </span>
+                                          </div>
+                                          {item.description && (
+                                            <p className="text-[10px] text-[var(--ds-text-muted)] line-clamp-2 mt-0.5">
+                                              {item.description}
+                                            </p>
+                                          )}
+                                          <div className="mt-1 text-xs font-black text-amber-700 dark:text-[#C9A24B] tabular-nums">
+                                            {formatPkr(displayPrice)}
+                                          </div>
+                                        </div>
+                                      </div>
+
+                                      {/* Variant Selector (only existing variants for this dish) */}
+                                      {options.length > 0 && (
+                                        <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto pr-0.5">
+                                          {options.map((opt) => {
+                                            const active = activeOpt?.key === opt.key;
+                                            return (
+                                              <button
+                                                key={opt.key}
+                                                type="button"
+                                                onClick={() =>
+                                                  setCardVariantMap((prev) => ({
+                                                    ...prev,
+                                                    [cardKey]: opt.key,
+                                                  }))
+                                                }
+                                                className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition ${
+                                                  active
+                                                    ? 'bg-[#0A0A0B] text-[#C9A24B] border-[#C9A24B]/60'
+                                                    : 'bg-[var(--ds-surface-2)] text-[var(--ds-text)] border-[var(--ds-border)] hover:border-amber-500/50'
+                                                }`}
+                                              >
+                                                {opt.label} · {formatPkr(opt.pricePkr)}
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
+
+                                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                                        <div className="inline-flex items-center rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-2)]">
+                                          <button
+                                            type="button"
+                                            aria-label={`Decrease quantity for ${item.name}`}
+                                            onClick={() =>
+                                              setCardQtyMap((prev) => ({
+                                                ...prev,
+                                                [cardKey]: Math.max(1, (prev[cardKey] || 1) - 1),
+                                              }))
+                                            }
+                                            className="w-7 h-7 flex items-center justify-center cursor-pointer text-[var(--ds-text)]"
+                                          >
+                                            <Minus className="w-3 h-3" aria-hidden="true" />
+                                          </button>
+                                          <span className="px-2 text-xs font-extrabold tabular-nums">
+                                            {qty}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            aria-label={`Increase quantity for ${item.name}`}
+                                            onClick={() =>
+                                              setCardQtyMap((prev) => ({
+                                                ...prev,
+                                                [cardKey]: Math.min(25, (prev[cardKey] || 1) + 1),
+                                              }))
+                                            }
+                                            className="w-7 h-7 flex items-center justify-center cursor-pointer text-[var(--ds-text)]"
+                                          >
+                                            <Plus className="w-3 h-3" aria-hidden="true" />
+                                          </button>
+                                        </div>
+                                        <button
+                                          type="button"
+                                          disabled={!isAvailable}
+                                          onClick={() => {
+                                            customerVisualControls.onAddItemWithVariant(
+                                              item,
+                                              activeOpt?.variant || null,
+                                              qty,
+                                            );
+                                          }}
+                                          className="flex-1 min-h-[30px] px-2.5 rounded-xl bg-[#0A0A0B] text-[#C9A24B] border border-[#C9A24B]/40 text-[11px] font-extrabold inline-flex items-center justify-center gap-1 cursor-pointer hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed"
+                                        >
+                                          <ShoppingBag className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                          <span>Add to Cart</span>
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })()}
+
+                        {/* Shared Cart & Explicit Checkout Summary Card inside Customer AI */}
+                        {portal === 'customer' && customerVisualControls && msg.showCheckoutSummary && (
+                          <div
+                            className="mt-2 w-full max-w-md rounded-2xl border border-[var(--ds-border)] bg-[var(--ds-surface)]/95 backdrop-blur-md p-3.5 shadow-md space-y-3"
+                            data-testid="customer-ai-checkout-card"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 text-xs font-extrabold text-[var(--ds-text)]">
+                                <ShoppingBag className="w-4 h-4 text-amber-600" aria-hidden="true" />
+                                <span>Shared Cart &amp; Checkout Confirmation</span>
+                              </div>
+                              <div className="inline-flex rounded-lg bg-[var(--ds-surface-2)] p-0.5 border border-[var(--ds-border)]">
+                                {(['delivery', 'takeaway'] as OrderType[]).map((t) => (
+                                  <button
+                                    key={t}
+                                    type="button"
+                                    onClick={() => customerVisualControls.onChangeOrderType(t)}
+                                    className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold capitalize cursor-pointer ${
+                                      customerVisualControls.orderType === t
+                                        ? 'bg-[#0A0A0B] text-[#C9A24B]'
+                                        : 'text-[var(--ds-text-muted)]'
+                                    }`}
+                                  >
+                                    {t}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            {customerVisualControls.cartLines.length === 0 ? (
+                              <p className="text-xs text-[var(--ds-text-muted)]">
+                                Your shared cart is currently empty. Select dishes above to add them!
+                              </p>
+                            ) : (
+                              <>
+                                <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
+                                  {customerVisualControls.cartLines.map((line) => (
+                                    <div
+                                      key={line.lineId}
+                                      className="flex items-center justify-between gap-2 rounded-xl bg-[var(--ds-surface-2)] px-2.5 py-1.5 text-xs"
+                                    >
+                                      <div className="min-w-0 flex-1">
+                                        <div className="font-bold text-[var(--ds-text)] truncate">{line.name}</div>
+                                        <div className="text-[10px] text-[var(--ds-text-muted)] tabular-nums">
+                                          {formatPkr(line.unitPricePkr)} each · {formatPkr(line.lineTotalPkr)}
+                                        </div>
+                                      </div>
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        <button
+                                          type="button"
+                                          onClick={() => customerVisualControls.onAdjustCartLine(line.lineId, -1)}
+                                          className="w-6 h-6 rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] flex items-center justify-center cursor-pointer"
+                                          aria-label={`Decrease ${line.name}`}
+                                        >
+                                          <Minus className="w-3 h-3" aria-hidden="true" />
+                                        </button>
+                                        <span className="w-5 text-center font-extrabold tabular-nums">
+                                          {line.quantity}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => customerVisualControls.onAdjustCartLine(line.lineId, 1)}
+                                          className="w-6 h-6 rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] flex items-center justify-center cursor-pointer"
+                                          aria-label={`Increase ${line.name}`}
+                                        >
+                                          <Plus className="w-3 h-3" aria-hidden="true" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            customerVisualControls.onAdjustCartLine(line.lineId, -line.quantity)
+                                          }
+                                          className="w-6 h-6 rounded-lg text-rose-500 hover:bg-rose-500/10 flex items-center justify-center cursor-pointer"
+                                          aria-label={`Remove ${line.name}`}
+                                        >
+                                          <Trash2 className="w-3 h-3" aria-hidden="true" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+
+                                {/* Charges Summary */}
+                                <div className="rounded-xl bg-[var(--ds-surface-2)] p-2.5 text-xs space-y-1 border border-[var(--ds-border)]">
+                                  <div className="flex justify-between text-[var(--ds-text-muted)]">
+                                    <span>Subtotal</span>
+                                    <span className="tabular-nums">{formatPkr(customerVisualControls.subtotalPkr)}</span>
+                                  </div>
+                                  {customerVisualControls.orderType === 'delivery' && (
+                                    <div className="flex justify-between text-[var(--ds-text-muted)]">
+                                      <span className="inline-flex items-center gap-1">
+                                        <Truck className="w-3 h-3" aria-hidden="true" />
+                                        Delivery Charges
+                                      </span>
+                                      <span className="tabular-nums">{formatPkr(customerVisualControls.deliveryFeePkr)}</span>
+                                    </div>
+                                  )}
+                                  {customerVisualControls.taxPkr > 0 && (
+                                    <div className="flex justify-between text-[var(--ds-text-muted)]">
+                                      <span>Applicable Tax</span>
+                                      <span className="tabular-nums">{formatPkr(customerVisualControls.taxPkr)}</span>
+                                    </div>
+                                  )}
+                                  <div className="flex justify-between font-black text-sm text-[var(--ds-text)] pt-1 border-t border-[var(--ds-border)]">
+                                    <span>Final Total</span>
+                                    <span className="tabular-nums">{formatPkr(customerVisualControls.grandTotalPkr)}</span>
+                                  </div>
+                                </div>
+
+                                {/* Customer Details & Payment Method */}
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
+                                  <input
+                                    type="text"
+                                    value={customerVisualControls.customerName}
+                                    onChange={(e) =>
+                                      customerVisualControls.onUpdateCustomerDetails({ name: e.target.value })
+                                    }
+                                    placeholder="Your Name"
+                                    className="px-2.5 py-1.5 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-2)] text-[var(--ds-text)] text-xs"
+                                  />
+                                  <input
+                                    type="tel"
+                                    value={customerVisualControls.customerPhone}
+                                    onChange={(e) =>
+                                      customerVisualControls.onUpdateCustomerDetails({ phone: e.target.value })
+                                    }
+                                    placeholder="Mobile (03XX-...)"
+                                    className="px-2.5 py-1.5 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-2)] text-[var(--ds-text)] text-xs font-mono"
+                                  />
+                                  {customerVisualControls.orderType === 'delivery' && (
+                                    <div className="sm:col-span-2 flex items-center gap-1.5">
+                                      <MapPin className="w-3.5 h-3.5 text-amber-600 shrink-0" aria-hidden="true" />
+                                      <input
+                                        type="text"
+                                        value={customerVisualControls.deliveryAddress}
+                                        onChange={(e) =>
+                                          customerVisualControls.onUpdateCustomerDetails({ address: e.target.value })
+                                        }
+                                        placeholder="Full delivery address / street & sector"
+                                        className="flex-1 px-2.5 py-1.5 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-2)] text-[var(--ds-text)] text-xs"
+                                      />
+                                    </div>
+                                  )}
+                                  <div className="sm:col-span-2 flex flex-wrap items-center gap-1.5">
+                                    <CreditCard className="w-3.5 h-3.5 text-amber-600 shrink-0" aria-hidden="true" />
+                                    {['Cash on Delivery', 'EasyPaisa', 'JazzCash', 'Bank Transfer'].map((pm) => (
+                                      <button
+                                        key={pm}
+                                        type="button"
+                                        onClick={() =>
+                                          customerVisualControls.onUpdateCustomerDetails({ paymentMethod: pm })
+                                        }
+                                        className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                                          customerVisualControls.paymentMethod === pm
+                                            ? 'bg-[#0A0A0B] text-[#C9A24B] border-[#C9A24B]/50'
+                                            : 'bg-[var(--ds-surface-2)] text-[var(--ds-text-muted)] border-[var(--ds-border)]'
+                                        }`}
+                                      >
+                                        {pm}
+                                      </button>
+                                    ))}
+                                  </div>
+                                  {customerVisualControls.paymentMethod !== 'Cash on Delivery' && (
+                                    <input
+                                      type="text"
+                                      value={customerVisualControls.transactionId || ''}
+                                      onChange={(e) =>
+                                        customerVisualControls.onUpdateCustomerDetails({
+                                          transactionId: e.target.value,
+                                        })
+                                      }
+                                      placeholder="Transaction ID (TID) or attach screenshot below"
+                                      className="sm:col-span-2 px-2.5 py-1.5 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-2)] text-[var(--ds-text)] text-xs font-mono"
+                                    />
+                                  )}
+                                </div>
+
+                                {customerVisualControls.checkoutError && (
+                                  <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-2.5 py-1.5 text-[11px] font-bold text-rose-600 dark:text-rose-300">
+                                    {customerVisualControls.checkoutError}
+                                  </div>
+                                )}
+
+                                <button
+                                  type="button"
+                                  disabled={
+                                    customerVisualControls.submittingOrder ||
+                                    customerVisualControls.cartLines.length === 0
+                                  }
+                                  onClick={() => void customerVisualControls.onConfirmPlaceOrder()}
+                                  className="w-full min-h-[38px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                >
+                                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                                  <span>
+                                    {customerVisualControls.submittingOrder
+                                      ? 'Placing Order...'
+                                      : `Confirm & Place Order · ${formatPkr(customerVisualControls.grandTotalPkr)}`}
+                                  </span>
+                                </button>
+                              </>
+                            )}
                           </div>
                         )}
 

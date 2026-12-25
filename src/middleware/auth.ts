@@ -6,6 +6,25 @@ export interface AuthRequest extends Request {
   user?: DecodedIdToken;
 }
 
+let authTestVerifier: ((token: string) => Promise<DecodedIdToken | null>) | null = null;
+
+export function __setAuthMiddlewareTestVerifier(
+  fn: ((token: string) => Promise<DecodedIdToken | null>) | null,
+): void {
+  authTestVerifier = fn;
+}
+
+async function verifyTokenInternal(token: string): Promise<DecodedIdToken> {
+  if (authTestVerifier) {
+    const mocked = await authTestVerifier(token);
+    if (!mocked) {
+      throw new Error('Unauthorized: Test token rejected');
+    }
+    return mocked;
+  }
+  return adminAuth.verifyIdToken(token);
+}
+
 export const requireAuth = async (
   req: AuthRequest,
   res: Response,
@@ -24,7 +43,7 @@ export const requireAuth = async (
   }
 
   try {
-    req.user = await adminAuth.verifyIdToken(token);
+    req.user = await verifyTokenInternal(token);
     next();
     return;
   } catch (error) {
@@ -44,7 +63,7 @@ export const optionalAuth = async (
     const token = authHeader.slice('Bearer '.length).trim();
     if (token) {
       try {
-        req.user = await adminAuth.verifyIdToken(token);
+        req.user = await verifyTokenInternal(token);
       } catch {
         // Leave req.user undefined for anonymous/public callers
       }

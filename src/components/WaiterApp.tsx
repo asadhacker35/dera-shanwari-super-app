@@ -87,6 +87,7 @@ import {
   mapOrderStatusToTone,
 } from './staff-ui/StaffDesignSystem';
 import {StaffLoginShell} from './staff-ui/StaffLoginShell';
+import {PortalExitButton} from './PortalExitButton';
 import {PrinterSetupPanel} from './PrinterSetupPanel';
 import {ThemeToggleButton} from '../lib/theme';
 import {
@@ -858,6 +859,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       pushToast('warning', 'Please add at least one item before sending order.');
       return;
     }
+    if (isSubmitting) return;
 
     setIsSubmitting(true);
     try {
@@ -938,9 +940,8 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           };
         };
 
-        let finalOrderDoc: OrderRecord;
         const localCalc = buildRoundPatch(activeRunningOrder);
-        finalOrderDoc = {
+        const finalOrderDoc: OrderRecord = {
           ...activeRunningOrder,
           items: localCalc.updatedItems,
           lastAddOnId: addOnId,
@@ -958,6 +959,8 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           tableLabel,
           notes: localCalc.roundNote,
           channel: activeRunningOrder.channel || 'waiter_app',
+          orderSource: activeRunningOrder.orderSource || 'WAITER_ORDER',
+          operationalMode: 'LOCAL_HUMAN',
           status: localCalc.preservedStatus,
           orderRevision: localCalc.nextRevision,
           offlinePriceSnapshot: isLocalOfflineMode,
@@ -965,49 +968,10 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           updatedAt: nowIso,
         };
 
-        await recordSyncHistoryEntry({
-          eventId: activeRunningOrder.id,
-          localRecordId: activeRunningOrder.id,
-          serverRecordId: activeRunningOrder.id,
-          orderNumber: activeRunningOrder.orderNumber,
-          portal: 'waiter',
-          operationType: 'table_add_items',
-          source: 'waiter',
-          tableLabel,
-          deviceId: getOrCreateDeviceId(),
-          syncStatus: isLocalOfflineMode ? 'waiting_for_internet' : 'syncing',
-          printStatus: 'not_printed',
-          bumpSyncStatus: 'none',
-          retryCount: 0,
-          createdAt: nowIso,
-        });
-
-        // Trigger RawBT local print immediately after durable local save
-        void handleDirectPrintOrder(finalOrderDoc, false, 'kitchen_ticket');
-
-        void occupyTableImmediately(activeRunningOrder.id);
-        await safeSetDoc(
-          'orders',
-          activeRunningOrder.id,
-          finalOrderDoc as unknown as Record<string, unknown>,
-          {awaitCloud: !isLocalOfflineMode},
-        );
-        if (!isLocalOfflineMode) {
-          void patchSyncHistoryEntry(activeRunningOrder.id, {
-            serverRecordId: activeRunningOrder.id,
-            syncStatus: 'synced_to_admin',
-          });
-        }
-
-        if (verifiedActorEmail) {
-          void safeSetDoc(`orders/${activeRunningOrder.id}/events`, `evt_${Date.now()}`, {
-            action: isLocalOfflineMode ? 'waiter_items_added_offline' : 'waiter_items_added',
-            note: `Waiter ${cleanWaiter} added ${cart.length} round item(s) for ${guestCount} guests at ${tableLabel} (kept ${finalOrderDoc.status})`,
-            actorEmail: verifiedActorEmail,
-            createdAt: nowIso,
-          });
-        }
-
+        // 0ms instant confirmation, UI reset, and KOT print
+        setCart([]);
+        setTableNote('');
+        setTrayExpanded(false);
         setOrderSentSuccess({
           orderNumber: finalOrderDoc.orderNumber,
           table: tableLabel,
@@ -1016,11 +980,51 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           isRound: true,
           printedLocally: isLocalOfflineMode,
         });
+        void handleDirectPrintOrder(finalOrderDoc, false, 'kitchen_ticket');
+
+        void Promise.allSettled([
+          recordSyncHistoryEntry({
+            eventId: activeRunningOrder.id,
+            localRecordId: activeRunningOrder.id,
+            serverRecordId: activeRunningOrder.id,
+            orderNumber: activeRunningOrder.orderNumber,
+            portal: 'waiter',
+            operationType: 'table_add_items',
+            source: 'waiter',
+            tableLabel,
+            deviceId: getOrCreateDeviceId(),
+            syncStatus: isLocalOfflineMode ? 'waiting_for_internet' : 'syncing',
+            printStatus: 'not_printed',
+            bumpSyncStatus: 'none',
+            retryCount: 0,
+            createdAt: nowIso,
+          }),
+          occupyTableImmediately(activeRunningOrder.id),
+          safeSetDoc(
+            'orders',
+            activeRunningOrder.id,
+            finalOrderDoc as unknown as Record<string, unknown>,
+            {awaitCloud: false},
+          ).then(() => {
+            if (!isLocalOfflineMode) {
+              void patchSyncHistoryEntry(activeRunningOrder.id, {
+                serverRecordId: activeRunningOrder.id,
+                syncStatus: 'synced_to_admin',
+              });
+            }
+          }),
+          verifiedActorEmail
+            ? safeSetDoc(`orders/${activeRunningOrder.id}/events`, `evt_${Date.now()}`, {
+                action: isLocalOfflineMode ? 'waiter_items_added_offline' : 'waiter_items_added',
+                note: `Waiter ${cleanWaiter} added ${roundItems.length} round item(s) for ${guestCount} guests at ${tableLabel} (kept ${finalOrderDoc.status})`,
+                actorEmail: verifiedActorEmail,
+                createdAt: nowIso,
+              })
+            : Promise.resolve(),
+        ]);
       } else {
         const orderId = generateIdempotentOrderId('wtr');
         const orderNumber = `DS-${Date.now().toString().slice(-4)}-${orderId.slice(-3).toUpperCase()}`;
-        let createdOrderId = orderId;
-        let createdOrderNumber = orderNumber;
 
         const baseNewOrder: OrderRecord = {
           id: orderId,
@@ -1028,6 +1032,8 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           orderNumber,
           idempotencyKey: orderId,
           channel: 'waiter_app',
+          orderSource: 'WAITER_ORDER',
+          operationalMode: 'LOCAL_HUMAN',
           orderType: 'dine_in',
           status: nextStatus,
           operationalState: isLocalOfflineMode ? 'PREPARING' : 'NEW',
@@ -1060,60 +1066,58 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           updatedAt: nowIso,
         };
 
-        // 1. Save durably locally BEFORE printing so print works even offline
-        await recordSyncHistoryEntry({
-          eventId: orderId,
-          localRecordId: orderId,
-          orderNumber,
-          portal: 'waiter',
-          operationType: 'table_open',
-          source: 'waiter',
-          tableLabel,
-          deviceId: getOrCreateDeviceId(),
-          syncStatus: isLocalOfflineMode || !isOnline ? 'waiting_for_internet' : 'syncing',
-          printStatus: 'not_printed',
-          bumpSyncStatus: 'none',
-          retryCount: 0,
-          createdAt: nowIso,
-        });
-
-        // 2. Trigger local RawBT print immediately
-        void handleDirectPrintOrder(baseNewOrder, false, 'kitchen_ticket');
-
-        await occupyTableImmediately(orderId);
-        await safeSetDoc('orders', orderId, baseNewOrder as unknown as Record<string, unknown>, {
-          awaitCloud: !isLocalOfflineMode && isOnline,
-        });
-        if (!isLocalOfflineMode && isOnline) {
-          void patchSyncHistoryEntry(orderId, {
-            serverRecordId: orderId,
-            orderNumber,
-            syncStatus: 'synced_to_admin',
-          });
-        }
-
-        if (verifiedActorEmail) {
-          void safeSetDoc(`orders/${createdOrderId}/events`, `evt_${Date.now()}`, {
-            action: isLocalOfflineMode ? 'waiter_order_created_offline' : 'waiter_order_created',
-            note: `Order taken by ${cleanWaiter} for ${guestCount} guests at ${tableLabel}${isLocalOfflineMode ? ' (Offline)' : ''}`,
-            actorEmail: verifiedActorEmail,
-            createdAt: nowIso,
-          });
-        }
-
+        // 0ms instant confirmation, UI reset, and KOT print
+        setCart([]);
+        setTableNote('');
+        setTrayExpanded(false);
         setOrderSentSuccess({
-          orderNumber: createdOrderNumber,
+          orderNumber,
           table: tableLabel,
           guests: guestCount,
           total: cartTotalPkr,
           isRound: false,
           printedLocally: isLocalOfflineMode,
         });
-      }
+        void handleDirectPrintOrder(baseNewOrder, false, 'kitchen_ticket');
 
-      setCart([]);
-      setTableNote('');
-      setTrayExpanded(false);
+        void Promise.allSettled([
+          recordSyncHistoryEntry({
+            eventId: orderId,
+            localRecordId: orderId,
+            orderNumber,
+            portal: 'waiter',
+            operationType: 'table_open',
+            source: 'waiter',
+            tableLabel,
+            deviceId: getOrCreateDeviceId(),
+            syncStatus: isLocalOfflineMode || !isOnline ? 'waiting_for_internet' : 'syncing',
+            printStatus: 'not_printed',
+            bumpSyncStatus: 'none',
+            retryCount: 0,
+            createdAt: nowIso,
+          }),
+          occupyTableImmediately(orderId),
+          safeSetDoc('orders', orderId, baseNewOrder as unknown as Record<string, unknown>, {
+            awaitCloud: false,
+          }).then(() => {
+            if (!isLocalOfflineMode && isOnline) {
+              void patchSyncHistoryEntry(orderId, {
+                serverRecordId: orderId,
+                orderNumber,
+                syncStatus: 'synced_to_admin',
+              });
+            }
+          }),
+          verifiedActorEmail
+            ? safeSetDoc(`orders/${orderId}/events`, `evt_${Date.now()}`, {
+                action: isLocalOfflineMode ? 'waiter_order_created_offline' : 'waiter_order_created',
+                note: `Order taken by ${cleanWaiter} for ${guestCount} guests at ${tableLabel}${isLocalOfflineMode ? ' (Offline)' : ''}`,
+                actorEmail: verifiedActorEmail,
+                createdAt: nowIso,
+              })
+            : Promise.resolve(),
+        ]);
+      }
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : 'Failed to send order.');
     } finally {
@@ -1524,13 +1528,14 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
   return (
     <div
       className={`staff-portal-root w-full max-w-full min-w-0 overflow-x-clip flex flex-col font-sans text-[var(--ds-text)] ${
-        embedded ? 'pb-28' : 'min-h-screen bg-[var(--ds-bg)] pb-28'
+        embedded ? 'pb-28' : 'min-h-screen ds-glass-canvas pb-28'
       }`}
     >
       {/* Standalone Compact Top Bar (Hidden when embedded inside AdminLayout to avoid double sticky headers) */}
       {!embedded && (
-        <header className="sticky top-0 z-30 w-full bg-[var(--ds-surface)]/95 backdrop-blur-md border-b border-[var(--ds-border)] px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header className="sticky top-0 z-30 w-full ds-glass-header border-b px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <PortalExitButton onClick={onBackToCustomer || onOpenCustomerMenu} compact />
             <img
               src="./branding/waiter/waiter-logo.svg"
               alt="Dera Waiter"
@@ -1541,10 +1546,10 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                   target.src = './branding/waiter/waiter-icon-192.png';
                 }
               }}
-              className="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-[var(--ds-surface)] shrink-0"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-cover border border-[var(--ds-border)] bg-[var(--ds-surface)] shrink-0"
             />
             <div className="min-w-0">
-              <div className="font-bold text-sm text-slate-900 dark:text-white truncate leading-tight">
+              <div className="font-bold text-sm text-[var(--ds-text)] truncate leading-tight">
                 {settings.name || 'Dera Shanwari'}
               </div>
               <div className="text-[11px] text-[var(--ds-accent-text)] font-semibold truncate leading-tight">

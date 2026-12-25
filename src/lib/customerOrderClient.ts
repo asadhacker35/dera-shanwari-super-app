@@ -9,11 +9,13 @@ export interface ServerOrderCreateItemPayload {
   variantLabel?: string;
   modifiers?: Array<{name: string; priceDeltaPkr: number}>;
   quantity: number;
+  fallbackUnitPricePkr?: number;
 }
 
 export interface ServerOrderCreatePayload {
   clientOrderId: string;
   orderType: OrderType;
+  orderSource?: string;
   customerName: string;
   customerPhone: string;
   deliveryAddress?: string;
@@ -66,6 +68,7 @@ export type ServerOrderCreateResult = ServerOrderCreateSuccess | ServerOrderCrea
 export function buildServerOrderCreatePayload(params: {
   clientOrderId: string;
   orderType: OrderType;
+  orderSource?: string;
   customerName: string;
   customerPhone: string;
   deliveryAddress?: string;
@@ -99,12 +102,16 @@ export function buildServerOrderCreatePayload(params: {
         ? {modifiers: line.modifiers.map((m) => ({name: m.name, priceDeltaPkr: m.priceDeltaPkr}))}
         : {}),
       quantity: Math.max(1, Math.floor(Number(line.quantity) || 1)),
+      ...(typeof line.unitPricePkr === 'number' && Number.isFinite(line.unitPricePkr) && line.unitPricePkr >= 0
+        ? {fallbackUnitPricePkr: line.unitPricePkr}
+        : {}),
     };
   });
 
   return {
     clientOrderId: params.clientOrderId,
     orderType: params.orderType,
+    ...(params.orderSource ? {orderSource: params.orderSource} : {}),
     customerName: params.customerName,
     customerPhone: params.customerPhone,
     ...(params.deliveryAddress ? {deliveryAddress: params.deliveryAddress} : {}),

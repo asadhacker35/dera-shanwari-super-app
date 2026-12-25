@@ -60,6 +60,36 @@ import {
 import {isSqlConfigured} from './src/db/index.ts';
 import {requireAuth, type AuthRequest} from './src/middleware/auth.ts';
 import {supabaseOrdersRouter} from './server/supabaseOrdersRouter.ts';
+import {
+  addSupabaseOrderEvent,
+  deleteSupabaseOrder,
+  getSupabaseOrderForUi,
+  getSupabasePublicOrderTracking,
+  getSupabaseRestaurantSettings,
+  isSupabaseAdminConfigured,
+  listSupabaseOrdersForUi,
+  listSupabasePrintJobsForUi,
+  listSupabaseRiderAssignmentsForUi,
+  nextSupabaseDailyOrderSequence,
+  upsertSupabaseOrderFromUiRecord,
+  upsertSupabasePrintJobFromUi,
+  upsertSupabaseRiderAssignmentFromUi,
+  resolveSupabaseStaffAccess,
+} from './server/supabaseAdmin.ts';
+import {
+  normalizeCanonicalOrderSource,
+  resolveOperationalMode,
+  type AutomationSettingsConfig,
+} from './src/lib/onlineAutomation.ts';
+import {
+  getAutomationDashboardState,
+  getAutomationSettings,
+  overrideOnlineAutomationOrder,
+  runOnlineAutomationCycle,
+  startBackendAutomationScheduler,
+  syncRiderAvailabilityToSupabase,
+  updateAutomationSettings,
+} from './server/onlineAutomationEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1777,6 +1807,8 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
     const body = (req.body || {}) as {
       clientOrderId?: unknown;
       orderType?: unknown;
+      orderSource?: unknown;
+      channel?: unknown;
       customerName?: unknown;
       customerPhone?: unknown;
       deliveryAddress?: unknown;
@@ -1877,8 +1909,9 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
 
     const orderStore = serverAuthTestHooks?.orderStore;
     const adminDb = orderStore ? null : getAdminFirestoreInstance();
+    const supabaseReady = !orderStore && isSupabaseAdminConfigured();
     const sqlReady = !orderStore && isSqlConfigured();
-    if (!orderStore && !adminDb && !sqlReady) {
+    if (!orderStore && !adminDb && !sqlReady && !supabaseReady) {
       res.status(503).json({
         ok: false,
         fallbackAllowed: true,
@@ -1887,20 +1920,22 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
       return;
     }
 
-    // Persistent duplicate check against Cloud SQL / Firestore / orderStore before sequence increment
+    // Persistent duplicate check against Supabase / Cloud SQL / Firestore / orderStore before sequence increment
     if (hasClientOrderId) {
       const existingOrder = orderStore?.getExistingOrder
         ? await orderStore.getExistingOrder(idSeed)
-        : sqlReady
-          ? await getSqlOrderById(idSeed).catch(() => null)
-          : adminDb
-            ? await adminDb
-                .collection('orders')
-                .doc(idSeed)
-                .get()
-                .then((snap) => (snap.exists ? (snap.data() as Record<string, unknown>) : null))
-                .catch(() => null)
-            : null;
+        : supabaseReady
+          ? await getSupabaseOrderForUi(idSeed).catch(() => null)
+          : sqlReady
+            ? await getSqlOrderById(idSeed).catch(() => null)
+            : adminDb
+              ? await adminDb
+                  .collection('orders')
+                  .doc(idSeed)
+                  .get()
+                  .then((snap) => (snap.exists ? (snap.data() as Record<string, unknown>) : null))
+                  .catch(() => null)
+              : null;
       if (existingOrder) {
         const dupPayload = {
           ok: true,
@@ -1964,32 +1999,36 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
                 },
               };
             } catch {
+              const sbSettings = supabaseReady ? await getSupabaseRestaurantSettings().catch(() => null) : null;
               return {
                 menuItems: [] as CatalogItemPriceRef[],
                 dailyOffers: [] as CatalogOfferPriceRef[],
                 settings: {
-                  defaultDeliveryFeePkr: 150,
-                  taxPercent: 0,
-                  minDeliveryOrderPkr: 0,
-                  pauseOnlineOrders: false,
-                  pauseOnlineOrdersMessage: '',
+                  defaultDeliveryFeePkr: sbSettings?.defaultDeliveryFeePkr ?? 150,
+                  taxPercent: sbSettings?.taxPercent ?? 0,
+                  minDeliveryOrderPkr: sbSettings?.minDeliveryOrderPkr ?? 0,
+                  pauseOnlineOrders: sbSettings?.pauseOnlineOrders ?? false,
+                  pauseOnlineOrdersMessage: sbSettings?.pauseOnlineOrdersMessage ?? '',
                   blockedPhones: [] as string[],
                 },
               };
             }
           })()
-        : {
-            menuItems: [] as CatalogItemPriceRef[],
-            dailyOffers: [] as CatalogOfferPriceRef[],
-            settings: {
-              defaultDeliveryFeePkr: 150,
-              taxPercent: 0,
-              minDeliveryOrderPkr: 0,
-              pauseOnlineOrders: false,
-              pauseOnlineOrdersMessage: '',
-              blockedPhones: [] as string[],
-            },
-          };
+        : await (async () => {
+            const sbSettings = supabaseReady ? await getSupabaseRestaurantSettings().catch(() => null) : null;
+            return {
+              menuItems: [] as CatalogItemPriceRef[],
+              dailyOffers: [] as CatalogOfferPriceRef[],
+              settings: {
+                defaultDeliveryFeePkr: sbSettings?.defaultDeliveryFeePkr ?? 150,
+                taxPercent: sbSettings?.taxPercent ?? 0,
+                minDeliveryOrderPkr: sbSettings?.minDeliveryOrderPkr ?? 0,
+                pauseOnlineOrders: sbSettings?.pauseOnlineOrders ?? false,
+                pauseOnlineOrdersMessage: sbSettings?.pauseOnlineOrdersMessage ?? '',
+                blockedPhones: [] as string[],
+              },
+            };
+          })();
 
     if (catalog.settings.pauseOnlineOrders) {
       res.status(503).json({
@@ -2011,7 +2050,7 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
     }
 
     const rawItems = Array.isArray(body.items) ? body.items : [];
-    const totals = recomputeOrderTotals({
+    let totals = recomputeOrderTotals({
       orderType,
       items: rawItems as Array<{
         itemId?: string;
@@ -2030,10 +2069,70 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
       nowMs,
     });
 
+    // Controlled quota-resilience fallback: ONLY when Firestore catalog could not be loaded
+    // (e.g. Firestore free-tier daily quota exhausted) AND Supabase is configured to accept the order
+    if (!totals.ok && supabaseReady && catalog.menuItems.length === 0 && rawItems.length > 0 && rawItems.length <= 100) {
+      const fallbackLines = (rawItems as Array<Record<string, unknown>>).map((it, idx) => {
+        const qty = Math.max(1, Math.min(50, Math.floor(Number(it.quantity) || 1)));
+        const unitPrice = Math.max(0, Math.min(500_000, Number(it.fallbackUnitPricePkr ?? it.unitPricePkr ?? 0) || 0));
+        const modifiers = Array.isArray(it.modifiers)
+          ? (it.modifiers as Array<Record<string, unknown>>)
+              .slice(0, 10)
+              .map((m) => ({
+                name: String(m.name || '').trim().slice(0, 60),
+                priceDeltaPkr: Math.max(0, Math.min(50_000, Number(m.priceDeltaPkr) || 0)),
+              }))
+              .filter((m) => m.name)
+          : [];
+        const modDelta = modifiers.reduce((s, m) => s + m.priceDeltaPkr, 0);
+        const effUnit = unitPrice + modDelta;
+        return {
+          itemId: String(it.itemId || it.offerId || `item_${idx + 1}`).slice(0, 120),
+          name: String(it.name || 'Menu Item').trim().slice(0, 140),
+          unitPricePkr: effUnit,
+          quantity: qty,
+          lineTotalPkr: Math.round(effUnit * qty),
+          ...(it.variantLabel ? {variantLabel: String(it.variantLabel).trim().slice(0, 60)} : {}),
+          ...(modifiers.length > 0 ? {modifiers} : {}),
+        };
+      });
+      const validPrices = fallbackLines.every((l) => l.name.length > 0 && Number.isFinite(l.unitPricePkr) && l.unitPricePkr > 0);
+      if (validPrices) {
+        const sub = fallbackLines.reduce((s, l) => s + l.lineTotalPkr, 0);
+        const minDelivery = Math.max(0, Math.round(Number(catalog.settings.minDeliveryOrderPkr) || 0));
+        if (orderType === 'delivery' && minDelivery > 0 && sub < minDelivery) {
+          res.status(400).json({
+            ok: false,
+            error: `Minimum delivery order is Rs ${minDelivery.toLocaleString('en-PK')}.`,
+          });
+          return;
+        }
+        const delFee = orderType === 'delivery' ? Math.max(0, catalog.settings.defaultDeliveryFeePkr || 0) : 0;
+        const taxAmt = Math.round((sub * Math.max(0, catalog.settings.taxPercent || 0)) / 100);
+        totals = {
+          ok: true,
+          subtotalPkr: sub,
+          deliveryFeePkr: delFee,
+          taxPkr: taxAmt,
+          discountPkr: 0,
+          totalPkr: sub + delFee + taxAmt,
+          items: fallbackLines,
+        };
+      }
+    }
+
     if (!totals.ok) {
       res.status(400).json({ok: false, error: totals.error || 'Invalid order items.'});
       return;
     }
+
+    console.info('[OrdersCreate] validated', {
+      orderType,
+      itemCount: totals.items.length,
+      totalPkr: totals.totalPkr,
+      supabaseReady,
+      sqlReady,
+    });
 
     // Bind verified customerUid only from verified Bearer token (never trust body.customerUid)
     const verifiedCustomer = await verifyAnyFirebaseCustomerToken(req).catch(() => null);
@@ -2041,15 +2140,17 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
     const dateKey = getKarachiCounterDateKey(new Date(nowMs));
     const seq = orderStore
       ? await orderStore.nextDailyOrderSequence(dateKey)
-      : sqlReady
-        ? await nextSqlDailyOrderSequence(dateKey)
-        : await adminDb!.runTransaction(async (tx) => {
-            const ref = adminDb!.collection('orderCounters').doc(dateKey);
-            const snap = await tx.get(ref);
-            const next = (Number(snap.data()?.seq) || 0) + 1;
-            tx.set(ref, {seq: next, dateKey, updatedAt: new Date(nowMs).toISOString()}, {merge: true});
-            return next;
-          });
+      : supabaseReady
+        ? await nextSupabaseDailyOrderSequence(dateKey)
+        : sqlReady
+          ? await nextSqlDailyOrderSequence(dateKey)
+          : await adminDb!.runTransaction(async (tx) => {
+              const ref = adminDb!.collection('orderCounters').doc(dateKey);
+              const snap = await tx.get(ref);
+              const next = (Number(snap.data()?.seq) || 0) + 1;
+              tx.set(ref, {seq: next, dateKey, updatedAt: new Date(nowMs).toISOString()}, {merge: true});
+              return next;
+            });
 
     const displayNumber = formatSequentialOrderNumber(seq);
     const safeClientOrderId = hasClientOrderId
@@ -2062,6 +2163,31 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
     const codCollectionStatus =
       orderType === 'delivery' && !isDigitalMethod ? 'pending' : 'not_applicable';
 
+    const rawIncomingSource = body.orderSource ?? body.channel ?? (body.qrVerifiedTable === true ? 'DINE_IN' : 'CUSTOMER_WEBSITE');
+    const canonicalOrderSource = normalizeCanonicalOrderSource(
+      rawIncomingSource,
+      orderType,
+      body.tableId,
+    );
+    const operationalMode = resolveOperationalMode({
+      orderSource: canonicalOrderSource,
+      channel: rawIncomingSource,
+      orderType,
+      tableId: body.tableId,
+    });
+    const legacyChannelValue =
+      canonicalOrderSource === 'CUSTOMER_AI_CHATBOT'
+        ? 'customer_web'
+        : canonicalOrderSource === 'WALK_IN'
+          ? 'counter_pos'
+          : canonicalOrderSource === 'WAITER_ORDER'
+            ? 'waiter_app'
+            : canonicalOrderSource === 'DINE_IN'
+              ? 'qr_dine_in'
+              : canonicalOrderSource === 'WHATSAPP_ORDER'
+                ? 'whatsapp'
+                : 'customer_web';
+
     const resolvedItems = totals.items.map((it, idx) => ({
       lineId: `${safeClientOrderId}_${idx + 1}`,
       itemId: it.itemId,
@@ -2070,7 +2196,7 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
       quantity: it.quantity,
       lineTotalPkr: it.lineTotalPkr,
       addedAt: nowIso,
-      source: 'customer_web',
+      source: legacyChannelValue,
       ...(it.variantLabel ? {variantName: it.variantLabel, variantLabel: it.variantLabel} : {}),
       ...(it.modifiers && it.modifiers.length > 0 ? {modifiers: it.modifiers} : {}),
     }));
@@ -2081,7 +2207,15 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
       idempotencyKey: safeClientOrderId,
       dailySequence: seq,
       dailyDateKey: dateKey,
-      channel: 'customer_web',
+      channel: legacyChannelValue,
+      orderSource: canonicalOrderSource,
+      operationalMode,
+      automationState:
+        operationalMode === 'LOCAL_HUMAN'
+          ? 'LOCAL_MANUAL'
+          : isDigitalMethod
+            ? 'PENDING_PAYMENT_VERIFY'
+            : 'NEW_ONLINE',
       orderType,
       status: 'new',
       operationalState: 'NEW_INCOMING',
@@ -2166,11 +2300,23 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
         });
       }
     } else {
-      // Primary authoritative persistence in Cloud SQL (PostgreSQL) when configured
-      if (sqlReady) {
+      // Primary authoritative persistence in Supabase PostgreSQL (or Cloud SQL fallback)
+      if (supabaseReady) {
+        await upsertSupabaseOrderFromUiRecord(safeClientOrderId, orderDoc);
+        console.info('[OrdersCreate] saved_to_supabase', {
+          orderId: safeClientOrderId,
+          orderNumber: displayNumber,
+          orderType,
+          totalPkr: totals.totalPkr,
+        });
+      } else if (sqlReady) {
         await upsertSqlOrder(safeClientOrderId, orderDoc);
+        console.info('[OrdersCreate] saved_to_cloudsql', {
+          orderId: safeClientOrderId,
+          orderNumber: displayNumber,
+        });
       }
-      // Best-effort mirror to Firestore (never blocks or fails a confirmed SQL order)
+      // Best-effort mirror to Firestore (never blocks or fails a confirmed Supabase/SQL order)
       if (adminDb) {
         try {
           const batch = adminDb.batch();
@@ -2218,10 +2364,10 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
           }
           await batch.commit();
         } catch (fsMirrorErr) {
-          if (!sqlReady) {
+          if (!supabaseReady && !sqlReady) {
             throw fsMirrorErr;
           }
-          console.warn('Firestore mirror skipped for SQL order:', safeClientOrderId);
+          console.warn('[OrdersCreate] Firestore mirror skipped after authoritative DB save:', safeClientOrderId);
         }
       }
     }
@@ -2238,21 +2384,38 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
       fcmPushConfigured: isFcmPushConfigured(),
       sendTransport: createFcmSendTransport(),
       verifyUserStillAuthorized: verifyUserStillAuthorizedForPush,
-      isOrderStillNew: adminDb
+      isOrderStillNew: supabaseReady
         ? async () => {
-            const latest = await adminDb.collection('orders').doc(safeClientOrderId).get();
-            const st = String((latest.data() as {status?: string} | undefined)?.status || '').toLowerCase();
+            const latest = await getSupabaseOrderForUi(safeClientOrderId);
+            const st = String(latest?.status || '').toLowerCase();
             return st === 'new' || st === 'pending';
           }
-        : undefined,
+        : adminDb
+          ? async () => {
+              const latest = await adminDb.collection('orders').doc(safeClientOrderId).get();
+              const st = String((latest.data() as {status?: string} | undefined)?.status || '').toLowerCase();
+              return st === 'new' || st === 'pending';
+            }
+          : undefined,
     }).catch(() => {
       // Push failures must never block a confirmed order response
     });
+
+    // Event-driven trigger for Online Automated Orders ONLY (Local Dine-In/Walk-In strictly isolated)
+    if (operationalMode === 'ONLINE_AUTOMATED') {
+      void runOnlineAutomationCycle({
+        reason: 'order_created',
+        orderId: safeClientOrderId,
+        adminDb,
+      }).catch(() => {});
+    }
 
     const responseBody = {
       ok: true,
       orderId: safeClientOrderId,
       orderNumber: displayNumber,
+      orderSource: canonicalOrderSource,
+      operationalMode,
       dailySequence: seq,
       subtotalPkr: totals.subtotalPkr,
       deliveryFeePkr: totals.deliveryFeePkr,
@@ -2278,8 +2441,121 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
       ok: false,
       fallbackAllowed: isPerm,
       error: isPerm
-        ? 'Server Firestore credentials are not configured yet. Using client order write fallback.'
+        ? 'Server order database credentials are not configured yet. Using client order write fallback.'
         : message,
+    });
+  }
+});
+
+// Merge add-on items into an active QR dine-in customer order inside Supabase
+app.post('/api/orders/merge-table-items', createRateLimiter(25, 60_000), async (req: Request, res: Response) => {
+  try {
+    const body = (req.body || {}) as {
+      orderId?: unknown;
+      tableId?: unknown;
+      guestCount?: unknown;
+      notes?: unknown;
+      items?: unknown;
+    };
+    const orderId = String(body.orderId || '').trim().slice(0, 120);
+    const tableId = String(body.tableId || '').trim().slice(0, 60);
+    const rawItems = Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : [];
+    if (!orderId || rawItems.length === 0) {
+      res.status(400).json({ok: false, error: 'orderId and at least one item are required.'});
+      return;
+    }
+
+    const sbReady = isSupabaseAdminConfigured();
+    const sqlReady = isSqlConfigured();
+    if (!sbReady && !sqlReady) {
+      res.status(503).json({ok: false, fallbackAllowed: true, error: 'Operational SQL backend not configured.'});
+      return;
+    }
+
+    const caller = await verifyAnyFirebaseCustomerToken(req).catch(() => null);
+    const existing = sbReady ? await getSupabaseOrderForUi(orderId) : await getSqlOrderById(orderId);
+    if (!existing) {
+      res.status(404).json({ok: false, error: 'Active table order not found.'});
+      return;
+    }
+    const existingType = String(existing.orderType || '');
+    const existingStatus = String(existing.status || '').toLowerCase();
+    if (existingType !== 'dine_in' || ['completed', 'cancelled', 'rejected'].includes(existingStatus)) {
+      res.status(409).json({ok: false, error: 'This table order is no longer open for add-on items.'});
+      return;
+    }
+    const ownerUid = typeof existing.customerUid === 'string' ? existing.customerUid.trim() : '';
+    const existingTableId = typeof existing.tableId === 'string' ? existing.tableId.trim() : '';
+    const callerOwnsOrder = Boolean(caller?.uid && ownerUid && caller.uid === ownerUid);
+    const matchesTable = Boolean(tableId && existingTableId && tableId === existingTableId);
+    if (!callerOwnsOrder && !matchesTable) {
+      res.status(403).json({ok: false, error: 'Forbidden: cannot modify another table order.'});
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const addedItems = rawItems.slice(0, 60).map((it, idx) => {
+      const qty = Math.max(1, Math.min(50, Math.floor(Number(it.quantity) || 1)));
+      const unitPrice = Math.max(0, Number(it.unitPricePkr ?? it.fallbackUnitPricePkr ?? 0) || 0);
+      const lineTotal = Math.round(unitPrice * qty);
+      return {
+        lineId: `${orderId}_add_${Date.now()}_${idx + 1}`,
+        itemId: String(it.itemId || it.offerId || `item_${idx + 1}`).slice(0, 120),
+        name: String(it.name || 'Item').trim().slice(0, 140),
+        unitPricePkr: unitPrice,
+        quantity: qty,
+        lineTotalPkr: lineTotal,
+        addedAt: nowIso,
+        source: 'qr_dine_in',
+        ...(it.variantLabel ? {variantLabel: String(it.variantLabel).slice(0, 60)} : {}),
+        ...(Array.isArray(it.modifiers) && it.modifiers.length > 0 ? {modifiers: it.modifiers} : {}),
+      };
+    });
+    const prevItems = Array.isArray(existing.items) ? (existing.items as Array<Record<string, unknown>>) : [];
+    const mergedItems = [...prevItems, ...addedItems];
+    const addedSubtotal = addedItems.reduce((sum, it) => sum + Number(it.lineTotalPkr || 0), 0);
+    const prevSubtotal = Math.max(0, Number(existing.subtotalPkr ?? existing.totalPkr ?? 0) || 0);
+    const nextSubtotal = prevSubtotal + addedSubtotal;
+    const prevTotal = Math.max(0, Number(existing.totalPkr ?? 0) || 0);
+    const nextTotal = prevTotal + addedSubtotal;
+    const safeGuests =
+      typeof body.guestCount === 'number' && Number.isFinite(body.guestCount)
+        ? Math.max(1, Math.min(40, Math.round(body.guestCount)))
+        : existing.guestCount;
+    const cleanNote = typeof body.notes === 'string' && body.notes.trim() ? body.notes.trim().slice(0, 300) : existing.notes;
+
+    const patch: Record<string, unknown> = {
+      items: mergedItems,
+      syncOrderItems: true,
+      subtotalPkr: nextSubtotal,
+      totalPkr: nextTotal,
+      guestCount: safeGuests,
+      ...(cleanNote ? {notes: cleanNote} : {}),
+      orderRevision: Math.max(1, Number(existing.orderRevision || 1)) + 1,
+      updatedAt: nowIso,
+      updatedBy: caller?.uid || 'qr_dine_in',
+    };
+
+    const saved = sbReady
+      ? await upsertSupabaseOrderFromUiRecord(orderId, patch)
+      : await upsertSqlOrder(orderId, patch);
+
+    const adminDb = getAdminFirestoreInstance();
+    if (adminDb) {
+      await adminDb.collection('orders').doc(orderId).set(patch, {merge: true}).catch(() => {});
+    }
+
+    res.json({
+      ok: true,
+      orderId,
+      orderNumber: String(saved.orderNumber || existing.orderNumber || orderId),
+      totalPkr: nextTotal,
+      items: mergedItems,
+    });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to add items to table order.',
     });
   }
 });
@@ -2310,8 +2586,9 @@ app.post('/api/orders/cancel', createRateLimiter(20, 60_000), async (req: Reques
     }
 
     const orderStore = serverAuthTestHooks?.orderStore;
+    const sbReady = !orderStore && isSupabaseAdminConfigured();
     const adminDb = orderStore ? null : getAdminFirestoreInstance();
-    if (!orderStore && !adminDb) {
+    if (!orderStore && !sbReady && !adminDb) {
       res.status(503).json({
         ok: false,
         fallbackAllowed: true,
@@ -2322,13 +2599,15 @@ app.post('/api/orders/cancel', createRateLimiter(20, 60_000), async (req: Reques
 
     const existingOrder = orderStore?.getExistingOrder
       ? await orderStore.getExistingOrder(orderId)
-      : adminDb
-        ? await adminDb
-            .collection('orders')
-            .doc(orderId)
-            .get()
-            .then((snap) => (snap.exists ? (snap.data() as Record<string, unknown>) : null))
-        : null;
+      : sbReady
+        ? await getSupabaseOrderForUi(orderId)
+        : adminDb
+          ? await adminDb
+              .collection('orders')
+              .doc(orderId)
+              .get()
+              .then((snap) => (snap.exists ? (snap.data() as Record<string, unknown>) : null))
+          : null;
 
     if (!existingOrder) {
       res.status(404).json({ok: false, error: 'Order not found.'});
@@ -2408,6 +2687,14 @@ app.post('/api/orders/cancel', createRateLimiter(20, 60_000), async (req: Reques
 
     if (orderStore?.cancelOrder) {
       await orderStore.cancelOrder(orderId, orderPatch, trackingPatch);
+    } else if (sbReady) {
+      await upsertSupabaseOrderFromUiRecord(orderId, orderPatch);
+      if (adminDb) {
+        const batch = adminDb.batch();
+        batch.set(adminDb.collection('orders').doc(orderId), orderPatch, {merge: true});
+        batch.set(adminDb.collection('publicOrderTracking').doc(orderId), trackingPatch, {merge: true});
+        await batch.commit().catch(() => {});
+      }
     } else if (adminDb) {
       const batch = adminDb.batch();
       batch.set(adminDb.collection('orders').doc(orderId), orderPatch, {merge: true});
@@ -3010,13 +3297,81 @@ const PORTAL_ALLOWED_ACTIONS: Record<ChatPortalRole, ReadonlySet<string>> = {
   ]),
 };
 
-function sanitizeContextForPortal(
+const PORTAL_CONTEXT_ALLOWLIST: Record<ChatPortalRole, ReadonlySet<string>> = {
+  customer: new Set([
+    'restaurant',
+    'categories',
+    'menuCatalog',
+    'activeOffers',
+    'customerProfile',
+    'paymentAccounts',
+    'orderType',
+    'paymentMethod',
+    'hasPaymentScreenshot',
+    'deliveryFeePkr',
+    'cartItems',
+    'cartTotalPkr',
+    'activeOrders',
+    'dineInTable',
+    'currentView',
+  ]),
+  counter: new Set([
+    'orderType',
+    'activeTablesCount',
+    'nonTableActiveOrders',
+    'cartItemCount',
+    'isOnline',
+    'pendingSyncCount',
+    'selectedTable',
+    'menuCatalog',
+    'activeOrders',
+    'onlineFreeRidersCount',
+  ]),
+  waiter: new Set([
+    'selectedTableNumber',
+    'guestCount',
+    'activeView',
+    'trayCount',
+    'menuCatalog',
+    'tablesSummary',
+  ]),
+  rider: new Set([
+    'riderOnline',
+    'activeDeliveriesCount',
+    'completedDeliveriesCount',
+    'gpsLiveSharing',
+    'networkOnline',
+    'pendingSyncUpdates',
+    'selectedOrderNumber',
+    'selectedOrderStatus',
+    'activeDeliveries',
+  ]),
+  admin: new Set([
+    'totalMenuItems',
+    'activeOrdersCount',
+    'occupiedTablesCount',
+    'totalTablesCount',
+    'orderInsights',
+    'inventorySummary',
+    'trainedStockAnalysis',
+    'trainingMemory',
+    'portalUiOverrides',
+    'watchdogErrorsCount',
+    'recentOrders',
+  ]),
+};
+
+const NON_ADMIN_FORBIDDEN_KEY_RE =
+  /profit|salary|payroll|revenue|todayRevenue|totalSales|salesSummary|grossSales|netSales|drawer|cashSession|expense|inventoryValuation|staffAccess|authorizedEmails|trainingMemory|trainedStock|portalUiOverrides|watchdog|orderInsights/i;
+
+export function sanitizeContextForPortal(
   portal: ChatPortalRole,
   rawContext: unknown,
 ): Record<string, unknown> {
   if (!rawContext || typeof rawContext !== 'object' || Array.isArray(rawContext)) {
     return {};
   }
+  const topAllow = PORTAL_CONTEXT_ALLOWLIST[portal];
   const clean = (obj: unknown, depth: number, parentKey = ''): unknown => {
     if (depth > 4 || obj === null || obj === undefined) return obj;
     if (typeof obj === 'string') return obj.slice(0, 420);
@@ -3030,16 +3385,14 @@ function sanitizeContextForPortal(
       let count = 0;
       for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
         if (count >= 35) break;
+        if (depth === 0 && !topAllow.has(k)) continue;
         if (portal === 'rider' && RIDER_FORBIDDEN_KEY_RE.test(k)) continue;
         if (
           /secret|serviceRole|privateKey|password|apiKey|serviceAccount|githubToken|bearerToken/i.test(k)
         ) {
           continue;
         }
-        if (
-          (portal === 'customer' || portal === 'counter' || portal === 'waiter') &&
-          /profit|salary|payroll/i.test(k)
-        ) {
+        if (portal !== 'admin' && NON_ADMIN_FORBIDDEN_KEY_RE.test(k)) {
           continue;
         }
         out[k.slice(0, 60)] = clean(v, depth + 1, k);
@@ -3076,6 +3429,8 @@ function sanitizeServerActions(portal: ChatPortalRole, rawActions: unknown): Arr
       'target',
       'query',
       'itemName',
+      'variantName',
+      'variantLabel',
       'orderType',
       'customerName',
       'customerPhone',
@@ -3148,6 +3503,15 @@ const PORTAL_AGENT_RESPONSE_SCHEMA = {
       type: 'string',
       description: 'Clear, polite response in the user language (Urdu, Roman Urdu, Punjabi, English, etc.).',
     },
+    recommendedDishNames: {
+      type: 'array',
+      description: 'Optional list of exact dish names from menuCatalog to render as visual Product Discovery Cards in chat.',
+      items: {type: 'string'},
+    },
+    showCheckoutSummary: {
+      type: 'boolean',
+      description: 'True when the user asks to view cart, checkout, or confirm their order before placing it.',
+    },
     actions: {
       type: 'array',
       description: 'Ordered list of concrete UI/POS/order/admin actions to execute immediately in the app.',
@@ -3158,6 +3522,8 @@ const PORTAL_AGENT_RESPONSE_SCHEMA = {
           target: {type: 'string'},
           query: {type: 'string'},
           itemName: {type: 'string'},
+          variantName: {type: 'string'},
+          variantLabel: {type: 'string'},
           quantity: {type: 'number'},
           orderType: {type: 'string'},
           customerName: {type: 'string'},
@@ -3222,43 +3588,46 @@ function buildPortalSystemInstruction(portal: ChatPortalRole, languageHint: stri
     case 'customer':
       return [
         ...common,
-        'Role: Autonomous Customer Ordering Concierge.',
-        'STAY ON CHAT BOARD BY DEFAULT: Do NOT emit a navigate action when answering questions about deals, offers, menu varieties, prices, or taking orders. Keep the user right inside the Chat Board so they can read the answer and order directly! ONLY emit navigate if the user explicitly asks to switch screens (e.g., "open offers page", "settings kholo", "track page par jao").',
-        'Use the live menuCatalog and activeOffers in the snapshot (never invent unavailable dishes or fake prices).',
-        'NUMBERED MENU FORMAT: Whenever a customer asks for varieties or prices (e.g., pizza, karahi, BBQ, burgers, deals), ALWAYS present a clean numbered list (1., 2., 3., ...) with exact dish names and PKR prices from menuCatalog.',
-        'CONVERSATIONAL ORDER FLOW:',
-        '  1. When customer selects items (by number from your previous list or by dish name), emit add_to_cart actions, calculate & state the exact Total Bill in PKR (including delivery fee if delivery).',
-        '  2. Detect customerName, customerPhone, deliveryAddress from customerProfile in snapshot if already saved. If any required detail is missing (name, phone, delivery address for delivery, or table number for dine-in), politely ask for it.',
-        '  3. Always ask the customer to confirm payment method: Cash on Delivery (COD) OR Online Payment (Easypaisa / JazzCash / Bank Transfer). If online payment, mention the Easypaisa/JazzCash details from snapshot and invite them to attach their payment screenshot using the image button.',
-        '  4. If the customer attaches a payment screenshot image, carefully inspect it: read the paid amount, TRX ID, status (Success/Sent), and recipient. Confirm whether it matches the bill and include paymentMethod & transactionId in set_order_details.',
-        '  5. Once customer confirms the order (or gives full details + confirms), emit set_order_details (customerName, customerPhone, deliveryAddress, orderType, paymentMethod, transactionId) AND place_order so the real order is automatically created and sent to Counter & Admin!',
-        'ADDING NEW ITEMS TO EXISTING ACTIVE ORDER: If snapshot activeOrders has an active order and the customer asks to add more items to their already placed order (e.g. "mere order mein 2 naan aur add kar do"), emit add_items_to_active_order with { orderRef, itemName, quantity } so Counter automatically prints a Kitchen Add-On KOT!',
-        'Allowed customer action types: navigate (target: menu|cart|offers|favorites|orders|track|settings), search_menu (query), add_to_cart (itemName, quantity), remove_from_cart (itemName), clear_cart, set_order_details (orderType, customerName, customerPhone, deliveryAddress, tableNumber, guestCount, paymentMethod, transactionId), place_order, add_items_to_active_order (orderRef, itemName, quantity).',
+        'Role: Customer Website Ordering Assistant ONLY.',
+        'STRICT PORTAL ISOLATION: You ONLY serve the Customer Website. You have ZERO access to restaurant total sales, daily revenue, total order counts across customers, Counter POS totals, Waiter/Rider operations, inventory/recipes, expenses, or Admin reports. If asked about total orders, total sales, revenue, profit, other customers, or staff/admin controls, politely refuse and explain you only help the customer browse the menu, manage their own cart, add items to their own active order, or track their own order.',
+        'STAY ON CHAT BOARD BY DEFAULT: Do NOT emit navigate when answering questions about deals, menu items, prices, variants, cart, or checkout.',
+        'STRICT MENU GROUNDING: Use ONLY live menuCatalog (including exact dish names, prices, and available variants like Small/Medium/Large/Regular/Half/Full/KG) and activeOffers from the snapshot. NEVER invent dishes, prices, or variants.',
+        'VISUAL PRODUCT CARDS: Whenever the customer asks about food, categories, deals, or prices, populate "recommendedDishNames" with up to 6 exact dish names from menuCatalog so interactive Visual Product Cards (with image, variants, quantity, Add to Cart) render directly in chat!',
+        'CONVERSATIONAL ORDER FLOW & EXPLICIT CHECKOUT GATE:',
+        '  1. When customer adds items (optionally specifying a variant like Large, Half, Full, Small, Medium, KG), emit add_to_cart with { itemName, variantLabel, quantity }. Always follow the single shared cart rules.',
+        '  2. Whenever customer asks to view cart, checkout, or confirm, set "showCheckoutSummary": true so the full interactive Checkout Summary Card (items, variants, subtotal, delivery fee, tax, total, address, payment method) renders.',
+        '  3. NEVER emit place_order until the customer explicitly confirms placing the order! If details (name, phone, deliveryAddress) are already saved in customerProfile, display them for confirmation; if missing, ask politely.',
+        '  4. Support online payment screenshots (Easypaisa/JazzCash/Bank Transfer): read amount/TID and attach via set_order_details.',
+        'ADDING NEW ITEMS TO EXISTING ACTIVE ORDER: Emit add_items_to_active_order with { orderRef, itemName, quantity } when asked to add items to an ongoing order.',
+        'Allowed customer action types: navigate (target: menu|cart|offers|favorites|orders|track|settings), search_menu (query), add_to_cart (itemName, variantLabel, quantity), remove_from_cart (itemName), clear_cart, set_order_details (orderType, customerName, customerPhone, deliveryAddress, tableNumber, guestCount, paymentMethod, transactionId), place_order, add_items_to_active_order (orderRef, itemName, quantity).',
       ].join('\n');
     case 'counter':
       return [
         ...common,
-        'Role: Autonomous Counter POS & Kitchen Agent.',
-        'You can execute Counter POS actions automatically when requested by voice or text:',
+        'Role: Counter POS & Order-Handling Assistant ONLY.',
+        'STRICT PORTAL ISOLATION: You ONLY handle Counter POS duties — creating POS orders, adding/removing items in the POS cart, updating order statuses, printing KOT/Bills, marking tables served, and verifying online payment proofs.',
+        'STRICT FINANCIAL & ADMIN LOCK: You have ZERO access to total daily/monthly sales, revenue totals, cash drawer totals, profit, expenses, staff salaries, inventory/stock rules, or Admin reports. If asked for total sales, daily revenue, profit, reports, or Admin data, you MUST refuse clearly and direct the user to the Admin Portal (never compute or guess total sales).',
+        'Counter POS actions you can execute:',
         '- Create/place POS order: emit add_to_cart (for each dish), set_order_details (orderType, customerName, customerPhone, deliveryAddress, tableNumber, guestCount, paymentMethod), and place_order (slipType: "kitchen" or "bill").',
-        '- Mark order ready/preparing/completed/delivered: emit update_order_status with orderRef (orderNumber, table number, customer name, or "latest") and status ("preparing"|"ready"|"completed"|"delivered").',
+        '- Update order stage: emit update_order_status with orderRef (orderNumber, table number, customer name, or "latest") and status ("preparing"|"ready"|"completed"|"delivered").',
         '- Print kitchen KOT or customer bill: emit kitchen_print with orderRef and slipType ("kitchen"|"bill").',
         '- Verify online payment / inspect screenshot: emit verify_payment with orderRef and optional transactionId/paymentMethod. If a screenshot is attached, verify amount & TRX ID first.',
         '- Mark dine-in table order served: emit mark_table_served with orderRef or tableNumber.',
-        '- Open views / search / edit cart: navigate (target: tables|orders|menu|checkout), search_menu (query), add_to_cart, remove_from_cart, clear_cart.',
-        'Note: Online orders (customer_web/whatsapp) are also handled by Counter Online Autopilot (<=5 min auto-accept & KOT print, add-on reprint, 15-20 min auto-ready & free online rider assign). Local POS orders remain manager-controlled.',
+        '- Open Counter views / search / edit cart: navigate (target: tables|orders|menu|checkout), search_menu (query), add_to_cart, remove_from_cart, clear_cart.',
       ].join('\n');
     case 'waiter':
       return [
         ...common,
-        'Role: Autonomous Floor Waiter Agent.',
+        'Role: Floor Waiter Table-Ordering Assistant ONLY.',
+        'STRICT PORTAL ISOLATION: You ONLY assist waiters with dining tables, guest count, adding dishes to table tray, sending KOT, and marking table orders served. You have ZERO access to sales, revenue, delivery/rider operations, inventory, or Admin reports. Refuse any sales/admin/delivery-finance questions.',
         'Execute waiter voice/text commands immediately: select table (set_order_details with tableNumber, guestCount), open views (navigate target: tables|menu|orders), search_menu (query), add_to_cart (itemName, quantity), remove_from_cart, clear_cart, place_order (sends table order & prints KOT), kitchen_print, mark_table_served (tableNumber/orderRef).',
         'STRICT ROLE RULE: Waiters can NEVER release or free occupied tables (only authorized Admin can). Never claim a table was freed.',
       ].join('\n');
     case 'rider':
       return [
         ...common,
-        'Role: Road-Ready Autonomous Delivery Assistant for Riders.',
+        'Role: Road-Ready Delivery Assistant for Riders ONLY.',
+        'STRICT PORTAL ISOLATION: You ONLY assist with this Rider’s own active deliveries, Online/Offline toggle, GPS sharing, and delivery status updates. You have ZERO access to total sales, Admin data, Counter/Waiter tables, or other riders.',
         'Execute rider commands: navigate (target: orders|history), toggle_rider_online (enabled: true/false), toggle_rider_gps (enabled: true/false), update_delivery_status (orderRef, status: accepted|arrived_restaurant|picked_up|arrived_customer|delivered).',
         'STRICT PRIVACY RULE: NEVER calculate, ask about, mention, or speculate about any order total, dish price, payment amount, or cash/COD collection figure.',
       ].join('\n');
@@ -3276,12 +3645,76 @@ function buildPortalSystemInstruction(portal: ChatPortalRole, languageHint: stri
   }
 }
 
-function buildFallbackPortalChatResponse(
+export function detectPortalBoundaryRefusal(
+  portal: ChatPortalRole,
+  message: string,
+  languageHint: string,
+): { reply: string; actions: Array<Record<string, unknown>> } | null {
+  if (portal === 'admin') return null;
+  const q = message.toLowerCase();
+  const isUr = languageHint === 'ur' || /[\u0600-\u06FF]/.test(message);
+
+  // Strict financial / sales / admin / payroll / inventory / cross-portal block on all non-Admin portals
+  const asksTotalSalesOrAdmin =
+    /total\s*sale|daily\s*sale|monthly\s*sale|today'?s?\s*(sale|sales|revenue|profit|earning|income|orders?\s*count|total\s*orders?)|how\s*many\s*orders|kitni\s*sale|kitna\s*revenue|kitna\s*munafa|munafa|profit|revenue|expense|expenses|kharcha|payroll|salary|tankhwah|cash\s*in\s*drawer|daraz|admin\s*(data|report|panel|portal|dashboard)|staff\s*access|inventory\s*value|recipe\s*rule|کل\s*سیل|آج\s*کی\s*سیل|کتنے\s*آرڈر|منافع|اخراجات|تنخواہ|ایڈمن/i.test(
+      q,
+    );
+
+  // Rider must NEVER hear anything about prices, bills, cash, COD, or revenue
+  const riderFinancialAsk =
+    portal === 'rider' &&
+    /\bprice|\btotal|\bbill|\bamount|\bpkr|\bcod|\bcash|\bpayment|\bsales|\bearning|بل|پیسے|کیش|رقم|کتنے\s*پیسے/i.test(q);
+
+  if (!asksTotalSalesOrAdmin && !riderFinancialAsk) return null;
+
+  if (portal === 'customer') {
+    return {
+      reply: isUr
+        ? 'معذرت، کسٹمر ویب سائٹ کا AI صرف مینو، ڈیلز، آپ کے کارٹ، نئے آئٹمز شامل کرنے اور آپ کے اپنے آرڈر کی ٹریکنگ میں مدد کرتا ہے۔ کل آرڈرز، سیل یا ایڈمن رپورٹس کی معلومات یہاں دستیاب نہیں ہیں۔'
+        : 'Sorry, Customer AI only helps with the menu, deals, your own cart, adding items, and tracking your own order. Restaurant sales, total order counts, and Admin reports are not accessible here.',
+      actions: [],
+    };
+  }
+  if (portal === 'counter') {
+    return {
+      reply: isUr
+        ? 'معذرت، کاؤنٹر ایپ کا AI صرف کاؤنٹر کے کام (نیا آرڈر لگانا، آئٹمز شامل/اپڈیٹ کرنا، آرڈر اسٹیٹس بدلنا اور KOT/بل پرنٹ کرنا) کے لیے ہے۔ ٹوٹل سیل، ریونیو یا ایڈمن رپورٹس صرف ایڈمن پورٹل میں دیکھی جا سکتی ہیں۔'
+        : 'Sorry, Counter AI is restricted to Counter POS tasks (placing/updating orders, adding items, status updates, and printing KOT/Bills). Total sales, revenue, and Admin reports are only available in the Admin Portal.',
+      actions: [],
+    };
+  }
+  if (portal === 'waiter') {
+    return {
+      reply: isUr
+        ? 'معذرت، ویٹر ایپ کا AI صرف ٹیبل سلیکشن، ڈشز شامل کرنے، کچن آرڈر بھیجنے اور سرو مارک کرنے کے لیے ہے۔ سیل، کیش یا ایڈمن رپورٹس کی اجازت صرف ایڈمن پورٹل کو ہے۔'
+        : 'Sorry, Waiter AI only handles floor table selection, adding dishes, sending KOTs, and marking tables served. Sales, cash, and Admin reports belong strictly to the Admin Portal.',
+      actions: [],
+    };
+  }
+  return {
+    reply: isUr
+      ? 'معذرت، رائیڈر ایپ کا AI صرف آپ کی ڈلیوریز، آن لائن/آف لائن، GPS اور ڈلیوری اسٹیٹس اپڈیٹ کرنے کے لیے ہے۔ بل، پیسے، سیل یا ایڈمن ڈیٹا تک رسائی نہیں ہے۔'
+      : 'Sorry, Rider AI only assists with your deliveries, Online/Offline toggle, GPS sharing, and delivery status updates. Prices, cash figures, sales, and Admin data are not accessible here.',
+    actions: [],
+  };
+}
+
+export function buildFallbackPortalChatResponse(
   portal: ChatPortalRole,
   message: string,
   safeContext: Record<string, unknown>,
   languageHint: string,
-): {reply: string; actions: Array<Record<string, unknown>>} {
+): {
+  reply: string;
+  actions: Array<Record<string, unknown>>;
+  recommendedDishNames?: string[];
+  showCheckoutSummary?: boolean;
+} {
+  const boundaryRefusal = detectPortalBoundaryRefusal(portal, message, languageHint);
+  if (boundaryRefusal) {
+    return boundaryRefusal;
+  }
+
   const q = message.toLowerCase();
   const isUr = languageHint === 'ur' || /[\u0600-\u06FF]/.test(message);
 
@@ -3404,7 +3837,7 @@ function buildFallbackPortalChatResponse(
         actions: [],
       };
     }
-    if (/kitchen print|kot|پرنٹ|کچن پرنٹ/i.test(q) && (portal === 'counter' || portal === 'waiter')) {
+    if (/(kitchen\s*(print|slip)|print\s*(kitchen|kot|slip)|\bkot\b|پرنٹ|کچن پرنٹ)/i.test(q) && (portal === 'counter' || portal === 'waiter')) {
       return {
         reply: isUr ? 'آخری آرڈر کا کچن پرنٹ بھیجا جا رہا ہے۔' : 'Printing kitchen KOT for the latest order.',
         actions: [{type: 'kitchen_print', orderRef: 'latest', slipType: 'kitchen'}],
@@ -3449,12 +3882,23 @@ function buildFallbackPortalChatResponse(
             .join('\n');
           return {
             reply: isUr
-              ? `یہ ورائٹیز اور ریٹس دستیاب ہیں:\n${numbered}\n\nآرڈر لگانے کے لیے ڈش کا نام اور تعداد بتائیں!`
-              : `Here are the available varieties & prices:\n${numbered}\n\nTell me which item & quantity you want to order!`,
+              ? `یہ ورائٹیز اور ریٹس دستیاب ہیں:\n${numbered}\n\nآپ نیچے کارڈز سے سائز منتخب کر کے کارٹ میں شامل کر سکتے ہیں!`
+              : `Here are the available varieties & prices:\n${numbered}\n\nSelect your variant & quantity right from the cards below!`,
             actions: [],
+            recommendedDishNames: matches.slice(0, 6).map((m) => String(m.name || '')).filter(Boolean),
           };
         }
       }
+    }
+
+    if (/checkout|confirm order|view cart|my cart|bill|total|کارٹ|چیک آؤٹ|بل|کنفرم/i.test(q) && portal === 'customer') {
+      return {
+        reply: isUr
+          ? 'یہ رہا آپ کا لائیو کارٹ اور مکمل بل! آرڈر کنفرم کرنے سے پہلے تمام تفصیلات چیک کریں اور Confirm بٹن دبائیں۔'
+          : 'Here is your live Cart & Checkout Summary. Please review all items, variants, charges, and details, then click Confirm & Place Order.',
+        actions: [],
+        showCheckoutSummary: true,
+      };
     }
   }
 
@@ -3474,16 +3918,18 @@ function buildFallbackPortalChatResponse(
     };
   }
 
-  const topItems = catalog.slice(0, 6).map((m, i) => `${i + 1}. ${m.name} — Rs. ${m.pkr ?? 0}`).join('\n');
+  const topSlice = catalog.slice(0, 6);
+  const topItems = topSlice.map((m, i) => `${i + 1}. ${m.name} — Rs. ${m.pkr ?? 0}`).join('\n');
   return {
     reply: topItems
       ? isUr
-        ? `جی ضرور! ہمارے مشہور آئٹمز:\n${topItems}\n\nآپ کسی بھی ڈش کا ریٹ پوچھ سکتے ہیں، کارٹ میں آئٹم ایڈ یا ریموو کر سکتے ہیں، یا ڈائریکٹ آرڈر لگا سکتے ہیں۔`
-        : `Here are some popular items from our menu:\n${topItems}\n\nAsk for any category (Pizza, Karahi, Burgers, Deals), add/remove items, or place your order right here!`
+        ? `جی ضرور! ہمارے مشہور آئٹمز:\n${topItems}\n\nآپ نیچے کارڈز سے ورائٹی اور تعداد منتخب کر کے کارٹ میں ایڈ کر سکتے ہیں، یا کسی بھی ڈش کا نام پوچھیں۔`
+        : `Here are popular dishes from our menu:\n${topItems}\n\nSelect a variant & quantity directly on any card below, or ask for Pizza, Karahi, Burgers, or Deals!`
       : isUr
         ? 'جی، میں حاضر ہوں! آپ ڈیلز، مینو ریٹس، نیا آرڈر لگانے یا آئٹم ہٹانے کے لیے کوئی بھی کمانڈ لکھ یا بول سکتے ہیں۔'
         : 'I am ready! Ask about deals, menu prices, add/remove items, or place an order directly.',
     actions: [],
+    recommendedDishNames: portal === 'customer' ? topSlice.map((m) => String(m.name || '')).filter(Boolean) : [],
   };
 }
 
@@ -3737,6 +4183,19 @@ app.post('/api/ai/portal-chat', async (req: Request, res: Response) => {
 
     const safeContext = sanitizeContextForPortal(portal, body.context);
     const languageHint = typeof body.language === 'string' ? body.language : 'en';
+    const boundaryRefusal = message ? detectPortalBoundaryRefusal(portal, message, languageHint) : null;
+    if (boundaryRefusal) {
+      res.json({
+        reply: boundaryRefusal.reply,
+        actions: [],
+        recommendedDishNames: [],
+        showCheckoutSummary: false,
+        portal,
+        restricted: true,
+      });
+      return;
+    }
+
     const systemInstruction = buildPortalSystemInstruction(portal, languageHint);
 
     const historyLines = Array.isArray(body.history)
@@ -3822,6 +4281,8 @@ app.post('/api/ai/portal-chat', async (req: Request, res: Response) => {
       res.json({
         reply: fb.reply,
         actions: sanitizeServerActions(portal, fb.actions),
+        recommendedDishNames: fb.recommendedDishNames || [],
+        showCheckoutSummary: Boolean(fb.showCheckoutSummary),
         portal,
         fallback: true,
       });
@@ -3830,10 +4291,24 @@ app.post('/api/ai/portal-chat', async (req: Request, res: Response) => {
 
     let reply = '';
     let rawActions: unknown = [];
+    let recommendedDishNames: string[] = [];
+    let showCheckoutSummary = false;
     try {
-      const parsed = JSON.parse(stripJsonFences(rawOut)) as {reply?: unknown; actions?: unknown};
+      const parsed = JSON.parse(stripJsonFences(rawOut)) as {
+        reply?: unknown;
+        actions?: unknown;
+        recommendedDishNames?: unknown;
+        showCheckoutSummary?: unknown;
+      };
       reply = typeof parsed.reply === 'string' ? parsed.reply.trim() : '';
       rawActions = parsed.actions;
+      if (Array.isArray(parsed.recommendedDishNames)) {
+        recommendedDishNames = parsed.recommendedDishNames
+          .map((x) => String(x || '').trim())
+          .filter(Boolean)
+          .slice(0, 8);
+      }
+      showCheckoutSummary = Boolean(parsed.showCheckoutSummary);
     } catch {
       reply = rawOut;
       rawActions = [];
@@ -3846,7 +4321,7 @@ app.post('/api/ai/portal-chat', async (req: Request, res: Response) => {
     }
 
     const actions = sanitizeServerActions(portal, rawActions);
-    res.json({reply, actions, portal});
+    res.json({reply, actions, recommendedDishNames, showCheckoutSummary, portal});
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : 'Assistant request failed.';
     const status =
@@ -4441,6 +4916,20 @@ app.post('/api/rider/phone/online', async (req: Request, res: Response) => {
       patch.locationAccuracyMeters = req.body.accuracy;
     }
     await riderRef.set(patch, {merge: true});
+    const rData = (snap.data() || {}) as Record<string, unknown>;
+    await syncRiderAvailabilityToSupabase({
+      riderUid: verified.riderId,
+      riderName: typeof rData.name === 'string' ? rData.name : 'Rider',
+      riderPhone: typeof rData.phone === 'string' ? rData.phone : null,
+      status: String(rData.status || 'approved'),
+      isOnline: typeof patch.isOnline === 'boolean' ? patch.isOnline : Boolean(rData.isOnline),
+      lastLat: typeof patch.lastLat === 'number' ? patch.lastLat : typeof rData.lastLat === 'number' ? rData.lastLat : null,
+      lastLng: typeof patch.lastLng === 'number' ? patch.lastLng : typeof rData.lastLng === 'number' ? rData.lastLng : null,
+      deliveryZones: Array.isArray(rData.deliveryZones) ? rData.deliveryZones.map(String) : [],
+    }).catch(() => {});
+    if (patch.isOnline === true) {
+      void runOnlineAutomationCycle({reason: 'phone_rider_online', adminDb}).catch(() => {});
+    }
     res.json({ok: true, patch});
   } catch (err) {
     const formatted = formatRiderPhoneServerError(err, 'Failed to update online state.');
@@ -4538,7 +5027,9 @@ app.post('/api/rider/phone/assignment/:id', async (req: Request, res: Response) 
     const orderId = String(assignment.orderId || '');
     if (orderId) {
       await adminDb.collection('orders').doc(orderId).set(oPatch, {merge: true}).catch(() => {});
-      if (isSqlConfigured()) {
+      if (isSupabaseAdminConfigured()) {
+        void upsertSupabaseOrderFromUiRecord(orderId, oPatch).catch(() => {});
+      } else if (isSqlConfigured()) {
         void upsertSqlOrder(orderId, oPatch).catch(() => {});
       }
       if (publicStatus) {
@@ -4548,7 +5039,9 @@ app.post('/api/rider/phone/assignment/:id', async (req: Request, res: Response) 
         ).catch(() => {});
       }
     }
-    if (isSqlConfigured()) {
+    if (isSupabaseAdminConfigured()) {
+      void upsertSupabaseRiderAssignmentFromUi(assignmentId, {...assignment, ...aPatch, id: assignmentId, orderId}).catch(() => {});
+    } else if (isSqlConfigured()) {
       void upsertSqlRiderAssignment(assignmentId, {...assignment, ...aPatch, id: assignmentId, orderId}).catch(() => {});
     }
     res.json({ok: true, status: nextStatus, updatedAt: nowIso});
@@ -4569,16 +5062,24 @@ app.post('/api/rider/phone/assignment/:id', async (req: Request, res: Response) 
 app.use('/api/supabase', supabaseOrdersRouter);
 
 // ---------------------------------------------------------------------------
-// Cloud SQL (PostgreSQL) Live Orders API — Auth via Firebase ID Token
+// Live SQL Operational Orders API — Routes to Supabase PostgreSQL when configured
+// (falls back to Cloud SQL if Supabase is not configured). Auth via Firebase ID Token.
 // ---------------------------------------------------------------------------
 app.get('/api/sql/health', (_req: Request, res: Response) => {
-  res.json({ok: true, configured: isSqlConfigured()});
+  const sbReady = isSupabaseAdminConfigured();
+  const sqlReady = isSqlConfigured();
+  res.json({
+    ok: true,
+    configured: sbReady || sqlReady,
+    provider: sbReady ? 'supabase' : sqlReady ? 'cloudsql' : 'none',
+  });
 });
 
 app.get('/api/sql/orders/:id/tracking', async (req: Request, res: Response) => {
   try {
-    if (!isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'SQL orders service is not configured.'});
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
       return;
     }
     const orderId = String(req.params.id || '').trim();
@@ -4586,7 +5087,9 @@ app.get('/api/sql/orders/:id/tracking', async (req: Request, res: Response) => {
       res.status(400).json({ok: false, error: 'Invalid order ID.'});
       return;
     }
-    const tracking = await getPublicOrderTrackingFromSql(orderId);
+    const tracking = sbReady
+      ? await getSupabasePublicOrderTracking(orderId)
+      : await getPublicOrderTrackingFromSql(orderId);
     if (!tracking) {
       res.status(404).json({ok: false, error: 'Order tracking not found.'});
       return;
@@ -4598,20 +5101,179 @@ app.get('/api/sql/orders/:id/tracking', async (req: Request, res: Response) => {
   }
 });
 
+app.get('/api/supabase/client-config', (_req: Request, res: Response) => {
+  let url = String(process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+  if (/^[a-z]{16,28}$/.test(url)) {
+    url = `https://${url}.supabase.co`;
+  } else if (/^[a-z0-9-]+\.supabase\.co(?:\/.*)?$/i.test(url)) {
+    url = `https://${url}`;
+  }
+  const publishableKey = String(
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_ANON_KEY || '',
+  )
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+  res.json({
+    ok: true,
+    configured: Boolean(url && publishableKey),
+    url,
+    publishableKey,
+  });
+});
+
+interface ResolvedSqlApiAccess {
+  uid: string;
+  email: string;
+  isSuperAdmin: boolean;
+  isAdminOrManager: boolean;
+  isOperationalStaff: boolean;
+  isWaiterOnly: boolean;
+  isRiderOnly: boolean;
+  isCustomerOnly: boolean;
+  roles: string[];
+}
+
+async function resolveSqlEndpointAccess(req: AuthRequest): Promise<ResolvedSqlApiAccess> {
+  const uid = req.user!.uid;
+  const email = String(req.user!.email || '').trim().toLowerCase();
+  const sbAccess = await resolveSupabaseStaffAccess(uid, email);
+  const roleSet = new Set<string>(sbAccess.roles);
+
+  const authHeader = req.headers.authorization || '';
+  const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const readDoc = serverAuthTestHooks?.lookupDoc ?? lookupFirestoreDocWithToken;
+
+  if (!sbAccess.isSuperAdmin && roleSet.size === 0 && idToken) {
+    if (email) {
+      const emailAuthDoc = await readDoc('authorizedEmails', email, idToken).catch(() => null);
+      if (emailAuthDoc) {
+        const isActive = emailAuthDoc.active === true && emailAuthDoc.status === 'active';
+        if (isActive) {
+          const singleRole = String(emailAuthDoc.role || '').trim().toLowerCase();
+          if (singleRole && singleRole !== 'owner') roleSet.add(singleRole);
+          if (Array.isArray(emailAuthDoc.roles)) {
+            for (const r of emailAuthDoc.roles) {
+              const clean = String(r || '').trim().toLowerCase();
+              if (clean && clean !== 'owner') roleSet.add(clean);
+            }
+          }
+        }
+      }
+    }
+    if (roleSet.size === 0) {
+      const adminDoc = await readDoc('admins', uid, idToken).catch(() => null);
+      if (adminDoc && adminDoc.active === true) {
+        const cand = String(adminDoc.role || 'cashier').trim().toLowerCase();
+        roleSet.add(cand === 'owner' ? 'cashier' : cand);
+      }
+    }
+    if (roleSet.size === 0) {
+      const waiterDoc = await readDoc('waiters', uid, idToken).catch(() => null);
+      if (waiterDoc && waiterDoc.status === 'approved') {
+        roleSet.add('waiter');
+      }
+    }
+    if (roleSet.size === 0) {
+      const riderDoc = await readDoc('riders', uid, idToken).catch(() => null);
+      if (riderDoc && riderDoc.status === 'approved') {
+        roleSet.add('rider');
+      }
+    }
+  }
+
+  const roles = Array.from(roleSet);
+  const isSuperAdmin = sbAccess.isSuperAdmin || roles.includes('super_admin');
+  const isAdminOrManager = isSuperAdmin || roles.some((r) => ['admin', 'manager'].includes(r));
+  const isOperationalStaff =
+    isAdminOrManager || roles.some((r) => ['counter', 'cashier', 'kitchen'].includes(r));
+  const isWaiterOnly = !isOperationalStaff && roles.includes('waiter');
+  const isRiderOnly = !isOperationalStaff && !isWaiterOnly && roles.includes('rider');
+  const isCustomerOnly = !isOperationalStaff && !isWaiterOnly && !isRiderOnly;
+
+  return {
+    uid,
+    email,
+    isSuperAdmin,
+    isAdminOrManager,
+    isOperationalStaff,
+    isWaiterOnly,
+    isRiderOnly,
+    isCustomerOnly,
+    roles,
+  };
+}
+
+function sanitizeRiderOrderPatch(rawPatch: Record<string, unknown>, actor: string): Record<string, unknown> {
+  const allowedKeys = new Set([
+    'status',
+    'operationalState',
+    'riderAcceptedAt',
+    'riderArrivedRestaurantAt',
+    'pickedUpAt',
+    'dispatchedAt',
+    'arrivedCustomerAt',
+    'deliveredAt',
+    'completedAt',
+    'codCollectedPkr',
+    'codCollectionStatus',
+    'deliveryNote',
+    'deliveryLat',
+    'deliveryLng',
+    'updatedAt',
+  ]);
+  const safe: Record<string, unknown> = {
+    updatedAt: new Date().toISOString(),
+    updatedBy: actor,
+  };
+  for (const [k, v] of Object.entries(rawPatch)) {
+    if (allowedKeys.has(k) && v !== undefined) {
+      safe[k] = v;
+    }
+  }
+  return safe;
+}
+
 app.get('/api/sql/orders', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    if (!isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'SQL orders service is not configured.'});
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
+      return;
+    }
+    const access = await resolveSqlEndpointAccess(req);
+    if (access.isRiderOnly) {
+      res.status(403).json({
+        ok: false,
+        error: 'Forbidden: Riders must use /api/sql/rider-assignments.',
+      });
+      return;
+    }
+    const requestedOrderType = typeof req.query.orderType === 'string' ? req.query.orderType.trim() : undefined;
+    const effectiveOrderType = access.isWaiterOnly ? 'dine_in' : requestedOrderType;
+    const limit = Math.max(1, Math.min(250, Number(req.query.limit) || 150));
+
+    if (sbReady) {
+      const rows = await listSupabaseOrdersForUi({
+        ...(effectiveOrderType ? {orderType: effectiveOrderType} : {}),
+        ...(access.isCustomerOnly ? {customerFirebaseUid: access.uid} : {}),
+        limit,
+      });
+      res.json({ok: true, provider: 'supabase', orders: rows});
       return;
     }
     await upsertFirebaseUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? null).catch(() => {});
-    const orderType = typeof req.query.orderType === 'string' ? req.query.orderType.trim() : undefined;
-    const limit = Number(req.query.limit) || 150;
-    const rows = await listSqlOrders({
-      ...(orderType ? {orderType} : {}),
+    let rows = await listSqlOrders({
+      ...(effectiveOrderType ? {orderType: effectiveOrderType} : {}),
       limit,
     });
-    res.json({ok: true, orders: rows});
+    if (access.isCustomerOnly) {
+      rows = rows.filter((o) => String((o as Record<string, unknown>).customerUid || '') === access.uid);
+    }
+    res.json({ok: true, provider: 'cloudsql', orders: rows});
   } catch (error) {
     console.error('SQL orders list failed:', error);
     res.status(500).json({ok: false, error: 'Failed to load orders.'});
@@ -4620,14 +5282,28 @@ app.get('/api/sql/orders', requireAuth, async (req: AuthRequest, res: Response) 
 
 app.get('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    if (!isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'SQL orders service is not configured.'});
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
+      return;
+    }
+    const access = await resolveSqlEndpointAccess(req);
+    if (access.isRiderOnly) {
+      res.status(403).json({ok: false, error: 'Forbidden: Riders cannot access full order financial records.'});
       return;
     }
     const orderId = String(req.params.id || '').trim();
-    const order = await getSqlOrderById(orderId);
+    const order = sbReady ? await getSupabaseOrderForUi(orderId) : await getSqlOrderById(orderId);
     if (!order) {
       res.status(404).json({ok: false, error: 'Order not found.'});
+      return;
+    }
+    if (access.isWaiterOnly && String(order.orderType || '') !== 'dine_in') {
+      res.status(403).json({ok: false, error: 'Forbidden: Waiters can only access dine-in orders.'});
+      return;
+    }
+    if (access.isCustomerOnly && String(order.customerUid || '') !== access.uid) {
+      res.status(403).json({ok: false, error: 'Forbidden: You can only view your own orders.'});
       return;
     }
     res.json({ok: true, order});
@@ -4639,22 +5315,46 @@ app.get('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Respon
 
 app.put('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    if (!isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'SQL orders service is not configured.'});
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
       return;
     }
-    await upsertFirebaseUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? null).catch(() => {});
+    const access = await resolveSqlEndpointAccess(req);
+    if (!access.isOperationalStaff && !access.isWaiterOnly) {
+      res.status(403).json({ok: false, error: 'Forbidden: Authorized restaurant staff role required.'});
+      return;
+    }
     const orderId = String(req.params.id || '').trim();
     if (!orderId || orderId.length > 100) {
       res.status(400).json({ok: false, error: 'Invalid order ID.'});
       return;
     }
     const payload = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const saved = await upsertSqlOrder(orderId, {
+    if (access.isWaiterOnly) {
+      const existing = sbReady ? await getSupabaseOrderForUi(orderId) : await getSqlOrderById(orderId);
+      const targetType = String(existing?.orderType || payload.orderType || '');
+      if (targetType !== 'dine_in') {
+        res.status(403).json({ok: false, error: 'Forbidden: Waiters can only manage dine-in orders.'});
+        return;
+      }
+      if (payload.paymentStatus === 'paid' || Number(payload.paidPkr || 0) > 0) {
+        res.status(403).json({ok: false, error: 'Forbidden: Waiters cannot settle or mark bills paid.'});
+        return;
+      }
+    }
+    const enriched = {
       ...payload,
       updatedBy: payload.updatedBy || req.user!.email || req.user!.uid,
-    });
-    res.json({ok: true, order: saved});
+    };
+    if (sbReady) {
+      const saved = await upsertSupabaseOrderFromUiRecord(orderId, enriched);
+      res.json({ok: true, provider: 'supabase', order: saved});
+      return;
+    }
+    await upsertFirebaseUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? null).catch(() => {});
+    const saved = await upsertSqlOrder(orderId, enriched);
+    res.json({ok: true, provider: 'cloudsql', order: saved});
   } catch (error) {
     console.error('SQL order upsert failed:', error);
     res.status(500).json({ok: false, error: 'Failed to save order.'});
@@ -4663,23 +5363,46 @@ app.put('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Respon
 
 app.patch('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    if (!isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'SQL orders service is not configured.'});
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
       return;
     }
-    await upsertFirebaseUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? null).catch(() => {});
+    const access = await resolveSqlEndpointAccess(req);
+    if (!access.isOperationalStaff && !access.isWaiterOnly) {
+      res.status(403).json({ok: false, error: 'Forbidden: Authorized restaurant staff role required.'});
+      return;
+    }
     const orderId = String(req.params.id || '').trim();
     if (!orderId || orderId.length > 100) {
       res.status(400).json({ok: false, error: 'Invalid order ID.'});
       return;
     }
     const patch = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const saved = await upsertSqlOrder(orderId, {
+    if (access.isWaiterOnly) {
+      const existing = sbReady ? await getSupabaseOrderForUi(orderId) : await getSqlOrderById(orderId);
+      if (!existing || String(existing.orderType || '') !== 'dine_in') {
+        res.status(403).json({ok: false, error: 'Forbidden: Waiters can only update dine-in orders.'});
+        return;
+      }
+      if (patch.paymentStatus === 'paid' || Number(patch.paidPkr || 0) > 0) {
+        res.status(403).json({ok: false, error: 'Forbidden: Waiters cannot settle bills.'});
+        return;
+      }
+    }
+    const enriched = {
       ...patch,
       updatedAt: typeof patch.updatedAt === 'string' ? patch.updatedAt : new Date().toISOString(),
       updatedBy: patch.updatedBy || req.user!.email || req.user!.uid,
-    });
-    res.json({ok: true, order: saved});
+    };
+    if (sbReady) {
+      const saved = await upsertSupabaseOrderFromUiRecord(orderId, enriched);
+      res.json({ok: true, provider: 'supabase', order: saved});
+      return;
+    }
+    await upsertFirebaseUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? null).catch(() => {});
+    const saved = await upsertSqlOrder(orderId, enriched);
+    res.json({ok: true, provider: 'cloudsql', order: saved});
   } catch (error) {
     console.error('SQL order patch failed:', error);
     res.status(500).json({ok: false, error: 'Failed to update order.'});
@@ -4688,12 +5411,22 @@ app.patch('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Resp
 
 app.delete('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    if (!isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'SQL orders service is not configured.'});
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
+      return;
+    }
+    const access = await resolveSqlEndpointAccess(req);
+    if (!access.isAdminOrManager) {
+      res.status(403).json({ok: false, error: 'Forbidden: Only Admin or Manager can delete orders.'});
       return;
     }
     const orderId = String(req.params.id || '').trim();
-    await deleteSqlOrder(orderId);
+    if (sbReady) {
+      await deleteSupabaseOrder(orderId);
+    } else {
+      await deleteSqlOrder(orderId);
+    }
     res.json({ok: true});
   } catch (error) {
     console.error('SQL order delete failed:', error);
@@ -4703,21 +5436,37 @@ app.delete('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Res
 
 app.post('/api/sql/orders/:id/events', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    if (!isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'SQL orders service is not configured.'});
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
+      return;
+    }
+    const access = await resolveSqlEndpointAccess(req);
+    if (!access.isOperationalStaff && !access.isWaiterOnly) {
+      res.status(403).json({ok: false, error: 'Forbidden: Authorized restaurant staff role required.'});
       return;
     }
     const orderId = String(req.params.id || '').trim();
+    if (access.isWaiterOnly) {
+      const existing = sbReady ? await getSupabaseOrderForUi(orderId) : await getSqlOrderById(orderId);
+      if (!existing || String(existing.orderType || '') !== 'dine_in') {
+        res.status(403).json({ok: false, error: 'Forbidden: Waiters can only log events for dine-in orders.'});
+        return;
+      }
+    }
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const eventId =
       typeof body.id === 'string' && body.id.trim()
         ? body.id.trim()
         : `evt_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-    const saved = await addSqlOrderEvent(orderId, eventId, {
+    const enriched = {
       ...body,
       actorUid: body.actorUid || req.user!.uid,
       actorName: body.actorName || req.user!.name || req.user!.email || 'Staff',
-    });
+    };
+    const saved = sbReady
+      ? await addSupabaseOrderEvent(orderId, enriched)
+      : await addSqlOrderEvent(orderId, eventId, enriched);
     res.json({ok: true, event: saved});
   } catch (error) {
     console.error('SQL order event write failed:', error);
@@ -4727,12 +5476,21 @@ app.post('/api/sql/orders/:id/events', requireAuth, async (req: AuthRequest, res
 
 app.get('/api/sql/rider-assignments', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    if (!isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'SQL orders service is not configured.'});
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
       return;
     }
-    const riderId = typeof req.query.riderId === 'string' ? req.query.riderId.trim() : undefined;
-    const rows = await listSqlRiderAssignments(riderId || undefined);
+    const access = await resolveSqlEndpointAccess(req);
+    if (access.isCustomerOnly || access.isWaiterOnly) {
+      res.status(403).json({ok: false, error: 'Forbidden: Staff or Rider authorization required.'});
+      return;
+    }
+    const requestedRiderId = typeof req.query.riderId === 'string' ? req.query.riderId.trim() : undefined;
+    const effectiveRiderId = access.isOperationalStaff ? requestedRiderId : access.uid;
+    const rows = sbReady
+      ? await listSupabaseRiderAssignmentsForUi(effectiveRiderId || undefined)
+      : await listSqlRiderAssignments(effectiveRiderId || undefined);
     res.json({ok: true, assignments: rows});
   } catch (error) {
     console.error('SQL rider assignments list failed:', error);
@@ -4742,13 +5500,25 @@ app.get('/api/sql/rider-assignments', requireAuth, async (req: AuthRequest, res:
 
 app.put('/api/sql/rider-assignments/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    if (!isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'SQL orders service is not configured.'});
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
+      return;
+    }
+    const access = await resolveSqlEndpointAccess(req);
+    if (!access.isOperationalStaff && !access.isRiderOnly) {
+      res.status(403).json({ok: false, error: 'Forbidden: Staff or Rider authorization required.'});
       return;
     }
     const assignmentId = String(req.params.id || '').trim();
     const payload = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const saved = await upsertSqlRiderAssignment(assignmentId, payload);
+    if (!access.isOperationalStaff && String(payload.riderId || payload.riderFirebaseUid || '') !== access.uid) {
+      res.status(403).json({ok: false, error: 'Forbidden: Riders can only update their own delivery assignments.'});
+      return;
+    }
+    const saved = sbReady
+      ? await upsertSupabaseRiderAssignmentFromUi(assignmentId, payload)
+      : await upsertSqlRiderAssignment(assignmentId, payload);
     res.json({ok: true, assignment: saved});
   } catch (error) {
     console.error('SQL rider assignment save failed:', error);
@@ -4758,16 +5528,44 @@ app.put('/api/sql/rider-assignments/:id', requireAuth, async (req: AuthRequest, 
 
 app.patch('/api/sql/rider-assignments/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    if (!isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'SQL orders service is not configured.'});
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
+      return;
+    }
+    const access = await resolveSqlEndpointAccess(req);
+    if (!access.isOperationalStaff && !access.isRiderOnly) {
+      res.status(403).json({ok: false, error: 'Forbidden: Staff or Rider authorization required.'});
       return;
     }
     const assignmentId = String(req.params.id || '').trim();
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const saved = await upsertSqlRiderAssignment(assignmentId, body);
+    if (!access.isOperationalStaff) {
+      const ownList = sbReady
+        ? await listSupabaseRiderAssignmentsForUi(access.uid)
+        : await listSqlRiderAssignments(access.uid);
+      const ownsRecord = ownList.some(
+        (a) => String(a.id || '') === assignmentId || String(a.orderId || '') === String(body.orderId || ''),
+      );
+      if (!ownsRecord && String(body.riderId || body.riderFirebaseUid || '') !== access.uid) {
+        res.status(403).json({ok: false, error: 'Forbidden: Riders can only update their own assignments.'});
+        return;
+      }
+      body.riderId = access.uid;
+    }
+    const saved = sbReady
+      ? await upsertSupabaseRiderAssignmentFromUi(assignmentId, body)
+      : await upsertSqlRiderAssignment(assignmentId, body);
     const linkedOrderId = String(saved.orderId || body.orderId || '');
     if (linkedOrderId && body.orderPatch && typeof body.orderPatch === 'object') {
-      await upsertSqlOrder(linkedOrderId, body.orderPatch as Record<string, unknown>);
+      const effectiveOrderPatch = access.isOperationalStaff
+        ? (body.orderPatch as Record<string, unknown>)
+        : sanitizeRiderOrderPatch(body.orderPatch as Record<string, unknown>, access.email || access.uid);
+      if (sbReady) {
+        await upsertSupabaseOrderFromUiRecord(linkedOrderId, effectiveOrderPatch);
+      } else {
+        await upsertSqlOrder(linkedOrderId, effectiveOrderPatch);
+      }
     }
     res.json({ok: true, assignment: saved});
   } catch (error) {
@@ -4778,12 +5576,18 @@ app.patch('/api/sql/rider-assignments/:id', requireAuth, async (req: AuthRequest
 
 app.get('/api/sql/print-jobs', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    if (!isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'SQL orders service is not configured.'});
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
+      return;
+    }
+    const access = await resolveSqlEndpointAccess(req);
+    if (!access.isOperationalStaff && !access.isWaiterOnly) {
+      res.status(403).json({ok: false, error: 'Forbidden: Operational staff authorization required.'});
       return;
     }
     const limit = Number(req.query.limit) || 60;
-    const rows = await listSqlPrintJobs(limit);
+    const rows = sbReady ? await listSupabasePrintJobsForUi(limit) : await listSqlPrintJobs(limit);
     res.json({ok: true, printJobs: rows});
   } catch (error) {
     console.error('SQL print jobs list failed:', error);
@@ -4793,22 +5597,187 @@ app.get('/api/sql/print-jobs', requireAuth, async (req: AuthRequest, res: Respon
 
 app.put('/api/sql/print-jobs/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    if (!isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'SQL orders service is not configured.'});
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
+      return;
+    }
+    const access = await resolveSqlEndpointAccess(req);
+    if (!access.isOperationalStaff && !access.isWaiterOnly) {
+      res.status(403).json({ok: false, error: 'Forbidden: Operational staff authorization required.'});
       return;
     }
     const jobId = String(req.params.id || '').trim();
     const payload = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const saved = await upsertSqlPrintJob(jobId, {
+    const enriched = {
       ...payload,
       actorUid: payload.actorUid || req.user!.uid,
       actorName: payload.actorName || req.user!.name || req.user!.email || 'Staff',
-    });
+    };
+    const saved = sbReady
+      ? await upsertSupabasePrintJobFromUi(jobId, enriched)
+      : await upsertSqlPrintJob(jobId, enriched);
     res.json({ok: true, printJob: saved});
   } catch (error) {
     console.error('SQL print job save failed:', error);
     res.status(500).json({ok: false, error: 'Failed to save print job.'});
   }
+});
+
+// ---------------------------------------------------------------------------
+// Backend-Driven Online Order Automation Control API (/api/automation/*)
+// Strict role enforcement: Staff read, Super Admin only settings mutation.
+// ---------------------------------------------------------------------------
+app.get('/api/automation/state', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const isStaff =
+      access.isSuperAdmin ||
+      access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier', 'kitchen'].includes(r));
+    if (!isStaff) {
+      res.status(403).json({ok: false, error: 'Operational staff role required.'});
+      return;
+    }
+    const state = await getAutomationDashboardState(getAdminFirestoreInstance());
+    res.json(state);
+  } catch (err) {
+    console.error('Automation state fetch failed:', err);
+    res.status(500).json({ok: false, error: 'Unable to load online automation state.'});
+  }
+});
+
+app.put('/api/automation/settings', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    if (!access.isSuperAdmin) {
+      res.status(403).json({ok: false, error: 'Only Super Admin may modify AI automation settings.'});
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Partial<AutomationSettingsConfig>;
+    const updated = await updateAutomationSettings(body, access.uid);
+    res.json({ok: true, ...updated});
+  } catch (err) {
+    console.error('Automation settings update failed:', err);
+    res.status(500).json({ok: false, error: 'Unable to update automation settings.'});
+  }
+});
+
+app.post('/api/automation/run-now', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const allowed =
+      access.isSuperAdmin ||
+      access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier'].includes(r));
+    if (!allowed) {
+      res.status(403).json({ok: false, error: 'Counter or Admin access required to trigger automation cycle.'});
+      return;
+    }
+    const summary = await runOnlineAutomationCycle({
+      reason: 'manual_trigger',
+      adminDb: getAdminFirestoreInstance(),
+    });
+    res.json(summary);
+  } catch (err) {
+    res.status(500).json({ok: false, error: err instanceof Error ? err.message : 'Automation run failed.'});
+  }
+});
+
+app.post('/api/automation/orders/:id/override', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const allowed =
+      access.isSuperAdmin ||
+      access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier'].includes(r));
+    if (!allowed) {
+      res.status(403).json({ok: false, error: 'Counter or Admin role required for manual order override.'});
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const action = String(body.action || '').trim();
+    const validActions = new Set([
+      'mark_ready_early',
+      'extend_prep',
+      'mark_delayed',
+      'retry_print',
+      'retry_rider',
+      'assign_rider',
+      'approve_payment',
+      'reject_payment',
+      'resolve_exception',
+      'cancel_order',
+      'report_print_result',
+    ]);
+    if (!validActions.has(action)) {
+      res.status(400).json({ok: false, error: 'Unsupported override action.'});
+      return;
+    }
+    const result = await overrideOnlineAutomationOrder({
+      orderId: String(req.params.id || '').trim(),
+      action: action as Parameters<typeof overrideOnlineAutomationOrder>[0]['action'],
+      minutes: typeof body.minutes === 'number' ? body.minutes : undefined,
+      riderId: typeof body.riderId === 'string' ? body.riderId : undefined,
+      note: typeof body.note === 'string' ? body.note : undefined,
+      printStatus: body.printStatus === 'failed' ? 'failed' : body.printStatus === 'printed' ? 'printed' : undefined,
+      actorUid: access.uid,
+      actorRole: access.isSuperAdmin ? 'Super Admin' : access.roles.includes('counter') ? 'Counter' : 'Admin',
+    });
+    if (!result.ok) {
+      res.status(404).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ok: false, error: err instanceof Error ? err.message : 'Override failed.'});
+  }
+});
+
+app.post('/api/automation/riders/heartbeat', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const isAdminOrCounter =
+      access.isSuperAdmin || access.roles.some((r) => ['admin', 'manager', 'counter'].includes(r));
+    const targetRiderUid =
+      isAdminOrCounter && typeof body.riderUid === 'string' && body.riderUid.trim()
+        ? body.riderUid.trim()
+        : req.user!.uid;
+
+    await syncRiderAvailabilityToSupabase({
+      riderUid: targetRiderUid,
+      riderName:
+        typeof body.riderName === 'string' && body.riderName.trim()
+          ? body.riderName.trim()
+          : req.user?.name || req.user?.email || 'Rider',
+      riderPhone: typeof body.riderPhone === 'string' ? body.riderPhone : null,
+      status: typeof body.status === 'string' ? body.status : 'approved',
+      isOnline: Boolean(body.isOnline),
+      lastLat: typeof body.lat === 'number' && Number.isFinite(body.lat) ? body.lat : null,
+      lastLng: typeof body.lng === 'number' && Number.isFinite(body.lng) ? body.lng : null,
+      deliveryZones: Array.isArray(body.deliveryZones) ? body.deliveryZones.map(String) : undefined,
+    });
+
+    if (body.isOnline === true) {
+      void runOnlineAutomationCycle({
+        reason: 'rider_heartbeat_online',
+        adminDb: getAdminFirestoreInstance(),
+      }).catch(() => {});
+    }
+    res.json({ok: true, riderUid: targetRiderUid, isOnline: Boolean(body.isOnline)});
+  } catch (err) {
+    res.status(500).json({ok: false, error: err instanceof Error ? err.message : 'Heartbeat sync failed.'});
+  }
+});
+
+// Public automation flag check for Customer AI (non-sensitive flags only)
+app.get('/api/automation/public-flags', async (_req: Request, res: Response) => {
+  const {settings} = await getAutomationSettings().catch(() => ({
+    settings: {customerAiEnabled: true, emergencyStopAutomation: false},
+  }));
+  res.json({
+    ok: true,
+    customerAiEnabled: settings.customerAiEnabled,
+    emergencyStopAutomation: settings.emergencyStopAutomation,
+  });
 });
 
 // Ensure any unmatched /api/* route or Express error on /api/* ALWAYS responds with JSON (never Vite HTML)
@@ -4830,6 +5799,35 @@ app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction
 
 export async function startServer() {
   const httpServer = http.createServer(app);
+
+  // Explicit allowlisted download route for the 5 standalone GitHub-ready portal ZIP bundles
+  const ALLOWED_PORTAL_ZIPS = new Set([
+    'dera-shanwari-customer-github.zip',
+    'dera-shanwari-counter-github.zip',
+    'dera-shanwari-waiter-github.zip',
+    'dera-shanwari-rider-github.zip',
+    'dera-shanwari-admin-github.zip',
+  ]);
+  app.get('/downloads/:filename', (req: Request, res: Response) => {
+    const filename = path.basename(String(req.params.filename || '').trim());
+    if (!ALLOWED_PORTAL_ZIPS.has(filename)) {
+      res.status(404).json({ok: false, error: 'Archive not found.'});
+      return;
+    }
+    const candidates = [
+      path.resolve(__dirname, 'public', 'downloads', filename),
+      path.resolve(__dirname, 'dist', 'downloads', filename),
+    ];
+    const existing = candidates.find((p) => fs.existsSync(p));
+    if (!existing) {
+      res.status(404).json({ok: false, error: 'Archive not generated yet.'});
+      return;
+    }
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(existing);
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     app.get('/version.json', (_req, res) => {
@@ -4960,6 +5958,18 @@ export async function startServer() {
     } catch {
       // Ignore listener startup failure on non-IAM environments.
     }
+  }
+
+  // Start persistent backend Online Order Automation Engine scheduler (runs even with browsers closed)
+  if (process.env.DISABLE_ONLINE_AUTOMATION_LOOP !== 'true') {
+    startBackendAutomationScheduler(
+      () =>
+        runOnlineAutomationCycle({
+          reason: 'backend_scheduler_10s',
+          adminDb,
+        }),
+      10_000,
+    );
   }
 
   httpServer.listen(PORT, '0.0.0.0', () => {

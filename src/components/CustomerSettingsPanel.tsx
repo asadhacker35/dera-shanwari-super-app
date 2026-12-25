@@ -235,6 +235,7 @@ interface CustomerSettingsPanelProps {
   onClearLocalProfile: () => Promise<void> | void;
   onOpenPortal?: (portal: PortalKey | 'kitchen') => void;
   onOpenAdminPortal?: () => void;
+  autoExpandStaffPortals?: boolean;
   kitchenModeEnabled?: boolean;
   onShowToast: (msg: string) => void;
 }
@@ -252,6 +253,7 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
   onClearLocalProfile,
   onOpenPortal,
   onOpenAdminPortal,
+  autoExpandStaffPortals = false,
   kitchenModeEnabled,
   onShowToast,
 }) => {
@@ -282,7 +284,16 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
   const [openSection, setOpenSection] = useState<
     null | 'addresses' | 'orders' | 'payment' | 'about' | 'contact' | 'privacy' | 'terms' | 'developer'
   >(null);
-  const [staffExpanded, setStaffExpanded] = useState(false);
+  const [staffExpanded, setStaffExpanded] = useState(Boolean(autoExpandStaffPortals));
+  const staffPortalsRef = React.useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (autoExpandStaffPortals) {
+      setStaffExpanded(true);
+      window.setTimeout(() => {
+        staffPortalsRef.current?.scrollIntoView({behavior: 'smooth', block: 'center'});
+      }, 80);
+    }
+  }, [autoExpandStaffPortals]);
   const [staffAuthRecord, setStaffAuthRecord] = useState<AuthorizedStaffEmail | null>(null);
   const [staffAuthLoading, setStaffAuthLoading] = useState(false);
   const [legacyWaiterStatus, setLegacyWaiterStatus] = useState<string | null>(null);
@@ -1567,6 +1578,7 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
 
         {/* 9. Staff portals (after Terms & Conditions, before Logout — collapsed by default) */}
         <div
+          ref={staffPortalsRef}
           data-testid="customer-staff-portals-section"
           className="px-4 py-3.5 space-y-3"
         >

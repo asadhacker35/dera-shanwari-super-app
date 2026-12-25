@@ -1,15 +1,20 @@
-import React, {useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {
   Activity,
   AlertTriangle,
   Bell,
+  Bot,
   CheckCircle2,
   ChefHat,
   Clock,
   CreditCard,
   Monitor,
+  OctagonAlert,
+  Play,
   Printer,
   RefreshCw,
+  ShieldCheck,
+  Sliders,
   Smartphone,
   Truck,
   Users,
@@ -18,12 +23,23 @@ import {
   WifiOff,
 } from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
+import {auth} from '../firebase';
+import {apiUrl} from '../lib/apiClient';
 import {formatKarachiTime, formatPkr, toSafeDate} from '../lib/format';
 import {resolveCounterBoardStage} from '../lib/orderStateMachine';
 import {isTableCurrentlyOccupied} from '../lib/counterOperations';
+import {
+  DEFAULT_AUTOMATION_SETTINGS,
+  computePrepRemainingSeconds,
+  deriveAutomationPipelineState,
+  normalizeCanonicalOrderSource,
+  resolveOperationalMode,
+  sanitizeAutomationSettings,
+  type AutomationSettingsConfig,
+} from '../lib/onlineAutomation';
 import type {AdminTab, OrderRecord} from '../types';
 
-type MonitorSection = 'counter' | 'waiter' | 'rider' | 'kitchen_print' | 'payments';
+type MonitorSection = 'online_ai' | 'counter' | 'waiter' | 'rider' | 'kitchen_print' | 'payments';
 
 interface OperationsMonitoringViewProps {
   initialSection?: MonitorSection;
@@ -57,7 +73,7 @@ function minutesAgoLabel(iso?: string): string {
 }
 
 export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> = ({
-  initialSection = 'counter',
+  initialSection = 'online_ai',
   onNavigate,
 }) => {
   const {
@@ -73,11 +89,195 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
     notifications,
     businessCycle,
     settings,
+    isOwner,
+    pushToast,
   } = useAdminData();
 
   const [section, setSection] = useState<MonitorSection>(initialSection);
   const [scope, setScope] = useState<'today' | 'all'>('today');
   const [expandedWaiter, setExpandedWaiter] = useState<string | null>(null);
+
+  // Backend Online Automation Control Center state
+  const [automationLoading, setAutomationLoading] = useState(false);
+  const [automationSaving, setAutomationSaving] = useState(false);
+  const [automationActionBusyId, setAutomationActionBusyId] = useState<string | null>(null);
+  const [selectedRiderAssignMap, setSelectedRiderAssignMap] = useState<Record<string, string>>({});
+  const [automationData, setAutomationData] = useState<{
+    migration0005Ready: boolean;
+    settings: AutomationSettingsConfig;
+    onlineOrders: Record<string, unknown>[];
+    localOrders: Record<string, unknown>[];
+    logs: Array<{
+      id: string;
+      orderId?: string | null;
+      orderNumber?: string | null;
+      eventType: string;
+      severity: string;
+      exceptionCode?: string | null;
+      message: string;
+      createdAt: string;
+    }>;
+    summary?: {
+      newOnline: number;
+      pendingPaymentVerify: number;
+      preparingOnline: number;
+      readyAwaitingRider: number;
+      onTheWay: number;
+      completedToday: number;
+      exceptionsCount: number;
+      failedPrints: number;
+      localActiveCount: number;
+      onlineRidersCount: number;
+    };
+  } | null>(null);
+  const [settingsDraft, setSettingsDraft] = useState<AutomationSettingsConfig>(
+    () => ({...DEFAULT_AUTOMATION_SETTINGS}),
+  );
+  const [settingsDirty, setSettingsDirty] = useState(false);
+
+  const fetchAutomationState = useCallback(async () => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) return;
+    setAutomationLoading(true);
+    try {
+      const token = await currentUser.getIdToken();
+      const resp = await fetch(apiUrl('/api/automation/state'), {
+        headers: {Authorization: `Bearer ${token}`},
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (resp.ok && json.ok) {
+        const sanitized = sanitizeAutomationSettings(json.settings);
+        setAutomationData({
+          migration0005Ready: Boolean(json.migration0005Ready),
+          settings: sanitized,
+          onlineOrders: Array.isArray(json.onlineOrders) ? json.onlineOrders : [],
+          localOrders: Array.isArray(json.localOrders) ? json.localOrders : [],
+          logs: Array.isArray(json.logs) ? json.logs : [],
+          summary: json.summary,
+        });
+        if (!settingsDirty) {
+          setSettingsDraft(sanitized);
+        }
+      }
+    } catch {
+      // keep existing snapshot gracefully
+    } finally {
+      setAutomationLoading(false);
+    }
+  }, [settingsDirty]);
+
+  useEffect(() => {
+    if (section !== 'online_ai') return;
+    void fetchAutomationState();
+    const timer = window.setInterval(() => {
+      void fetchAutomationState();
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [section, fetchAutomationState]);
+
+  const handleRunAutomationNow = async () => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) return;
+    setAutomationLoading(true);
+    try {
+      const token = await currentUser.getIdToken();
+      const resp = await fetch(apiUrl('/api/automation/run-now'), {
+        method: 'POST',
+        headers: {Authorization: `Bearer ${token}`},
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) throw new Error(data.error || 'Cycle run failed.');
+      pushToast('success', 'Online automation cycle executed.');
+      await fetchAutomationState();
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Unable to trigger automation cycle.');
+    } finally {
+      setAutomationLoading(false);
+    }
+  };
+
+  const handleSaveAutomationSettings = async (overrideCfg?: AutomationSettingsConfig) => {
+    if (!isOwner) {
+      pushToast('error', 'Only Super Admin can change AI automation controls.');
+      return;
+    }
+    const currentUser = auth.currentUser;
+    if (!currentUser) return;
+    setAutomationSaving(true);
+    try {
+      const payload = overrideCfg || settingsDraft;
+      const token = await currentUser.getIdToken();
+      const resp = await fetch(apiUrl('/api/automation/settings'), {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || 'Failed to save AI automation settings.');
+      }
+      setSettingsDirty(false);
+      setSettingsDraft(sanitizeAutomationSettings(data.settings));
+      pushToast(
+        payload.emergencyStopAutomation ? 'warning' : 'success',
+        payload.emergencyStopAutomation
+          ? 'EMERGENCY STOP activated — online automation paused!'
+          : 'AI automation controls saved.',
+      );
+      await fetchAutomationState();
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Unable to save settings.');
+    } finally {
+      setAutomationSaving(false);
+    }
+  };
+
+  const handleAdminOverrideOrder = async (
+    orderId: string,
+    action:
+      | 'mark_ready_early'
+      | 'extend_prep'
+      | 'mark_delayed'
+      | 'retry_print'
+      | 'retry_rider'
+      | 'assign_rider'
+      | 'approve_payment'
+      | 'reject_payment'
+      | 'resolve_exception'
+      | 'cancel_order',
+    extra: Record<string, unknown> = {},
+  ) => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) return;
+    setAutomationActionBusyId(orderId);
+    try {
+      const token = await currentUser.getIdToken();
+      const resp = await fetch(
+        apiUrl(`/api/automation/orders/${encodeURIComponent(orderId)}/override`),
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({action, ...extra}),
+        },
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || 'Order intervention failed.');
+      }
+      pushToast('success', `Action "${action.replace(/_/g, ' ')}" applied.`);
+      await fetchAutomationState();
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Intervention failed.');
+    } finally {
+      setAutomationActionBusyId(null);
+    }
+  };
 
   const cycleStartMs = useMemo(() => {
     return toSafeDate(businessCycle.effectiveStartIso)?.getTime() ?? 0;
@@ -413,7 +613,32 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
     };
   }, [scopedOrders]);
 
+  const dualModeMetrics = useMemo(() => {
+    const backendOnline = automationData?.onlineOrders || [];
+    const fallbackOnline = scopedOrders.filter((o) => resolveOperationalMode(o) === 'ONLINE_AUTOMATED');
+    const onlineList = (backendOnline.length > 0 ? backendOnline : fallbackOnline) as Array<
+      Record<string, unknown>
+    >;
+    const localList = scopedOrders.filter((o) => resolveOperationalMode(o) === 'LOCAL_HUMAN');
+    const occupiedTablesList = tables.filter((t) => isTableCurrentlyOccupied(t, orders));
+    return {
+      onlineList,
+      localList,
+      occupiedTablesList,
+      freeTablesCount: Math.max(0, tables.length - occupiedTablesList.length),
+      exceptionsCount:
+        automationData?.summary?.exceptionsCount ??
+        onlineList.filter((o) => Boolean(o.automationException)).length,
+    };
+  }, [automationData, scopedOrders, tables, orders]);
+
   const tabs: {id: MonitorSection; label: string; icon: React.ReactNode; badge?: number}[] = [
+    {
+      id: 'online_ai',
+      label: 'Online AI & Dual-Mode',
+      icon: <Bot className="w-3.5 h-3.5" />,
+      badge: dualModeMetrics.exceptionsCount || dualModeMetrics.onlineList.length || undefined,
+    },
     {
       id: 'counter',
       label: 'Counter App',
@@ -528,6 +753,592 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
           );
         })}
       </div>
+
+      {/* SECTION 0: ONLINE AI CONTROL CENTER + LOCAL OPERATIONS DUAL-MODE DASHBOARD */}
+      {section === 'online_ai' && (
+        <div className="space-y-4">
+          {automationData && !automationData.migration0005Ready && (
+            <div className="rounded-xl border border-amber-400/50 bg-amber-50/90 dark:bg-amber-950/40 px-4 py-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-extrabold">Migration 0005 Pending in Remote Supabase:</span>{' '}
+                Backend automation is running safely with JSONB fallback, and persistent{' '}
+                <code>automation_settings</code> / <code>automation_logs</code> /{' '}
+                <code>rider_availability</code> tables will activate once you run{' '}
+                <code>supabase/migrations/0005_master_ai_automation_ecosystem.sql</code> in Supabase SQL Editor.
+              </div>
+            </div>
+          )}
+
+          {settingsDraft.emergencyStopAutomation && (
+            <div className="rounded-xl border-2 border-rose-500 bg-rose-50 dark:bg-rose-950/50 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-rose-800 dark:text-rose-200 text-xs font-extrabold">
+                <OctagonAlert className="w-5 h-5 shrink-0 text-rose-600" />
+                <span>
+                  EMERGENCY STOP ACTIVE — Automated online acceptance, auto-ready, and auto-rider dispatch are paused.
+                </span>
+              </div>
+              {isOwner && (
+                <button
+                  type="button"
+                  disabled={automationSaving}
+                  onClick={() =>
+                    void handleSaveAutomationSettings({
+                      ...settingsDraft,
+                      emergencyStopAutomation: false,
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer"
+                >
+                  Resume Online Automation
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* MODE 1: ONLINE AUTOMATION CONTROL CENTER */}
+          <div className="rounded-2xl border border-white/60 dark:border-slate-700/70 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md p-4 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 dark:border-slate-800 pb-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30 text-[10px] font-extrabold uppercase">
+                    Mode 1 · ONLINE_AUTOMATED
+                  </span>
+                  <h3 className="text-sm font-extrabold text-[#172033] dark:text-white">
+                    Online Automation Control Center
+                  </h3>
+                </div>
+                <p className="text-[11px] text-[#667085] dark:text-slate-400 mt-0.5">
+                  Persistent backend scheduler governs CUSTOMER_WEBSITE, CUSTOMER_AI_CHATBOT, ONLINE_TAKEAWAY &amp; WHATSAPP_ORDER even when browsers close.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={automationLoading}
+                  onClick={() => void handleRunAutomationNow()}
+                  className="h-8 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>{automationLoading ? 'Running...' : 'Run Cycle Now'}</span>
+                </button>
+                {isOwner && (
+                  <button
+                    type="button"
+                    disabled={automationSaving}
+                    onClick={() =>
+                      void handleSaveAutomationSettings({
+                        ...settingsDraft,
+                        emergencyStopAutomation: !settingsDraft.emergencyStopAutomation,
+                      })
+                    }
+                    className={`h-8 px-3 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer ${
+                      settingsDraft.emergencyStopAutomation
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-rose-600 hover:bg-rose-500 text-white'
+                    }`}
+                  >
+                    <OctagonAlert className="w-3.5 h-3.5" />
+                    <span>
+                      {settingsDraft.emergencyStopAutomation ? 'Resume AI' : 'Emergency Stop'}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Mode 1 KPI Cards */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+              {[
+                {label: 'New Online', val: automationData?.summary?.newOnline ?? 0, tone: 'text-sky-600'},
+                {
+                  label: 'Payment Verify',
+                  val: automationData?.summary?.pendingPaymentVerify ?? 0,
+                  tone: 'text-amber-600',
+                },
+                {
+                  label: 'Preparing AI',
+                  val: automationData?.summary?.preparingOnline ?? 0,
+                  tone: 'text-indigo-600',
+                },
+                {
+                  label: 'Awaiting Rider',
+                  val: automationData?.summary?.readyAwaitingRider ?? 0,
+                  tone: 'text-orange-600',
+                },
+                {
+                  label: 'On The Way',
+                  val: automationData?.summary?.onTheWay ?? 0,
+                  tone: 'text-teal-600',
+                },
+                {
+                  label: 'Completed Today',
+                  val: automationData?.summary?.completedToday ?? 0,
+                  tone: 'text-emerald-600',
+                },
+                {
+                  label: 'Exceptions / Print Err',
+                  val:
+                    (automationData?.summary?.exceptionsCount ?? 0) +
+                    (automationData?.summary?.failedPrints ?? 0),
+                  tone: 'text-rose-600',
+                },
+              ].map((kpi) => (
+                <div
+                  key={kpi.label}
+                  className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/75 dark:bg-slate-800/60 p-2.5"
+                >
+                  <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                    {kpi.label}
+                  </div>
+                  <div className={`text-lg font-black tabular-nums mt-0.5 ${kpi.tone}`}>{kpi.val}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* Online Orders Live Pipeline & Admin Interventions */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div className="lg:col-span-7 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                    Active &amp; Recent Online Automated Orders ({dualModeMetrics.onlineList.length})
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => void fetchAutomationState()}
+                    className="text-[11px] font-bold text-sky-600 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${automationLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+
+                <div className="space-y-2 max-h-[440px] overflow-y-auto pr-1">
+                  {dualModeMetrics.onlineList.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center text-xs text-slate-500">
+                      No online orders in queue right now. Orders from Customer Website, AI Chatbot, Online Takeaway &amp; WhatsApp appear here automatically.
+                    </div>
+                  ) : (
+                    dualModeMetrics.onlineList.slice(0, 30).map((ord) => {
+                      const oid = String(ord.id || '');
+                      const ordNum = String(ord.orderNumber || oid.slice(0, 8));
+                      const src = normalizeCanonicalOrderSource(
+                        ord.orderSource || ord.channel,
+                        ord.orderType,
+                        ord.tableId,
+                      );
+                      const pipeline = deriveAutomationPipelineState(ord);
+                      const exc = ord.automationException ? String(ord.automationException) : '';
+                      const pVer = String(ord.paymentVerificationStatus || '').toLowerCase();
+                      const pStat = String(ord.paymentStatus || '').toLowerCase();
+                      const statusLower = String(ord.status || '').toLowerCase();
+                      const prepTimer =
+                        statusLower === 'preparing' || statusLower === 'accepted'
+                          ? computePrepRemainingSeconds({
+                              prepStartedAt: (ord.prepStartedAt || ord.preparationStartedAt) as string | undefined,
+                              prepTargetMinutes: Number(ord.prepTargetMinutes ?? ord.preparationTargetMinutes) || undefined,
+                              prepExtendedMinutes: Number(ord.prepExtendedMinutes) || 0,
+                              config: settingsDraft,
+                            })
+                          : null;
+                      const busy = automationActionBusyId === oid;
+                      const onlineApprovedRiders = riders.filter((r) => r.status === 'approved' && r.isOnline);
+                      const chosenRiderId = selectedRiderAssignMap[oid] || onlineApprovedRiders[0]?.id || '';
+
+                      return (
+                        <div
+                          key={oid}
+                          className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 p-3 space-y-2 text-xs"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono font-black text-slate-950 dark:text-white">
+                                  #{ordNum}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[10px] font-bold">
+                                  {src}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-extrabold">
+                                  {pipeline.replace(/_/g, ' ')}
+                                </span>
+                                {exc && (
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px] font-extrabold">
+                                    {exc}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                {String(ord.customerName || 'Customer')} · {String(ord.paymentMethod || 'COD')} ·{' '}
+                                <strong className="tabular-nums">{formatPkr(Number(ord.totalPkr) || 0)}</strong>
+                                {ord.riderName ? ` · Rider: ${String(ord.riderName)}` : ''}
+                                {prepTimer ? ` · Prep ~${Math.ceil(prepTimer.remainingSeconds / 60)}m left` : ''}
+                              </div>
+                            </div>
+                          </div>
+
+                          {!['completed', 'delivered', 'cancelled'].includes(statusLower) && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+                              {pStat !== 'paid' && pVer !== 'verified' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleAdminOverrideOrder(oid, 'approve_payment')}
+                                    className="px-2 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-bold cursor-pointer"
+                                  >
+                                    Approve Payment
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleAdminOverrideOrder(oid, 'reject_payment')}
+                                    className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+                                  >
+                                    Reject Payment
+                                  </button>
+                                </>
+                              )}
+                              {(statusLower === 'accepted' || statusLower === 'preparing') && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleAdminOverrideOrder(oid, 'mark_ready_early')}
+                                    className="px-2 py-1 rounded-lg bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[10px] font-bold cursor-pointer"
+                                  >
+                                    Mark Ready Early
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      void handleAdminOverrideOrder(oid, 'extend_prep', {minutes: 10})
+                                    }
+                                    className="px-2 py-1 rounded-lg bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 text-[10px] font-bold cursor-pointer"
+                                  >
+                                    +10m Prep
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleAdminOverrideOrder(oid, 'retry_print')}
+                                className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-bold cursor-pointer"
+                              >
+                                Retry KOT
+                              </button>
+                              {String(ord.orderType || '') === 'delivery' && !ord.riderId && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handleAdminOverrideOrder(oid, 'retry_rider')}
+                                    className="px-2 py-1 rounded-lg bg-sky-600 text-white text-[10px] font-bold cursor-pointer"
+                                  >
+                                    Auto Assign Rider
+                                  </button>
+                                  {onlineApprovedRiders.length > 0 && (
+                                    <div className="inline-flex items-center gap-1">
+                                      <select
+                                        value={chosenRiderId}
+                                        onChange={(e) =>
+                                          setSelectedRiderAssignMap((prev) => ({
+                                            ...prev,
+                                            [oid]: e.target.value,
+                                          }))
+                                        }
+                                        className="px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[10px]"
+                                      >
+                                        {onlineApprovedRiders.map((r) => (
+                                          <option key={r.id} value={r.id}>
+                                            {r.name}
+                                          </option>
+                                        ))}
+                                      </select>
+                                      <button
+                                        type="button"
+                                        disabled={busy || !chosenRiderId}
+                                        onClick={() =>
+                                          void handleAdminOverrideOrder(oid, 'assign_rider', {
+                                            riderId: chosenRiderId,
+                                          })
+                                        }
+                                        className="px-2 py-1 rounded-lg bg-indigo-600 text-white text-[10px] font-bold cursor-pointer"
+                                      >
+                                        Assign
+                                      </button>
+                                    </div>
+                                  )}
+                                </>
+                              )}
+                              {exc && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleAdminOverrideOrder(oid, 'resolve_exception')}
+                                  className="px-2 py-1 rounded-lg bg-slate-200 dark:bg-slate-700 text-[10px] font-bold cursor-pointer"
+                                >
+                                  Clear Hold
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* Right Column: Audit Logs + Super Admin AI Settings */}
+              <div className="lg:col-span-5 space-y-4">
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 p-3 space-y-2">
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                    Automation Audit Stream
+                  </h4>
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto text-[11px]">
+                    {(automationData?.logs || []).length === 0 ? (
+                      <div className="text-slate-500 py-3 text-center">
+                        Waiting for online automation events...
+                      </div>
+                    ) : (
+                      (automationData?.logs || []).slice(0, 30).map((log) => (
+                        <div
+                          key={log.id}
+                          className="rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/60 px-2.5 py-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 font-bold">
+                            <span
+                              className={
+                                log.severity === 'error'
+                                  ? 'text-rose-600'
+                                  : log.severity === 'warning'
+                                    ? 'text-amber-600'
+                                    : log.severity === 'success'
+                                      ? 'text-emerald-600'
+                                      : 'text-sky-600'
+                              }
+                            >
+                              {log.orderNumber ? `#${log.orderNumber} · ` : ''}
+                              {log.eventType}
+                            </span>
+                            <span className="text-[10px] text-slate-400">
+                              {formatKarachiTime(log.createdAt)}
+                            </span>
+                          </div>
+                          <div className="text-slate-700 dark:text-slate-300 leading-snug">
+                            {log.message}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                {/* Super Admin Automation Controls */}
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                      <Sliders className="w-3.5 h-3.5 text-sky-600" />
+                      <span>Super Admin AI Controls</span>
+                    </h4>
+                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800">
+                      {isOwner ? 'Super Admin Unlocked' : 'Read-Only (Owner Only)'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                    {(
+                      [
+                        {key: 'customerAiEnabled', label: 'Customer AI'},
+                        {key: 'counterAiEnabled', label: 'Counter AI'},
+                        {key: 'autoAcceptEnabled', label: 'Auto Accept'},
+                        {key: 'autoKitchenPrintEnabled', label: 'Auto KOT Print'},
+                        {key: 'requireCodVerification', label: 'Verify COD Phone'},
+                        {key: 'autoReadyEnabled', label: 'Auto Mark Ready'},
+                        {key: 'riderAiEnabled', label: 'Rider AI'},
+                        {key: 'autoRiderAssignEnabled', label: 'Auto Rider Assign'},
+                      ] as const
+                    ).map((item) => {
+                      const val = Boolean(settingsDraft[item.key]);
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          disabled={!isOwner}
+                          onClick={() => {
+                            setSettingsDirty(true);
+                            setSettingsDraft((prev) => ({...prev, [item.key]: !prev[item.key]}));
+                          }}
+                          className={`px-2.5 py-1.5 rounded-lg border text-left font-bold flex items-center justify-between cursor-pointer disabled:opacity-60 ${
+                            val
+                              ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-800 dark:text-emerald-300'
+                              : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500'
+                          }`}
+                        >
+                          <span className="truncate">{item.label}</span>
+                          <span>{val ? 'ON' : 'OFF'}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 text-[11px]">
+                    <label className="space-y-0.5">
+                      <span className="text-slate-500 block">Prep Min (m)</span>
+                      <input
+                        type="number"
+                        min={5}
+                        max={60}
+                        disabled={!isOwner}
+                        value={settingsDraft.prepMinMinutes}
+                        onChange={(e) => {
+                          setSettingsDirty(true);
+                          setSettingsDraft((prev) => ({
+                            ...prev,
+                            prepMinMinutes: Number(e.target.value) || 15,
+                          }));
+                        }}
+                        className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-slate-500 block">Prep Def (m)</span>
+                      <input
+                        type="number"
+                        min={5}
+                        max={90}
+                        disabled={!isOwner}
+                        value={settingsDraft.prepDefaultMinutes}
+                        onChange={(e) => {
+                          setSettingsDirty(true);
+                          setSettingsDraft((prev) => ({
+                            ...prev,
+                            prepDefaultMinutes: Number(e.target.value) || 20,
+                          }));
+                        }}
+                        className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-slate-500 block">Retry Rider (s)</span>
+                      <input
+                        type="number"
+                        min={15}
+                        max={300}
+                        disabled={!isOwner}
+                        value={settingsDraft.riderRetryIntervalSeconds}
+                        onChange={(e) => {
+                          setSettingsDirty(true);
+                          setSettingsDraft((prev) => ({
+                            ...prev,
+                            riderRetryIntervalSeconds: Number(e.target.value) || 45,
+                          }));
+                        }}
+                        className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold"
+                      />
+                    </label>
+                  </div>
+
+                  {isOwner && (
+                    <button
+                      type="button"
+                      disabled={automationSaving}
+                      onClick={() => void handleSaveAutomationSettings()}
+                      className="w-full h-9 rounded-lg bg-[#172033] hover:bg-slate-800 dark:bg-sky-600 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                    >
+                      {automationSaving ? 'Saving...' : 'Save Super Admin AI Controls'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* MODE 2: LOCAL WALK-IN & DINE-IN OPERATIONS DASHBOARD */}
+          <div className="rounded-2xl border border-white/60 dark:border-slate-700/70 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md p-4 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 dark:border-slate-800 pb-2.5">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 text-[10px] font-extrabold uppercase">
+                    Mode 2 · LOCAL_HUMAN (Online AI Isolated)
+                  </span>
+                  <h3 className="text-sm font-extrabold text-[#172033] dark:text-white">
+                    Local Walk-In, Counter POS &amp; Dine-In Floor Operations
+                  </h3>
+                </div>
+                <p className="text-[11px] text-[#667085] dark:text-slate-400 mt-0.5">
+                  Strictly managed by Counter Staff &amp; Waiters — zero auto-accept, zero auto-close, zero delivery rider assignment.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 text-xs font-bold">
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+                  Free Tables: {dualModeMetrics.freeTablesCount}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-800 dark:text-amber-300">
+                  Occupied: {dualModeMetrics.occupiedTablesList.length}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/75 dark:bg-slate-800/40 p-3 space-y-2">
+                <h4 className="font-extrabold text-slate-800 dark:text-white">
+                  Occupied Restaurant Tables ({dualModeMetrics.occupiedTablesList.length})
+                </h4>
+                {dualModeMetrics.occupiedTablesList.length === 0 ? (
+                  <p className="text-slate-500">All floor tables are currently free.</p>
+                ) : (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {dualModeMetrics.occupiedTablesList.slice(0, 12).map((t) => (
+                      <div
+                        key={t.id}
+                        className="rounded-lg border border-amber-300/60 bg-amber-50/70 dark:bg-amber-950/30 px-2.5 py-1.5"
+                      >
+                        <div className="font-extrabold">{t.label || `Table ${t.number}`}</div>
+                        <div className="text-[10px] text-slate-600 dark:text-slate-300">
+                          {t.guestCount || t.seats} guests · {t.serverName || 'Waiter/Counter'}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/75 dark:bg-slate-800/40 p-3 space-y-2">
+                <h4 className="font-extrabold text-slate-800 dark:text-white">
+                  Recent Local Orders ({dualModeMetrics.localList.length})
+                </h4>
+                {dualModeMetrics.localList.length === 0 ? (
+                  <p className="text-slate-500">No local walk-in or dine-in orders in current scope.</p>
+                ) : (
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                    {dualModeMetrics.localList.slice(0, 10).map((ord) => (
+                      <div
+                        key={ord.id}
+                        className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 dark:bg-slate-800/70 px-2.5 py-1.5"
+                      >
+                        <div className="min-w-0 truncate">
+                          <span className="font-mono font-bold">#{ord.orderNumber}</span>{' '}
+                          <span className="text-[10px] text-slate-500">
+                            {normalizeCanonicalOrderSource(ord.orderSource || ord.channel, ord.orderType, ord.tableId)}
+                            {ord.tableLabel ? ` · ${ord.tableLabel}` : ''}
+                          </span>
+                        </div>
+                        <div className="shrink-0 font-bold tabular-nums">
+                          {ord.status.toUpperCase()} · {formatPkr(ord.totalPkr)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* SECTION A: COUNTER APP MONITORING */}
       {section === 'counter' && (

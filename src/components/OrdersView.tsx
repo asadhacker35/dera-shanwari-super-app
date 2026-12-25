@@ -363,43 +363,45 @@ export const OrdersView: React.FC = () => {
         createdAt: nowIso,
       };
       const nextLedger = [...(order.paymentLedger || []), ledgerEntry];
-      await safeUpdateDoc('orders', order.id, {
-        paymentMethod: methodOverride || order.paymentMethod,
-        paymentStatus: 'paid',
-        paymentVerificationStatus: 'verified',
-        paymentState: 'ONLINE_PAID_VERIFIED',
-        paymentVerifiedBy: actor,
-        paymentVerifiedAt: nowIso,
-        paymentRejectedReason: '',
-        paidPkr: Math.round(order.totalPkr || 0),
-        paymentLedger: nextLedger,
-        updatedAt: nowIso,
-      });
-      await safeSetDoc('publicOrderTracking', order.id, {
-        id: order.id,
-        orderNumber: order.orderNumber,
-        orderType: order.orderType,
-        status: order.status,
-        paymentMethod: methodOverride || order.paymentMethod,
-        paymentStatus: 'paid',
-        paymentVerificationStatus: 'verified',
-        paymentRejectedReason: '',
-        paidPkr: Math.round(order.totalPkr || 0),
-        totalPkr: Math.round(order.totalPkr || 0),
-        tableId: order.tableId,
-        tableLabel: order.tableLabel,
-        guestCount: order.guestCount,
-        updatedAt: nowIso,
-      });
-      await safeSetDoc(`orders/${order.id}/events`, `evt_pay_verify_${Date.now()}`, {
-        action: 'payment_verified',
-        note: `Verified ${methodOverride || order.paymentMethod} payment of ${formatPkr(order.totalPkr)}`,
-        actorEmail: actor,
-        createdAt: nowIso,
-      });
       setShowRejectProofBox(false);
       setRejectProofReason('');
       pushToast('success', `Marked ${order.orderNumber} as Verified & Paid.`);
+      await Promise.allSettled([
+        safeUpdateDoc('orders', order.id, {
+          paymentMethod: methodOverride || order.paymentMethod,
+          paymentStatus: 'paid',
+          paymentVerificationStatus: 'verified',
+          paymentState: 'ONLINE_PAID_VERIFIED',
+          paymentVerifiedBy: actor,
+          paymentVerifiedAt: nowIso,
+          paymentRejectedReason: '',
+          paidPkr: Math.round(order.totalPkr || 0),
+          paymentLedger: nextLedger,
+          updatedAt: nowIso,
+        }),
+        safeSetDoc('publicOrderTracking', order.id, {
+          id: order.id,
+          orderNumber: order.orderNumber,
+          orderType: order.orderType,
+          status: order.status,
+          paymentMethod: methodOverride || order.paymentMethod,
+          paymentStatus: 'paid',
+          paymentVerificationStatus: 'verified',
+          paymentRejectedReason: '',
+          paidPkr: Math.round(order.totalPkr || 0),
+          totalPkr: Math.round(order.totalPkr || 0),
+          tableId: order.tableId,
+          tableLabel: order.tableLabel,
+          guestCount: order.guestCount,
+          updatedAt: nowIso,
+        }),
+        safeSetDoc(`orders/${order.id}/events`, `evt_pay_verify_${Date.now()}`, {
+          action: 'payment_verified',
+          note: `Verified ${methodOverride || order.paymentMethod} payment of ${formatPkr(order.totalPkr)}`,
+          actorEmail: actor,
+          createdAt: nowIso,
+        }),
+      ]);
     } finally {
       setPaymentBusy(false);
     }
@@ -426,40 +428,42 @@ export const OrdersView: React.FC = () => {
         note: `Proof rejected: ${reason}`,
         createdAt: nowIso,
       };
-      await safeUpdateDoc('orders', order.id, {
-        paymentStatus: 'unpaid',
-        paymentVerificationStatus: 'rejected',
-        paymentState: 'PAYMENT_ISSUE',
-        paymentRejectedReason: reason,
-        paidPkr: 0,
-        paymentLedger: [...(order.paymentLedger || []), ledgerEntry],
-        updatedAt: nowIso,
-      });
-      await safeSetDoc('publicOrderTracking', order.id, {
-        id: order.id,
-        orderNumber: order.orderNumber,
-        orderType: order.orderType,
-        status: order.status,
-        paymentMethod: order.paymentMethod,
-        paymentStatus: 'unpaid',
-        paymentVerificationStatus: 'rejected',
-        paymentRejectedReason: reason,
-        paidPkr: 0,
-        totalPkr: Math.round(order.totalPkr || 0),
-        tableId: order.tableId,
-        tableLabel: order.tableLabel,
-        guestCount: order.guestCount,
-        updatedAt: nowIso,
-      });
-      await safeSetDoc(`orders/${order.id}/events`, `evt_pay_reject_${Date.now()}`, {
-        action: 'payment_proof_rejected',
-        note: `Rejected ${order.paymentMethod} proof: ${reason}`,
-        actorEmail: actor,
-        createdAt: nowIso,
-      });
       setShowRejectProofBox(false);
       setRejectProofReason('');
       pushToast('warning', `Rejected payment proof for ${order.orderNumber}.`);
+      await Promise.allSettled([
+        safeUpdateDoc('orders', order.id, {
+          paymentStatus: 'unpaid',
+          paymentVerificationStatus: 'rejected',
+          paymentState: 'PAYMENT_ISSUE',
+          paymentRejectedReason: reason,
+          paidPkr: 0,
+          paymentLedger: [...(order.paymentLedger || []), ledgerEntry],
+          updatedAt: nowIso,
+        }),
+        safeSetDoc('publicOrderTracking', order.id, {
+          id: order.id,
+          orderNumber: order.orderNumber,
+          orderType: order.orderType,
+          status: order.status,
+          paymentMethod: order.paymentMethod,
+          paymentStatus: 'unpaid',
+          paymentVerificationStatus: 'rejected',
+          paymentRejectedReason: reason,
+          paidPkr: 0,
+          totalPkr: Math.round(order.totalPkr || 0),
+          tableId: order.tableId,
+          tableLabel: order.tableLabel,
+          guestCount: order.guestCount,
+          updatedAt: nowIso,
+        }),
+        safeSetDoc(`orders/${order.id}/events`, `evt_pay_reject_${Date.now()}`, {
+          action: 'payment_proof_rejected',
+          note: `Rejected ${order.paymentMethod} proof: ${reason}`,
+          actorEmail: actor,
+          createdAt: nowIso,
+        }),
+      ]);
     } finally {
       setPaymentBusy(false);
     }
@@ -551,8 +555,8 @@ export const OrdersView: React.FC = () => {
               dateFilter !== 'all' ||
               onlyBumped ||
               onlyNeedsReview
-                ? 'bg-[#E64A19] text-white border-[#E64A19]'
-                : 'bg-[var(--ds-surface)] border-[var(--ds-border)] text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
+                ? 'ds-pill-active bg-[var(--ds-accent)] text-white border-[var(--ds-accent)]'
+                : 'ds-glass-btn text-[var(--ds-text)]'
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -569,7 +573,7 @@ export const OrdersView: React.FC = () => {
             onClick={() => void refreshOrdersNow()}
             title="Refresh orders"
             aria-label="Refresh orders"
-            className="w-10 h-10 rounded-xl bg-[var(--ds-surface)] border border-[var(--ds-border)] text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)] flex items-center justify-center cursor-pointer shrink-0 transition"
+            className="ds-glass-btn w-10 h-10 rounded-xl text-[var(--ds-text)] flex items-center justify-center cursor-pointer shrink-0 transition"
           >
             <RefreshCw className={`w-4 h-4 ${ordersCacheStatus === 'syncing' ? 'animate-spin' : ''}`} />
           </button>
@@ -577,7 +581,7 @@ export const OrdersView: React.FC = () => {
       </div>
 
       {/* Compact Search + Single Scrollable Stage Bar (Zomato/Swiggy Partner Style) */}
-      <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-2xl p-3 shadow-xs space-y-2.5">
+      <div className="ds-glass-card rounded-2xl p-3 space-y-2.5">
         <div className="relative">
           <Search className="w-4 h-4 text-[var(--ds-text-muted)] absolute start-3.5 top-1/2 -translate-y-1/2" />
           <input
@@ -585,7 +589,7 @@ export const OrdersView: React.FC = () => {
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             placeholder="Search order #, customer, phone, or table..."
-            className="w-full min-h-[44px] ps-10 pe-3.5 rounded-xl bg-[var(--ds-bg)] border border-[var(--ds-border)] text-sm text-[var(--ds-text)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#E64A19]/30 focus:border-[#E64A19]"
+            className="w-full min-h-[44px] ps-10 pe-3.5 rounded-xl bg-[var(--ds-bg)] border border-[var(--ds-border)] text-sm text-[var(--ds-text)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--ds-accent)]/30 focus:border-[var(--ds-accent)]"
           />
         </div>
 
@@ -610,20 +614,20 @@ export const OrdersView: React.FC = () => {
                 onClick={() => setStageFilter(st.id)}
                 className={`relative min-h-[40px] px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
                   active
-                    ? 'text-white border-[#E64A19]'
-                    : 'bg-[var(--ds-bg)] border-[var(--ds-border)] text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
+                    ? 'ds-pill-active text-white border-[var(--ds-accent)]'
+                    : 'ds-glass-btn text-[var(--ds-text)]'
                 }`}
               >
                 {active && (
                   <motion.span
                     layoutId="orders-stage-active"
                     transition={DS_SPRING_SNAPPY}
-                    className="absolute inset-0 rounded-[11px] bg-[#E64A19] shadow-xs"
+                    className="absolute inset-0 rounded-[11px] bg-[var(--ds-accent)] shadow-xs"
                     aria-hidden="true"
                   />
                 )}
                 <span className="relative z-10">{st.label}</span>
-                <span className={`relative z-10 tabular-nums text-[11px] font-bold ${active ? 'text-white/90' : 'text-[var(--ds-text-muted)]'}`}>
+                <span className={`relative z-10 tabular-nums text-[11px] font-bold ${active ? 'text-white/95' : 'text-[var(--ds-text-muted)]'}`}>
                   {stageCounts[st.id] || 0}
                 </span>
               </button>
@@ -1581,13 +1585,13 @@ export const OrdersView: React.FC = () => {
                         setCancelBusy(true);
                         try {
                           const nowIso = new Date().toISOString();
+                          pushToast('success', `Order #${selectedOrder.orderNumber} cancelled.`);
                           await safeUpdateDoc('orders', selectedOrder.id, {
                             status: 'cancelled',
                             cancelReason: `Cancelled by Admin (${user?.email || 'owner'})`,
                             updatedBy: user?.email || 'admin',
                             updatedAt: nowIso,
                           });
-                          pushToast('success', `Order #${selectedOrder.orderNumber} cancelled.`);
                         } catch (err) {
                           pushToast('error', err instanceof Error ? err.message : 'Failed cancelling order.');
                         } finally {

@@ -98,15 +98,21 @@ import {
 } from '../lib/offlinePosSession';
 import {patchSyncHistoryEntry} from '../lib/offlineSyncEngine';
 import {
+  getLastSqlClientError,
+  isSqlClientTransientError,
   sqlAddOrderEvent,
   sqlDeleteOrder,
   sqlFetchOrders,
   sqlFetchPrintJobs,
+  sqlGetOrder,
   sqlPatchOrder,
+  sqlPatchRiderAssignment,
   sqlUpsertOrder,
   sqlUpsertPrintJob,
   sqlUpsertRiderAssignment,
 } from '../lib/sqlOrdersClient';
+import {mergeUnifiedOrderLists} from '../lib/supabaseOrderMapper';
+import {subscribeSupabaseOperationalChanges} from '../lib/supabaseRealtimeBridge';
 import {
   checkLocalPrintBridge,
   connectSerialPrinter,
@@ -124,7 +130,6 @@ import {
   attachFirestoreDocIdentity,
   buildOrderStageTransitionPatch,
   guardAgainstStaleOrderSyncPatch,
-  resolveAuthoritativeOrderRef,
   resolveOrderDocId,
   validateOrderStatusTransition,
   type CounterTargetStage,
@@ -885,6 +890,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const [ordersCacheLastSyncedAt, setOrdersCacheLastSyncedAt] = useState<string | null>(null);
   const ordersRef = useRef<OrderRecord[]>(orders);
   const activeAdminCacheUidRef = useRef<string | null>(null);
+  const firestoreFallbackOrdersRef = useRef<OrderRecord[]>([]);
+  const firestoreOrdersActiveRef = useRef<boolean>(false);
+  const lastSupabaseOrdersRef = useRef<OrderRecord[] | null>(null);
+  const backfilledFirestoreOrderIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     ordersRef.current = orders;
   }, [orders]);
@@ -1938,208 +1947,236 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               actor: string;
               nowIso: string;
             };
-            const orderRef = doc(db, 'orders', p.orderDocId);
-            await runTransaction(db, async (tx) => {
-              const orderSnap = await tx.get(orderRef);
-              if (!orderSnap.exists()) {
+            const rawLiveOrder = await sqlGetOrder(p.orderDocId);
+            if (!rawLiveOrder) {
+              const sqlErr = getLastSqlClientError();
+              if (sqlErr?.status === 404) {
                 const fallbackTableId = String(p.tableId || '').trim();
                 if (p.completeOrderAfter && fallbackTableId) {
-                  const tRef = doc(db, 'tables', fallbackTableId);
-                  const tSnap = await tx.get(tRef);
-                  if (tSnap.exists()) {
-                    tx.update(tRef, {
-                      status: 'free',
-                      guestCount: 0,
-                      activeOrderId: '',
-                      occupiedSince: '',
-                      serverName: '',
+                  await updateDoc(doc(db, 'tables', fallbackTableId), {
+                    status: 'free',
+                    guestCount: 0,
+                    activeOrderId: '',
+                    occupiedSince: '',
+                    serverName: '',
+                    updatedAt: p.nowIso,
+                  }).catch(() => {});
+                }
+                throw Object.assign(new Error('Order no longer exists for payment sync.'), {code: 'not-found'});
+              }
+              throw Object.assign(
+                new Error(sqlErr?.message || 'Unable to fetch order from Supabase for payment sync.'),
+                {code: sqlErr?.status === 403 ? 'permission-denied' : 'unavailable'},
+              );
+            }
+
+            const cleanDisc =
+              typeof p.discountPkr === 'number' && Number.isFinite(p.discountPkr)
+                ? Math.max(0, Math.round(p.discountPkr))
+                : undefined;
+            const liveOrder: OrderRecord =
+              cleanDisc !== undefined
+                ? {
+                    ...rawLiveOrder,
+                    discountPkr: cleanDisc,
+                    totalPkr: Math.max(
+                      0,
+                      (rawLiveOrder.subtotalPkr || 0) -
+                        cleanDisc +
+                        (rawLiveOrder.taxPkr || 0) +
+                        (rawLiveOrder.deliveryFeePkr || 0) +
+                        (rawLiveOrder.extraChargesPkr || 0),
+                    ),
+                  }
+                : rawLiveOrder;
+            const existingLedger = Array.isArray(liveOrder.paymentLedger) ? liveOrder.paymentLedger : [];
+            const existingKeys = new Set(existingLedger.map((e) => e.idempotencyKey || e.id));
+            const dedupedNew = (p.newEntries || []).filter(
+              (e) => !existingKeys.has(e.idempotencyKey || e.id),
+            );
+            const mergedLedger = [...existingLedger, ...dedupedNew];
+            const existingKhataIds = Array.isArray(liveOrder.khataTransactionIds)
+              ? liveOrder.khataTransactionIds
+              : [];
+
+            const addedCreditPkr =
+              p.khataTx && !existingKhataIds.includes(p.khataTx.id) ? p.khataTx.amountPkr : 0;
+            const nextCreditTotal = (liveOrder.creditTransferredPkr || 0) + addedCreditPkr;
+            const summary = computeOrderPaymentSummary({
+              ...liveOrder,
+              creditTransferredPkr: nextCreditTotal,
+              paymentLedger: mergedLedger,
+            });
+            const methodDisplay =
+              summary.methodBreakdown.length > 1
+                ? 'Split'
+                : summary.methodBreakdown[0]?.method || liveOrder.paymentMethod;
+
+            const nextPaymentState: OrderRecord['paymentState'] =
+              summary.paymentStatusNormalized === 'PAID'
+                ? 'PAID_COMPLETE'
+                : summary.paymentStatusNormalized === 'REFUNDED'
+                  ? 'REFUNDED'
+                  : liveOrder.paymentState || 'UNPAID';
+
+            const shouldComplete =
+              Boolean(p.completeOrderAfter) &&
+              liveOrder.status !== 'completed' &&
+              liveOrder.status !== 'cancelled' &&
+              liveOrder.orderType !== 'delivery';
+
+            const orderPatch: Record<string, unknown> = stripUndefined({
+              ...(cleanDisc !== undefined
+                ? {discountPkr: cleanDisc, totalPkr: liveOrder.totalPkr}
+                : {}),
+              paidPkr: summary.totalValidPaidPkr,
+              remainingBalancePkr: summary.remainingBalancePkr,
+              creditTransferredPkr: nextCreditTotal,
+              paymentMethod: methodDisplay,
+              paymentStatus: summary.legacyPaymentStatus,
+              paymentStateNormalized: summary.paymentStatusNormalized,
+              paymentState: nextPaymentState,
+              paymentLedger: mergedLedger,
+              khataTransactionIds:
+                p.khataTx && !existingKhataIds.includes(p.khataTx.id)
+                  ? [...existingKhataIds, p.khataTx.id]
+                  : existingKhataIds,
+              updatedBy: p.actor,
+              updatedAt: p.nowIso,
+              ...(shouldComplete
+                ? {
+                    status: 'completed',
+                    operationalState: 'COMPLETED',
+                    completedAt: liveOrder.completedAt || p.nowIso,
+                    completedBy: p.actor,
+                  }
+                : {}),
+            });
+
+            const patchedOk = await sqlPatchOrder(p.orderDocId, orderPatch);
+            if (!patchedOk) {
+              const sqlErr = getLastSqlClientError();
+              throw Object.assign(
+                new Error(sqlErr?.message || 'Failed to sync payment to Supabase.'),
+                {
+                  code:
+                    sqlErr?.status === 403
+                      ? 'permission-denied'
+                      : sqlErr?.status === 404
+                        ? 'not-found'
+                        : 'unavailable',
+                },
+              );
+            }
+
+            // Best-effort Firestore mirror for tables, khata, tracking, and legacy order doc
+            try {
+              const orderRef = doc(db, 'orders', p.orderDocId);
+              await runTransaction(db, async (tx) => {
+                const orderSnap = await tx.get(orderRef);
+                let khataTxExists = false;
+                let custSnapData: Record<string, unknown> | null = null;
+                let tableSnapExists = false;
+                const khataRef = p.khataTx ? doc(db, 'khataTransactions', p.khataTx.id) : null;
+                const custRef = p.customerDocId ? doc(db, 'customers', p.customerDocId) : null;
+                const txTableId = String(p.tableId || liveOrder.tableId || '').trim();
+                const shouldFreeTableInTx =
+                  Boolean(p.completeOrderAfter) &&
+                  Boolean(txTableId) &&
+                  (liveOrder.orderType === 'dine_in' || Boolean(p.tableId));
+                const tableRef = shouldFreeTableInTx ? doc(db, 'tables', txTableId) : null;
+                if (khataRef) {
+                  const kSnap = await tx.get(khataRef);
+                  khataTxExists = kSnap.exists();
+                }
+                if (custRef) {
+                  const cSnap = await tx.get(custRef);
+                  custSnapData = cSnap.exists() ? (cSnap.data() as Record<string, unknown>) : null;
+                }
+                if (tableRef) {
+                  const tSnap = await tx.get(tableRef);
+                  tableSnapExists = tSnap.exists();
+                }
+
+                if (orderSnap.exists()) {
+                  tx.update(orderRef, orderPatch);
+                }
+
+                if (tableRef && tableSnapExists) {
+                  tx.update(tableRef, {
+                    status: 'free',
+                    guestCount: 0,
+                    activeOrderId: '',
+                    occupiedSince: '',
+                    serverName: '',
+                    updatedAt: p.nowIso,
+                  });
+                }
+
+                if (khataRef && p.khataTx && !khataTxExists && custRef) {
+                  const prevBal = custSnapData
+                    ? Math.max(0, Math.round(Number(custSnapData.khataBalancePkr) || 0))
+                    : 0;
+                  const creditLimit = custSnapData
+                    ? Math.max(0, Math.round(Number(custSnapData.creditLimitPkr) || 0))
+                    : 0;
+                  const prevGiven = custSnapData
+                    ? Math.max(0, Math.round(Number(custSnapData.totalCreditGivenPkr) || 0))
+                    : 0;
+                  const nextBal = prevBal + p.khataTx.amountPkr;
+                  const nextStatus: CustomerRecord['creditStatus'] =
+                    custSnapData?.creditStatus === 'suspended'
+                      ? 'suspended'
+                      : creditLimit > 0 && nextBal > creditLimit
+                        ? 'over_limit'
+                        : creditLimit > 0 && nextBal >= creditLimit * 0.8
+                          ? 'near_limit'
+                          : 'good';
+                  const txPayload: KhataTransaction = {
+                    ...p.khataTx,
+                    balanceBeforePkr: prevBal,
+                    balanceAfterPkr: nextBal,
+                  };
+                  tx.set(khataRef, stripUndefined(txPayload as unknown as Record<string, unknown>));
+                  if (custSnapData) {
+                    tx.update(custRef, {
+                      khataBalancePkr: nextBal,
+                      totalCreditGivenPkr: prevGiven + p.khataTx.amountPkr,
+                      lastKhataAt: p.nowIso,
+                      creditStatus: nextStatus,
+                      updatedAt: p.nowIso,
+                    });
+                  } else if (p.customerCreateSeed) {
+                    tx.set(custRef, {
+                      ...p.customerCreateSeed,
+                      khataBalancePkr: nextBal,
+                      totalCreditGivenPkr: p.khataTx.amountPkr,
+                      lastKhataAt: p.nowIso,
+                      creditStatus: nextStatus,
                       updatedAt: p.nowIso,
                     });
                   }
                 }
-                throw Object.assign(new Error('Order no longer exists for payment sync.'), {code: 'not-found'});
-              }
-              const rawLiveOrder = normalizeOrderDoc(orderSnap.id, orderSnap.data() as Record<string, unknown>);
-              const cleanDisc =
-                typeof p.discountPkr === 'number' && Number.isFinite(p.discountPkr)
-                  ? Math.max(0, Math.round(p.discountPkr))
-                  : undefined;
-              const liveOrder: OrderRecord =
-                cleanDisc !== undefined
-                  ? {
-                      ...rawLiveOrder,
-                      discountPkr: cleanDisc,
-                      totalPkr: Math.max(
-                        0,
-                        (rawLiveOrder.subtotalPkr || 0) -
-                          cleanDisc +
-                          (rawLiveOrder.taxPkr || 0) +
-                          (rawLiveOrder.deliveryFeePkr || 0) +
-                          (rawLiveOrder.extraChargesPkr || 0),
-                      ),
-                    }
-                  : rawLiveOrder;
-              const existingLedger = Array.isArray(liveOrder.paymentLedger) ? liveOrder.paymentLedger : [];
-              const existingKeys = new Set(existingLedger.map((e) => e.idempotencyKey || e.id));
-              const dedupedNew = (p.newEntries || []).filter(
-                (e) => !existingKeys.has(e.idempotencyKey || e.id),
-              );
-              const mergedLedger = [...existingLedger, ...dedupedNew];
-              const existingKhataIds = Array.isArray(liveOrder.khataTransactionIds)
-                ? liveOrder.khataTransactionIds
-                : [];
 
-              let khataTxExists = false;
-              let custSnapData: Record<string, unknown> | null = null;
-              let tableSnapExists = false;
-              const khataRef = p.khataTx ? doc(db, 'khataTransactions', p.khataTx.id) : null;
-              const custRef = p.customerDocId ? doc(db, 'customers', p.customerDocId) : null;
-              const txTableId = String(p.tableId || liveOrder.tableId || '').trim();
-              const shouldFreeTableInTx =
-                Boolean(p.completeOrderAfter) &&
-                Boolean(txTableId) &&
-                (liveOrder.orderType === 'dine_in' || Boolean(p.tableId));
-              const tableRef = shouldFreeTableInTx ? doc(db, 'tables', txTableId) : null;
-              if (khataRef) {
-                const kSnap = await tx.get(khataRef);
-                khataTxExists = kSnap.exists();
-              }
-              if (custRef) {
-                const cSnap = await tx.get(custRef);
-                custSnapData = cSnap.exists() ? (cSnap.data() as Record<string, unknown>) : null;
-              }
-              if (tableRef) {
-                const tSnap = await tx.get(tableRef);
-                tableSnapExists = tSnap.exists();
-              }
-
-              const addedCreditPkr = p.khataTx && !khataTxExists ? p.khataTx.amountPkr : 0;
-              const nextCreditTotal = (liveOrder.creditTransferredPkr || 0) + addedCreditPkr;
-              const summary = computeOrderPaymentSummary({
-                ...liveOrder,
-                creditTransferredPkr: nextCreditTotal,
-                paymentLedger: mergedLedger,
-              });
-              const methodDisplay =
-                summary.methodBreakdown.length > 1
-                  ? 'Split'
-                  : summary.methodBreakdown[0]?.method || liveOrder.paymentMethod;
-
-              const nextPaymentState: OrderRecord['paymentState'] =
-                summary.paymentStatusNormalized === 'PAID'
-                  ? 'PAID_COMPLETE'
-                  : summary.paymentStatusNormalized === 'REFUNDED'
-                    ? 'REFUNDED'
-                    : liveOrder.paymentState || 'UNPAID';
-
-              const shouldComplete =
-                Boolean(p.completeOrderAfter) &&
-                liveOrder.status !== 'completed' &&
-                liveOrder.status !== 'cancelled' &&
-                liveOrder.orderType !== 'delivery';
-
-              const orderPatch: Record<string, unknown> = stripUndefined({
-                ...(cleanDisc !== undefined
-                  ? {discountPkr: cleanDisc, totalPkr: liveOrder.totalPkr}
-                  : {}),
-                paidPkr: summary.totalValidPaidPkr,
-                remainingBalancePkr: summary.remainingBalancePkr,
-                creditTransferredPkr: nextCreditTotal,
-                paymentMethod: methodDisplay,
-                paymentStatus: summary.legacyPaymentStatus,
-                paymentStateNormalized: summary.paymentStatusNormalized,
-                paymentState: nextPaymentState,
-                paymentLedger: mergedLedger,
-                khataTransactionIds:
-                  p.khataTx && !existingKhataIds.includes(p.khataTx.id)
-                    ? [...existingKhataIds, p.khataTx.id]
-                    : existingKhataIds,
-                updatedBy: p.actor,
-                updatedAt: p.nowIso,
-                ...(shouldComplete
-                  ? {
-                      status: 'completed',
-                      operationalState: 'COMPLETED',
-                      completedAt: liveOrder.completedAt || p.nowIso,
-                      completedBy: p.actor,
-                    }
-                  : {}),
-              });
-
-              tx.update(orderRef, orderPatch);
-
-              if (tableRef && tableSnapExists) {
-                tx.update(tableRef, {
-                  status: 'free',
-                  guestCount: 0,
-                  activeOrderId: '',
-                  occupiedSince: '',
-                  serverName: '',
+                const trackPayload = stripUndefined({
+                  id: p.orderDocId,
+                  orderNumber: liveOrder.orderNumber,
+                  orderType: liveOrder.orderType,
+                  status: shouldComplete ? 'completed' : liveOrder.status,
+                  paymentMethod: methodDisplay,
+                  paymentStatus: summary.legacyPaymentStatus,
+                  paymentStateNormalized: summary.paymentStatusNormalized,
+                  paidPkr: summary.totalValidPaidPkr,
+                  remainingBalancePkr: summary.remainingBalancePkr,
+                  totalPkr: liveOrder.totalPkr,
+                  completedAt: shouldComplete ? liveOrder.completedAt || p.nowIso : liveOrder.completedAt,
                   updatedAt: p.nowIso,
                 });
-              }
-
-              if (khataRef && p.khataTx && !khataTxExists && custRef) {
-                const prevBal = custSnapData
-                  ? Math.max(0, Math.round(Number(custSnapData.khataBalancePkr) || 0))
-                  : 0;
-                const creditLimit = custSnapData
-                  ? Math.max(0, Math.round(Number(custSnapData.creditLimitPkr) || 0))
-                  : 0;
-                const prevGiven = custSnapData
-                  ? Math.max(0, Math.round(Number(custSnapData.totalCreditGivenPkr) || 0))
-                  : 0;
-                const nextBal = prevBal + p.khataTx.amountPkr;
-                const nextStatus: CustomerRecord['creditStatus'] =
-                  custSnapData?.creditStatus === 'suspended'
-                    ? 'suspended'
-                    : creditLimit > 0 && nextBal > creditLimit
-                      ? 'over_limit'
-                      : creditLimit > 0 && nextBal >= creditLimit * 0.8
-                        ? 'near_limit'
-                        : 'good';
-                const txPayload: KhataTransaction = {
-                  ...p.khataTx,
-                  balanceBeforePkr: prevBal,
-                  balanceAfterPkr: nextBal,
-                };
-                tx.set(khataRef, stripUndefined(txPayload as unknown as Record<string, unknown>));
-                if (custSnapData) {
-                  tx.update(custRef, {
-                    khataBalancePkr: nextBal,
-                    totalCreditGivenPkr: prevGiven + p.khataTx.amountPkr,
-                    lastKhataAt: p.nowIso,
-                    creditStatus: nextStatus,
-                    updatedAt: p.nowIso,
-                  });
-                } else if (p.customerCreateSeed) {
-                  tx.set(custRef, {
-                    ...p.customerCreateSeed,
-                    khataBalancePkr: nextBal,
-                    totalCreditGivenPkr: p.khataTx.amountPkr,
-                    lastKhataAt: p.nowIso,
-                    creditStatus: nextStatus,
-                    updatedAt: p.nowIso,
-                  });
-                }
-              }
-
-              const trackPayload = stripUndefined({
-                id: p.orderDocId,
-                orderNumber: liveOrder.orderNumber,
-                orderType: liveOrder.orderType,
-                status: shouldComplete ? 'completed' : liveOrder.status,
-                paymentMethod: methodDisplay,
-                paymentStatus: summary.legacyPaymentStatus,
-                paymentStateNormalized: summary.paymentStatusNormalized,
-                paidPkr: summary.totalValidPaidPkr,
-                remainingBalancePkr: summary.remainingBalancePkr,
-                totalPkr: liveOrder.totalPkr,
-                completedAt: shouldComplete ? liveOrder.completedAt || p.nowIso : liveOrder.completedAt,
-                updatedAt: p.nowIso,
+                tx.set(doc(db, 'publicOrderTracking', p.orderDocId), trackPayload, {merge: true});
               });
-              tx.set(doc(db, 'publicOrderTracking', p.orderDocId), trackPayload, {merge: true});
-            });
+            } catch {
+              // Non-blocking Firestore mirror failure after confirmed Supabase save
+            }
           } else if (op.action === 'khata_tx' && op.payload) {
             const p = op.payload as {
               txDoc: KhataTransaction;
@@ -2201,18 +2238,21 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             const cleanPayload = stripUndefined(op.payload);
             let effectiveOrderPayload: Record<string, unknown> | null = cleanPayload;
             if (op.collectionName === 'orders') {
-              effectiveOrderPayload = await runTransaction(db, async (tx) => {
-                const snap = await tx.get(ref);
-                if (!snap.exists()) {
-                  tx.set(ref, cleanPayload, {merge: true});
-                  return cleanPayload;
+              const live = await sqlGetOrder(op.docId);
+              if (live) {
+                effectiveOrderPayload = guardAgainstStaleOrderSyncPatch(live, cleanPayload);
+              }
+              if (effectiveOrderPayload) {
+                const sqlOk = await sqlUpsertOrder(op.docId, effectiveOrderPayload);
+                if (!sqlOk) {
+                  const sqlErr = getLastSqlClientError();
+                  throw Object.assign(
+                    new Error(sqlErr?.message || 'Failed to sync order to Supabase.'),
+                    {code: sqlErr?.status === 403 ? 'permission-denied' : 'unavailable'},
+                  );
                 }
-                const live = normalizeOrderDoc(snap.id, snap.data() as Record<string, unknown>);
-                const guarded = guardAgainstStaleOrderSyncPatch(live, cleanPayload);
-                if (!guarded) return null;
-                tx.update(ref, guarded);
-                return guarded;
-              });
+                void setDoc(ref, effectiveOrderPayload, {merge: true}).catch(() => {});
+              }
             } else {
               await setDoc(ref, cleanPayload, {merge: true});
             }
@@ -2247,18 +2287,59 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             const cleanPayload = stripUndefined(op.payload);
             let effectiveOrderPatch: Record<string, unknown> | null = cleanPayload;
             if (op.collectionName === 'orders') {
-              effectiveOrderPatch = await runTransaction(db, async (tx) => {
-                const snap = await tx.get(ref);
-                if (!snap.exists()) {
-                  tx.set(ref, cleanPayload, {merge: true});
-                  return cleanPayload;
+              const live = await sqlGetOrder(op.docId);
+              if (live) {
+                effectiveOrderPatch = guardAgainstStaleOrderSyncPatch(live, cleanPayload);
+              }
+              if (effectiveOrderPatch) {
+                let sqlOk = await sqlPatchOrder(op.docId, effectiveOrderPatch);
+                if (!sqlOk && getLastSqlClientError()?.status === 404) {
+                  let backfillBase: OrderRecord | null =
+                    live ||
+                    ordersRef.current.find(
+                      (o) => o.id === op.docId || o.firestoreDocId === op.docId,
+                    ) ||
+                    null;
+                  if (!backfillBase) {
+                    try {
+                      const fsSnap = await getDoc(doc(db, 'orders', op.docId));
+                      if (fsSnap.exists()) {
+                        backfillBase = normalizeOrderDoc(
+                          fsSnap.id,
+                          fsSnap.data() as Record<string, unknown>,
+                        );
+                      }
+                    } catch {
+                      // ignore
+                    }
+                  }
+                  if (backfillBase || effectiveOrderPatch.orderNumber) {
+                    const mergedBackfill = stripUndefined({
+                      ...(backfillBase || {}),
+                      ...effectiveOrderPatch,
+                      id: op.docId,
+                    });
+                    sqlOk = await sqlUpsertOrder(op.docId, mergedBackfill);
+                  }
                 }
-                const live = normalizeOrderDoc(snap.id, snap.data() as Record<string, unknown>);
-                const guarded = guardAgainstStaleOrderSyncPatch(live, cleanPayload);
-                if (!guarded) return null;
-                tx.update(ref, guarded);
-                return guarded;
-              });
+                if (!sqlOk) {
+                  const sqlErr = getLastSqlClientError();
+                  const isMissingAnywhere =
+                    sqlErr?.status === 404 && !effectiveOrderPatch.orderNumber && !live;
+                  throw Object.assign(
+                    new Error(sqlErr?.message || 'Failed to sync order update to Supabase.'),
+                    {
+                      code:
+                        sqlErr?.status === 403
+                          ? 'permission-denied'
+                          : isMissingAnywhere
+                            ? 'unavailable'
+                            : 'unavailable',
+                    },
+                  );
+                }
+                void updateDoc(ref, effectiveOrderPatch).catch(() => {});
+              }
             } else {
               try {
                 await updateDoc(ref, cleanPayload);
@@ -2290,9 +2371,21 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               void setDoc(doc(db, 'publicOrderTracking', op.docId), trackPatch, {merge: true}).catch(() => {});
             }
           } else if (op.action === 'delete') {
-            await deleteDoc(ref);
             if (op.collectionName === 'orders') {
+              const delOk = await sqlDeleteOrder(op.docId);
+              if (!delOk) {
+                const sqlErr = getLastSqlClientError();
+                if (sqlErr?.status !== 404) {
+                  throw Object.assign(
+                    new Error(sqlErr?.message || 'Failed to delete order from Supabase.'),
+                    {code: sqlErr?.status === 403 ? 'permission-denied' : 'unavailable'},
+                  );
+                }
+              }
+              void deleteDoc(ref).catch(() => {});
               void deleteDoc(doc(db, 'publicOrderTracking', op.docId)).catch(() => {});
+            } else {
+              await deleteDoc(ref);
             }
           }
           await removeOfflineOp(op.id);
@@ -2363,11 +2456,16 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       if (remainingOps.length === 0) {
         setLastSyncError(null);
       } else if (firstRetryError) {
-        setLastSyncError(firstRetryError);
+        const sqlErr = getLastSqlClientError();
+        if (firestoreOrdersActiveRef.current && isSqlClientTransientFailure(sqlErr)) {
+          setLastSyncError(null);
+        } else {
+          setLastSyncError(firstRetryError);
+        }
       }
       if (syncedCount > 0) {
         setLastSyncedAt(new Date().toISOString());
-        pushToast('success', `Synced ${syncedCount} offline operation(s) to Firebase!`);
+        pushToast('success', `Synced ${syncedCount} offline operation(s) to cloud!`);
       } else if (droppedCount > 0) {
         pushToast('info', `Cleared ${droppedCount} outdated offline queue item(s).`);
       }
@@ -2559,6 +2657,75 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     );
   };
 
+  const isSqlClientTransientFailure = (errInfo: { status?: number; message?: string; isProxyHtml?: boolean; isTransient?: boolean; needsFirestoreFallback?: boolean } | null) => {
+    return isSqlClientTransientError(errInfo);
+  };
+
+  const mirrorOrderAndTrackingToFirestore = useCallback(
+    async (docId: string, orderData: Record<string, unknown>, mode: 'set' | 'update') => {
+      if (!docId) return;
+      const cleanMirror = stripUndefined(orderData);
+      try {
+        if (mode === 'set') {
+          await setDoc(doc(db, 'orders', docId), cleanMirror, {merge: true});
+        } else {
+          try {
+            await updateDoc(doc(db, 'orders', docId), cleanMirror);
+          } catch (updErr) {
+            const code = (updErr as {code?: string})?.code || '';
+            if (code === 'not-found') {
+              await setDoc(doc(db, 'orders', docId), cleanMirror, {merge: true});
+            }
+          }
+        }
+      } catch {
+        // Non-blocking Firestore mirror failure
+      }
+      const orderNum = cleanMirror.orderNumber;
+      const st = cleanMirror.status;
+      if (orderNum && st) {
+        const isDineInServed =
+          (cleanMirror.orderType || 'delivery') === 'dine_in' &&
+          cleanMirror.isServed === true &&
+          st !== 'completed' &&
+          st !== 'cancelled';
+        const trackDoc = stripUndefined({
+          id: docId,
+          orderNumber: String(orderNum),
+          orderType: cleanMirror.orderType || 'delivery',
+          status: isDineInServed ? 'served' : st,
+          isServed: cleanMirror.isServed === true ? true : undefined,
+          servedAt: cleanMirror.servedAt,
+          paymentMethod: cleanMirror.paymentMethod || 'Cash',
+          paymentStatus: cleanMirror.paymentStatus || 'unpaid',
+          paymentStateNormalized: cleanMirror.paymentStateNormalized,
+          paymentVerificationStatus: cleanMirror.paymentVerificationStatus,
+          paidPkr: typeof cleanMirror.paidPkr === 'number' ? cleanMirror.paidPkr : undefined,
+          remainingBalancePkr:
+            typeof cleanMirror.remainingBalancePkr === 'number'
+              ? cleanMirror.remainingBalancePkr
+              : undefined,
+          totalPkr: Number(cleanMirror.totalPkr ?? 0) || 0,
+          tableId: cleanMirror.tableId,
+          tableLabel: cleanMirror.tableLabel,
+          guestCount: typeof cleanMirror.guestCount === 'number' ? cleanMirror.guestCount : undefined,
+          preparationStartedAt: cleanMirror.preparationStartedAt,
+          preparationTargetMinutes: cleanMirror.preparationTargetMinutes,
+          readyAt: cleanMirror.readyAt,
+          completedAt: cleanMirror.completedAt,
+          riderId: cleanMirror.riderId,
+          riderName: cleanMirror.riderName,
+          riderPhone: cleanMirror.riderPhone,
+          deliveryLat: typeof cleanMirror.deliveryLat === 'number' ? cleanMirror.deliveryLat : undefined,
+          deliveryLng: typeof cleanMirror.deliveryLng === 'number' ? cleanMirror.deliveryLng : undefined,
+          updatedAt: String(cleanMirror.updatedAt || new Date().toISOString()),
+        });
+        void setDoc(doc(db, 'publicOrderTracking', docId), trackDoc, {merge: true}).catch(() => {});
+      }
+    },
+    [],
+  );
+
   const makeQueueOpId = (collectionName: string, docId: string, suffix = '') =>
     `${collectionName}_${docId}_${Date.now()}${suffix}_${Math.random().toString(36).slice(2, 7)}`;
 
@@ -2617,16 +2784,42 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
       if (collectionName === 'orders' && isOnline && user) {
         const sqlWrite = sqlUpsertOrder(docId, clean)
-          .then((ok) => {
+          .then(async (ok) => {
             if (ok) {
               applyOptimisticMutation('orders', docId, 'update', {
                 firestoreDocId: docId,
                 pendingSync: false,
               });
               setLastSyncedAt(new Date().toISOString());
+              void mirrorOrderAndTrackingToFirestore(docId, clean, 'set');
+              return;
             }
-          })
-          .catch(() => {});
+            const sqlErr = getLastSqlClientError();
+            if (isSqlClientTransientFailure(sqlErr)) {
+              // Mirror to Firestore live orders + publicOrderTracking immediately so Admin & Counter see it even when /api/* hits preview proxy HTML
+              await mirrorOrderAndTrackingToFirestore(docId, clean, 'set');
+              queuedDocKeysRef.current.add(`orders:${docId}`);
+              void enqueueOfflineOp({
+                id: makeQueueOpId('orders', docId),
+                idempotencyKey: `orders:${docId}:${Date.now()}`,
+                collectionName: 'orders',
+                docId,
+                action: 'set',
+                payload: clean,
+                createdAt: new Date().toISOString(),
+              }).then(() => refreshPendingCount());
+              applyOptimisticMutation('orders', docId, 'update', {
+                pendingSync: !firestoreOrdersActiveRef.current,
+              });
+              return;
+            }
+            applyOptimisticMutation('orders', docId, 'delete');
+            const errMsg = sqlErr?.message || 'Supabase failed to save order.';
+            pushToast('error', errMsg);
+            if (options?.awaitCloud) {
+              throw new Error(errMsg);
+            }
+          });
         inFlightOrderWritesRef.current.set(docId, sqlWrite);
         void sqlWrite.finally(() => {
           if (inFlightOrderWritesRef.current.get(docId) === sqlWrite) {
@@ -2789,14 +2982,37 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       }
 
       if (collectionName === 'orders' && isOnline && user) {
-        void sqlPatchOrder(docId, clean)
-          .then((ok) => {
-            if (ok) {
-              applyOptimisticMutation('orders', docId, 'update', {pendingSync: false});
-              setLastSyncedAt(new Date().toISOString());
-            }
-          })
-          .catch(() => {});
+        const matchedForMirror = ordersRef.current.find(
+          (o) => o.id === docId || o.firestoreDocId === docId,
+        );
+        const mergedTrackingPayload = {...(matchedForMirror || {}), ...clean};
+        void sqlPatchOrder(docId, clean).then(async (ok) => {
+          if (ok) {
+            applyOptimisticMutation('orders', docId, 'update', {pendingSync: false});
+            setLastSyncedAt(new Date().toISOString());
+            void mirrorOrderAndTrackingToFirestore(docId, mergedTrackingPayload, 'update');
+            return;
+          }
+          const sqlErr = getLastSqlClientError();
+          if (isSqlClientTransientFailure(sqlErr)) {
+            await mirrorOrderAndTrackingToFirestore(docId, mergedTrackingPayload, 'update');
+            queuedDocKeysRef.current.add(`orders:${docId}`);
+            void enqueueOfflineOp({
+              id: makeQueueOpId('orders', docId),
+              idempotencyKey: `orders:${docId}:${Date.now()}`,
+              collectionName: 'orders',
+              docId,
+              action: 'update',
+              payload: clean,
+              createdAt: new Date().toISOString(),
+            }).then(() => refreshPendingCount());
+            applyOptimisticMutation('orders', docId, 'update', {
+              pendingSync: !firestoreOrdersActiveRef.current,
+            });
+            return;
+          }
+          pushToast('error', sqlErr?.message || 'Supabase failed to update order.');
+        });
         return;
       }
 
@@ -2887,8 +3103,29 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         throw new Error('Invalid record identifier.');
       }
       if (collectionName === 'orders' && isOnline && user) {
+        const deletedOk = await sqlDeleteOrder(docId);
+        if (!deletedOk) {
+          const sqlErr = getLastSqlClientError();
+          if (isSqlClientTransientFailure(sqlErr)) {
+            applyOptimisticMutation('orders', docId, 'delete');
+            await enqueueOfflineOp({
+              id: makeQueueOpId('orders', docId, '_del'),
+              idempotencyKey: `orders:${docId}:del:${Date.now()}`,
+              collectionName: 'orders',
+              docId,
+              action: 'delete',
+              createdAt: new Date().toISOString(),
+            });
+            await refreshPendingCount();
+            return;
+          }
+          if (sqlErr?.status !== 404) {
+            throw new Error(sqlErr?.message || 'Unable to delete order from Supabase.');
+          }
+        }
         applyOptimisticMutation('orders', docId, 'delete');
-        void sqlDeleteOrder(docId).catch(() => {});
+        setLastSyncedAt(new Date().toISOString());
+        void deleteDoc(doc(db, 'orders', docId)).catch(() => {});
         return;
       }
       if (!isOnline || !user || !user.emailVerified) {
@@ -3379,6 +3616,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     let secondaryAttached = false;
     let quotaExceeded = false;
     let quotaNotified = false;
+    let supabaseSqlSynced = false;
     let wave2Timer: ReturnType<typeof setTimeout> | null = null;
     const unsubs: (() => void)[] = [];
     const fsUnsubs: (() => void)[] = [];
@@ -3417,10 +3655,11 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       }
       if (!quotaNotified) {
         quotaNotified = true;
-        console.warn(`[DeraAdmin:QuotaGuard] Firestore daily quota reached at ${path}. Pausing Firestore listeners for 15m and keeping SQL orders + offline cache active.`);
-        pushToast('warning', formatStaffFriendlyError(err));
+        console.warn(
+          `[DeraAdmin:QuotaGuard] Firestore daily quota reached at ${path}. Pausing Firestore listeners for 15m; live Supabase operational sync remains active.`,
+        );
       }
-      if (path === 'orders') {
+      if (path === 'orders' && !supabaseSqlSynced) {
         setOrdersCacheStatus('cached');
         setLastSyncError(formatStaffFriendlyError(err));
       }
@@ -3894,8 +4133,89 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       }
     };
 
-    // Always attach SQL live orders & printJobs polling first (independent of Firestore quota)
+    // Always attach SQL live orders & printJobs polling first + Firestore live dual-channel fallback/merge
     const isWaiterOnlyListener = canAttachWaiter && !canAttachAdmin && !canAttachCounter;
+    const backfillMissingFirestoreOrdersToSupabase = (
+      sbOrders: OrderRecord[],
+      fsOrders: OrderRecord[],
+    ) => {
+      if (isWaiterOnlyListener || !fsOrders.length) return;
+      const sbIdSet = new Set(sbOrders.map((o) => o.id));
+      const missing = fsOrders
+        .filter((o) => o?.id && !sbIdSet.has(o.id) && !backfilledFirestoreOrderIdsRef.current.has(o.id))
+        .slice(0, 8);
+      for (const item of missing) {
+        backfilledFirestoreOrderIdsRef.current.add(item.id);
+        void sqlUpsertOrder(item.id, item as unknown as Record<string, unknown>).then((ok) => {
+          if (!ok) {
+            backfilledFirestoreOrderIdsRef.current.delete(item.id);
+          }
+        });
+      }
+    };
+
+    const mergeAndPublishOrders = (sbOrders: OrderRecord[] | null) => {
+      setOrders((prev) => {
+        const pendingLocal = prev.filter(
+          (o) =>
+            Boolean(o.pendingSync) &&
+            (queuedDocKeysRef.current.has(`orders:${o.id}`) ||
+              inFlightOrderWritesRef.current.has(o.id)),
+        );
+        return mergeUnifiedOrderLists({
+          supabaseOrders: sbOrders,
+          firestoreOrders: firestoreFallbackOrdersRef.current,
+          pendingLocalOrders: pendingLocal,
+        });
+      });
+    };
+
+    // Live Firestore orders stream (picks up mobile fallback orders & offline-resilient Counter Table orders immediately)
+    if (canAttachAdmin || canAttachCounter || isWaiterOnlyListener) {
+      const fsOrdersQuery = isWaiterOnlyListener
+        ? query(
+            collection(db, 'orders'),
+            where('orderType', '==', 'dine_in'),
+            orderBy('createdAt', 'desc'),
+            limit(80),
+          )
+        : query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(150));
+
+      fsUnsubs.push(
+        onSnapshot(
+          fsOrdersQuery,
+          (snap) => {
+            if (disposed) return;
+            const mappedFs = snap.docs.map((docSnap) =>
+              normalizeOrderDoc(docSnap.id, docSnap.data() as Record<string, unknown>),
+            );
+            firestoreFallbackOrdersRef.current = mappedFs;
+            firestoreOrdersActiveRef.current = true;
+            if (lastSupabaseOrdersRef.current) {
+              backfillMissingFirestoreOrdersToSupabase(lastSupabaseOrdersRef.current, mappedFs);
+            }
+            mergeAndPublishOrders(lastSupabaseOrdersRef.current);
+            if (!supabaseSqlSynced) {
+              setOrdersCacheStatus('synced');
+              setLastSyncError(null);
+              setLastSyncedAt(new Date().toISOString());
+            }
+          },
+          (err) => {
+            const code = (err as {code?: string})?.code;
+            if (code === 'resource-exhausted' || String(err.message || '').toLowerCase().includes('quota exceeded')) {
+              tripQuotaBreaker(OperationType.LIST, 'orders', err);
+              return;
+            }
+            if (code === 'unavailable' || code === 'failed-precondition' || code === 'cancelled') {
+              return;
+            }
+            logFirestoreDiagnostic(OperationType.LIST, 'orders', err);
+          },
+        ),
+      );
+    }
+
     const attachFirestoreOperationalListeners = () => {
       if (quotaExceeded || isInQuotaCooldown()) {
         quotaExceeded = true;
@@ -3961,21 +4281,38 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       listen<DiningTable>('tables', query(collection(db, 'tables'), limit(60)), setTables);
     };
     attachFirestoreOperationalListeners();
-    // Sync orders & printJobs directly from Cloud SQL (PostgreSQL) — zero Firestore read quota burn
+    // Sync orders & printJobs directly from Supabase / SQL operational backend — zero Firestore read quota burn
     let sqlOrdersActive = true;
     const syncSqlOrders = async () => {
       if (disposed || !sqlOrdersActive) return;
       const rows = await sqlFetchOrders({
-        ...(isWaiterOnlyListener ? {orderType: 'dine_in', limit: 80} : {limit: 150}),
+        ...(isWaiterOnlyListener ? {orderType: 'dine_in', limit: 80} : {limit: 200}),
       });
-      if (disposed || !rows) return;
-      const normalized = rows
-        .map((r) => normalizeOrderDoc(String(r.id || ''), r as unknown as Record<string, unknown>))
-        .sort((a, b) => compareDateDesc(a.createdAt, b.createdAt));
-      setOrders(normalized);
-      if (normalized.length >= 0) {
-        setLastSyncedAt(new Date().toISOString());
+      if (disposed) return;
+      if (!rows) {
+        const sqlErr = getLastSqlClientError();
+        if (firestoreOrdersActiveRef.current) {
+          mergeAndPublishOrders(lastSupabaseOrdersRef.current);
+          setOrdersCacheStatus('synced');
+          setLastSyncError(null);
+          return;
+        }
+        if (sqlErr) {
+          setOrdersCacheStatus('sync_failed');
+          setLastSyncError(sqlErr.message || 'Unable to sync orders from Supabase.');
+        }
+        return;
       }
+      supabaseSqlSynced = true;
+      const normalizedRows = rows.map((r) =>
+        normalizeOrderDoc(String(r.id || ''), r as unknown as Record<string, unknown>),
+      );
+      lastSupabaseOrdersRef.current = normalizedRows;
+      backfillMissingFirestoreOrdersToSupabase(normalizedRows, firestoreFallbackOrdersRef.current);
+      mergeAndPublishOrders(normalizedRows);
+      setOrdersCacheStatus('synced');
+      setLastSyncError(null);
+      setLastSyncedAt(new Date().toISOString());
     };
     const syncSqlPrintJobs = async () => {
       if (disposed || !sqlOrdersActive) return;
@@ -3992,6 +4329,34 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     };
     void syncSqlOrders();
     void syncSqlPrintJobs();
+    const realtimeUnsub = subscribeSupabaseOperationalChanges({
+      onOrderChange: () => {
+        void syncSqlOrders();
+      },
+      onOrderItemChange: () => {
+        void syncSqlOrders();
+      },
+      onPrintJobChange: () => {
+        void syncSqlPrintJobs();
+      },
+      onStatusChange: (status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.warn('[SupabaseRealtime] Operational channel status:', status);
+        }
+      },
+    });
+    const onOnlineOrFocusSync = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      void syncSqlOrders();
+      void syncSqlPrintJobs();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', onOnlineOrFocusSync);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onOnlineOrFocusSync);
+    }
     const sqlPollTimer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void syncSqlOrders();
@@ -4000,6 +4365,13 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     unsubs.push(() => {
       sqlOrdersActive = false;
       clearInterval(sqlPollTimer);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', onOnlineOrFocusSync);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onOnlineOrFocusSync);
+      }
+      realtimeUnsub();
     });
 
     wave2Timer = setTimeout(attachSecondaryListeners, 600);
@@ -4453,6 +4825,18 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         return;
       }
 
+      if (
+        order.riderId &&
+        order.riderId !== rider.id &&
+        options?.allowReassign === false
+      ) {
+        pushToast(
+          'warning',
+          `Order #${order.orderNumber} was already assigned to ${order.riderName || order.riderId}.`,
+        );
+        return;
+      }
+
       const nowIso = new Date().toISOString();
       const actor = user?.email || adminProfile?.email || 'counter';
       const orderDocId = resolveOrderDocId(order);
@@ -4467,371 +4851,315 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         .join(', ')
         .slice(0, 380);
 
-      let nextRevision = (order.orderRevision || 1) + 1;
-      let nextStatus: OrderRecord['status'] =
+      const nextRevision = (order.orderRevision || 1) + 1;
+      const nextStatus: OrderRecord['status'] =
         order.status === 'dispatched' || order.status === 'delivered' ? order.status : 'ready';
-      let liveOrderForPush = {...order, id: orderDocId};
-      let previousRiderId = order.riderId && order.riderId !== rider.id ? order.riderId : '';
-      let previousRiderEmail = '';
+      const liveOrderForPush = {...order, id: orderDocId};
+      const previousRiderId = order.riderId && order.riderId !== rider.id ? order.riderId : '';
+      const previousRiderObj = previousRiderId
+        ? riders.find((r) => r.id === previousRiderId || r.uid === previousRiderId)
+        : undefined;
+      const previousRiderEmail = previousRiderObj?.email || '';
 
-      try {
-        if (isOnline && canSyncCloud) {
-          const txResult = await runTransaction(db, async (tx) => {
-            const orderRef = doc(db, 'orders', orderDocId);
-            const assignRef = doc(db, 'riderAssignments', assignId);
-            const riderRef = doc(db, 'riders', rider.id);
-
-            const orderSnap = await tx.get(orderRef);
-            if (!orderSnap.exists()) {
-              throw new Error(`Order #${order.orderNumber} no longer exists in Firestore.`);
-            }
-            const liveOrder = normalizeOrderDoc(orderSnap.id, orderSnap.data() as Record<string, unknown>);
-            if (liveOrder.status === 'completed' || liveOrder.status === 'cancelled') {
-              throw new Error(`Order #${liveOrder.orderNumber} is already ${liveOrder.status}.`);
-            }
-            if (
-              liveOrder.riderId &&
-              liveOrder.riderId !== rider.id &&
-              options?.allowReassign === false
-            ) {
-              throw new Error(
-                `Order #${liveOrder.orderNumber} was already assigned to ${liveOrder.riderName || liveOrder.riderId}.`,
-              );
-            }
-
-            const prevRiderRef =
-              liveOrder.riderId && liveOrder.riderId !== rider.id
-                ? doc(db, 'riders', liveOrder.riderId)
-                : null;
-
-            const [riderSnap, prevRiderSnap] = await Promise.all([
-              tx.get(riderRef),
-              prevRiderRef ? tx.get(prevRiderRef) : Promise.resolve(null),
-            ]);
-
-            if (!riderSnap.exists()) {
-              throw new Error(`Rider ${rider.name} does not exist in Firestore and cannot be assigned.`);
-            }
-            const liveRider = riderSnap.data() as RiderRecord;
-            if (liveRider.status !== 'approved') {
-              throw new Error(`Rider ${liveRider.name || rider.name} is not approved.`);
-            }
-
-            const computedRevision = (liveOrder.orderRevision || 1) + 1;
-            const computedStatus: OrderRecord['status'] =
-              liveOrder.status === 'dispatched' || liveOrder.status === 'delivered'
-                ? liveOrder.status
-                : 'ready';
-            const liveOnlinePaid = isVerifiedOnlinePaid(liveOrder);
-            const liveIsCod =
-              !liveOnlinePaid &&
-              liveOrder.paymentStatus !== 'paid' &&
-              (!liveOrder.paymentMethod || liveOrder.paymentMethod.toLowerCase().includes('cash'));
-
-            const assignmentPayload: RiderAssignment = {
-              id: assignId,
-              orderId: orderDocId,
-              orderNumber: liveOrder.orderNumber,
-              riderId: rider.id,
-              riderName: rider.name,
-              riderPhone: rider.phone,
-              customerName: liveOrder.customerName,
-              customerPhone: liveOrder.customerPhone || '',
-              deliveryAddress: liveOrder.deliveryAddress || 'Address not provided',
-              deliveryLat: liveOrder.deliveryLat,
-              deliveryLng: liveOrder.deliveryLng,
-              deliveryInstructions: liveOrder.deliveryInstructions,
-              itemsSummary,
-              riderLat: rider.lastLat,
-              riderLng: rider.lastLng,
-              riderLocationUpdatedAt: rider.lastSeenAt,
-              paymentMethod: liveOrder.paymentMethod,
-              paymentStatus: liveOrder.paymentStatus === 'refunded' ? 'unpaid' : liveOrder.paymentStatus,
-              totalPkr: liveOrder.totalPkr,
-              status: 'assigned',
-              cashHandoverStatus: liveIsCod ? 'pending_collection' : 'not_applicable',
-              assignedAt: nowIso,
-              updatedAt: nowIso,
-            };
-
-            let prevRiderId = '';
-            let prevRiderEmail = '';
-            if (prevRiderRef && prevRiderSnap && prevRiderSnap.exists()) {
-              const prevData = prevRiderSnap.data() as RiderRecord;
-              prevRiderId = liveOrder.riderId || '';
-              prevRiderEmail = prevData.email || '';
-              if (prevData.activeOrderId === orderDocId) {
-                tx.update(prevRiderRef, {activeOrderId: '', updatedAt: nowIso});
-              }
-            }
-
-            tx.set(assignRef, stripUndefined(assignmentPayload as unknown as Record<string, unknown>));
-            tx.update(
-              orderRef,
-              stripUndefined({
-                riderId: rider.id,
-                riderName: rider.name,
-                riderPhone: rider.phone,
-                status: computedStatus,
-                operationalState: 'ASSIGNED_TO_RIDER',
-                paymentState: liveOnlinePaid
-                  ? 'ONLINE_PAID_VERIFIED'
-                  : liveOrder.paymentStatus === 'paid'
-                    ? 'PAID_COMPLETE'
-                    : liveIsCod
-                      ? 'COD_PENDING_COLLECTION'
-                      : 'UNPAID',
-                incompleteReason: '',
-                orderRevision: computedRevision,
-                updatedBy: actor,
-                updatedAt: nowIso,
-              }),
-            );
-            tx.update(riderRef, {activeOrderId: orderDocId, updatedAt: nowIso});
-
-            return {
-              computedRevision,
-              computedStatus,
-              liveOrder,
-              prevRiderId,
-              prevRiderEmail,
-            };
-          });
-
-          nextRevision = txResult.computedRevision;
-          nextStatus = txResult.computedStatus;
-          liveOrderForPush = txResult.liveOrder;
-          previousRiderId = txResult.prevRiderId;
-          previousRiderEmail = txResult.prevRiderEmail;
-
-          // Non-fatal publicOrderTracking sync outside the atomic assignment transaction
-          void setDoc(
-            doc(db, 'publicOrderTracking', orderDocId),
-            stripUndefined({
-              id: orderDocId,
-              orderNumber: txResult.liveOrder.orderNumber,
-              orderType: txResult.liveOrder.orderType,
-              status: txResult.computedStatus,
-              paymentMethod: txResult.liveOrder.paymentMethod || 'Cash on Delivery',
-              paymentStatus: txResult.liveOrder.paymentStatus || 'unpaid',
-              totalPkr: txResult.liveOrder.totalPkr,
-              riderId: rider.id,
-              riderName: rider.name,
-              riderPhone: rider.phone,
-              riderLat: rider.lastLat,
-              riderLng: rider.lastLng,
-              riderLocationUpdatedAt: rider.lastSeenAt,
-              deliveryLat: txResult.liveOrder.deliveryLat,
-              deliveryLng: txResult.liveOrder.deliveryLng,
-              updatedAt: nowIso,
-            }),
-            {merge: true},
-          ).catch(() => {});
-        } else {
-          if (order.riderId && order.riderId !== rider.id) {
-            await safeUpdateDoc('riders', order.riderId, {
-              activeOrderId: '',
-              updatedAt: nowIso,
-            }).catch(() => {});
-          }
-          const assignment: RiderAssignment = {
-            id: assignId,
-            orderId: orderDocId,
-            orderNumber: order.orderNumber,
-            riderId: rider.id,
-            riderName: rider.name,
-            riderPhone: rider.phone,
-            customerName: order.customerName,
-            customerPhone: order.customerPhone || '',
-            deliveryAddress: order.deliveryAddress || 'Address not provided',
-            deliveryLat: order.deliveryLat,
-            deliveryLng: order.deliveryLng,
-            deliveryInstructions: order.deliveryInstructions,
-            itemsSummary,
-            riderLat: rider.lastLat,
-            riderLng: rider.lastLng,
-            riderLocationUpdatedAt: rider.lastSeenAt,
-            paymentMethod: order.paymentMethod,
-            paymentStatus: order.paymentStatus === 'refunded' ? 'unpaid' : order.paymentStatus,
-            totalPkr: order.totalPkr,
-            status: 'assigned',
-            cashHandoverStatus: isCod ? 'pending_collection' : 'not_applicable',
-            assignedAt: nowIso,
-            updatedAt: nowIso,
-          };
-          await safeSetDoc('riderAssignments', assignId, assignment as unknown as Record<string, unknown>);
-          await safeUpdateDoc('orders', orderDocId, {
-            riderId: rider.id,
-            riderName: rider.name,
-            riderPhone: rider.phone,
-            status: nextStatus,
-            operationalState: 'ASSIGNED_TO_RIDER',
-            paymentState: isOnlinePaid
-              ? 'ONLINE_PAID_VERIFIED'
-              : isCod
-                ? 'COD_PENDING_COLLECTION'
-                : 'UNPAID',
-            orderRevision: nextRevision,
-            updatedBy: actor,
-            updatedAt: nowIso,
-          });
-          await safeUpdateDoc('riders', rider.id, {activeOrderId: orderDocId, updatedAt: nowIso});
-          void setDoc(
-            doc(db, 'publicOrderTracking', orderDocId),
-            stripUndefined({
-              id: orderDocId,
-              orderNumber: order.orderNumber,
-              orderType: order.orderType,
-              status: nextStatus,
-              riderId: rider.id,
-              riderName: rider.name,
-              riderPhone: rider.phone,
-              riderLat: rider.lastLat,
-              riderLng: rider.lastLng,
-              riderLocationUpdatedAt: rider.lastSeenAt,
-              deliveryLat: order.deliveryLat,
-              deliveryLng: order.deliveryLng,
-              updatedAt: nowIso,
-            }),
-            {merge: true},
-          ).catch(() => {});
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to assign rider.';
-        pushToast('error', msg);
-        return;
-      }
-
-      // Strictly privacy-safe pre-accept notification payload (NEVER includes customer phone or address)
-      const safePush = buildSafeRiderAssignmentPushPayload({
-        order: liveOrderForPush,
-        assignmentId: assignId,
-        riderId: rider.id,
-        eventId: `push_${orderDocId}_r${nextRevision}_${rider.id}`,
-      });
-      const notifId = safePush.eventId;
-      await safeSetDoc('notifications', notifId, {
-        id: notifId,
-        idempotencyKey: safePush.eventId,
-        type: 'order_assigned',
-        title: safePush.title,
-        message: safePush.body,
-        channel: 'rider_app',
+      const assignmentPayload: RiderAssignment = {
+        id: assignId,
         orderId: orderDocId,
+        orderNumber: order.orderNumber,
         riderId: rider.id,
-        recipientPhone: rider.phone,
-        targetAudience: 'riders',
-        status: 'sent',
-        deliveryMode: 'realtime_fallback',
-        attempts: 1,
-        read: false,
-        createdAt: nowIso,
+        riderName: rider.name,
+        riderPhone: rider.phone,
+        customerName: order.customerName,
+        customerPhone: order.customerPhone || '',
+        deliveryAddress: order.deliveryAddress || 'Address not provided',
+        deliveryLat: order.deliveryLat,
+        deliveryLng: order.deliveryLng,
+        deliveryInstructions: order.deliveryInstructions,
+        itemsSummary,
+        riderLat: rider.lastLat,
+        riderLng: rider.lastLng,
+        riderLocationUpdatedAt: rider.lastSeenAt,
+        paymentMethod: order.paymentMethod,
+        paymentStatus: order.paymentStatus === 'refunded' ? 'unpaid' : order.paymentStatus,
+        totalPkr: order.totalPkr,
+        status: 'assigned',
+        cashHandoverStatus: isCod ? 'pending_collection' : 'not_applicable',
+        assignedAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const orderPatch = stripUndefined({
+        riderId: rider.id,
+        riderName: rider.name,
+        riderPhone: rider.phone,
+        status: nextStatus,
+        operationalState: 'ASSIGNED_TO_RIDER',
+        paymentState: isOnlinePaid
+          ? 'ONLINE_PAID_VERIFIED'
+          : order.paymentStatus === 'paid'
+            ? 'PAID_COMPLETE'
+            : isCod
+              ? 'COD_PENDING_COLLECTION'
+              : 'UNPAID',
+        incompleteReason: '',
+        orderRevision: nextRevision,
+        updatedBy: actor,
         updatedAt: nowIso,
       });
 
-      // Attempt real FCM HTTP v1 push via authenticated backend endpoint (with honest delivery status logging)
-      if (isOnline && user) {
-        try {
-          const idToken = await user.getIdToken();
-          const resp = await fetch(apiUrl('/api/notifications/rider-push'), {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${idToken}`,
-            },
-            body: JSON.stringify({
-              eventId: safePush.eventId,
-              orderId: orderDocId,
-              assignmentId: assignId,
-              orderNumber: liveOrderForPush.orderNumber,
-              riderId: rider.id,
-              riderEmail: rider.email || '',
-              previousRiderId: previousRiderId || undefined,
-              previousRiderEmail: previousRiderEmail || undefined,
-              customerName: liveOrderForPush.customerName || '',
-              deliveryAddress: liveOrderForPush.deliveryAddress || '',
-              parcelSummary: Array.isArray(liveOrderForPush.items)
-                ? liveOrderForPush.items
-                    .slice(0, 4)
-                    .map((it) => `${Math.max(1, Number(it.quantity) || 1)}x ${String(it.name || 'Item').slice(0, 24)}`)
-                    .join(', ')
-                : '',
-              paymentLine:
-                String(liveOrderForPush.paymentStatus || '').toLowerCase() === 'paid'
-                  ? 'ONLINE PAID — do not collect cash'
-                  : `COD Rs ${Math.max(0, Math.round(Number(liveOrderForPush.totalPkr) || 0)).toLocaleString('en-PK')}`,
-              title: safePush.title,
-              body: safePush.body,
-            }),
-          });
-          if (resp.ok) {
-            const pushResult = (await resp.json()) as {
-              delivered?: boolean;
-              deliveryMode?: 'fcm_push' | 'unconfigured' | 'no_tokens' | 'realtime_fallback' | 'failed';
-              status?: 'succeeded' | 'failed';
-              reason?: string;
-            };
-            await safeUpdateDoc('notifications', notifId, {
-              status: pushResult.delivered ? 'sent' : 'failed',
-              deliveryMode: pushResult.deliveryMode === 'fcm_push' ? 'fcm_push' : 'failed',
-              deliveryError: pushResult.reason || '',
-              updatedAt: new Date().toISOString(),
-            });
-          } else {
-            const errText = await resp.text().catch(() => '');
-            await safeUpdateDoc('notifications', notifId, {
-              deliveryMode: 'realtime_fallback',
-              deliveryError: `Push API HTTP ${resp.status}: ${errText.slice(0, 140)}`,
-              updatedAt: new Date().toISOString(),
-            });
-          }
-        } catch (pushErr) {
-          await safeUpdateDoc('notifications', notifId, {
-            deliveryMode: 'realtime_fallback',
-            deliveryError:
-              pushErr instanceof Error
-                ? `Push API unreachable (${pushErr.message.slice(0, 120)}); real-time sync active.`
-                : 'Push API unreachable; real-time sync active.',
-            updatedAt: new Date().toISOString(),
-          }).catch(() => {});
-        }
-      }
-
-      // Notify the Customer immediately with Rider's name, phone number, and live tracking URL
-      if (isOnline && user && liveOrderForPush.customerUid) {
-        const custRider = buildCustomerRiderAssignedNotification({
-          orderId: orderDocId,
-          orderNumber: liveOrderForPush.orderNumber,
-          riderId: rider.id,
-          riderName: rider.name,
-          riderPhone: rider.phone,
-        });
-        void user
-          .getIdToken()
-          .then((idToken) =>
-            triggerCustomerOrderUpdatePush({
-              eventId: custRider.eventId,
-              orderId: orderDocId,
-              orderNumber: liveOrderForPush.orderNumber,
-              customerUid: liveOrderForPush.customerUid || null,
-              statusLabel: 'Rider Assigned',
-              title: custRider.title,
-              body: custRider.body,
-              riderName: rider.name,
-              riderPhone: rider.phone,
-              idToken,
-            }),
-          )
-          .catch(() => {});
-      }
-
-      await safeSetDoc(`orders/${orderDocId}/events`, `evt_${Date.now()}`, {
-        action: 'rider_assigned',
-        note: `Assigned to ${rider.name} (${rider.phone || 'no phone'}) · Status: ${nextStatus} · Awaiting rider accept`,
-        actorEmail: actor,
-        createdAt: nowIso,
+      // Instant 0ms optimistic update so Counter & Admin update right on the first tap
+      applyOptimisticMutation('orders', orderDocId, 'update', {
+        ...orderPatch,
+        pendingSync: !isOnline || !canSyncCloud,
       });
-      pushToast('success', `Rider ${rider.name} assigned to ${liveOrderForPush.orderNumber} (awaiting rider acceptance).`);
+      applyOptimisticMutation(
+        'riderAssignments',
+        assignId,
+        'set',
+        assignmentPayload as unknown as Record<string, unknown>,
+      );
+      applyOptimisticMutation('riders', rider.id, 'update', {
+        activeOrderId: orderDocId,
+        updatedAt: nowIso,
+      });
+      if (previousRiderId && previousRiderObj?.activeOrderId === orderDocId) {
+        applyOptimisticMutation('riders', previousRiderId, 'update', {
+          activeOrderId: '',
+          updatedAt: nowIso,
+        });
+      }
+
+      pushToast(
+        'success',
+        `Rider ${rider.name} assigned to ${liveOrderForPush.orderNumber} (awaiting rider acceptance).`,
+      );
+
+      // Run Supabase sync, 404 backfill, Firestore mirrors & push notifications concurrently in background
+      void (async () => {
+        try {
+          if (isOnline && canSyncCloud) {
+            const fullFallbackOrder = stripUndefined({
+              ...(ordersRef.current.find(
+                (o) => o.id === orderDocId || o.firestoreDocId === orderDocId,
+              ) || order),
+              ...orderPatch,
+              id: orderDocId,
+              firestoreDocId: orderDocId,
+            });
+
+            let sqlOrderOk = await sqlPatchOrder(orderDocId, orderPatch);
+            if (!sqlOrderOk && getLastSqlClientError()?.status === 404) {
+              // Customer order was saved via Firestore fallback — backfill full order into Supabase automatically
+              sqlOrderOk = await sqlUpsertOrder(orderDocId, fullFallbackOrder);
+            }
+            const sqlOrderErr = !sqlOrderOk ? getLastSqlClientError() : null;
+
+            const sqlAssignOk = await sqlUpsertRiderAssignment(
+              assignId,
+              stripUndefined(assignmentPayload as unknown as Record<string, unknown>),
+            );
+
+            if (!sqlOrderOk && isSqlClientTransientFailure(sqlOrderErr)) {
+              await mirrorOrderAndTrackingToFirestore(orderDocId, fullFallbackOrder, 'update');
+              queuedDocKeysRef.current.add(`orders:${orderDocId}`);
+              await enqueueOfflineOp({
+                id: makeQueueOpId('orders', orderDocId, '_assign'),
+                idempotencyKey: `orders:${orderDocId}:assign:${Date.now()}`,
+                collectionName: 'orders',
+                docId: orderDocId,
+                action: 'update',
+                payload: orderPatch,
+                createdAt: nowIso,
+              }).then(() => refreshPendingCount());
+            } else if (!sqlOrderOk && sqlOrderErr?.status === 403) {
+              pushToast('error', sqlOrderErr.message || 'Permission denied assigning rider.');
+              return;
+            }
+
+            if (!sqlAssignOk) {
+              void safeSetDoc(
+                'riderAssignments',
+                assignId,
+                stripUndefined(assignmentPayload as unknown as Record<string, unknown>),
+                {awaitCloud: false},
+              ).catch(() => {});
+            }
+
+            void Promise.allSettled([
+              setDoc(
+                doc(db, 'riderAssignments', assignId),
+                stripUndefined(assignmentPayload as unknown as Record<string, unknown>),
+                {merge: true},
+              ),
+              updateDoc(doc(db, 'riders', rider.id), {activeOrderId: orderDocId, updatedAt: nowIso}),
+              setDoc(doc(db, 'orders', orderDocId), fullFallbackOrder, {merge: true}),
+              previousRiderId && previousRiderObj?.activeOrderId === orderDocId
+                ? updateDoc(doc(db, 'riders', previousRiderId), {activeOrderId: '', updatedAt: nowIso})
+                : Promise.resolve(),
+              setDoc(
+                doc(db, 'publicOrderTracking', orderDocId),
+                stripUndefined({
+                  id: orderDocId,
+                  orderNumber: liveOrderForPush.orderNumber,
+                  orderType: liveOrderForPush.orderType,
+                  status: nextStatus,
+                  paymentMethod: liveOrderForPush.paymentMethod || 'Cash on Delivery',
+                  paymentStatus: liveOrderForPush.paymentStatus || 'unpaid',
+                  totalPkr: liveOrderForPush.totalPkr,
+                  riderId: rider.id,
+                  riderName: rider.name,
+                  riderPhone: rider.phone,
+                  riderLat: rider.lastLat,
+                  riderLng: rider.lastLng,
+                  riderLocationUpdatedAt: rider.lastSeenAt,
+                  deliveryLat: liveOrderForPush.deliveryLat,
+                  deliveryLng: liveOrderForPush.deliveryLng,
+                  updatedAt: nowIso,
+                }),
+                {merge: true},
+              ),
+            ]);
+          } else {
+            await Promise.allSettled([
+              previousRiderId
+                ? safeUpdateDoc('riders', previousRiderId, {activeOrderId: '', updatedAt: nowIso})
+                : Promise.resolve(),
+              safeSetDoc('riderAssignments', assignId, assignmentPayload as unknown as Record<string, unknown>, {
+                awaitCloud: false,
+              }),
+              safeUpdateDoc('orders', orderDocId, orderPatch),
+              safeUpdateDoc('riders', rider.id, {activeOrderId: orderDocId, updatedAt: nowIso}),
+              setDoc(
+                doc(db, 'publicOrderTracking', orderDocId),
+                stripUndefined({
+                  id: orderDocId,
+                  orderNumber: order.orderNumber,
+                  orderType: order.orderType,
+                  status: nextStatus,
+                  riderId: rider.id,
+                  riderName: rider.name,
+                  riderPhone: rider.phone,
+                  riderLat: rider.lastLat,
+                  riderLng: rider.lastLng,
+                  riderLocationUpdatedAt: rider.lastSeenAt,
+                  deliveryLat: order.deliveryLat,
+                  deliveryLng: order.deliveryLng,
+                  updatedAt: nowIso,
+                }),
+                {merge: true},
+              ),
+            ]);
+          }
+
+          const safePush = buildSafeRiderAssignmentPushPayload({
+            order: liveOrderForPush,
+            assignmentId: assignId,
+            riderId: rider.id,
+            eventId: `push_${orderDocId}_r${nextRevision}_${rider.id}`,
+          });
+          const notifId = safePush.eventId;
+          void safeSetDoc('notifications', notifId, {
+            id: notifId,
+            idempotencyKey: safePush.eventId,
+            type: 'order_assigned',
+            title: safePush.title,
+            message: safePush.body,
+            channel: 'rider_app',
+            orderId: orderDocId,
+            riderId: rider.id,
+            recipientPhone: rider.phone,
+            targetAudience: 'riders',
+            status: 'sent',
+            deliveryMode: 'realtime_fallback',
+            attempts: 1,
+            read: false,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+
+          if (isOnline && user) {
+            const idToken = await user.getIdToken();
+            void fetch(apiUrl('/api/notifications/rider-push'), {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({
+                eventId: safePush.eventId,
+                orderId: orderDocId,
+                assignmentId: assignId,
+                orderNumber: liveOrderForPush.orderNumber,
+                riderId: rider.id,
+                riderEmail: rider.email || '',
+                previousRiderId: previousRiderId || undefined,
+                previousRiderEmail: previousRiderEmail || undefined,
+                customerName: liveOrderForPush.customerName || '',
+                deliveryAddress: liveOrderForPush.deliveryAddress || '',
+                parcelSummary: Array.isArray(liveOrderForPush.items)
+                  ? liveOrderForPush.items
+                      .slice(0, 4)
+                      .map((it) => `${Math.max(1, Number(it.quantity) || 1)}x ${String(it.name || 'Item').slice(0, 24)}`)
+                      .join(', ')
+                  : '',
+                paymentLine:
+                  String(liveOrderForPush.paymentStatus || '').toLowerCase() === 'paid'
+                    ? 'ONLINE PAID — do not collect cash'
+                    : `COD Rs ${Math.max(0, Math.round(Number(liveOrderForPush.totalPkr) || 0)).toLocaleString('en-PK')}`,
+                title: safePush.title,
+                body: safePush.body,
+              }),
+            })
+              .then(async (resp) => {
+                if (resp.ok) {
+                  const pushResult = (await resp.json()) as {
+                    delivered?: boolean;
+                    deliveryMode?: string;
+                    reason?: string;
+                  };
+                  await safeUpdateDoc('notifications', notifId, {
+                    status: pushResult.delivered ? 'sent' : 'failed',
+                    deliveryMode: pushResult.deliveryMode === 'fcm_push' ? 'fcm_push' : 'realtime_fallback',
+                    deliveryError: pushResult.reason || '',
+                    updatedAt: new Date().toISOString(),
+                  });
+                }
+              })
+              .catch(() => {});
+
+            if (liveOrderForPush.customerUid) {
+              const custRider = buildCustomerRiderAssignedNotification({
+                orderId: orderDocId,
+                orderNumber: liveOrderForPush.orderNumber,
+                riderId: rider.id,
+                riderName: rider.name,
+                riderPhone: rider.phone,
+              });
+              void triggerCustomerOrderUpdatePush({
+                eventId: custRider.eventId,
+                orderId: orderDocId,
+                orderNumber: liveOrderForPush.orderNumber,
+                customerUid: liveOrderForPush.customerUid || null,
+                statusLabel: 'Rider Assigned',
+                title: custRider.title,
+                body: custRider.body,
+                riderName: rider.name,
+                riderPhone: rider.phone,
+                idToken,
+              }).catch(() => {});
+            }
+          }
+
+          void safeSetDoc(`orders/${orderDocId}/events`, `evt_${Date.now()}`, {
+            action: 'rider_assigned',
+            note: `Assigned to ${rider.name} (${rider.phone || 'no phone'}) · Status: ${nextStatus} · Awaiting rider accept`,
+            actorEmail: actor,
+            createdAt: nowIso,
+          });
+        } catch (bgErr) {
+          const msg = bgErr instanceof Error ? bgErr.message : 'Unable to sync rider assignment.';
+          pushToast('error', msg);
+        }
+      })();
     },
     [
       safeSetDoc,
@@ -4840,8 +5168,13 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       canSyncCloud,
       isCounterAuthorized,
       isAuthorizedAdmin,
+      isOwner,
+      currentAuthRecord,
       user,
       adminProfile,
+      riders,
+      applyOptimisticMutation,
+      refreshPendingCount,
       pushToast,
     ],
   );
@@ -4879,96 +5212,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       });
 
       try {
-        const result = await runTransaction(db, async (tx) => {
-          const assignRef = doc(db, 'riderAssignments', assignment.id);
-          const orderRef = doc(db, 'orders', assignment.orderId);
-          const assignSnap = await tx.get(assignRef);
-          if (!assignSnap.exists()) {
-            throw new Error('Rider assignment record not found.');
-          }
-          const currentAssign = assignSnap.data() as RiderAssignment;
-          if (currentAssign.cashHandoverStatus === 'received_at_counter') {
-            return {alreadyConfirmed: true as const};
-          }
-
-          const orderSnap = await tx.get(orderRef);
-          const currentOrder = orderSnap.exists() ? (orderSnap.data() as OrderRecord) : null;
-
-          tx.update(assignRef, {
-            collectedCashPkr: expectedAmount,
-            cashConfirmedPkr: confirmedAmount,
-            cashShortagePkr: shortagePkr,
-            cashHandoverStatus: nextHandoverStatus,
-            cashHandoverNote: noteClean || (shortagePkr > 0 ? `Short by Rs ${shortagePkr}` : ''),
-            cashHandoverEventId: handoverEventId,
-            cashReceivedAtCounterAt: nowIso,
-            cashReceivedByAdmin: actor,
-            updatedAt: nowIso,
-          });
-
-          if (currentOrder) {
-            const orderTotal = Math.max(0, Math.round(Number(currentOrder.totalPkr || expectedAmount)));
-            const nextPaid = Math.min(orderTotal, confirmedAmount);
-            const nextPaymentStatus: OrderRecord['paymentStatus'] =
-              !isDisputed && nextPaid >= orderTotal
-                ? 'paid'
-                : nextPaid > 0
-                  ? 'partial'
-                  : 'unpaid';
-            const existingLedger = Array.isArray(currentOrder.paymentLedger)
-              ? currentOrder.paymentLedger
-              : [];
-            const ledgerEntry: PaymentLedgerEntry = {
-              id: handoverEventId,
-              amountPkr: confirmedAmount,
-              method: 'Cash on Delivery (Counter)',
-              action: isDisputed ? 'cod_disputed' : 'cod_counter_confirmed',
-              receivedBy: actor,
-              note:
-                noteClean ||
-                (shortagePkr > 0
-                  ? `Received Rs ${confirmedAmount} of Rs ${expectedAmount} from ${assignment.riderName} (Short Rs ${shortagePkr})`
-                  : `Confirmed Rs ${confirmedAmount} received at counter from ${assignment.riderName}`),
-              createdAt: nowIso,
-            };
-
-            tx.update(
-              orderRef,
-              stripUndefined({
-                status: evalCod.legacyOrderStatus,
-                completedAt: !evalCod.hasDiscrepancy
-                  ? currentOrder.completedAt || nowIso
-                  : undefined,
-                completedBy: !evalCod.hasDiscrepancy
-                  ? currentOrder.completedBy || actor
-                  : undefined,
-                operationalState: evalCod.operationalState,
-                paymentState: evalCod.paymentState,
-                needsAdminReview: evalCod.hasDiscrepancy ? true : currentOrder.needsAdminReview,
-                paidPkr: nextPaid,
-                remainingBalancePkr: Math.max(0, orderTotal - nextPaid),
-                paymentStatus: nextPaymentStatus,
-                codCollectionStatus: nextHandoverStatus,
-                codExpectedPkr: expectedAmount,
-                codConfirmedAmountPkr: confirmedAmount,
-                codHandedOverPkr: confirmedAmount,
-                codShortagePkr: shortagePkr,
-                codDiscrepancyPkr: evalCod.discrepancyPkr,
-                codReconciliationNote:
-                  noteClean ||
-                  (evalCod.hasDiscrepancy
-                    ? `Short Rs ${shortagePkr} from ${assignment.riderName}`
-                    : 'Exact COD handover confirmed at counter'),
-                paymentLedger: [...existingLedger, ledgerEntry],
-                updatedAt: nowIso,
-              }),
-            );
-          }
-
-          return {alreadyConfirmed: false as const};
-        });
-
-        if (result.alreadyConfirmed) {
+        if (assignment.cashHandoverStatus === 'received_at_counter') {
           pushToast(
             'info',
             `Counter cash for ${assignment.orderNumber} was already confirmed — skipped to prevent double-counting.`,
@@ -4976,9 +5220,27 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           return;
         }
 
-        const linkedOrder = orders.find((o) => o.id === assignment.orderId);
-        if (linkedOrder) {
-          const orderTotal = Math.max(0, Math.round(linkedOrder.totalPkr));
+        const liveOrder =
+          ordersRef.current.find(
+            (o) => o.id === assignment.orderId || o.firestoreDocId === assignment.orderId,
+          ) ||
+          (await sqlGetOrder(assignment.orderId)) ||
+          null;
+        const assignPatch = stripUndefined({
+          collectedCashPkr: expectedAmount,
+          cashConfirmedPkr: confirmedAmount,
+          cashShortagePkr: shortagePkr,
+          cashHandoverStatus: nextHandoverStatus,
+          cashHandoverNote: noteClean || (shortagePkr > 0 ? `Short by Rs ${shortagePkr}` : ''),
+          cashHandoverEventId: handoverEventId,
+          cashReceivedAtCounterAt: nowIso,
+          cashReceivedByAdmin: actor,
+          updatedAt: nowIso,
+        });
+
+        let orderPatch: Record<string, unknown> | undefined;
+        if (liveOrder) {
+          const orderTotal = Math.max(0, Math.round(Number(liveOrder.totalPkr || expectedAmount)));
           const nextPaid = Math.min(orderTotal, confirmedAmount);
           const nextPaymentStatus: OrderRecord['paymentStatus'] =
             !isDisputed && nextPaid >= orderTotal
@@ -4986,51 +5248,175 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               : nextPaid > 0
                 ? 'partial'
                 : 'unpaid';
-          void safeSetDoc(
-            'publicOrderTracking',
-            linkedOrder.id,
-            stripUndefined({
-              id: linkedOrder.id,
-              orderNumber: linkedOrder.orderNumber,
-              orderType: linkedOrder.orderType,
-              status: evalCod.legacyOrderStatus,
-              completedAt: !evalCod.hasDiscrepancy
-                ? linkedOrder.completedAt || nowIso
-                : undefined,
-              paymentMethod: linkedOrder.paymentMethod,
-              paymentStatus: nextPaymentStatus,
-              paidPkr: nextPaid,
-              totalPkr: linkedOrder.totalPkr,
-              updatedAt: nowIso,
-            }),
-          );
-        }
-
-        await safeSetDoc(`orders/${assignment.orderId}/events`, `evt_cash_${Date.now()}`, {
-          action: isDisputed ? 'rider_cash_disputed_short' : 'rider_cash_received_at_counter',
-          note: isDisputed
-            ? `DISPUTED / SHORT: Counted Rs ${confirmedAmount} of Rs ${expectedAmount} from ${assignment.riderName} (Short Rs ${shortagePkr})${noteClean ? ` · ${noteClean}` : ''}`
-            : `Confirmed Rs ${confirmedAmount} cash received at counter from ${assignment.riderName}${noteClean ? ` · ${noteClean}` : ''}`,
-          actorEmail: actor,
-          createdAt: nowIso,
-        });
-
-        if (isDisputed) {
-          const alertId = `notif_cod_disc_${assignment.orderId}_${Date.now()}`;
-          await safeSetDoc('notifications', alertId, {
-            id: alertId,
-            type: 'system',
-            title: `COD Cash Discrepancy: #${assignment.orderNumber}`,
-            message: `Rider ${assignment.riderName} handed Rs ${confirmedAmount} vs expected Rs ${expectedAmount} (Short Rs ${shortagePkr}).${noteClean ? ` Note: ${noteClean}` : ''}`,
-            channel: 'in_app',
-            orderId: assignment.orderId,
-            riderId: assignment.riderId,
-            targetAudience: 'admin',
-            status: 'sent',
-            read: false,
+          const existingLedger = Array.isArray(liveOrder.paymentLedger)
+            ? liveOrder.paymentLedger
+            : [];
+          const ledgerEntry: PaymentLedgerEntry = {
+            id: handoverEventId,
+            amountPkr: confirmedAmount,
+            method: 'Cash on Delivery (Counter)',
+            action: isDisputed ? 'cod_disputed' : 'cod_counter_confirmed',
+            receivedBy: actor,
+            note:
+              noteClean ||
+              (shortagePkr > 0
+                ? `Received Rs ${confirmedAmount} of Rs ${expectedAmount} from ${assignment.riderName} (Short Rs ${shortagePkr})`
+                : `Confirmed Rs ${confirmedAmount} received at counter from ${assignment.riderName}`),
             createdAt: nowIso,
+          };
+
+          orderPatch = stripUndefined({
+            status: evalCod.legacyOrderStatus,
+            completedAt: !evalCod.hasDiscrepancy
+              ? liveOrder.completedAt || nowIso
+              : undefined,
+            completedBy: !evalCod.hasDiscrepancy
+              ? liveOrder.completedBy || actor
+              : undefined,
+            operationalState: evalCod.operationalState,
+            paymentState: evalCod.paymentState,
+            needsAdminReview: evalCod.hasDiscrepancy ? true : liveOrder.needsAdminReview,
+            paidPkr: nextPaid,
+            remainingBalancePkr: Math.max(0, orderTotal - nextPaid),
+            paymentStatus: nextPaymentStatus,
+            codCollectionStatus: nextHandoverStatus,
+            codExpectedPkr: expectedAmount,
+            codConfirmedAmountPkr: confirmedAmount,
+            codHandedOverPkr: confirmedAmount,
+            codShortagePkr: shortagePkr,
+            codDiscrepancyPkr: evalCod.discrepancyPkr,
+            codReconciliationNote:
+              noteClean ||
+              (evalCod.hasDiscrepancy
+                ? `Short Rs ${shortagePkr} from ${assignment.riderName}`
+                : 'Exact COD handover confirmed at counter'),
+            paymentLedger: [...existingLedger, ledgerEntry],
             updatedAt: nowIso,
           });
+        }
+
+        // Instant 0ms optimistic update across Counter & Admin views
+        applyOptimisticMutation('riderAssignments', assignment.id, 'update', assignPatch);
+        if (orderPatch && liveOrder) {
+          applyOptimisticMutation('orders', assignment.orderId, 'update', {
+            ...orderPatch,
+            pendingSync: false,
+          });
+        }
+
+        let sqlHandoverOk = await sqlPatchRiderAssignment(
+          assignment.id,
+          {...assignment, ...assignPatch},
+          orderPatch,
+        );
+        if (!sqlHandoverOk && getLastSqlClientError()?.status === 404 && liveOrder && orderPatch) {
+          const backfilled = await sqlUpsertOrder(
+            assignment.orderId,
+            stripUndefined({...liveOrder, ...orderPatch, id: assignment.orderId}),
+          );
+          if (backfilled) {
+            sqlHandoverOk = await sqlPatchRiderAssignment(
+              assignment.id,
+              {...assignment, ...assignPatch},
+              orderPatch,
+            );
+          }
+        }
+        if (!sqlHandoverOk) {
+          const sqlErr = getLastSqlClientError();
+          if (isSqlClientTransientFailure(sqlErr)) {
+            if (orderPatch) {
+              await mirrorOrderAndTrackingToFirestore(
+                assignment.orderId,
+                stripUndefined({...(liveOrder || {}), ...orderPatch, id: assignment.orderId}),
+                'update',
+              );
+              queuedDocKeysRef.current.add(`orders:${assignment.orderId}`);
+              await enqueueOfflineOp({
+                id: makeQueueOpId('orders', assignment.orderId, '_cod'),
+                idempotencyKey: `orders:${assignment.orderId}:cod:${Date.now()}`,
+                collectionName: 'orders',
+                docId: assignment.orderId,
+                action: 'update',
+                payload: orderPatch,
+                createdAt: nowIso,
+              }).then(() => refreshPendingCount());
+            }
+            void safeSetDoc('riderAssignments', assignment.id, assignPatch, {awaitCloud: false}).catch(() => {});
+          } else {
+            throw new Error(sqlErr?.message || 'Failed to confirm COD handover in Supabase.');
+          }
+        }
+
+        const linkedOrder = liveOrder || ordersRef.current.find((o) => o.id === assignment.orderId);
+        const trackingWrite = linkedOrder
+          ? (() => {
+              const orderTotal = Math.max(0, Math.round(linkedOrder.totalPkr));
+              const nextPaid = Math.min(orderTotal, confirmedAmount);
+              const nextPaymentStatus: OrderRecord['paymentStatus'] =
+                !isDisputed && nextPaid >= orderTotal
+                  ? 'paid'
+                  : nextPaid > 0
+                    ? 'partial'
+                    : 'unpaid';
+              return safeSetDoc(
+                'publicOrderTracking',
+                linkedOrder.id,
+                stripUndefined({
+                  id: linkedOrder.id,
+                  orderNumber: linkedOrder.orderNumber,
+                  orderType: linkedOrder.orderType,
+                  status: evalCod.legacyOrderStatus,
+                  completedAt: !evalCod.hasDiscrepancy
+                    ? linkedOrder.completedAt || nowIso
+                    : undefined,
+                  paymentMethod: linkedOrder.paymentMethod,
+                  paymentStatus: nextPaymentStatus,
+                  paidPkr: nextPaid,
+                  totalPkr: linkedOrder.totalPkr,
+                  updatedAt: nowIso,
+                }),
+              );
+            })()
+          : Promise.resolve();
+
+        // Non-blocking Firestore mirrors, events, and discrepancy alert
+        void Promise.allSettled([
+          setDoc(doc(db, 'riderAssignments', assignment.id), assignPatch, {merge: true}),
+          orderPatch
+            ? setDoc(doc(db, 'orders', assignment.orderId), orderPatch, {merge: true})
+            : Promise.resolve(),
+          trackingWrite,
+          safeSetDoc(`orders/${assignment.orderId}/events`, `evt_cash_${Date.now()}`, {
+            action: isDisputed ? 'rider_cash_disputed_short' : 'rider_cash_received_at_counter',
+            note: isDisputed
+              ? `DISPUTED / SHORT: Counted Rs ${confirmedAmount} of Rs ${expectedAmount} from ${assignment.riderName} (Short Rs ${shortagePkr})${noteClean ? ` · ${noteClean}` : ''}`
+              : `Confirmed Rs ${confirmedAmount} cash received at counter from ${assignment.riderName}${noteClean ? ` · ${noteClean}` : ''}`,
+            actorEmail: actor,
+            createdAt: nowIso,
+          }),
+          isDisputed
+            ? (() => {
+                const alertId = `notif_cod_disc_${assignment.orderId}_${Date.now()}`;
+                return safeSetDoc('notifications', alertId, {
+                  id: alertId,
+                  type: 'system',
+                  title: `COD Cash Discrepancy: #${assignment.orderNumber}`,
+                  message: `Rider ${assignment.riderName} handed Rs ${confirmedAmount} vs expected Rs ${expectedAmount} (Short Rs ${shortagePkr}).${noteClean ? ` Note: ${noteClean}` : ''}`,
+                  channel: 'in_app',
+                  orderId: assignment.orderId,
+                  riderId: assignment.riderId,
+                  targetAudience: 'admin',
+                  status: 'sent',
+                  read: false,
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                });
+              })()
+            : Promise.resolve(),
+        ]);
+
+        if (isDisputed) {
           pushToast(
             'warning',
             `Recorded Rs ${confirmedAmount} (Short Rs ${shortagePkr}) for ${assignment.orderNumber} — Admin alerted.`,
@@ -5046,7 +5432,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         pushToast('error', `Could not confirm counter cash: ${msg}`);
       }
     },
-    [safeSetDoc, orders, user, adminProfile, pushToast],
+    [safeSetDoc, applyOptimisticMutation, refreshPendingCount, user, adminProfile, pushToast],
   );
 
   const bumpOrderIncomplete = useCallback(
@@ -5999,29 +6385,81 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       return ordersRef.current;
     }
     if (!canSyncCloud) {
-      return orders;
+      return ordersRef.current;
     }
-    try {
-      const snap = await getDocs(query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(250)));
-      const liveOrders = snap.docs.map((d) => normalizeOrderDoc(d.id, d.data() as Record<string, unknown>));
-      setOrders((prev) => {
-        const pendingLocal = prev.filter(
-          (o) =>
-            Boolean(o.pendingSync) &&
-            (queuedDocKeysRef.current.has(`orders:${o.id}`) || inFlightOrderWritesRef.current.has(o.id)),
-        );
-        const byId = new Map<string, OrderRecord>();
-        for (const item of liveOrders) byId.set(item.id, item);
-        for (const localItem of pendingLocal) byId.set(localItem.id, localItem);
-        return Array.from(byId.values()).sort((a, b) => compareDateDesc(a.createdAt, b.createdAt));
+    const isWaiterOnly = Boolean(waiterProfile?.status === 'approved' && !isAuthorizedAdmin && !isCounterStaff);
+    const rows = await sqlFetchOrders({
+      ...(isWaiterOnly ? {orderType: 'dine_in', limit: 80} : {limit: 200}),
+    });
+    if (!rows) {
+      // Also try direct one-shot Firestore orders read if listener hasn't warmed yet
+      if (!firestoreOrdersActiveRef.current) {
+        try {
+          const fsQ = isWaiterOnly
+            ? query(
+                collection(db, 'orders'),
+                where('orderType', '==', 'dine_in'),
+                orderBy('createdAt', 'desc'),
+                limit(80),
+              )
+            : query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(150));
+          const snap = await getDocs(fsQ);
+          const mappedFs = snap.docs.map((docSnap) =>
+            normalizeOrderDoc(docSnap.id, docSnap.data() as Record<string, unknown>),
+          );
+          firestoreFallbackOrdersRef.current = mappedFs;
+          firestoreOrdersActiveRef.current = true;
+        } catch {
+          // ignore if unavailable
+        }
+      }
+      if (firestoreOrdersActiveRef.current) {
+        let mergedList: OrderRecord[] = [];
+        setOrders((prev) => {
+          const pendingLocal = prev.filter(
+            (o) =>
+              Boolean(o.pendingSync) &&
+              (queuedDocKeysRef.current.has(`orders:${o.id}`) ||
+                inFlightOrderWritesRef.current.has(o.id)),
+          );
+          mergedList = mergeUnifiedOrderLists({
+            supabaseOrders: lastSupabaseOrdersRef.current,
+            firestoreOrders: firestoreFallbackOrdersRef.current,
+            pendingLocalOrders: pendingLocal,
+          });
+          return mergedList;
+        });
+        setOrdersCacheStatus('synced');
+        setLastSyncError(null);
+        setLastSyncedAt(new Date().toISOString());
+        return mergedList;
+      }
+      const sqlErr = getLastSqlClientError();
+      setOrdersCacheStatus('sync_failed');
+      setLastSyncError(sqlErr?.message || 'Failed to refresh orders from Supabase.');
+      return ordersRef.current;
+    }
+    const liveOrders = rows.map((r) => normalizeOrderDoc(String(r.id || ''), r as unknown as Record<string, unknown>));
+    lastSupabaseOrdersRef.current = liveOrders;
+    let mergedList: OrderRecord[] = liveOrders;
+    setOrders((prev) => {
+      const pendingLocal = prev.filter(
+        (o) =>
+          Boolean(o.pendingSync) &&
+          (queuedDocKeysRef.current.has(`orders:${o.id}`) || inFlightOrderWritesRef.current.has(o.id)),
+      );
+      mergedList = mergeUnifiedOrderLists({
+        supabaseOrders: liveOrders,
+        firestoreOrders: firestoreFallbackOrdersRef.current,
+        pendingLocalOrders: pendingLocal,
       });
-      setLastSyncedAt(new Date().toISOString());
-      return liveOrders;
-    } catch (err) {
-      logFirestoreDiagnostic(OperationType.LIST, 'orders', err);
-      return orders;
-    }
-  }, [isOnline, canSyncCloud, orders]);
+      return mergedList;
+    });
+    setOrdersCacheStatus('synced');
+    setLastSyncError(null);
+    setLastSyncedAt(new Date().toISOString());
+    return mergedList;
+  }, [isOnline, canSyncCloud, waiterProfile?.status, isAuthorizedAdmin, isCounterStaff]);
 
   const transitionOrderStage = useCallback(
     async (
@@ -6130,151 +6568,149 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         }
       }
 
-      // Verify exact Firestore document reference (doc.id first, safe read-only fallback by orderNumber)
-      let resolved: Awaited<ReturnType<typeof resolveAuthoritativeOrderRef>>;
-      try {
-        resolved = await resolveAuthoritativeOrderRef(db, order);
-      } catch (err) {
-        logFirestoreDiagnostic(OperationType.GET, `orders/${primaryDocId}`, err);
-        const code = (err as {code?: string})?.code;
-        if (code === 'permission-denied') {
-          throw new Error(
-            `Firestore denied reading order #${order.orderNumber} for ${actor}. Check that this Gmail is Active with Counter role + Read Orders enabled and signed in with Google (not Guest).`,
-          );
+      // Verify live order in Supabase (or backfill/use Firestore when order hasn't landed in Supabase yet)
+      let liveOrder = await sqlGetOrder(primaryDocId);
+      let sqlReadBlockedByProxy = false;
+      if (!liveOrder) {
+        const sqlErr = getLastSqlClientError();
+        if (sqlErr?.status === 404 && !sqlErr.isProxyHtml) {
+          try {
+            const fsSnap = await getDoc(doc(db, 'orders', primaryDocId));
+            if (fsSnap.exists()) {
+              const fsData = fsSnap.data() as Record<string, unknown>;
+              if (!fsData.deletedAt) {
+                liveOrder = normalizeOrderDoc(fsSnap.id, fsData);
+              }
+            }
+          } catch {
+            // ignore
+          }
+          if (!liveOrder) {
+            liveOrder =
+              ordersRef.current.find(
+                (o) =>
+                  (o.id === primaryDocId || o.firestoreDocId === primaryDocId) && !o.deletedAt,
+              ) || null;
+          }
+          if (!liveOrder) {
+            applyOptimisticMutation('orders', primaryDocId, 'delete');
+            void refreshOrdersNow();
+            return {
+              ok: false,
+              notFound: true,
+              docId: primaryDocId,
+              message: `Order #${order.orderNumber} no longer exists. The order list has been refreshed.`,
+            };
+          }
+        } else if (isSqlClientTransientFailure(sqlErr)) {
+          sqlReadBlockedByProxy = true;
+          try {
+            const fsSnap = await getDoc(doc(db, 'orders', primaryDocId));
+            if (fsSnap.exists()) {
+              liveOrder = normalizeOrderDoc(fsSnap.id, fsSnap.data() as Record<string, unknown>);
+            }
+          } catch {
+            // ignore
+          }
+          if (!liveOrder) {
+            liveOrder =
+              ordersRef.current.find((o) => o.id === primaryDocId || o.firestoreDocId === primaryDocId) ||
+              order;
+          }
+        } else {
+          return {
+            ok: false,
+            docId: primaryDocId,
+            message: sqlErr?.message || `Unable to verify order #${order.orderNumber} in Supabase. Please retry.`,
+          };
         }
-        throw err;
       }
-      if (!resolved.found) {
-        applyOptimisticMutation('orders', primaryDocId, 'delete');
-        void refreshOrdersNow();
+
+      const verifiedDocId = resolveOrderDocId(liveOrder) || primaryDocId;
+      const check = validateOrderStatusTransition(liveOrder, targetStage);
+      if (!check.allowed) {
         return {
           ok: false,
-          notFound: true,
-          docId: primaryDocId,
-          message: `Order #${order.orderNumber} no longer exists in Firestore. The order list has been refreshed.`,
+          alreadyHandled: check.alreadyAtOrBeyondTarget,
+          docId: verifiedDocId,
+          message: check.reason,
         };
       }
 
-      const verifiedDocId = resolved.docId;
-      const verifiedRef = resolved.ref;
+      const built = buildOrderStageTransitionPatch({
+        liveOrder,
+        targetStage,
+        actor,
+        nowIso,
+        prepTargetMinutes: settings.prepTargetMinutes,
+      });
 
-      const txPromise = (async () => {
-        return runTransaction(db, async (tx) => {
-          const snap = await tx.get(verifiedRef);
-          if (!snap.exists()) {
-            return {outcome: 'not_found' as const};
-          }
-          const liveOrder = normalizeOrderDoc(snap.id, snap.data() as Record<string, unknown>);
-          const check = validateOrderStatusTransition(liveOrder, targetStage);
-          if (!check.allowed) {
-            return {
-              outcome: 'rejected' as const,
-              alreadyHandled: check.alreadyAtOrBeyondTarget,
-              message: check.reason,
-            };
-          }
-
-          const built = buildOrderStageTransitionPatch({
-            liveOrder,
-            targetStage,
-            actor,
-            nowIso,
-            prepTargetMinutes: settings.prepTargetMinutes,
-          });
-
-          let tableSnapExists = false;
-          const tableRef =
-            targetStage === 'COMPLETED' && liveOrder.orderType === 'dine_in' && liveOrder.tableId
-              ? doc(db, 'tables', liveOrder.tableId)
-              : null;
-          if (tableRef) {
-            const tableSnap = await tx.get(tableRef);
-            tableSnapExists = tableSnap.exists();
-          }
-
-          tx.update(verifiedRef, stripUndefined(built.orderPatch));
-
-          if (tableRef && tableSnapExists) {
-            tx.update(tableRef, {
-              status: 'free',
-              guestCount: 0,
-              activeOrderId: '',
-              serverName: '',
-              updatedAt: nowIso,
-            });
-          }
-
-          return {
-            outcome: 'updated' as const,
-            liveOrder,
-            built,
-          };
-        });
-      })();
-
-      const trackPromise = txPromise.then(() => undefined, () => undefined);
-      inFlightOrderWritesRef.current.set(primaryDocId, trackPromise);
-      if (verifiedDocId !== primaryDocId) {
-        inFlightOrderWritesRef.current.set(verifiedDocId, trackPromise);
-      }
-
-      let txOutcome: Awaited<typeof txPromise>;
-      try {
-        txOutcome = await txPromise;
-      } catch (err) {
-        logFirestoreDiagnostic(OperationType.UPDATE, `orders/${verifiedDocId}`, err, {
-          targetStage,
-          isOwner,
-          isCounterStaff,
-          authStatus: currentAuthRecord?.status || null,
-          acceptOrders: currentAuthRecord?.permissions?.acceptOrders ?? null,
-          updateOrderStatus: currentAuthRecord?.permissions?.updateOrderStatus ?? null,
-        });
-        const code = (err as {code?: string})?.code;
-        if (code === 'permission-denied') {
-          throw new Error(
-            `Firestore denied updating order #${order.orderNumber} to ${targetStage} for ${actor}. Verify in Admin → Staff Access Control that this Gmail is Active (Counter/Manager/Cashier/Kitchen) with Accept Orders & Update Status enabled and matching UID.`,
+      let stageQueuedForSql = false;
+      const writePromise = (async () => {
+        const patchPayload = {
+          ...stripUndefined(built.orderPatch),
+          status: built.nextLegacyStatus,
+        };
+        let ok = sqlReadBlockedByProxy ? false : await sqlPatchOrder(verifiedDocId, patchPayload);
+        if (!ok && getLastSqlClientError()?.status === 404) {
+          ok = await sqlUpsertOrder(
+            verifiedDocId,
+            stripUndefined({...liveOrder, ...patchPayload, id: verifiedDocId}),
           );
         }
-        throw err;
+        if (!ok) {
+          const sqlErr = getLastSqlClientError();
+          if (sqlReadBlockedByProxy || isSqlClientTransientFailure(sqlErr)) {
+            stageQueuedForSql = true;
+            await mirrorOrderAndTrackingToFirestore(
+              verifiedDocId,
+              {...liveOrder, ...patchPayload},
+              'update',
+            );
+            queuedDocKeysRef.current.add(`orders:${verifiedDocId}`);
+            await enqueueOfflineOp({
+              id: makeQueueOpId('orders', verifiedDocId, `_${targetStage}`),
+              idempotencyKey: `orders:${verifiedDocId}:${targetStage}:${Date.now()}`,
+              collectionName: 'orders',
+              docId: verifiedDocId,
+              action: 'update',
+              payload: patchPayload,
+              createdAt: nowIso,
+            }).then(() => refreshPendingCount());
+            return;
+          }
+          throw new Error(sqlErr?.message || `Failed to persist ${targetStage} stage for #${order.orderNumber} in Supabase.`);
+        }
+      })();
+
+      inFlightOrderWritesRef.current.set(primaryDocId, writePromise);
+      if (verifiedDocId !== primaryDocId) {
+        inFlightOrderWritesRef.current.set(verifiedDocId, writePromise);
+      }
+
+      try {
+        await writePromise;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to update order status in Supabase.';
+        return {
+          ok: false,
+          docId: verifiedDocId,
+          message: msg,
+        };
       } finally {
-        if (inFlightOrderWritesRef.current.get(primaryDocId) === trackPromise) {
+        if (inFlightOrderWritesRef.current.get(primaryDocId) === writePromise) {
           inFlightOrderWritesRef.current.delete(primaryDocId);
         }
-        if (inFlightOrderWritesRef.current.get(verifiedDocId) === trackPromise) {
+        if (inFlightOrderWritesRef.current.get(verifiedDocId) === writePromise) {
           inFlightOrderWritesRef.current.delete(verifiedDocId);
         }
       }
 
-      if (txOutcome.outcome === 'not_found') {
-        applyOptimisticMutation('orders', primaryDocId, 'delete');
-        if (verifiedDocId !== primaryDocId) {
-          applyOptimisticMutation('orders', verifiedDocId, 'delete');
-        }
-        void refreshOrdersNow();
-        return {
-          ok: false,
-          notFound: true,
-          docId: verifiedDocId,
-          message: `Order #${order.orderNumber} no longer exists in Firestore. The order list has been refreshed.`,
-        };
-      }
-
-      if (txOutcome.outcome === 'rejected') {
-        return {
-          ok: false,
-          alreadyHandled: txOutcome.alreadyHandled,
-          docId: verifiedDocId,
-          message: txOutcome.message,
-        };
-      }
-
-      const {liveOrder, built} = txOutcome;
-
       // Apply immediate optimistic state update so Counter/Admin UI reflects the committed stage instantly
       applyOptimisticMutation('orders', verifiedDocId, 'update', {
         ...built.orderPatch,
-        pendingSync: false,
+        status: built.nextLegacyStatus,
+        pendingSync: stageQueuedForSql && !firestoreOrdersActiveRef.current,
       });
       if (verifiedDocId !== primaryDocId) {
         applyOptimisticMutation('orders', primaryDocId, 'delete');
@@ -6288,7 +6724,20 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           serverName: '',
           updatedAt: nowIso,
         });
+        void updateDoc(doc(db, 'tables', liveOrder.tableId), {
+          status: 'free',
+          guestCount: 0,
+          activeOrderId: '',
+          serverName: '',
+          updatedAt: nowIso,
+        }).catch(() => {});
       }
+      // Best-effort Firestore mirror for legacy listeners if doc exists
+      void mirrorOrderAndTrackingToFirestore(
+        verifiedDocId,
+        {...liveOrder, ...built.orderPatch, status: built.nextLegacyStatus},
+        'update',
+      );
 
       const completedSummary = computeOrderPaymentSummary(liveOrder);
       const trackDoc = stripUndefined({
@@ -6763,207 +7212,261 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           await flushSyncQueue();
         }
 
-        const resolved = await resolveAuthoritativeOrderRef(db, params.order);
-        if (!resolved.found) {
-          applyOptimisticMutation('orders', orderDocId, 'delete');
-          if (Boolean(params.completeOrderAfter) && targetTableId) {
-            await safeUpdateDoc('tables', targetTableId, {
-              status: 'free',
-              guestCount: 0,
-              activeOrderId: '',
-              occupiedSince: '',
-              serverName: '',
-              updatedAt: nowIso,
-            });
-            return {
-              ok: true,
-              updatedOrder: optimisticOrder,
-              message: `Order #${params.order.orderNumber} was already closed; table has been cleared.`,
-            };
-          }
-          return {
-            ok: false,
-            message: `Order #${params.order.orderNumber} no longer exists in Firestore.`,
-          };
-        }
-
-        const resolvedDocId = resolved.docId;
-        const orderRef = resolved.ref;
-        const committedOrder = await runTransaction(db, async (tx) => {
-          const snap = await tx.get(orderRef);
-          if (!snap.exists()) {
-            throw new Error(`Order #${params.order.orderNumber} no longer exists in Firestore.`);
-          }
-          const rawLiveOrder = normalizeOrderDoc(snap.id, snap.data() as Record<string, unknown>);
-          const liveOrder: OrderRecord =
-            cleanDiscountPkr !== undefined
-              ? {
-                  ...rawLiveOrder,
-                  discountPkr: cleanDiscountPkr,
-                  totalPkr: Math.max(
-                    0,
-                    (rawLiveOrder.subtotalPkr || 0) -
-                      cleanDiscountPkr +
-                      (rawLiveOrder.taxPkr || 0) +
-                      (rawLiveOrder.deliveryFeePkr || 0) +
-                      (rawLiveOrder.extraChargesPkr || 0),
-                  ),
-                }
-              : rawLiveOrder;
-          const liveLedger = Array.isArray(liveOrder.paymentLedger) ? liveOrder.paymentLedger : [];
-          const existingKeys = new Set(liveLedger.map((e) => e.idempotencyKey || e.id));
-          const dedupedNew = newEntries.filter((e) => !existingKeys.has(e.idempotencyKey || e.id));
-          const mergedLedger = [...liveLedger, ...dedupedNew];
-          const existingKhataIds = Array.isArray(liveOrder.khataTransactionIds)
-            ? liveOrder.khataTransactionIds
-            : [];
-
-          let khataSnapExists = false;
-          let custSnapData: Record<string, unknown> | null = null;
-          const khataRef = khataTx ? doc(db, 'khataTransactions', khataTx.id) : null;
-          const custRef = targetCustomerDocId ? doc(db, 'customers', targetCustomerDocId) : null;
-          if (khataRef) {
-            const kSnap = await tx.get(khataRef);
-            khataSnapExists = kSnap.exists();
-          }
-          if (custRef) {
-            const cSnap = await tx.get(custRef);
-            custSnapData = cSnap.exists() ? (cSnap.data() as Record<string, unknown>) : null;
-          }
-
-          let tableSnapExists = false;
-          const txTableId = (params.tableId || liveOrder.tableId || '').trim();
-          const shouldFreeTableInTx =
-            Boolean(params.completeOrderAfter) &&
-            Boolean(txTableId) &&
-            (liveOrder.orderType === 'dine_in' || Boolean(params.tableId));
-          const tableRef = shouldFreeTableInTx ? doc(db, 'tables', txTableId) : null;
-          if (tableRef) {
-            const tSnap = await tx.get(tableRef);
-            tableSnapExists = tSnap.exists();
-          }
-
-          const addedCredit = khataTx && !khataSnapExists ? khataTx.amountPkr : 0;
-          const nextCreditTotal = (liveOrder.creditTransferredPkr || 0) + addedCredit;
-          const summary = computeOrderPaymentSummary({
-            ...liveOrder,
-            creditTransferredPkr: nextCreditTotal,
-            paymentLedger: mergedLedger,
-          });
-          const methodDisplay =
-            summary.methodBreakdown.length > 1
-              ? 'Split'
-              : summary.methodBreakdown[0]?.method || liveOrder.paymentMethod;
-          const nextPaymentState: OrderRecord['paymentState'] =
-            summary.paymentStatusNormalized === 'PAID'
-              ? 'PAID_COMPLETE'
-              : summary.paymentStatusNormalized === 'REFUNDED'
-                ? 'REFUNDED'
-                : liveOrder.paymentState || 'UNPAID';
-
-          const patch = stripUndefined({
-            ...(cleanDiscountPkr !== undefined
-              ? {discountPkr: cleanDiscountPkr, totalPkr: liveOrder.totalPkr}
-              : {}),
-            paidPkr: summary.totalValidPaidPkr,
-            remainingBalancePkr: summary.remainingBalancePkr,
-            creditTransferredPkr: nextCreditTotal,
-            paymentMethod: methodDisplay,
-            paymentStatus: summary.legacyPaymentStatus,
-            paymentStateNormalized: summary.paymentStatusNormalized,
-            paymentState: nextPaymentState,
-            paymentLedger: mergedLedger,
-            khataTransactionIds:
-              khataTx && !existingKhataIds.includes(khataTx.id)
-                ? [...existingKhataIds, khataTx.id]
-                : existingKhataIds,
-            updatedBy: actor,
-            updatedAt: nowIso,
-            ...(shouldComplete
-              ? {
-                  status: 'completed',
-                  operationalState: 'COMPLETED',
-                  completedAt: liveOrder.completedAt || nowIso,
-                  completedBy: actor,
-                }
-              : {}),
-          });
-
-          tx.update(orderRef, patch);
-
-          if (tableRef && tableSnapExists) {
-            tx.update(tableRef, {
-              status: 'free',
-              guestCount: 0,
-              activeOrderId: '',
-              occupiedSince: '',
-              serverName: '',
-              updatedAt: nowIso,
-            });
-          }
-
-          if (khataRef && khataTx && !khataSnapExists && custRef) {
-            const prevBal = custSnapData ? Math.max(0, Math.round(Number(custSnapData.khataBalancePkr) || 0)) : 0;
-            const limitPkr = custSnapData ? Math.max(0, Math.round(Number(custSnapData.creditLimitPkr) || 0)) : 0;
-            const prevGiven = custSnapData ? Math.max(0, Math.round(Number(custSnapData.totalCreditGivenPkr) || 0)) : 0;
-            const nextBal = prevBal + khataTx.amountPkr;
-            const nextStatus: CustomerRecord['creditStatus'] =
-              custSnapData?.creditStatus === 'suspended'
-                ? 'suspended'
-                : limitPkr > 0 && nextBal > limitPkr
-                  ? 'over_limit'
-                  : limitPkr > 0 && nextBal >= limitPkr * 0.8
-                    ? 'near_limit'
-                    : 'good';
-            const txFinal: KhataTransaction = {
-              ...khataTx,
-              balanceBeforePkr: prevBal,
-              balanceAfterPkr: nextBal,
-            };
-            tx.set(khataRef, stripUndefined(txFinal as unknown as Record<string, unknown>));
-            if (custSnapData) {
-              tx.update(custRef, {
-                khataBalancePkr: nextBal,
-                totalCreditGivenPkr: prevGiven + khataTx.amountPkr,
-                lastKhataAt: nowIso,
-                creditStatus: nextStatus,
+        let rawLiveOrder = await sqlGetOrder(orderDocId);
+        let sqlPayBlockedByProxy = false;
+        if (!rawLiveOrder) {
+          const sqlErr = getLastSqlClientError();
+          if (sqlErr?.status === 404 && !sqlErr.isProxyHtml) {
+            applyOptimisticMutation('orders', orderDocId, 'delete');
+            if (Boolean(params.completeOrderAfter) && targetTableId) {
+              await safeUpdateDoc('tables', targetTableId, {
+                status: 'free',
+                guestCount: 0,
+                activeOrderId: '',
+                occupiedSince: '',
+                serverName: '',
                 updatedAt: nowIso,
               });
-            } else if (customerCreateSeed) {
-              tx.set(custRef, {
-                ...customerCreateSeed,
-                khataBalancePkr: nextBal,
-                totalCreditGivenPkr: khataTx.amountPkr,
-                lastKhataAt: nowIso,
-                creditStatus: nextStatus,
+              return {
+                ok: true,
+                updatedOrder: optimisticOrder,
+                message: `Order #${params.order.orderNumber} was already closed; table has been cleared.`,
+              };
+            }
+            return {
+              ok: false,
+              message: `Order #${params.order.orderNumber} no longer exists in Supabase.`,
+            };
+          }
+          if (isSqlClientTransientFailure(sqlErr)) {
+            sqlPayBlockedByProxy = true;
+            try {
+              const fsSnap = await getDoc(doc(db, 'orders', orderDocId));
+              if (fsSnap.exists()) {
+                rawLiveOrder = normalizeOrderDoc(fsSnap.id, fsSnap.data() as Record<string, unknown>);
+              }
+            } catch {
+              // ignore
+            }
+            if (!rawLiveOrder) {
+              rawLiveOrder =
+                ordersRef.current.find((o) => o.id === orderDocId || o.firestoreDocId === orderDocId) ||
+                params.order;
+            }
+          } else {
+            throw new Error(sqlErr?.message || `Unable to reach Supabase to settle #${params.order.orderNumber}.`);
+          }
+        }
+
+        const resolvedDocId = resolveOrderDocId(rawLiveOrder) || orderDocId;
+        const liveOrder: OrderRecord =
+          cleanDiscountPkr !== undefined
+            ? {
+                ...rawLiveOrder,
+                discountPkr: cleanDiscountPkr,
+                totalPkr: Math.max(
+                  0,
+                  (rawLiveOrder.subtotalPkr || 0) -
+                    cleanDiscountPkr +
+                    (rawLiveOrder.taxPkr || 0) +
+                    (rawLiveOrder.deliveryFeePkr || 0) +
+                    (rawLiveOrder.extraChargesPkr || 0),
+                ),
+              }
+            : rawLiveOrder;
+        const liveLedger = Array.isArray(liveOrder.paymentLedger) ? liveOrder.paymentLedger : [];
+        const existingKeys = new Set(liveLedger.map((e) => e.idempotencyKey || e.id));
+        const dedupedNew = newEntries.filter((e) => !existingKeys.has(e.idempotencyKey || e.id));
+        const mergedLedger = [...liveLedger, ...dedupedNew];
+        const existingKhataIds = Array.isArray(liveOrder.khataTransactionIds)
+          ? liveOrder.khataTransactionIds
+          : [];
+
+        const addedCredit =
+          khataTx && !existingKhataIds.includes(khataTx.id) ? khataTx.amountPkr : 0;
+        const nextCreditTotal = (liveOrder.creditTransferredPkr || 0) + addedCredit;
+        const summary = computeOrderPaymentSummary({
+          ...liveOrder,
+          creditTransferredPkr: nextCreditTotal,
+          paymentLedger: mergedLedger,
+        });
+        const methodDisplay =
+          summary.methodBreakdown.length > 1
+            ? 'Split'
+            : summary.methodBreakdown[0]?.method || liveOrder.paymentMethod;
+        const nextPaymentState: OrderRecord['paymentState'] =
+          summary.paymentStatusNormalized === 'PAID'
+            ? 'PAID_COMPLETE'
+            : summary.paymentStatusNormalized === 'REFUNDED'
+              ? 'REFUNDED'
+              : liveOrder.paymentState || 'UNPAID';
+
+        const patch = stripUndefined({
+          ...(cleanDiscountPkr !== undefined
+            ? {discountPkr: cleanDiscountPkr, totalPkr: liveOrder.totalPkr}
+            : {}),
+          paidPkr: summary.totalValidPaidPkr,
+          remainingBalancePkr: summary.remainingBalancePkr,
+          creditTransferredPkr: nextCreditTotal,
+          paymentMethod: methodDisplay,
+          paymentStatus: summary.legacyPaymentStatus,
+          paymentStateNormalized: summary.paymentStatusNormalized,
+          paymentState: nextPaymentState,
+          paymentLedger: mergedLedger,
+          khataTransactionIds:
+            khataTx && !existingKhataIds.includes(khataTx.id)
+              ? [...existingKhataIds, khataTx.id]
+              : existingKhataIds,
+          updatedBy: actor,
+          updatedAt: nowIso,
+          ...(shouldComplete
+            ? {
+                status: 'completed',
+                operationalState: 'COMPLETED',
+                completedAt: liveOrder.completedAt || nowIso,
+                completedBy: actor,
+              }
+            : {}),
+        });
+
+        const sqlPatched = sqlPayBlockedByProxy ? false : await sqlPatchOrder(resolvedDocId, patch);
+        if (!sqlPatched) {
+          const sqlErr = getLastSqlClientError();
+          if (sqlPayBlockedByProxy || isSqlClientTransientFailure(sqlErr)) {
+            await enqueueOfflineOp({
+              id: makeQueueOpId('orders', resolvedDocId, '_pay'),
+              idempotencyKey: `orders:${resolvedDocId}:pay:${Date.now()}`,
+              collectionName: 'orders',
+              docId: resolvedDocId,
+              action: 'payment_collect',
+              payload: {
+                orderDocId: resolvedDocId,
+                newEntries: dedupedNew,
+                khataTx,
+                customerDocId: targetCustomerDocId,
+                completeOrderAfter: params.completeOrderAfter,
+                tableId: targetTableId,
+                discountPkr: cleanDiscountPkr,
+                actor,
+                nowIso,
+              },
+              createdAt: nowIso,
+            }).then(() => refreshPendingCount());
+          } else {
+            throw new Error(sqlErr?.message || `Failed to save payment for #${params.order.orderNumber} in Supabase.`);
+          }
+        }
+
+        const committedOrder: OrderRecord = {
+          ...liveOrder,
+          ...(patch as Partial<OrderRecord>),
+          id: resolvedDocId,
+          firestoreDocId: resolvedDocId,
+        };
+
+        // Best-effort Firestore mirror for tables, khataTransactions, customers, and tracking
+        try {
+          const orderRef = doc(db, 'orders', resolvedDocId);
+          await runTransaction(db, async (tx) => {
+            const snap = await tx.get(orderRef);
+            let khataSnapExists = false;
+            let custSnapData: Record<string, unknown> | null = null;
+            const khataRef = khataTx ? doc(db, 'khataTransactions', khataTx.id) : null;
+            const custRef = targetCustomerDocId ? doc(db, 'customers', targetCustomerDocId) : null;
+            if (khataRef) {
+              const kSnap = await tx.get(khataRef);
+              khataSnapExists = kSnap.exists();
+            }
+            if (custRef) {
+              const cSnap = await tx.get(custRef);
+              custSnapData = cSnap.exists() ? (cSnap.data() as Record<string, unknown>) : null;
+            }
+
+            let tableSnapExists = false;
+            const txTableId = (params.tableId || liveOrder.tableId || '').trim();
+            const shouldFreeTableInTx =
+              Boolean(params.completeOrderAfter) &&
+              Boolean(txTableId) &&
+              (liveOrder.orderType === 'dine_in' || Boolean(params.tableId));
+            const tableRef = shouldFreeTableInTx ? doc(db, 'tables', txTableId) : null;
+            if (tableRef) {
+              const tSnap = await tx.get(tableRef);
+              tableSnapExists = tSnap.exists();
+            }
+
+            if (snap.exists()) {
+              tx.update(orderRef, patch);
+            }
+
+            if (tableRef && tableSnapExists) {
+              tx.update(tableRef, {
+                status: 'free',
+                guestCount: 0,
+                activeOrderId: '',
+                occupiedSince: '',
+                serverName: '',
                 updatedAt: nowIso,
               });
             }
-          }
 
-          const trackPayload = stripUndefined({
-            id: resolvedDocId,
-            orderNumber: liveOrder.orderNumber,
-            orderType: liveOrder.orderType,
-            status: shouldComplete ? 'completed' : liveOrder.status,
-            paymentMethod: methodDisplay,
-            paymentStatus: summary.legacyPaymentStatus,
-            paymentStateNormalized: summary.paymentStatusNormalized,
-            paidPkr: summary.totalValidPaidPkr,
-            remainingBalancePkr: summary.remainingBalancePkr,
-            totalPkr: liveOrder.totalPkr,
-            completedAt: shouldComplete ? liveOrder.completedAt || nowIso : liveOrder.completedAt,
-            updatedAt: nowIso,
+            if (khataRef && khataTx && !khataSnapExists && custRef) {
+              const prevBal = custSnapData ? Math.max(0, Math.round(Number(custSnapData.khataBalancePkr) || 0)) : 0;
+              const limitPkr = custSnapData ? Math.max(0, Math.round(Number(custSnapData.creditLimitPkr) || 0)) : 0;
+              const prevGiven = custSnapData ? Math.max(0, Math.round(Number(custSnapData.totalCreditGivenPkr) || 0)) : 0;
+              const nextBal = prevBal + khataTx.amountPkr;
+              const nextStatus: CustomerRecord['creditStatus'] =
+                custSnapData?.creditStatus === 'suspended'
+                  ? 'suspended'
+                  : limitPkr > 0 && nextBal > limitPkr
+                    ? 'over_limit'
+                    : limitPkr > 0 && nextBal >= limitPkr * 0.8
+                      ? 'near_limit'
+                      : 'good';
+              const txFinal: KhataTransaction = {
+                ...khataTx,
+                balanceBeforePkr: prevBal,
+                balanceAfterPkr: nextBal,
+              };
+              tx.set(khataRef, stripUndefined(txFinal as unknown as Record<string, unknown>));
+              if (custSnapData) {
+                tx.update(custRef, {
+                  khataBalancePkr: nextBal,
+                  totalCreditGivenPkr: prevGiven + khataTx.amountPkr,
+                  lastKhataAt: nowIso,
+                  creditStatus: nextStatus,
+                  updatedAt: nowIso,
+                });
+              } else if (customerCreateSeed) {
+                tx.set(custRef, {
+                  ...customerCreateSeed,
+                  khataBalancePkr: nextBal,
+                  totalCreditGivenPkr: khataTx.amountPkr,
+                  lastKhataAt: nowIso,
+                  creditStatus: nextStatus,
+                  updatedAt: nowIso,
+                });
+              }
+            }
+
+            const trackPayload = stripUndefined({
+              id: resolvedDocId,
+              orderNumber: liveOrder.orderNumber,
+              orderType: liveOrder.orderType,
+              status: shouldComplete ? 'completed' : liveOrder.status,
+              paymentMethod: methodDisplay,
+              paymentStatus: summary.legacyPaymentStatus,
+              paymentStateNormalized: summary.paymentStatusNormalized,
+              paidPkr: summary.totalValidPaidPkr,
+              remainingBalancePkr: summary.remainingBalancePkr,
+              totalPkr: liveOrder.totalPkr,
+              completedAt: shouldComplete ? liveOrder.completedAt || nowIso : liveOrder.completedAt,
+              updatedAt: nowIso,
+            });
+            tx.set(doc(db, 'publicOrderTracking', resolvedDocId), trackPayload, {merge: true});
           });
-          tx.set(doc(db, 'publicOrderTracking', resolvedDocId), trackPayload, {merge: true});
-
-          return {
-            ...liveOrder,
-            ...(patch as Partial<OrderRecord>),
-            id: resolvedDocId,
-            firestoreDocId: resolvedDocId,
-          } as OrderRecord;
-        });
+        } catch {
+          // Confirmed in Supabase; do not fail if Firestore mirror is unreachable
+        }
 
         if (Boolean(params.completeOrderAfter)) {
           const guardUntil = Date.now() + 45_000;
@@ -7114,50 +7617,57 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         createdAt: nowIso,
       });
 
-      const orderRef = doc(db, 'orders', orderDocId);
-      const updatedOrder = await runTransaction(db, async (tx) => {
-        const snap = await tx.get(orderRef);
-        if (!snap.exists()) {
-          throw new Error(`Order #${params.order.orderNumber} not found.`);
-        }
-        const liveOrder = normalizeOrderDoc(snap.id, snap.data() as Record<string, unknown>);
-        const ledger = Array.isArray(liveOrder.paymentLedger) ? liveOrder.paymentLedger : [];
-        if (ledger.some((e) => e.reversalOfId === params.entryId)) {
-          throw new Error('This payment entry was already reversed.');
-        }
-        const mergedLedger = [...ledger, reversalEntry];
-        const summary = computeOrderPaymentSummary({...liveOrder, paymentLedger: mergedLedger});
-        const patch = stripUndefined({
-          paidPkr: summary.totalValidPaidPkr,
-          refundedPkr: summary.totalRefundedPkr,
-          remainingBalancePkr: summary.remainingBalancePkr,
+      const liveOrder = await sqlGetOrder(orderDocId);
+      if (!liveOrder) {
+        return {
+          ok: false,
+          message: getLastSqlClientError()?.message || `Order #${params.order.orderNumber} not found in Supabase.`,
+        };
+      }
+      const ledger = Array.isArray(liveOrder.paymentLedger) ? liveOrder.paymentLedger : [];
+      if (ledger.some((e) => e.reversalOfId === params.entryId)) {
+        return {ok: false, message: 'This payment entry was already reversed.'};
+      }
+      const mergedLedger = [...ledger, reversalEntry];
+      const summary = computeOrderPaymentSummary({...liveOrder, paymentLedger: mergedLedger});
+      const patch = stripUndefined({
+        paidPkr: summary.totalValidPaidPkr,
+        refundedPkr: summary.totalRefundedPkr,
+        remainingBalancePkr: summary.remainingBalancePkr,
+        paymentStatus: summary.legacyPaymentStatus,
+        paymentStateNormalized: summary.paymentStatusNormalized,
+        paymentState: summary.paymentStatusNormalized === 'REFUNDED' ? 'REFUNDED' : 'UNPAID',
+        paymentLedger: mergedLedger,
+        updatedBy: actor,
+        updatedAt: nowIso,
+      });
+      const revOk = await sqlPatchOrder(orderDocId, patch);
+      if (!revOk) {
+        return {
+          ok: false,
+          message: getLastSqlClientError()?.message || `Failed to save reversal for #${params.order.orderNumber} in Supabase.`,
+        };
+      }
+      const updatedOrder = {...liveOrder, ...(patch as Partial<OrderRecord>), id: orderDocId} as OrderRecord;
+      applyOptimisticMutation('orders', orderDocId, 'update', {...patch, pendingSync: false});
+      void updateDoc(doc(db, 'orders', orderDocId), patch).catch(() => {});
+      void setDoc(
+        doc(db, 'publicOrderTracking', orderDocId),
+        stripUndefined({
+          id: orderDocId,
+          orderNumber: liveOrder.orderNumber,
+          orderType: liveOrder.orderType,
+          status: liveOrder.status,
+          paymentMethod: liveOrder.paymentMethod,
           paymentStatus: summary.legacyPaymentStatus,
           paymentStateNormalized: summary.paymentStatusNormalized,
-          paymentState: summary.paymentStatusNormalized === 'REFUNDED' ? 'REFUNDED' : 'UNPAID',
-          paymentLedger: mergedLedger,
-          updatedBy: actor,
+          paidPkr: summary.totalValidPaidPkr,
+          remainingBalancePkr: summary.remainingBalancePkr,
+          totalPkr: liveOrder.totalPkr,
           updatedAt: nowIso,
-        });
-        tx.update(orderRef, patch);
-        tx.set(
-          doc(db, 'publicOrderTracking', orderDocId),
-          stripUndefined({
-            id: orderDocId,
-            orderNumber: liveOrder.orderNumber,
-            orderType: liveOrder.orderType,
-            status: liveOrder.status,
-            paymentMethod: liveOrder.paymentMethod,
-            paymentStatus: summary.legacyPaymentStatus,
-            paymentStateNormalized: summary.paymentStatusNormalized,
-            paidPkr: summary.totalValidPaidPkr,
-            remainingBalancePkr: summary.remainingBalancePkr,
-            totalPkr: liveOrder.totalPkr,
-            updatedAt: nowIso,
-          }),
-          {merge: true},
-        );
-        return {...liveOrder, ...(patch as Partial<OrderRecord>), id: orderDocId} as OrderRecord;
-      });
+        }),
+        {merge: true},
+      ).catch(() => {});
 
       await safeSetDoc(`orders/${orderDocId}/events`, `evt_rev_${Date.now()}`, {
         action: params.isRefund ? 'payment_refunded' : 'payment_reversed',
@@ -7538,15 +8048,20 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     let flaggedReviewCount = 0;
 
     if (plan.length > 0 && isOnline && canSyncCloud) {
+      for (const item of plan) {
+        const patched = await sqlPatchOrder(item.orderId, stripUndefined(item.patch as Record<string, unknown>));
+        if (patched) {
+          updatedCount += 1;
+          if (item.flaggedForAdminReview) flaggedReviewCount += 1;
+        }
+      }
       for (let i = 0; i < plan.length; i += 350) {
         const chunk = plan.slice(i, i + 350);
         const batch = writeBatch(db);
         for (const item of chunk) {
           batch.update(doc(db, 'orders', item.orderId), stripUndefined(item.patch as Record<string, unknown>));
-          updatedCount += 1;
-          if (item.flaggedForAdminReview) flaggedReviewCount += 1;
         }
-        await withNetworkTimeout(batch.commit());
+        await withNetworkTimeout(batch.commit()).catch(() => {});
       }
       await safeSetDoc('backupLogs', `legacy_mig_${Date.now()}`, {
         type: 'migration',

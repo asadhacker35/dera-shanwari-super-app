@@ -1,6 +1,13 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import {
+  normalizeCanonicalOrderSource,
+  resolveOperationalMode,
+  deriveAutomationPipelineState,
+} from '../src/lib/onlineAutomation.ts';
+import type { OrderRecord } from '../src/types.ts';
 
 const SUPER_ADMIN_EMAIL = 'derashanwariresturantfastfood@gmail.com';
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type CanonicalOrderStatus =
   | 'NEW'
@@ -40,6 +47,29 @@ const CANONICAL_TO_UI_STATUS: Record<CanonicalOrderStatus, string> = {
   REJECTED: 'cancelled',
 };
 
+const EXPECTED_SUPABASE_TABLES = [
+  'profiles',
+  'staff_roles',
+  'staff_permissions',
+  'restaurant_settings',
+  'restaurant_tables',
+  'daily_order_counters',
+  'orders',
+  'order_items',
+  'order_status_history',
+  'rider_assignments',
+  'delivery_records',
+  'payments',
+  'print_jobs',
+  'device_tokens',
+  'notifications',
+  'activity_logs',
+] as const;
+
+export function isValidUuid(value?: unknown): value is string {
+  return typeof value === 'string' && UUID_REGEX.test(value.trim());
+}
+
 export function toCanonicalOrderStatus(raw?: unknown): CanonicalOrderStatus {
   const key = String(raw || 'new').trim().toLowerCase();
   return LEGACY_TO_CANONICAL_STATUS[key] || 'NEW';
@@ -55,10 +85,43 @@ export function isValidCanonicalTransition(from: CanonicalOrderStatus, to: Canon
   return false;
 }
 
+function cleanEnvVal(raw?: string): string {
+  return String(raw || '').trim().replace(/^['"]+|['"]+$/g, '').trim();
+}
+
+function normalizeSupabaseUrl(raw?: string): string {
+  const cleaned = cleanEnvVal(raw);
+  if (!cleaned) return '';
+  let candidate = cleaned;
+  if (/^[a-z0-9-]+\.supabase\.co(?:\/.*)?$/i.test(candidate)) {
+    candidate = `https://${candidate}`;
+  } else if (/^[a-z]{16,28}$/.test(candidate)) {
+    candidate = `https://${candidate}.supabase.co`;
+  }
+  try {
+    const parsed = new URL(candidate);
+    if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.hostname.includes('.')) {
+      return parsed.origin;
+    }
+  } catch {
+    // invalid URL
+  }
+  return '';
+}
+
+function getSupabaseServerUrl(): string {
+  return (
+    normalizeSupabaseUrl(process.env.SUPABASE_URL) ||
+    normalizeSupabaseUrl(process.env.VITE_SUPABASE_URL)
+  );
+}
+
+function getSupabaseServerKey(): string {
+  return cleanEnvVal(process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY);
+}
+
 export function isSupabaseAdminConfigured(): boolean {
-  const url = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
-  const key = (process.env.SUPABASE_SECRET_KEY || '').trim();
-  return Boolean(url && key);
+  return Boolean(getSupabaseServerUrl() && getSupabaseServerKey());
 }
 
 let cachedAdminClient: SupabaseClient | null = null;
@@ -66,9 +129,7 @@ let cachedAdminClient: SupabaseClient | null = null;
 export function getSupabaseAdmin(): SupabaseClient | null {
   if (!isSupabaseAdminConfigured()) return null;
   if (cachedAdminClient) return cachedAdminClient;
-  const url = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
-  const key = (process.env.SUPABASE_SECRET_KEY || '').trim();
-  cachedAdminClient = createClient(url, key, {
+  cachedAdminClient = createClient(getSupabaseServerUrl(), getSupabaseServerKey(), {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
@@ -76,6 +137,110 @@ export function getSupabaseAdmin(): SupabaseClient | null {
     },
   });
   return cachedAdminClient;
+}
+
+/**
+ * Read-only schema check against the live Supabase database.
+ * Returns ONLY table readiness counts and non-sensitive boolean flags.
+ */
+export async function verifySupabaseLiveSchema(): Promise<{
+  configured: boolean;
+  tablesReady: number;
+  totalExpectedTables: number;
+  missingTables: string[];
+  profilesFirebaseUidReady: boolean;
+  riderViewReady: boolean;
+  migration0005Ready?: boolean;
+  ordersCount: number;
+}> {
+  const sb = getSupabaseAdmin();
+  if (!sb) {
+    return {
+      configured: false,
+      tablesReady: 0,
+      totalExpectedTables: EXPECTED_SUPABASE_TABLES.length,
+      missingTables: [...EXPECTED_SUPABASE_TABLES],
+      profilesFirebaseUidReady: false,
+      riderViewReady: false,
+      migration0005Ready: false,
+      ordersCount: 0,
+    };
+  }
+
+  let tablesReady = 0;
+  let ordersCount = 0;
+  const missingTables: string[] = [];
+
+  await Promise.all(
+    EXPECTED_SUPABASE_TABLES.map(async (tableName) => {
+      const { count, error } = await sb.from(tableName).select('*', { count: 'exact', head: true });
+      if (error) {
+        missingTables.push(tableName);
+      } else {
+        tablesReady++;
+        if (tableName === 'orders') {
+          ordersCount = Number(count || 0);
+        }
+      }
+    }),
+  );
+
+  const [{ error: uidColErr }, { error: viewErr }, { error: mig0005Err }] = await Promise.all([
+    sb.from('profiles').select('firebase_uid').limit(1),
+    sb.from('rider_delivery_assignments').select('id', { head: true }),
+    sb.from('automation_settings').select('id').limit(1),
+  ]);
+
+  return {
+    configured: true,
+    tablesReady,
+    totalExpectedTables: EXPECTED_SUPABASE_TABLES.length,
+    missingTables: missingTables.sort(),
+    profilesFirebaseUidReady: !uidColErr,
+    riderViewReady: !viewErr,
+    migration0005Ready: !mig0005Err,
+    ordersCount,
+  };
+}
+
+/**
+ * Guarantees a public.profiles row exists for a Firebase UID before writing to
+ * child tables with FK references to public.profiles(firebase_uid).
+ */
+export async function ensureSupabaseProfile(
+  sb: SupabaseClient,
+  profile: {
+    firebaseUid: string;
+    email?: string | null;
+    displayName?: string | null;
+    phone?: string | null;
+    avatarUrl?: string | null;
+  },
+): Promise<void> {
+  const uid = String(profile.firebaseUid || '').trim();
+  if (!uid) return;
+  const payload: Record<string, unknown> = {
+    firebase_uid: uid,
+    is_active: true,
+  };
+  if (profile.email && String(profile.email).trim()) {
+    payload.email = String(profile.email).trim().toLowerCase();
+  }
+  if (profile.displayName && String(profile.displayName).trim()) {
+    payload.display_name = String(profile.displayName).trim().slice(0, 120);
+  }
+  if (profile.phone && String(profile.phone).trim()) {
+    payload.phone = String(profile.phone).trim().slice(0, 40);
+  }
+  if (profile.avatarUrl && String(profile.avatarUrl).trim()) {
+    payload.avatar_url = String(profile.avatarUrl).trim().slice(0, 500);
+  }
+  const { error } = await sb
+    .from('profiles')
+    .upsert(payload, { onConflict: 'firebase_uid' });
+  if (error) {
+    throw error;
+  }
 }
 
 export interface VerifiedStaffAccess {
@@ -183,17 +348,97 @@ export function mapSupabaseOrderToUiRecord(row: Record<string, unknown>): Record
   const metadata =
     row.metadata && typeof row.metadata === 'object' ? (row.metadata as Record<string, unknown>) : {};
   const canonical = toCanonicalOrderStatus(row.status);
+  const rawOrderItems = Array.isArray(row.order_items) ? (row.order_items as Array<Record<string, unknown>>) : [];
+  const mappedItems =
+    Array.isArray(metadata.items) && metadata.items.length > 0
+      ? metadata.items
+      : rawOrderItems.map((it) => ({
+          itemId: String(it.menu_item_id || it.id || ''),
+          name: String(it.name || 'Item'),
+          variantLabel: it.variant_label ? String(it.variant_label) : undefined,
+          modifiers: Array.isArray(it.modifiers) ? it.modifiers : [],
+          unitPricePkr: Number(it.unit_price_pkr || 0),
+          quantity: Number(it.quantity || 1),
+          lineTotalPkr: Number(it.line_total_pkr || 0),
+        }));
+
+  const rawUiStatus =
+    typeof metadata.status === 'string' && metadata.status.trim()
+      ? metadata.status.trim().toLowerCase()
+      : CANONICAL_TO_UI_STATUS[canonical] || 'new';
+
+  const resolvedOrderSource = String(
+    metadata.orderSource ??
+      metadata.canonicalOrderSource ??
+      row.order_source ??
+      metadata.channel ??
+      'CUSTOMER_WEBSITE',
+  );
+  const operationalMode = resolveOperationalMode({
+    operationalMode: row.operational_mode ?? metadata.operationalMode,
+    orderSource: resolvedOrderSource,
+    channel: row.order_source ?? metadata.channel,
+    orderType: row.order_type ?? metadata.orderType,
+    tableId: row.table_code ?? metadata.tableId,
+  });
+
+  const normalizedChannelFromSource = (src: string): string => {
+    const upper = src.trim().toUpperCase();
+    const low = src.trim().toLowerCase();
+    if (['customer_web', 'counter_app', 'pos_walkin', 'waiter_app', 'whatsapp', 'phone_call', 'qr_dine_in', 'counter_pos'].includes(low)) {
+      return low === 'counter_pos' ? 'counter_app' : low;
+    }
+    if (upper === 'WAITER_ORDER') return 'waiter_app';
+    if (upper === 'WHATSAPP_ORDER') return 'whatsapp';
+    if (upper === 'WALK_IN') return 'counter_app';
+    if (upper === 'DINE_IN') return 'qr_dine_in';
+    return 'customer_web';
+  };
+  const resolvedUiChannel =
+    typeof metadata.channel === 'string' && metadata.channel.trim()
+      ? normalizedChannelFromSource(metadata.channel)
+      : normalizedChannelFromSource(resolvedOrderSource);
+
   return {
     ...metadata,
     id: String(row.external_id || row.id || ''),
     supabaseId: String(row.id || ''),
     firestoreDocId: String(row.external_id || row.id || ''),
-    orderNumber: String(row.order_number || ''),
+    orderNumber: String(row.order_number || metadata.orderNumber || ''),
     idempotencyKey: row.idempotency_key,
-    channel: String(row.order_source || metadata.channel || 'customer_web'),
-    orderType: String(row.order_type || 'delivery'),
-    status: CANONICAL_TO_UI_STATUS[canonical] || 'new',
+    channel: resolvedUiChannel,
+    orderSource: normalizeCanonicalOrderSource(
+      resolvedOrderSource,
+      row.order_type ?? metadata.orderType,
+      row.table_code ?? metadata.tableId,
+    ),
+    operationalMode,
+    automationState: String(
+      row.automation_state ??
+        metadata.automationState ??
+        deriveAutomationPipelineState({
+          operationalMode,
+          status: (CANONICAL_TO_UI_STATUS[canonical] || rawUiStatus || 'new') as OrderRecord['status'],
+          paymentMethod: String(row.payment_method || metadata.paymentMethod || 'Cash'),
+          paymentStatus: normalizePaymentStatusForDb(row.payment_status ?? metadata.paymentStatus) as OrderRecord['paymentStatus'],
+          paymentVerificationStatus: (metadata.paymentVerificationStatus as OrderRecord['paymentVerificationStatus']) ?? undefined,
+          riderId: (row.assigned_rider_uid ?? metadata.riderId) as string | undefined,
+          automationException: (row.automation_exception ?? metadata.automationException) as string | undefined,
+        }),
+    ),
+    autoAcceptedAt: row.auto_accepted_at ?? metadata.autoAcceptedAt ?? row.accepted_at ?? undefined,
+    kitchenPrintedAt: row.kitchen_printed_at ?? metadata.kitchenPrintedAt ?? undefined,
+    prepTargetMinutes: row.prep_target_minutes ?? metadata.prepTargetMinutes ?? undefined,
+    prepStartedAt: row.prep_started_at ?? metadata.prepStartedAt ?? row.preparing_at ?? undefined,
+    prepReadyAt: row.prep_ready_at ?? metadata.prepReadyAt ?? row.ready_at ?? undefined,
+    prepExtendedMinutes: Number(row.prep_extended_minutes ?? metadata.prepExtendedMinutes ?? 0),
+    automationException: row.automation_exception ?? metadata.automationException ?? undefined,
+    riderDispatchAttempts: Number(row.rider_dispatch_attempts ?? metadata.riderDispatchAttempts ?? 0),
+    lastRiderDispatchAt: row.last_rider_dispatch_at ?? metadata.lastRiderDispatchAt ?? undefined,
+    orderType: String(row.order_type || metadata.orderType || 'delivery'),
+    status: CANONICAL_TO_UI_STATUS[canonical] || rawUiStatus || 'new',
     canonicalStatus: canonical,
+    items: mappedItems,
     tableId: row.table_code || metadata.tableId,
     tableLabel: row.table_label || metadata.tableLabel,
     guestCount: row.guest_count ?? metadata.guestCount,
@@ -212,11 +457,677 @@ export function mapSupabaseOrderToUiRecord(row: Record<string, unknown>): Record
     totalPkr: Number(row.total_pkr ?? metadata.totalPkr ?? 0),
     paidPkr: Number(row.paid_pkr ?? metadata.paidPkr ?? 0),
     paymentMethod: String(row.payment_method || metadata.paymentMethod || 'Cash'),
-    paymentStatus: String(row.payment_status || metadata.paymentStatus || 'unpaid'),
+    paymentStatus: String(row.payment_status || metadata.payment_status || metadata.paymentStatus || 'unpaid'),
     orderRevision: Number(row.order_revision ?? metadata.orderRevision ?? 1),
     notes: row.notes ?? metadata.notes,
     createdAt: row.created_at ?? metadata.createdAt,
     updatedAt: row.updated_at ?? metadata.updatedAt,
     pendingSync: false,
   };
+}
+
+const VALID_LEGACY_ORDER_SOURCES = new Set([
+  'customer_web',
+  'counter_pos',
+  'waiter_app',
+  'whatsapp',
+  'admin',
+  'qr_dine_in',
+]);
+
+const VALID_CANONICAL_ORDER_SOURCES = new Set([
+  'CUSTOMER_WEBSITE',
+  'CUSTOMER_AI_CHATBOT',
+  'ONLINE_TAKEAWAY',
+  'WALK_IN',
+  'DINE_IN',
+  'WAITER_ORDER',
+  'WHATSAPP_ORDER',
+]);
+
+function normalizeOrderSourceForLegacyDb(raw?: unknown): string {
+  const s = String(raw || 'customer_web').trim();
+  const low = s.toLowerCase();
+  if (VALID_LEGACY_ORDER_SOURCES.has(low)) return low;
+  if (low.includes('pos') || low.includes('counter') || low.includes('walk')) return 'counter_pos';
+  if (low.includes('waiter')) return 'waiter_app';
+  if (low.includes('whatsapp')) return 'whatsapp';
+  if (low.includes('admin')) return 'admin';
+  if (low.includes('qr') || low === 'dine_in') return 'qr_dine_in';
+  return 'customer_web';
+}
+
+function normalizeOrderSourceForDb(raw?: unknown, orderType?: unknown, tableId?: unknown): string {
+  const trimmed = String(raw || '').trim();
+  if (VALID_CANONICAL_ORDER_SOURCES.has(trimmed)) return trimmed;
+  if (VALID_LEGACY_ORDER_SOURCES.has(trimmed.toLowerCase())) return trimmed.toLowerCase();
+  return normalizeCanonicalOrderSource(raw, orderType, tableId);
+}
+
+function normalizeOrderTypeForDb(raw?: unknown): 'dine_in' | 'takeaway' | 'delivery' {
+  const s = String(raw || 'delivery').trim().toLowerCase();
+  if (s === 'dine_in' || s === 'dine-in' || s === 'dinein') return 'dine_in';
+  if (s === 'takeaway' || s === 'take_away' || s === 'pickup') return 'takeaway';
+  return 'delivery';
+}
+
+function normalizePaymentStatusForDb(raw?: unknown): string {
+  const s = String(raw || 'unpaid').trim().toLowerCase();
+  if (['unpaid', 'partial', 'paid', 'refunded', 'verification_pending'].includes(s)) return s;
+  if (s.includes('verif') || s.includes('pending')) return 'verification_pending';
+  if (s.includes('paid')) return 'paid';
+  if (s.includes('part')) return 'partial';
+  return 'unpaid';
+}
+
+export async function nextSupabaseDailyOrderSequence(dateKey: string): Promise<number> {
+  const sb = getSupabaseAdmin();
+  if (!sb) return Math.floor(Date.now() % 1000) + 1;
+  const { data, error } = await sb.rpc('next_daily_order_sequence', { p_date_key: dateKey });
+  if (!error && typeof data === 'number' && Number.isFinite(data)) {
+    return Math.max(1, Math.floor(data));
+  }
+  const { data: existing } = await sb
+    .from('daily_order_counters')
+    .select('seq')
+    .eq('date_key', dateKey)
+    .maybeSingle();
+  const nextSeq = (Number(existing?.seq) || 0) + 1;
+  await sb
+    .from('daily_order_counters')
+    .upsert({ date_key: dateKey, seq: nextSeq, updated_at: new Date().toISOString() }, { onConflict: 'date_key' });
+  return nextSeq;
+}
+
+export async function getSupabaseRestaurantSettings(): Promise<{
+  defaultDeliveryFeePkr: number;
+  taxPercent: number;
+  minDeliveryOrderPkr: number;
+  pauseOnlineOrders: boolean;
+  pauseOnlineOrdersMessage: string;
+} | null> {
+  const sb = getSupabaseAdmin();
+  if (!sb) return null;
+  const { data, error } = await sb
+    .from('restaurant_settings')
+    .select('default_delivery_fee_pkr, tax_percent, min_delivery_order_pkr, pause_online_orders, pause_online_orders_message')
+    .eq('id', 'default')
+    .maybeSingle();
+  if (error || !data) return null;
+  return {
+    defaultDeliveryFeePkr: Number(data.default_delivery_fee_pkr ?? 150),
+    taxPercent: Number(data.tax_percent ?? 0),
+    minDeliveryOrderPkr: Number(data.min_delivery_order_pkr ?? 0),
+    pauseOnlineOrders: Boolean(data.pause_online_orders),
+    pauseOnlineOrdersMessage: String(data.pause_online_orders_message || ''),
+  };
+}
+
+export async function findSupabaseOrderRow(orderIdOrExternalId: string): Promise<Record<string, unknown> | null> {
+  const sb = getSupabaseAdmin();
+  if (!sb) return null;
+  const clean = String(orderIdOrExternalId || '').trim();
+  if (!clean) return null;
+
+  if (isValidUuid(clean)) {
+    const { data } = await sb.from('orders').select('*, order_items(*)').eq('id', clean).maybeSingle();
+    if (data) return data as unknown as Record<string, unknown>;
+  }
+  const { data: byExt } = await sb
+    .from('orders')
+    .select('*, order_items(*)')
+    .eq('external_id', clean)
+    .maybeSingle();
+  if (byExt) return byExt as unknown as Record<string, unknown>;
+
+  const { data: byIdem } = await sb
+    .from('orders')
+    .select('*, order_items(*)')
+    .eq('idempotency_key', clean)
+    .maybeSingle();
+  return byIdem ? (byIdem as unknown as Record<string, unknown>) : null;
+}
+
+export async function getSupabaseOrderForUi(orderId: string): Promise<Record<string, unknown> | null> {
+  const row = await findSupabaseOrderRow(orderId);
+  return row ? mapSupabaseOrderToUiRecord(row) : null;
+}
+
+export async function listSupabaseOrdersForUi(options?: {
+  orderType?: string;
+  customerFirebaseUid?: string;
+  includeArchived?: boolean;
+  limit?: number;
+}): Promise<Record<string, unknown>[]> {
+  const sb = getSupabaseAdmin();
+  if (!sb) return [];
+  const limit = Math.max(1, Math.min(250, Number(options?.limit) || 150));
+  let query = sb
+    .from('orders')
+    .select('*, order_items(*)')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+
+  if (!options?.includeArchived) {
+    query = query.eq('is_archived', false);
+  }
+  if (options?.orderType && ['dine_in', 'takeaway', 'delivery'].includes(options.orderType)) {
+    query = query.eq('order_type', options.orderType);
+  }
+  if (options?.customerFirebaseUid && options.customerFirebaseUid.trim()) {
+    query = query.eq('customer_firebase_uid', options.customerFirebaseUid.trim());
+  }
+  const { data, error } = await query;
+  if (error) throw error;
+  return (data || []).map((row) => mapSupabaseOrderToUiRecord(row as unknown as Record<string, unknown>));
+}
+
+export async function upsertSupabaseOrderFromUiRecord(
+  orderId: string,
+  orderDoc: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const sb = getSupabaseAdmin();
+  if (!sb) {
+    throw new Error('Supabase admin client is not configured.');
+  }
+
+  const cleanId = String(orderId || orderDoc.id || '').trim();
+  const existing = await findSupabaseOrderRow(cleanId);
+  const existingMeta =
+    existing && existing.metadata && typeof existing.metadata === 'object'
+      ? (existing.metadata as Record<string, unknown>)
+      : {};
+  const mergedMeta: Record<string, unknown> = {
+    ...existingMeta,
+    ...orderDoc,
+    id: cleanId || String(existing?.external_id || existing?.id || ''),
+  };
+
+  const canonicalStatus = toCanonicalOrderStatus(
+    orderDoc.status ?? existing?.status ?? existingMeta.status ?? 'new',
+  );
+  const orderType = normalizeOrderTypeForDb(
+    orderDoc.orderType ?? existing?.order_type ?? existingMeta.orderType ?? 'delivery',
+  );
+  const canonicalOrderSource = normalizeCanonicalOrderSource(
+    orderDoc.orderSource ?? orderDoc.channel ?? existing?.order_source ?? existingMeta.orderSource ?? existingMeta.channel,
+    orderType,
+    orderDoc.tableId ?? existing?.table_code,
+  );
+  const operationalMode = resolveOperationalMode({
+    operationalMode: orderDoc.operationalMode ?? existing?.operational_mode ?? existingMeta.operationalMode,
+    orderSource: canonicalOrderSource,
+    channel: orderDoc.channel ?? existing?.order_source,
+    orderType,
+    tableId: orderDoc.tableId ?? existing?.table_code,
+  });
+  mergedMeta.orderSource = canonicalOrderSource;
+  mergedMeta.canonicalOrderSource = canonicalOrderSource;
+  mergedMeta.operationalMode = operationalMode;
+
+  const orderSource = normalizeOrderSourceForDb(
+    orderDoc.orderSource ?? orderDoc.channel ?? existing?.order_source ?? existingMeta.channel,
+    orderType,
+    orderDoc.tableId ?? existing?.table_code,
+  );
+  const idempotencyKey = String(
+    orderDoc.idempotencyKey || orderDoc.clientOrderId || existing?.idempotency_key || cleanId || `ord_${Date.now()}`,
+  ).slice(0, 120);
+  const orderNumber = String(
+    orderDoc.orderNumber || existing?.order_number || existingMeta.orderNumber || cleanId.slice(-6) || 'DS-001',
+  ).slice(0, 60);
+
+  const rowPayload: Record<string, unknown> = {
+    external_id: String(existing?.external_id || cleanId || idempotencyKey).slice(0, 120),
+    idempotency_key: idempotencyKey,
+    order_number: orderNumber,
+    daily_sequence:
+      typeof orderDoc.dailySequence === 'number'
+        ? orderDoc.dailySequence
+        : (existing?.daily_sequence ?? null),
+    daily_date_key:
+      typeof orderDoc.dailyDateKey === 'string'
+        ? orderDoc.dailyDateKey
+        : (existing?.daily_date_key ?? new Date().toISOString().slice(0, 10)),
+    customer_firebase_uid:
+      typeof orderDoc.customerUid === 'string' && orderDoc.customerUid.trim()
+        ? orderDoc.customerUid.trim()
+        : (existing?.customer_firebase_uid ?? null),
+    customer_name:
+      orderDoc.customerName !== undefined
+        ? String(orderDoc.customerName || '').trim().slice(0, 120) || null
+        : (existing?.customer_name ?? null),
+    customer_phone:
+      orderDoc.customerPhone !== undefined
+        ? String(orderDoc.customerPhone || '').trim().slice(0, 40) || null
+        : (existing?.customer_phone ?? null),
+    delivery_address:
+      orderDoc.deliveryAddress !== undefined
+        ? String(orderDoc.deliveryAddress || '').trim().slice(0, 300) || null
+        : (existing?.delivery_address ?? null),
+    delivery_address_label:
+      orderDoc.deliveryAddressLabel !== undefined
+        ? String(orderDoc.deliveryAddressLabel || '').trim().slice(0, 80) || null
+        : (existing?.delivery_address_label ?? null),
+    delivery_instructions:
+      orderDoc.deliveryInstructions !== undefined
+        ? String(orderDoc.deliveryInstructions || '').trim().slice(0, 240) || null
+        : (existing?.delivery_instructions ?? null),
+    delivery_lat:
+      typeof orderDoc.deliveryLat === 'number' && Number.isFinite(orderDoc.deliveryLat)
+        ? orderDoc.deliveryLat
+        : (existing?.delivery_lat ?? null),
+    delivery_lng:
+      typeof orderDoc.deliveryLng === 'number' && Number.isFinite(orderDoc.deliveryLng)
+        ? orderDoc.deliveryLng
+        : (existing?.delivery_lng ?? null),
+    location_map_url:
+      orderDoc.locationMapUrl !== undefined
+        ? String(orderDoc.locationMapUrl || '').trim().slice(0, 500) || null
+        : (existing?.location_map_url ?? null),
+    order_source: orderSource,
+    order_type: orderType,
+    status: canonicalStatus,
+    operational_mode: operationalMode,
+    automation_state: String(
+      orderDoc.automationState ??
+        existing?.automation_state ??
+        deriveAutomationPipelineState({
+          operationalMode,
+          status: (CANONICAL_TO_UI_STATUS[canonicalStatus] || 'new') as OrderRecord['status'],
+          paymentMethod: String(orderDoc.paymentMethod || existing?.payment_method || 'Cash'),
+          paymentStatus: normalizePaymentStatusForDb(orderDoc.paymentStatus ?? existing?.payment_status) as OrderRecord['paymentStatus'],
+          paymentVerificationStatus: ((orderDoc.paymentVerificationStatus ?? existingMeta.paymentVerificationStatus) as OrderRecord['paymentVerificationStatus']) ?? undefined,
+          riderId: (orderDoc.riderId ?? existing?.assigned_rider_uid) as string | undefined,
+          automationException: (orderDoc.automationException ?? existing?.automation_exception) as string | undefined,
+        }),
+    ),
+    auto_accepted_at: orderDoc.autoAcceptedAt ?? existing?.auto_accepted_at ?? null,
+    kitchen_printed_at: orderDoc.kitchenPrintedAt ?? existing?.kitchen_printed_at ?? null,
+    prep_target_minutes:
+      typeof orderDoc.prepTargetMinutes === 'number'
+        ? Math.round(orderDoc.prepTargetMinutes)
+        : (existing?.prep_target_minutes ?? null),
+    prep_started_at: orderDoc.prepStartedAt ?? existing?.prep_started_at ?? null,
+    prep_ready_at: orderDoc.prepReadyAt ?? existing?.prep_ready_at ?? null,
+    prep_extended_minutes:
+      typeof orderDoc.prepExtendedMinutes === 'number'
+        ? Math.max(0, Math.round(orderDoc.prepExtendedMinutes))
+        : Number(existing?.prep_extended_minutes ?? 0),
+    automation_exception:
+      orderDoc.automationException !== undefined
+        ? (orderDoc.automationException ? String(orderDoc.automationException).slice(0, 80) : null)
+        : (existing?.automation_exception ?? null),
+    rider_dispatch_attempts:
+      typeof orderDoc.riderDispatchAttempts === 'number'
+        ? Math.max(0, Math.round(orderDoc.riderDispatchAttempts))
+        : Number(existing?.rider_dispatch_attempts ?? 0),
+    last_rider_dispatch_at: orderDoc.lastRiderDispatchAt ?? existing?.last_rider_dispatch_at ?? null,
+    table_code:
+      orderDoc.tableId !== undefined
+        ? String(orderDoc.tableId || '').trim().slice(0, 40) || null
+        : (existing?.table_code ?? null),
+    table_label:
+      orderDoc.tableLabel !== undefined
+        ? String(orderDoc.tableLabel || '').trim().slice(0, 80) || null
+        : (existing?.table_label ?? null),
+    guest_count:
+      typeof orderDoc.guestCount === 'number'
+        ? Math.max(0, Math.floor(orderDoc.guestCount))
+        : (existing?.guest_count ?? null),
+    assigned_rider_uid:
+      orderDoc.riderId !== undefined
+        ? String(orderDoc.riderId || '').trim().slice(0, 120) || null
+        : (existing?.assigned_rider_uid ?? null),
+    assigned_rider_name:
+      orderDoc.riderName !== undefined
+        ? String(orderDoc.riderName || '').trim().slice(0, 120) || null
+        : (existing?.assigned_rider_name ?? null),
+    assigned_rider_phone:
+      orderDoc.riderPhone !== undefined
+        ? String(orderDoc.riderPhone || '').trim().slice(0, 40) || null
+        : (existing?.assigned_rider_phone ?? null),
+    subtotal_pkr: Math.max(0, Number(orderDoc.subtotalPkr ?? existing?.subtotal_pkr ?? 0) || 0),
+    discount_pkr: Math.max(0, Number(orderDoc.discountPkr ?? existing?.discount_pkr ?? 0) || 0),
+    tax_pkr: Math.max(0, Number(orderDoc.taxPkr ?? existing?.tax_pkr ?? 0) || 0),
+    delivery_fee_pkr: Math.max(0, Number(orderDoc.deliveryFeePkr ?? existing?.delivery_fee_pkr ?? 0) || 0),
+    extra_charges_pkr: Math.max(0, Number(orderDoc.extraChargesPkr ?? existing?.extra_charges_pkr ?? 0) || 0),
+    total_pkr: Math.max(0, Number(orderDoc.totalPkr ?? existing?.total_pkr ?? 0) || 0),
+    paid_pkr: Math.max(0, Number(orderDoc.paidPkr ?? existing?.paid_pkr ?? 0) || 0),
+    payment_method: String(orderDoc.paymentMethod || existing?.payment_method || 'Cash').slice(0, 40),
+    payment_status: normalizePaymentStatusForDb(orderDoc.paymentStatus ?? existing?.payment_status),
+    order_revision: Math.max(1, Number(orderDoc.orderRevision ?? existing?.order_revision ?? 1) || 1),
+    notes:
+      orderDoc.notes !== undefined
+        ? String(orderDoc.notes || '').trim().slice(0, 400) || null
+        : (existing?.notes ?? null),
+    cancel_reason:
+      orderDoc.cancelReason !== undefined
+        ? String(orderDoc.cancelReason || '').trim().slice(0, 240) || null
+        : (existing?.cancel_reason ?? null),
+    updated_by_uid:
+      orderDoc.updatedBy !== undefined
+        ? String(orderDoc.updatedBy || '').slice(0, 120) || null
+        : (existing?.updated_by_uid ?? null),
+    metadata: mergedMeta,
+  };
+
+  const executeOrderWrite = async (payloadToSave: Record<string, unknown>) => {
+    if (existing?.id) {
+      return sb
+        .from('orders')
+        .update(payloadToSave)
+        .eq('id', existing.id)
+        .select('*, order_items(*)')
+        .single();
+    }
+    return sb
+      .from('orders')
+      .upsert(payloadToSave, { onConflict: 'idempotency_key' })
+      .select('*, order_items(*)')
+      .single();
+  };
+
+  let savedRow: Record<string, unknown>;
+  const firstAttempt = await executeOrderWrite(rowPayload);
+  if (!firstAttempt.error && firstAttempt.data) {
+    savedRow = firstAttempt.data as unknown as Record<string, unknown>;
+  } else {
+    const errText = `${firstAttempt.error?.code || ''} ${firstAttempt.error?.message || ''}`;
+    // Safe fallback if remote Supabase SQL Editor has not executed migration 0005 yet
+    if (/23514|42703|PGRST204|order_source|operational_mode|automation_state/i.test(errText)) {
+      const legacyPayload: Record<string, unknown> = {
+        ...rowPayload,
+        order_source: normalizeOrderSourceForLegacyDb(orderSource),
+      };
+      delete legacyPayload.operational_mode;
+      delete legacyPayload.automation_state;
+      delete legacyPayload.auto_accepted_at;
+      delete legacyPayload.kitchen_printed_at;
+      delete legacyPayload.prep_target_minutes;
+      delete legacyPayload.prep_started_at;
+      delete legacyPayload.prep_ready_at;
+      delete legacyPayload.prep_extended_minutes;
+      delete legacyPayload.automation_exception;
+      delete legacyPayload.rider_dispatch_attempts;
+      delete legacyPayload.last_rider_dispatch_at;
+      const retryAttempt = await executeOrderWrite(legacyPayload);
+      if (retryAttempt.error || !retryAttempt.data) {
+        throw retryAttempt.error || firstAttempt.error || new Error('Failed to persist Supabase order');
+      }
+      savedRow = retryAttempt.data as unknown as Record<string, unknown>;
+    } else {
+      throw firstAttempt.error || new Error('Failed to persist Supabase order');
+    }
+  }
+
+  // Sync normalized order_items on initial creation or when items array explicitly updated
+  const itemsList = Array.isArray(orderDoc.items) ? (orderDoc.items as Array<Record<string, unknown>>) : [];
+  const existingItemCount = Array.isArray(existing?.order_items) ? existing.order_items.length : 0;
+  const shouldSyncOrderItems =
+    Boolean(savedRow.id) &&
+    itemsList.length > 0 &&
+    (!existing ||
+      orderDoc.syncOrderItems === true ||
+      existingItemCount === 0 ||
+      existingItemCount !== itemsList.length);
+  if (shouldSyncOrderItems && savedRow.id) {
+    const normalizedItems = itemsList.slice(0, 100).map((it) => {
+      const qty = Math.max(1, Math.floor(Number(it.quantity) || 1));
+      const unitPrice = Math.max(0, Number(it.unitPricePkr ?? it.pricePkr ?? 0) || 0);
+      const lineTotal = Math.max(0, Number(it.lineTotalPkr ?? unitPrice * qty) || 0);
+      return {
+        order_id: savedRow.id,
+        menu_item_id: it.itemId ? String(it.itemId).slice(0, 120) : null,
+        name: String(it.name || 'Menu Item').trim().slice(0, 160),
+        variant_label: it.variantLabel ? String(it.variantLabel).trim().slice(0, 80) : null,
+        modifiers: Array.isArray(it.modifiers) ? it.modifiers : [],
+        unit_price_pkr: unitPrice,
+        quantity: qty,
+        line_total_pkr: Number(lineTotal.toFixed(2)),
+        notes: it.notes ? String(it.notes).trim().slice(0, 240) : null,
+      };
+    });
+    if (existing) {
+      await sb.from('order_items').delete().eq('order_id', savedRow.id);
+    }
+    const { error: itemsErr } = await sb.from('order_items').insert(normalizedItems);
+    if (itemsErr) {
+      console.warn('[SupabaseOrders] order_items sync warning:', itemsErr.message);
+    }
+  }
+
+  // Log status change in order_status_history when created or status changed
+  const prevStatus = existing ? String(existing.status || '') : null;
+  if ((!existing || prevStatus !== canonicalStatus) && savedRow.id) {
+    await sb
+      .from('order_status_history')
+      .insert({
+        order_id: savedRow.id,
+        previous_status: prevStatus,
+        new_status: canonicalStatus,
+        actor_firebase_uid:
+          typeof orderDoc.updatedBy === 'string'
+            ? orderDoc.updatedBy.slice(0, 120)
+            : typeof orderDoc.customerUid === 'string'
+              ? orderDoc.customerUid.slice(0, 120)
+              : null,
+        actor_role: existing ? 'staff' : 'customer',
+        reason: existing ? 'Order status synced' : 'Order created',
+      })
+      .then(() => {});
+  }
+
+  return mapSupabaseOrderToUiRecord(savedRow);
+}
+
+export async function deleteSupabaseOrder(orderId: string): Promise<void> {
+  const sb = getSupabaseAdmin();
+  if (!sb) return;
+  const existing = await findSupabaseOrderRow(orderId);
+  if (!existing?.id) return;
+  const { error } = await sb.from('orders').delete().eq('id', existing.id);
+  if (error) throw error;
+}
+
+export async function addSupabaseOrderEvent(
+  orderId: string,
+  eventData: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const sb = getSupabaseAdmin();
+  if (!sb) throw new Error('Supabase admin client is not configured.');
+  const existing = await findSupabaseOrderRow(orderId);
+  if (existing?.id) {
+    await sb.from('order_status_history').insert({
+      order_id: existing.id,
+      previous_status: existing.status ? String(existing.status) : null,
+      new_status: String(eventData.eventType || eventData.status || existing.status || 'UPDATED'),
+      actor_firebase_uid: eventData.actorUid ? String(eventData.actorUid).slice(0, 120) : null,
+      actor_role: eventData.actorRole ? String(eventData.actorRole).slice(0, 40) : 'staff',
+      actor_name: eventData.actorName ? String(eventData.actorName).slice(0, 120) : null,
+      reason: eventData.note ? String(eventData.note).slice(0, 240) : null,
+      metadata: eventData,
+    });
+  }
+  await sb.from('activity_logs').insert({
+    actor_firebase_uid: eventData.actorUid ? String(eventData.actorUid).slice(0, 120) : null,
+    actor_role: eventData.actorRole ? String(eventData.actorRole).slice(0, 40) : 'staff',
+    action: String(eventData.eventType || 'ORDER_EVENT').slice(0, 80),
+    entity_type: 'orders',
+    entity_id: String(existing?.id || orderId),
+    details: eventData,
+  });
+  return { ok: true, orderId, ...eventData };
+}
+
+export async function getSupabasePublicOrderTracking(orderId: string): Promise<Record<string, unknown> | null> {
+  const ui = await getSupabaseOrderForUi(orderId);
+  if (!ui) return null;
+  return {
+    id: ui.id,
+    orderId: ui.id,
+    orderNumber: ui.orderNumber,
+    status: ui.status,
+    orderType: ui.orderType,
+    orderSource: ui.orderSource,
+    operationalMode: ui.operationalMode,
+    automationState: ui.automationState,
+    autoAcceptedAt: ui.autoAcceptedAt,
+    kitchenPrintedAt: ui.kitchenPrintedAt,
+    prepTargetMinutes: ui.prepTargetMinutes,
+    prepStartedAt: ui.prepStartedAt,
+    prepReadyAt: ui.prepReadyAt,
+    prepExtendedMinutes: ui.prepExtendedMinutes,
+    automationException: ui.automationException,
+    customerName: ui.customerName,
+    tableLabel: ui.tableLabel,
+    riderId: ui.riderId,
+    riderName: ui.riderName,
+    riderPhone: ui.riderPhone,
+    subtotalPkr: ui.subtotalPkr,
+    deliveryFeePkr: ui.deliveryFeePkr,
+    taxPkr: ui.taxPkr,
+    discountPkr: ui.discountPkr,
+    totalPkr: ui.totalPkr,
+    paymentMethod: ui.paymentMethod,
+    paymentStatus: ui.paymentStatus,
+    paymentVerificationStatus: ui.paymentVerificationStatus,
+    paymentRejectedReason: ui.paymentRejectedReason,
+    cancelReason: ui.cancelReason,
+    items: ui.items,
+    createdAt: ui.createdAt,
+    updatedAt: ui.updatedAt,
+  };
+}
+
+export async function listSupabaseRiderAssignmentsForUi(riderId?: string): Promise<Record<string, unknown>[]> {
+  const sb = getSupabaseAdmin();
+  if (!sb) return [];
+  let query = sb
+    .from('rider_delivery_assignments')
+    .select('*')
+    .order('assigned_at', { ascending: false })
+    .limit(100);
+  if (riderId && riderId.trim()) {
+    query = query.eq('rider_firebase_uid', riderId.trim());
+  }
+  const { data, error } = await query;
+  if (error) throw error;
+  return (data || []).map((row) => sanitizeRiderAssignmentRecord(row as Record<string, unknown>));
+}
+
+export async function upsertSupabaseRiderAssignmentFromUi(
+  assignmentId: string,
+  payload: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const sb = getSupabaseAdmin();
+  if (!sb) throw new Error('Supabase admin client is not configured.');
+  const rawOrderId = String(payload.orderId || '').trim();
+  const orderRow = rawOrderId ? await findSupabaseOrderRow(rawOrderId) : null;
+  if (!orderRow?.id) {
+    return sanitizeRiderAssignmentRecord({ id: assignmentId, ...payload });
+  }
+  const riderUid = String(payload.riderId || payload.riderFirebaseUid || '').trim();
+  if (!riderUid) {
+    return sanitizeRiderAssignmentRecord({ id: assignmentId, ...payload });
+  }
+  const rawStatus = String(payload.status || 'assigned').trim().toLowerCase();
+  const safeStatus = ['assigned', 'accepted', 'picked_up', 'delivered', 'failed', 'declined', 'cancelled'].includes(
+    rawStatus,
+  )
+    ? rawStatus
+    : rawStatus === 'delivery_failed'
+      ? 'failed'
+      : 'assigned';
+
+  const { data, error } = await sb
+    .from('rider_assignments')
+    .upsert(
+      {
+        order_id: orderRow.id,
+        order_number: String(payload.orderNumber || orderRow.order_number || ''),
+        rider_firebase_uid: riderUid,
+        rider_name: payload.riderName ? String(payload.riderName).slice(0, 120) : null,
+        rider_phone: payload.riderPhone ? String(payload.riderPhone).slice(0, 40) : null,
+        customer_name: payload.customerName ? String(payload.customerName).slice(0, 120) : (orderRow.customer_name ?? null),
+        customer_phone: payload.customerPhone ? String(payload.customerPhone).slice(0, 40) : (orderRow.customer_phone ?? null),
+        delivery_address:
+          payload.deliveryAddress ? String(payload.deliveryAddress).slice(0, 300) : (orderRow.delivery_address ?? null),
+        status: safeStatus,
+        failure_reason: payload.failureReason ? String(payload.failureReason).slice(0, 240) : null,
+        decline_reason: payload.declineReason ? String(payload.declineReason).slice(0, 240) : null,
+      },
+      { onConflict: 'order_id,rider_firebase_uid' },
+    )
+    .select('*')
+    .single();
+  if (error) throw error;
+  return sanitizeRiderAssignmentRecord((data || { id: assignmentId, ...payload }) as Record<string, unknown>);
+}
+
+export async function listSupabasePrintJobsForUi(limit = 60): Promise<Record<string, unknown>[]> {
+  const sb = getSupabaseAdmin();
+  if (!sb) return [];
+  const safeLimit = Math.max(1, Math.min(200, Number(limit) || 60));
+  const { data, error } = await sb
+    .from('print_jobs')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(safeLimit);
+  if (error) throw error;
+  return (data || []).map((row) => ({
+    ...(row.payload && typeof row.payload === 'object' ? (row.payload as Record<string, unknown>) : {}),
+    id: String(row.idempotency_key || row.id || ''),
+    orderId: row.order_id || (row.payload as Record<string, unknown>)?.orderId || '',
+    orderNumber: row.order_number || '',
+    jobType: row.job_type || 'kitchen_ticket',
+    status: row.status || 'printed',
+    createdAt: row.created_at,
+  }));
+}
+
+export async function upsertSupabasePrintJobFromUi(
+  jobId: string,
+  payload: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const sb = getSupabaseAdmin();
+  if (!sb) throw new Error('Supabase admin client is not configured.');
+  const rawType = String(payload.jobType || payload.type || 'kitchen_ticket').trim().toLowerCase();
+  const jobType = [
+    'kitchen_ticket',
+    'kitchen_addon',
+    'customer_bill',
+    'table_bill',
+    'takeaway_receipt',
+    'delivery_receipt',
+  ].includes(rawType)
+    ? rawType
+    : rawType.includes('bill') || rawType.includes('customer')
+      ? 'customer_bill'
+      : 'kitchen_ticket';
+  const rawOrderId = String(payload.orderId || '').trim();
+  const orderRow = rawOrderId ? await findSupabaseOrderRow(rawOrderId) : null;
+  const { data, error } = await sb
+    .from('print_jobs')
+    .upsert(
+      {
+        idempotency_key: String(jobId || `pj_${Date.now()}`).slice(0, 120),
+        order_id: orderRow?.id ?? null,
+        order_number: payload.orderNumber ? String(payload.orderNumber).slice(0, 40) : (orderRow?.order_number ?? null),
+        job_type: jobType,
+        printer_channel: 'rawbt',
+        status: ['queued', 'printing', 'printed', 'failed'].includes(String(payload.status || ''))
+          ? String(payload.status)
+          : 'printed',
+        requested_by_uid: payload.actorUid ? String(payload.actorUid).slice(0, 120) : null,
+        requested_by_name: payload.actorName ? String(payload.actorName).slice(0, 120) : null,
+        payload,
+        printed_at: new Date().toISOString(),
+      },
+      { onConflict: 'idempotency_key' },
+    )
+    .select('*')
+    .single();
+  if (error) throw error;
+  return { id: jobId, ...(data as Record<string, unknown>) };
 }

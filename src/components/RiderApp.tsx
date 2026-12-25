@@ -149,6 +149,7 @@ import {
   mapOrderStatusToTone,
 } from './staff-ui/StaffDesignSystem';
 import {StaffLoginShell} from './staff-ui/StaffLoginShell';
+import {PortalExitButton} from './PortalExitButton';
 import {OverflowMenu} from '../design/components';
 import {ThemeToggleButton} from '../lib/theme';
 
@@ -785,14 +786,52 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   useEffect(() => {
     if (!user || !profile || !isEffectiveApproved) return;
     let cancelled = false;
+    let sqlRows: RiderAssignment[] = [];
+    let fsRows: RiderAssignment[] = [];
+
+    const publishMerged = () => {
+      if (cancelled) return;
+      const byId = new Map<string, RiderAssignment>();
+      for (const item of fsRows) {
+        if (item.id) byId.set(item.id, item);
+      }
+      for (const item of sqlRows) {
+        if (item.id) byId.set(item.id, item);
+      }
+      const list = Array.from(byId.values()).sort((a, b) =>
+        compareDateDesc(a.assignedAt || a.updatedAt, b.assignedAt || b.updatedAt),
+      );
+      setAssignments(list);
+      void saveLocalCacheKv(`rider_assignments_${user.uid}`, list);
+    };
+
+    const fsUnsub = onSnapshot(
+      query(
+        collection(db, 'riderAssignments'),
+        where('riderId', '==', profile.id),
+        limit(80),
+      ),
+      (snap) => {
+        if (cancelled) return;
+        fsRows = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<RiderAssignment, 'id'>),
+        }));
+        publishMerged();
+      },
+      () => {
+        // Ignore transient Firestore listener errors while SQL polling or cache is active
+      },
+    );
+
     const pollSqlAssignments = async () => {
       const rows = await sqlFetchRiderAssignments(profile.id);
       if (cancelled || !rows) return;
-      const list = rows
-        .map((d) => ({id: String(d.id || ''), ...(d as unknown as Omit<RiderAssignment, 'id'>)}))
-        .sort((a, b) => compareDateDesc(a.assignedAt || a.updatedAt, b.assignedAt || b.updatedAt));
-      setAssignments(list);
-      void saveLocalCacheKv(`rider_assignments_${user.uid}`, list);
+      sqlRows = rows.map((d) => ({
+        id: String(d.id || ''),
+        ...(d as unknown as Omit<RiderAssignment, 'id'>),
+      }));
+      publishMerged();
     };
     void pollSqlAssignments();
     const timer = setInterval(() => {
@@ -802,6 +841,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     return () => {
       cancelled = true;
       clearInterval(timer);
+      fsUnsub();
     };
   }, [user, profile?.id, isEffectiveApproved]);
 
@@ -1013,6 +1053,24 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             {deliveryLat: lat, deliveryLng: lng, updatedAt: nowIso},
             {merge: true},
           ).catch(() => {});
+        }
+        const idToken = await user.getIdToken().catch(() => null);
+        if (idToken) {
+          void fetch('/api/automation/riders/heartbeat', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              isOnline: Boolean(effectiveProfile?.isOnline),
+              lat,
+              lng,
+              status: effectiveProfile?.status || 'approved',
+              riderName: effectiveProfile?.name || user.displayName || 'Rider',
+              riderPhone: effectiveProfile?.phone || '',
+            }),
+          }).catch(() => {});
         }
       } catch (err) {
         recordOpsError('rider_gps_update', err);
@@ -1378,6 +1436,24 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           await updateDoc(doc(db, 'riders', write.riderId), write.payload);
           setProfile((prev) => (prev ? {...prev, isOnline: next, lastSeenAt: nowIso} : prev));
         }
+        const idToken = await user.getIdToken().catch(() => null);
+        if (idToken) {
+          void fetch('/api/automation/riders/heartbeat', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              isOnline: next,
+              lat: effectiveProfile?.lastLat ?? null,
+              lng: effectiveProfile?.lastLng ?? null,
+              status: effectiveProfile?.status || 'approved',
+              riderName: effectiveProfile?.name || user.displayName || 'Rider',
+              riderPhone: effectiveProfile?.phone || '',
+            }),
+          }).catch(() => {});
+        }
       }
       showToast('success', next ? 'You are now ONLINE & ready for deliveries.' : 'You are now OFFLINE.');
       if (next && 'geolocation' in navigator) {
@@ -1458,40 +1534,62 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       return;
     }
     if (!user || !profile) return;
+    if (busyAction === `${assignment.id}_accepted`) return;
     setBusyAction(`${assignment.id}_accepted`);
     const nowIso = new Date().toISOString();
-    try {
-      const acceptPatch = {
-        status: 'accepted',
-        acceptedAt: nowIso,
-        updatedAt: nowIso,
-      };
-      const acceptOrderPatch = {
-        riderAcceptedAt: nowIso,
-        updatedAt: nowIso,
-      };
-      await sqlPatchRiderAssignment(
-        assignment.id,
-        {...assignment, ...acceptPatch},
-        acceptOrderPatch,
-      );
-      void updateDoc(doc(db, 'riderAssignments', assignment.id), acceptPatch).catch(() => {});
-      void updateDoc(doc(db, 'orders', assignment.orderId), acceptOrderPatch).catch(() => {});
-      setAssignments((prev) =>
-        prev.map((a) => (a.id === assignment.id ? {...a, status: 'accepted', acceptedAt: nowIso, updatedAt: nowIso} : a)),
-      );
-      showToast('success', 'Order accepted! Customer phone, address & GPS navigation unlocked.');
-    } catch (err) {
-      logFirestoreDiagnostic(OperationType.UPDATE, `riderAssignments/${assignment.id}`, err, {
-        assignmentRiderId: assignment.riderId,
-        currentUid: user.uid,
-        action: 'accepted',
-      });
-      recordOpsError('rider_accept_assignment', err);
-      showToast('error', formatStaffFriendlyError(err, 'Unable to accept delivery.'));
-    } finally {
-      setBusyAction(null);
-    }
+    const acceptPatch = {
+      status: 'accepted' as const,
+      acceptedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const acceptOrderPatch = {
+      riderAcceptedAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    // 0ms instant optimistic update
+    setAssignments((prev) =>
+      prev.map((a) => (a.id === assignment.id ? {...a, ...acceptPatch} : a)),
+    );
+    showToast('success', 'Order accepted! Customer phone, address & GPS navigation unlocked.');
+    setBusyAction(null);
+
+    void (async () => {
+      try {
+        const [sqlOk] = await Promise.all([
+          sqlPatchRiderAssignment(
+            assignment.id,
+            {...assignment, ...acceptPatch},
+            acceptOrderPatch,
+          ),
+          setDoc(doc(db, 'riderAssignments', assignment.id), acceptPatch, {merge: true}).catch(() => {}),
+          setDoc(doc(db, 'orders', assignment.orderId), acceptOrderPatch, {merge: true}).catch(() => {}),
+        ]);
+        if (!sqlOk) {
+          throw new Error('Queued for Supabase rider accept sync');
+        }
+      } catch (err) {
+        logFirestoreDiagnostic(OperationType.UPDATE, `riderAssignments/${assignment.id}`, err, {
+          assignmentRiderId: assignment.riderId,
+          currentUid: user.uid,
+          action: 'accepted',
+        });
+        recordOpsError('rider_accept_assignment', err);
+        await putOutboxItem(
+          createOutboxRecord({
+            collectionName: 'riderAssignments',
+            entityId: assignment.id,
+            type: 'update',
+            payload: acceptPatch,
+            sourcePortal: 'rider',
+            userId: user.uid,
+            idempotencyKey: `rider_accept_${assignment.id}_${nowIso}`,
+          }),
+        ).catch(() => {});
+        await refreshRiderPendingCount().catch(() => {});
+        showToast('info', 'Accepted offline — queued for automatic cloud sync.');
+      }
+    })();
   };
 
   const handleDeclineAssignment = async (assignment: RiderAssignment, reason: string) => {
@@ -1508,43 +1606,49 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     }
     setBusyAction(`${assignment.id}_declined`);
     const nowIso = new Date().toISOString();
-    try {
-      const declinePatch = {
-        status: 'declined',
-        declineReason: cleanReason.slice(0, 300),
-        updatedAt: nowIso,
-      };
-      const declineOrderPatch = {
-        status: 'ready',
-        riderId: '',
-        riderName: '',
-        updatedAt: nowIso,
-      };
-      await sqlPatchRiderAssignment(
-        assignment.id,
-        {...assignment, ...declinePatch},
-        declineOrderPatch,
-      );
-      void updateDoc(doc(db, 'riderAssignments', assignment.id), declinePatch).catch(() => {});
-      void updateDoc(doc(db, 'orders', assignment.orderId), declineOrderPatch).catch(() => {});
-      setAssignments((prev) =>
-        prev.map((a) => (a.id === assignment.id ? {...a, status: 'declined', declineReason: cleanReason, updatedAt: nowIso} : a)),
-      );
-      setDecliningTarget(null);
-      setDeclineReason('');
-      setSelectedId(null);
-      showToast('info', `Order ${assignment.orderNumber} declined and returned to Counter READY queue.`);
-    } catch (err) {
-      logFirestoreDiagnostic(OperationType.UPDATE, `riderAssignments/${assignment.id}`, err, {
-        assignmentRiderId: assignment.riderId,
-        currentUid: user.uid,
-        action: 'declined',
-      });
-      recordOpsError('rider_decline_assignment', err);
-      showToast('error', formatStaffFriendlyError(err, 'Unable to decline delivery.'));
-    } finally {
-      setBusyAction(null);
-    }
+    const declinePatch = {
+      status: 'declined' as const,
+      declineReason: cleanReason.slice(0, 300),
+      updatedAt: nowIso,
+    };
+    const declineOrderPatch = {
+      status: 'ready',
+      riderId: '',
+      riderName: '',
+      updatedAt: nowIso,
+    };
+
+    // 0ms optimistic UI & modal close
+    setAssignments((prev) =>
+      prev.map((a) => (a.id === assignment.id ? {...a, ...declinePatch} : a)),
+    );
+    setDecliningTarget(null);
+    setDeclineReason('');
+    setSelectedId(null);
+    setBusyAction(null);
+    showToast('info', `Order ${assignment.orderNumber} declined and returned to Counter READY queue.`);
+
+    void (async () => {
+      try {
+        await Promise.all([
+          sqlPatchRiderAssignment(
+            assignment.id,
+            {...assignment, ...declinePatch},
+            declineOrderPatch,
+          ),
+          setDoc(doc(db, 'riderAssignments', assignment.id), declinePatch, {merge: true}).catch(() => {}),
+          setDoc(doc(db, 'orders', assignment.orderId), declineOrderPatch, {merge: true}).catch(() => {}),
+        ]);
+      } catch (err) {
+        logFirestoreDiagnostic(OperationType.UPDATE, `riderAssignments/${assignment.id}`, err, {
+          assignmentRiderId: assignment.riderId,
+          currentUid: user.uid,
+          action: 'declined',
+        });
+        recordOpsError('rider_decline_assignment', err);
+        showToast('error', formatStaffFriendlyError(err, 'Unable to sync decline update.'));
+      }
+    })();
   };
 
   const handleTransitionStatus = async (
@@ -1567,71 +1671,58 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       await handleAcceptAssignment(assignment);
       return;
     }
-    setBusyAction(`${assignment.id}_${nextStatus}`);
+    const actionKey = `${assignment.id}_${nextStatus}`;
+    if (busyAction === actionKey) return;
+    setBusyAction(actionKey);
     const nowIso = new Date().toISOString();
     const eventId = `evt_rider_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
-    try {
-      // Build patches so both online writes and offline IndexedDB outbox stay identical (delivery status only)
-      const riderActor = user.email || profile.name || user.uid;
-      const built = buildRiderTransitionPatches({
-        assignment,
-        nextStatus,
-        nowIso,
-        riderActor,
-        eventId,
-        failureReason: options?.failureReason,
-        liveCoords,
-      });
-      const assignPatch = built.assignmentPatch;
-      const orderPatch = assignment.orderId ? built.orderPatch : null;
-      const trackingPatch = assignment.orderId ? built.trackingPatch : null;
-      const clearActiveOrderOnRider = built.clearActiveOrderOnRider;
+    const riderActor = user.email || profile.name || user.uid;
+    const built = buildRiderTransitionPatches({
+      assignment,
+      nextStatus,
+      nowIso,
+      riderActor,
+      eventId,
+      failureReason: options?.failureReason,
+      liveCoords,
+    });
+    const assignPatch = built.assignmentPatch;
+    const orderPatch = assignment.orderId ? built.orderPatch : null;
+    const trackingPatch = assignment.orderId ? built.trackingPatch : null;
+    const clearActiveOrderOnRider = built.clearActiveOrderOnRider;
 
-      // Notification to Admin & Counter
-      const notifTypeMap: Record<Exclude<typeof nextStatus, 'accepted'>, string> = {
-        arrived_restaurant: 'rider_arrived_restaurant',
-        picked_up: 'rider_picked_up',
-        arrived_customer: 'rider_arrived_customer',
-        delivered: 'rider_delivered',
-        failed: 'rider_delivery_issue',
-      };
-      const notifId = `notif_${eventId}`;
-      const notifPayload: Record<string, unknown> = {
-        id: notifId,
-        type: notifTypeMap[nextStatus],
-        title: `Order ${assignment.orderNumber || assignment.orderId} · ${nextStatus.replace(/_/g, ' ')}`.slice(0, 160),
-        message:
-          nextStatus === 'delivered'
-            ? `${profile.name} marked delivery order completed.`
-            : nextStatus === 'picked_up'
-              ? `${profile.name} picked up order — now On The Way.`
-              : nextStatus === 'failed'
-                ? `${profile.name} reported delivery issue (${String(assignPatch.failureReason || 'Unreachable')}).`
-                : `${profile.name} updated status to ${nextStatus.replace(/_/g, ' ')}.`,
-        orderId: assignment.orderId,
-        riderId: user.uid,
-        status: 'logged',
-        read: false,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
+    const notifTypeMap: Record<Exclude<typeof nextStatus, 'accepted'>, string> = {
+      arrived_restaurant: 'rider_arrived_restaurant',
+      picked_up: 'rider_picked_up',
+      arrived_customer: 'rider_arrived_customer',
+      delivered: 'rider_delivered',
+      failed: 'rider_delivery_issue',
+    };
+    const notifId = `notif_${eventId}`;
+    const notifPayload: Record<string, unknown> = {
+      id: notifId,
+      type: notifTypeMap[nextStatus],
+      title: `Order ${assignment.orderNumber || assignment.orderId} · ${nextStatus.replace(/_/g, ' ')}`.slice(0, 160),
+      message:
+        nextStatus === 'delivered'
+          ? `${profile.name} marked delivery order completed.`
+          : nextStatus === 'picked_up'
+            ? `${profile.name} picked up order — now On The Way.`
+            : nextStatus === 'failed'
+              ? `${profile.name} reported delivery issue (${String(assignPatch.failureReason || 'Unreachable')}).`
+              : `${profile.name} updated status to ${nextStatus.replace(/_/g, ' ')}.`,
+      orderId: assignment.orderId,
+      riderId: user.uid,
+      status: 'logged',
+      read: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
 
-      const queueOfflineTransition = async () => {
-        if (orderPatch && assignment.orderId) {
-          await putOutboxItem(
-            createOutboxRecord({
-              collectionName: 'orders',
-              entityId: assignment.orderId,
-              type: 'update',
-              payload: orderPatch,
-              sourcePortal: 'rider',
-              userId: user.uid,
-              idempotencyKey: `rider_order_${assignment.orderId}_${eventId}`,
-            }),
-          );
-        }
-        await putOutboxItem(
+    const queueOfflineTransition = async () => {
+      const queueJobs: Promise<unknown>[] = [
+        putOutboxItem(
           createOutboxRecord({
             collectionName: 'riderAssignments',
             entityId: assignment.id,
@@ -1641,21 +1732,8 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             userId: user.uid,
             idempotencyKey: `rider_assign_${assignment.id}_${eventId}`,
           }),
-        );
-        if (clearActiveOrderOnRider) {
-          await putOutboxItem(
-            createOutboxRecord({
-              collectionName: 'riders',
-              entityId: user.uid,
-              type: 'update',
-              payload: {activeOrderId: '', updatedAt: nowIso},
-              sourcePortal: 'rider',
-              userId: user.uid,
-              idempotencyKey: `rider_clear_${user.uid}_${eventId}`,
-            }),
-          );
-        }
-        await putOutboxItem(
+        ),
+        putOutboxItem(
           createOutboxRecord({
             collectionName: 'notifications',
             entityId: notifId,
@@ -1665,90 +1743,132 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             userId: user.uid,
             idempotencyKey: `rider_notif_${notifId}`,
           }),
-        );
-        // Optimistic local state update so Rider sees updated status & COD balance immediately offline
-        setAssignments((prev) => {
-          const updated = prev.map((a) =>
-            a.id === assignment.id ? ({...a, ...assignPatch} as RiderAssignment) : a,
-          );
-          void saveLocalCacheKv(`rider_assignments_${user.uid}`, updated);
-          return updated;
-        });
-        await refreshRiderPendingCount();
-      };
-
-      const currentlyOnline = typeof navigator === 'undefined' ? isOnlineNet : navigator.onLine;
-      if (!currentlyOnline) {
-        await queueOfflineTransition();
-        showToast(
-          'info',
-          `Saved offline (${nextStatus.replace(/_/g, ' ')}) — queued in IndexedDB and will auto-sync on reconnect.`,
-        );
-        setDeliveringTarget(null);
-        setFailingTarget(null);
-        return;
-      }
-
-      await sqlPatchRiderAssignment(
-        assignment.id,
-        {...assignment, ...assignPatch},
-        orderPatch || undefined,
-      );
-      void updateDoc(doc(db, 'riderAssignments', assignment.id), assignPatch).catch(() => {});
+        ),
+      ];
       if (orderPatch && assignment.orderId) {
-        void updateDoc(doc(db, 'orders', assignment.orderId), orderPatch).catch(() => {});
-      }
-      if (trackingPatch && assignment.orderId) {
-        void setDoc(doc(db, 'publicOrderTracking', assignment.orderId), trackingPatch, {
-          merge: true,
-        }).catch(() => {});
+        queueJobs.push(
+          putOutboxItem(
+            createOutboxRecord({
+              collectionName: 'orders',
+              entityId: assignment.orderId,
+              type: 'update',
+              payload: orderPatch,
+              sourcePortal: 'rider',
+              userId: user.uid,
+              idempotencyKey: `rider_order_${assignment.orderId}_${eventId}`,
+            }),
+          ),
+        );
       }
       if (clearActiveOrderOnRider) {
-        await updateDoc(doc(db, 'riders', user.uid), {activeOrderId: '', updatedAt: nowIso}).catch(() => {});
+        queueJobs.push(
+          putOutboxItem(
+            createOutboxRecord({
+              collectionName: 'riders',
+              entityId: user.uid,
+              type: 'update',
+              payload: {activeOrderId: '', updatedAt: nowIso},
+              sourcePortal: 'rider',
+              userId: user.uid,
+              idempotencyKey: `rider_clear_${user.uid}_${eventId}`,
+            }),
+          ),
+        );
       }
-      await setDoc(doc(db, 'notifications', notifId), notifPayload, {merge: true}).catch(() => {});
+      await Promise.allSettled(queueJobs);
+      await refreshRiderPendingCount().catch(() => {});
+    };
 
-      setAssignments((prev) =>
-        prev.map((item) =>
-          item.id === assignment.id ? ({...item, ...assignPatch} as RiderAssignment) : item,
-        ),
+    // 0ms optimistic local update + modal close
+    setAssignments((prev) => {
+      const updated = prev.map((item) =>
+        item.id === assignment.id ? ({...item, ...assignPatch} as RiderAssignment) : item,
       );
+      void saveLocalCacheKv(`rider_assignments_${user.uid}`, updated);
+      return updated;
+    });
+    setDeliveringTarget(null);
+    setFailingTarget(null);
 
-      // Stop live location sharing automatically when delivery completes or fails
-      const remainingActiveCount = activeAssignmentsRef.current.filter((a) => a.id !== assignment.id).length;
-      if (
-        shouldAutoStopRiderLiveSharing({
-          isLiveActive: isLiveSharing,
-          activeAssignmentCount: remainingActiveCount,
-          transitionedStatus: nextStatus,
-        })
-      ) {
-        setIsLiveSharing(false);
-        setGpsStatus('idle');
-        setLocationMode('stopped');
-      }
-
-      showToast(
-        'success',
-        nextStatus === 'delivered'
-          ? 'Delivery completed! Status updated in Admin.'
-          : nextStatus === 'picked_up'
-            ? 'Order picked up — now On The Way!'
-            : `Delivery status updated: ${nextStatus.replace(/_/g, ' ')}`,
-      );
-      setDeliveringTarget(null);
-      setFailingTarget(null);
-    } catch (err) {
-      logFirestoreDiagnostic(OperationType.UPDATE, `riderAssignments/${assignment.id}`, err, {
-        assignmentRiderId: assignment.riderId,
-        currentUid: user.uid,
-        nextStatus,
-      });
-      console.error('Status transition error:', err);
-      showToast('error', formatStaffFriendlyError(err, 'Failed to update delivery status.'));
-    } finally {
-      setBusyAction(null);
+    const remainingActiveCount = activeAssignmentsRef.current.filter((a) => a.id !== assignment.id).length;
+    if (
+      shouldAutoStopRiderLiveSharing({
+        isLiveActive: isLiveSharing,
+        activeAssignmentCount: remainingActiveCount,
+        transitionedStatus: nextStatus,
+      })
+    ) {
+      setIsLiveSharing(false);
+      setGpsStatus('idle');
+      setLocationMode('stopped');
     }
+
+    const currentlyOnline = typeof navigator === 'undefined' ? isOnlineNet : navigator.onLine;
+    if (!currentlyOnline) {
+      setBusyAction(null);
+      showToast(
+        'info',
+        `Saved offline (${nextStatus.replace(/_/g, ' ')}) — queued and will auto-sync on reconnect.`,
+      );
+      void queueOfflineTransition();
+      return;
+    }
+
+    showToast(
+      'success',
+      nextStatus === 'delivered'
+        ? 'Delivery completed! Status updated in Admin.'
+        : nextStatus === 'picked_up'
+          ? 'Order picked up — now On The Way!'
+          : `Delivery status updated: ${nextStatus.replace(/_/g, ' ')}`,
+    );
+    setBusyAction(null);
+
+    void (async () => {
+      try {
+        const mirrorJobs: Promise<unknown>[] = [
+          setDoc(doc(db, 'riderAssignments', assignment.id), assignPatch, {merge: true}).catch(() => {}),
+          setDoc(doc(db, 'notifications', notifId), notifPayload, {merge: true}).catch(() => {}),
+        ];
+        if (orderPatch && assignment.orderId) {
+          mirrorJobs.push(
+            setDoc(doc(db, 'orders', assignment.orderId), orderPatch, {merge: true}).catch(() => {}),
+          );
+        }
+        if (trackingPatch && assignment.orderId) {
+          mirrorJobs.push(
+            setDoc(doc(db, 'publicOrderTracking', assignment.orderId), trackingPatch, {
+              merge: true,
+            }).catch(() => {}),
+          );
+        }
+        if (clearActiveOrderOnRider) {
+          mirrorJobs.push(
+            updateDoc(doc(db, 'riders', user.uid), {activeOrderId: '', updatedAt: nowIso}).catch(() => {}),
+          );
+        }
+        const [sqlOk] = await Promise.all([
+          sqlPatchRiderAssignment(
+            assignment.id,
+            {...assignment, ...assignPatch},
+            orderPatch || undefined,
+          ),
+          ...mirrorJobs,
+        ]);
+        if (!sqlOk) {
+          await queueOfflineTransition();
+        }
+      } catch (err) {
+        logFirestoreDiagnostic(OperationType.UPDATE, `riderAssignments/${assignment.id}`, err, {
+          assignmentRiderId: assignment.riderId,
+          currentUid: user.uid,
+          nextStatus,
+        });
+        console.error('Status transition background sync error:', err);
+        await queueOfflineTransition();
+        showToast('info', 'Saved locally — queued for automatic cloud sync.');
+      }
+    })();
   };
 
   // Instant layout shell for returning approved Riders while role re-verifies in background
@@ -1770,8 +1890,15 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   // Phone-Only Primary Rider Login / Request Screen (NO Google Sign-In Required!)
   if (!user && !phoneSession) {
     return (
-      <div className="min-h-screen bg-[var(--ds-bg)] text-[var(--ds-text)] flex flex-col items-center justify-center p-4">
-        <div className="w-full max-w-md rounded-3xl bg-[var(--ds-surface)] border border-[var(--ds-border)] p-6 sm:p-7 space-y-5 shadow-xl">
+      <div className="staff-portal-root ds-glass-canvas min-h-screen text-[var(--ds-text)] flex flex-col justify-between p-4 sm:p-6">
+        <div className="w-full max-w-md mx-auto flex items-center justify-between gap-3 pt-1">
+          <PortalExitButton onClick={onBackToCustomer || onOpenCustomerMenu} compact />
+          <ThemeToggleButton
+            defaultMode="light"
+            className="ds-glass-btn inline-flex items-center justify-center w-9 h-9 rounded-xl text-[var(--ds-text)] cursor-pointer shrink-0"
+          />
+        </div>
+        <div className="w-full max-w-md mx-auto my-auto ds-glass-card rounded-3xl p-6 sm:p-7 space-y-5">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <img
@@ -1788,10 +1915,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 </p>
               </div>
             </div>
-            <ThemeToggleButton
-              defaultMode="light"
-              className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer shrink-0"
-            />
           </div>
 
           <form onSubmit={(e) => void handlePhoneRiderSubmit(e)} className="space-y-3.5" data-testid="rider-phone-form">
@@ -2106,48 +2229,49 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     );
   }
 
-  // Approved Rider Workspace (Outdoor Glare-Proof High-Contrast Partner Theme)
+  // Approved Rider Workspace (Adaptive Light & Dark Glassmorphism Theme)
   return (
-    <div className="min-h-screen bg-[#121212] text-white pb-20 relative overflow-x-hidden">
-      {/* Crisp High-Contrast Rider Header */}
-      <header className="sticky top-0 z-30 bg-[#1C1F26] border-b border-[#323846] px-3 sm:px-5 py-3 shadow-sm">
-        <div className="max-w-3xl mx-auto flex items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 min-w-0">
+    <div className="staff-portal-root ds-glass-canvas min-h-screen text-[var(--ds-text)] pb-20 relative overflow-x-hidden transition-colors duration-200">
+      {/* Glassmorphic High-Contrast Rider Header */}
+      <header className="sticky top-0 z-30 ds-glass-header border-b px-2.5 sm:px-5 py-2.5">
+        <div className="max-w-3xl mx-auto flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <PortalExitButton onClick={onBackToCustomer || onOpenCustomerMenu} compact />
             <div className="relative shrink-0">
               <img
                 src="./branding/rider/rider-icon-192.png"
                 alt="Dera Rider"
-                className="w-10 h-10 rounded-xl object-cover border border-[#323846] bg-[#121212]"
+                className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl object-cover border border-[var(--ds-border)] bg-[var(--ds-surface)]"
               />
               <span
-                className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[#1C1F26] ${
-                  activeProfile.isOnline ? 'bg-[#10B981]' : 'bg-zinc-500'
+                className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 sm:w-3 sm:h-3 rounded-full border-2 border-[var(--ds-surface-solid)] ${
+                  activeProfile.isOnline ? 'bg-emerald-500' : 'bg-slate-400'
                 }`}
               />
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="font-extrabold text-sm sm:text-base text-white truncate">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="font-extrabold text-xs sm:text-base text-[var(--ds-text)] truncate">
                   {activeProfile.name}
                 </span>
                 <span
-                  className={`px-2 py-0.5 rounded-lg text-[10px] font-black tracking-wider border shrink-0 ${
+                  className={`px-1.5 sm:px-2 py-0.5 rounded-lg text-[9px] sm:text-[10px] font-black tracking-wider border shrink-0 ${
                     activeProfile.isOnline
-                      ? 'bg-[#059669]/20 text-[#34D399] border-[#10B981]/60'
-                      : 'bg-[#262A33] text-zinc-300 border-[#3F4655]'
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                      : 'bg-[var(--ds-surface-2)] text-[var(--ds-text-muted)] border-[var(--ds-border)]'
                   }`}
                 >
                   {activeProfile.isOnline ? 'ONLINE' : 'OFFLINE'}
                 </span>
               </div>
-              <div className="text-[11px] font-medium text-zinc-300 flex items-center gap-1.5 truncate">
+              <div className="text-[10px] sm:text-[11px] font-medium text-[var(--ds-text-muted)] flex items-center gap-1.5 truncate">
                 <span
                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                     locationMode === 'error' || gpsStatus === 'error'
-                      ? 'bg-red-400'
+                      ? 'bg-red-500'
                       : isLiveSharing
-                        ? 'bg-[#10B981]'
-                        : 'bg-zinc-500'
+                        ? 'bg-emerald-500'
+                        : 'bg-slate-400'
                   }`}
                 />
                 <span className="truncate">
@@ -2163,34 +2287,25 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            <ThemeToggleButton
+              defaultMode="light"
+              className="ds-glass-btn inline-flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl text-[var(--ds-text)] cursor-pointer shrink-0"
+            />
             <button
               type="button"
               data-testid="rider-online-toggle-btn"
               disabled={busyAction === 'online'}
               onClick={() => void handleToggleOnline()}
-              className={`px-4 min-h-[44px] rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer border transition shrink-0 active:scale-[0.98] disabled:opacity-60 ${
+              className={`px-2.5 sm:px-4 min-h-[36px] sm:min-h-[40px] rounded-xl text-xs font-black flex items-center gap-1 sm:gap-1.5 cursor-pointer border transition shrink-0 active:scale-[0.98] disabled:opacity-60 ${
                 activeProfile.isOnline
-                  ? 'bg-[#059669] text-white border-[#10B981] hover:bg-[#047857]'
-                  : 'bg-[#262A33] text-white border-[#3F4655] hover:border-[#10B981]'
+                  ? 'bg-emerald-600 text-white border-emerald-500 hover:bg-emerald-700'
+                  : 'ds-glass-btn text-[var(--ds-text)] hover:border-emerald-500'
               }`}
             >
-              <Power className="w-4 h-4 shrink-0" />
+              <Power className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               <span>{busyAction === 'online' ? '...' : activeProfile.isOnline ? 'ON' : 'OFF'}</span>
             </button>
-
-            {(onSwitchPortal || onBackToCustomer || onOpenCustomerMenu) && (
-              <button
-                type="button"
-                data-testid="rider-switch-app-btn"
-                onClick={() => setPortalSwitcherOpen(true)}
-                title="Customer Menu & Switch App"
-                aria-label="Customer Menu & Switch App"
-                className="w-11 h-11 rounded-xl bg-[#262A33] border border-[#3F4655] text-white hover:bg-[#323846] flex items-center justify-center cursor-pointer shrink-0"
-              >
-                <LayoutGrid className="w-4 h-4" />
-              </button>
-            )}
 
             <button
               type="button"
@@ -2200,7 +2315,8 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 setConfirmDeleteProfile(false);
               }}
               title="Rider Profile, Bell Sound & Settings"
-              className="w-11 h-11 rounded-xl bg-[#262A33] border border-[#3F4655] text-white hover:bg-[#323846] flex items-center justify-center cursor-pointer shrink-0"
+              aria-label="Rider Profile and Settings"
+              className="ds-glass-btn w-9 h-9 sm:w-10 sm:h-10 rounded-xl text-[var(--ds-text)] flex items-center justify-center cursor-pointer shrink-0"
             >
               <UserIcon className="w-4 h-4" />
             </button>
@@ -2211,8 +2327,8 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       {/* Offline / Pending Sync Banner */}
       {!isOnlineNet ? (
         <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3">
-          <div className="rounded-2xl bg-[#2E2208] border border-amber-500/60 px-4 py-2.5 text-xs text-amber-100 flex items-center gap-2 font-semibold">
-            <WifiOff className="w-4 h-4 text-amber-300 shrink-0" />
+          <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/75 border border-amber-300 dark:border-amber-500/60 px-4 py-2.5 text-xs text-amber-950 dark:text-amber-100 flex items-center gap-2 font-semibold shadow-sm">
+            <WifiOff className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0" />
             <span>
               Offline Mode — {riderPendingSyncCount} update(s) saved safely and will sync when back online.
             </span>
@@ -2229,7 +2345,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         </div>
       ) : riderPendingSyncCount > 0 ? (
         <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3">
-          <div className="rounded-2xl bg-[#2E2208] border border-amber-500/50 px-4 py-2.5 text-xs text-amber-100 flex items-center justify-between gap-2 font-semibold">
+          <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/75 border border-amber-300 dark:border-amber-500/50 px-4 py-2.5 text-xs text-amber-950 dark:text-amber-100 flex items-center justify-between gap-2 font-semibold shadow-sm">
             <span>
               {riderSyncing
                 ? `Syncing ${riderPendingSyncCount} update(s)...`
@@ -2259,10 +2375,10 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           <div
             className={`rounded-2xl px-4 py-3 text-xs font-bold border shadow-lg ${
               toast.type === 'error'
-                ? 'bg-red-950 border-red-500/60 text-red-100'
+                ? 'bg-rose-50 dark:bg-red-950 border-rose-300 dark:border-red-500/60 text-rose-900 dark:text-red-100'
                 : toast.type === 'success'
-                  ? 'bg-emerald-950 border-emerald-500/60 text-emerald-100'
-                  : 'bg-[#1C1F26] border-[#F97316]/60 text-white'
+                  ? 'bg-emerald-50 dark:bg-emerald-950 border-emerald-300 dark:border-emerald-500/60 text-emerald-900 dark:text-emerald-100'
+                  : 'bg-[var(--ds-surface-solid)] border-[var(--ds-accent)]/60 text-[var(--ds-text)]'
             }`}
           >
             {toast.text}
@@ -2277,20 +2393,20 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           <button
             type="button"
             onClick={() => void handleEnableNotifications()}
-            className="w-full rounded-2xl bg-[#2E2208] border border-amber-500/60 px-4 py-3 text-left flex items-center justify-between gap-3 cursor-pointer hover:border-amber-400 transition"
+            className="w-full rounded-2xl bg-amber-50/90 dark:bg-amber-950/65 border border-amber-300 dark:border-amber-500/60 px-3.5 sm:px-4 py-3 text-left flex items-center justify-between gap-3 cursor-pointer hover:border-amber-400 transition shadow-sm"
           >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center shrink-0">
-                <BellRing className="w-5 h-5 text-amber-300" />
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center shrink-0">
+                <BellRing className="w-4 h-4 sm:w-5 sm:h-5 text-amber-700 dark:text-amber-300" />
               </div>
               <div className="min-w-0">
-                <div className="text-xs font-extrabold text-white">Enable Order Sound Alerts</div>
-                <div className="text-[11px] text-amber-100 leading-snug">
+                <div className="text-xs font-extrabold text-amber-950 dark:text-white">Enable Order Sound Alerts</div>
+                <div className="text-[11px] text-amber-800 dark:text-amber-100 leading-snug">
                   Tap Enable so new deliveries ring loudly on your phone.
                 </div>
               </div>
             </div>
-            <span className="min-h-[38px] px-4 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-black shrink-0 flex items-center">
+            <span className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black shrink-0 flex items-center">
               Enable
             </span>
           </button>
@@ -2303,36 +2419,36 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           <PortalAiChatBot
             portal="rider"
             mode="board"
-            theme="dark"
-            boardClassName="h-[calc(100dvh-154px)] min-h-[460px]"
+            theme="auto"
+            boardClassName="h-[calc(100dvh-168px)] min-h-[440px]"
             boardSummaryBar={
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   <span
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-extrabold ${
                       activeProfile.isOnline
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-zinc-700/60 text-zinc-300'
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-[var(--ds-surface)] text-[var(--ds-text-muted)] border border-[var(--ds-border)]'
                     }`}
                   >
                     <span
                       className={`w-2 h-2 rounded-full ${
-                        activeProfile.isOnline ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-400'
+                        activeProfile.isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
                       }`}
                     />
                     {activeProfile.isOnline ? 'ONLINE' : 'OFFLINE'}
                   </span>
-                  <span className="px-2 py-1 rounded-lg bg-[#262A33] text-zinc-200 font-bold">
+                  <span className="px-2 py-1 rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] text-[var(--ds-text)] font-bold">
                     {activeAssignments.length} Active
                   </span>
-                  <span className="px-2 py-1 rounded-lg bg-[#262A33] text-zinc-200 font-bold">
+                  <span className="px-2 py-1 rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] text-[var(--ds-text)] font-bold">
                     GPS: {isLiveSharing ? 'ON' : 'OFF'}
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => void handleToggleOnline()}
-                  className="px-2.5 py-1 rounded-lg bg-[#F97316] text-[#111827] font-extrabold text-[11px] cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] font-extrabold text-[11px] cursor-pointer"
                 >
                   {activeProfile.isOnline ? 'Go Offline' : 'Go Online'}
                 </button>
@@ -2446,8 +2562,8 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             }}
             className={`p-4 rounded-2xl border text-left transition-colors cursor-pointer ${
               activeTab === 'orders'
-                ? 'bg-[#059669] border-[#10B981] text-white shadow-lg shadow-emerald-950/40'
-                : 'bg-[#1C1F26] border-[#323846] text-white hover:border-[#10B981]/60'
+                ? 'bg-emerald-600 border-emerald-500 text-white shadow-lg shadow-emerald-900/20'
+                : 'ds-glass-card text-[var(--ds-text)] hover:border-emerald-500/60'
             }`}
           >
             <div className="flex items-center justify-between gap-2">
@@ -2472,8 +2588,8 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             }}
             className={`p-4 rounded-2xl border text-left transition-colors cursor-pointer ${
               activeTab === 'history'
-                ? 'bg-[#E64A19] border-[#F97316] text-white shadow-lg shadow-orange-950/40'
-                : 'bg-[#1C1F26] border-[#323846] text-white hover:border-[#F97316]/60'
+                ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white shadow-lg shadow-orange-900/20'
+                : 'ds-glass-card text-[var(--ds-text)] hover:border-[var(--ds-accent)]/60'
             }`}
           >
             <div className="flex items-center justify-between gap-2">
@@ -2490,24 +2606,24 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         </div>
 
         {/* Single Clean Location Sharing ON/OFF Card */}
-        <div className="rounded-2xl bg-[#1C1F26] border border-[#323846] p-4 space-y-3">
+        <div className="ds-glass-card rounded-2xl p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span
                   className={`w-2.5 h-2.5 rounded-full shrink-0 ${
                     isLiveSharing
-                      ? 'bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.85)] animate-pulse'
+                      ? 'bg-emerald-500 shadow-[0_0_12px_rgba(16,185,129,0.75)] animate-pulse'
                       : locationMode === 'error' || gpsStatus === 'error'
-                        ? 'bg-rose-400'
-                        : 'bg-slate-500'
+                        ? 'bg-rose-500'
+                        : 'bg-slate-400'
                   }`}
                 />
-                <span className="text-xs font-black uppercase tracking-wider text-white">
+                <span className="text-xs font-black uppercase tracking-wider text-[var(--ds-text)]">
                   {isLiveSharing ? 'GPS Live Sharing: ON' : 'Location Sharing: OFF'}
                 </span>
               </div>
-              <div className="text-[11px] text-slate-300 mt-0.5">
+              <div className="text-[11px] text-[var(--ds-text-muted)] mt-0.5">
                 {isLiveSharing
                   ? 'Sharing live position with Counter & Customer.'
                   : locationMode === 'single_snapshot'
@@ -2516,15 +2632,15 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
               <button
                 type="button"
                 disabled={locatingOnce}
                 onClick={() => void handleShareCurrentLocationOnce()}
                 data-testid="rider-share-location-btn"
-                className="min-h-[42px] px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                className="ds-glass-btn flex-1 sm:flex-initial min-h-[42px] px-3.5 rounded-xl text-[var(--ds-text)] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
-                <MapPin className="w-3.5 h-3.5 text-cyan-300" />
+                <MapPin className="w-3.5 h-3.5 text-[var(--ds-accent-text)]" />
                 <span>{locatingOnce ? 'Pinning...' : 'Send Pin'}</span>
               </button>
 
@@ -2533,7 +2649,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 disabled={locatingOnce}
                 onClick={() => void handleToggleLiveLocationSharing()}
                 data-testid="rider-live-toggle-btn"
-                className={`min-h-[44px] px-4 rounded-xl text-xs font-black inline-flex items-center gap-1.5 cursor-pointer border transition disabled:opacity-60 ${
+                className={`flex-1 sm:flex-initial min-h-[42px] px-4 rounded-xl text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer border transition disabled:opacity-60 ${
                   isLiveSharing
                     ? 'bg-[#059669] text-white border-[#10B981]'
                     : 'bg-[#E64A19] text-white border-[#F97316] hover:bg-[#D84315]'
@@ -2546,14 +2662,13 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           </div>
 
           {locationErrorMsg && (
-            <div className="rounded-xl bg-rose-950/70 border border-rose-400/50 px-3 py-2 text-xs text-rose-100 font-semibold">
+            <div className="rounded-xl bg-rose-50 dark:bg-rose-950/70 border border-rose-300 dark:border-rose-400/50 px-3 py-2 text-xs text-rose-900 dark:text-rose-100 font-semibold">
               {locationErrorMsg}
             </div>
           )}
 
           {isValidLatLng(liveCoords?.lat ?? activeProfile.lastLat, liveCoords?.lng ?? activeProfile.lastLng) && (
             <LocationShareControls
-              theme="dark"
               lat={liveCoords?.lat ?? activeProfile.lastLat}
               lng={liveCoords?.lng ?? activeProfile.lastLng}
               accuracyMeters={liveCoords?.accuracy ?? activeProfile.locationAccuracyMeters}
@@ -2579,33 +2694,33 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             <button
               type="button"
               onClick={() => setSelectedId(null)}
-              className="inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl bg-[#1C1F26] border border-[#323846] text-xs font-bold text-white hover:bg-[#262A33] cursor-pointer"
+              className="ds-glass-btn inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl text-xs font-bold text-[var(--ds-text)] cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
               <span>Back to Deliveries</span>
             </button>
 
-            <div className="rounded-2xl bg-[#1C1F26] border border-[#323846] p-4 sm:p-5 space-y-4">
+            <div className="ds-glass-card rounded-2xl p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
-                  <div className="text-xs font-mono font-black uppercase tracking-wider text-[#34D399] tabular-nums">
+                  <div className="text-xs font-mono font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-300 tabular-nums">
                     {selectedAssignment.orderNumber || selectedAssignment.orderId}
                   </div>
-                  <h2 className="text-xl font-black text-white mt-0.5">
+                  <h2 className="text-xl font-black text-[var(--ds-text)] mt-0.5">
                     {isRiderAuthorizedForCustomerDetails(selectedAssignment.status)
                       ? selectedAssignment.customerName || 'Customer'
                       : 'Pickup from Dera Shanwari'}
                   </h2>
-                  <div className="text-xs text-zinc-300">
+                  <div className="text-xs text-[var(--ds-text-muted)]">
                     Assigned {formatKarachiTime(selectedAssignment.assignedAt || selectedAssignment.updatedAt)}
                   </div>
                 </div>
-                <span className="inline-block px-3 py-1 rounded-lg text-[11px] font-black uppercase bg-[#262A33] text-[#FB923C] border border-[#F97316]/50">
+                <span className="inline-block px-3 py-1 rounded-lg text-[11px] font-black uppercase bg-[var(--ds-accent-soft)] text-[var(--ds-accent-text)] border border-[var(--ds-accent)]/40">
                   {String(selectedAssignment.status || 'assigned').replace(/_/g, ' ')}
                 </span>
               </div>
 
-              <div className="pt-2 border-t border-[#323846]">
+              <div className="pt-2 border-t border-[var(--ds-border)]">
                 <OrderTimeline
                   cancelled={selectedAssignment.status === 'failed' || selectedAssignment.status === 'cancelled'}
                   activeIndex={
@@ -2670,16 +2785,16 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                   </div>
 
                   {/* Delivery Address & Items */}
-                  <div className="rounded-xl bg-[#121212] border border-[#323846] p-3.5 space-y-2.5 text-xs">
-                    <div className="flex items-start gap-2.5 text-white">
-                      <MapPin className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                  <div className="rounded-xl bg-[var(--ds-surface-2)] border border-[var(--ds-border)] p-3.5 space-y-2.5 text-xs">
+                    <div className="flex items-start gap-2.5 text-[var(--ds-text)]">
+                      <MapPin className="w-4 h-4 text-[var(--ds-accent-text)] shrink-0 mt-0.5" />
                       <div>
-                        <div className="font-bold text-white">Delivery Address</div>
-                        <div className="text-slate-200 mt-0.5">
+                        <div className="font-bold text-[var(--ds-text)]">Delivery Address</div>
+                        <div className="text-[var(--ds-text-muted)] mt-0.5">
                           {selectedAssignment.deliveryAddress || 'Tap Open in Google Maps above'}
                         </div>
                         {selectedAssignment.deliveryInstructions && (
-                          <div className="text-amber-300 font-medium mt-1">
+                          <div className="text-amber-700 dark:text-amber-300 font-medium mt-1">
                             Note: {selectedAssignment.deliveryInstructions}
                           </div>
                         )}
@@ -2688,7 +2803,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
                     {isValidLatLng(selectedAssignment.deliveryLat, selectedAssignment.deliveryLng) && (
                       <LocationShareControls
-                        theme="dark"
                         compact
                         lat={selectedAssignment.deliveryLat}
                         lng={selectedAssignment.deliveryLng}
@@ -2701,11 +2815,11 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                     )}
 
                     {selectedAssignment.itemsSummary && (
-                      <div className="pt-2 border-t border-slate-800 flex items-start gap-2.5 text-white">
-                        <Package className="w-4 h-4 text-cyan-300 shrink-0 mt-0.5" />
+                      <div className="pt-2 border-t border-[var(--ds-border)] flex items-start gap-2.5 text-[var(--ds-text)]">
+                        <Package className="w-4 h-4 text-[var(--ds-accent-text)] shrink-0 mt-0.5" />
                         <div>
-                          <div className="font-bold text-white">Order Items</div>
-                          <div className="text-slate-200 mt-0.5">{selectedAssignment.itemsSummary}</div>
+                          <div className="font-bold text-[var(--ds-text)]">Order Items</div>
+                          <div className="text-[var(--ds-text-muted)] mt-0.5">{selectedAssignment.itemsSummary}</div>
                         </div>
                       </div>
                     )}
@@ -2713,7 +2827,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
                   {/* Direct Google Maps GPS Pin Card (No Embedded Map) */}
                   <LiveDeliveryMap
-                    theme="dark"
                     riderLat={liveCoords?.lat ?? selectedAssignment.riderLat ?? activeProfile.lastLat}
                     riderLng={liveCoords?.lng ?? selectedAssignment.riderLng ?? activeProfile.lastLng}
                     riderName={activeProfile.name}
@@ -2726,17 +2839,17 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                   />
                 </>
               ) : (
-                <div className="rounded-2xl bg-cyan-950/60 border border-cyan-400/40 p-4 space-y-2 text-xs text-cyan-50">
-                  <div className="font-extrabold text-white flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4 text-cyan-300" />
+                <div className="rounded-2xl bg-sky-50 dark:bg-cyan-950/60 border border-sky-200 dark:border-cyan-400/40 p-4 space-y-2 text-xs text-slate-800 dark:text-cyan-50">
+                  <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-cyan-300" />
                     <span>Customer Details Unlock After Accept</span>
                   </div>
-                  <p className="text-slate-200 leading-relaxed">
+                  <p className="text-slate-600 dark:text-slate-200 leading-relaxed">
                     Tap <strong>Accept &amp; Pick Up</strong> below to unlock the customer&apos;s phone number, address, and Google Maps pin.
                   </p>
                   {selectedAssignment.itemsSummary && (
-                    <div className="pt-2 border-t border-cyan-400/25 text-white">
-                      <span className="font-bold text-cyan-300">Items:</span>{' '}
+                    <div className="pt-2 border-t border-sky-200 dark:border-cyan-400/25 text-slate-900 dark:text-white">
+                      <span className="font-bold text-sky-700 dark:text-cyan-300">Items:</span>{' '}
                       {selectedAssignment.itemsSummary}
                     </div>
                   )}
@@ -2746,8 +2859,8 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               {/* Step-by-Step Delivery Action Buttons */}
               {!isTerminalStatus(selectedAssignment.status) && (
                 <div className="space-y-3 pt-1">
-                  <div className="rounded-xl border border-blue-500/40 bg-blue-950/30 px-4 py-2.5 text-center">
-                    <div className="text-xs font-bold text-blue-200 uppercase tracking-wide">
+                  <div className="rounded-xl border border-sky-300 dark:border-blue-500/40 bg-sky-50 dark:bg-blue-950/30 px-4 py-2.5 text-center">
+                    <div className="text-xs font-bold text-sky-900 dark:text-blue-200 uppercase tracking-wide">
                       Delivery Only Mode · Payment handled by Counter
                     </div>
                   </div>
@@ -2778,9 +2891,9 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                   )}
 
                   <div className="flex items-center justify-between gap-2 pt-1">
-                    <div className="text-xs text-slate-300 capitalize">
+                    <div className="text-xs text-[var(--ds-text-muted)] capitalize">
                       Status:{' '}
-                      <span className="text-white font-bold">
+                      <span className="text-[var(--ds-text)] font-bold">
                         {String(selectedAssignment.status || 'assigned').replace(/_/g, ' ')}
                       </span>
                     </div>
@@ -2821,13 +2934,13 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           /* ACTIVE DELIVERIES LIST */
           <div className="space-y-3">
             {activeAssignments.length === 0 ? (
-              <div className="rounded-2xl bg-[#1C1F26] border border-[#323846] p-10 text-center space-y-2.5">
-                <div className="w-12 h-12 rounded-xl bg-[#059669]/15 border border-[#10B981]/40 text-[#34D399] flex items-center justify-center mx-auto">
+              <div className="ds-glass-card rounded-2xl p-10 text-center space-y-2.5">
+                <div className="w-12 h-12 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 flex items-center justify-center mx-auto">
                   <Truck className="w-6 h-6" />
                 </div>
-                <div className="text-base font-extrabold text-white">No active deliveries right now</div>
-                <p className="text-xs text-zinc-300 max-w-sm mx-auto leading-relaxed">
-                  Keep your status <strong className="text-[#34D399]">ON</strong>. New assignments from Counter will appear here with sound alert.
+                <div className="text-base font-extrabold text-[var(--ds-text)]">No active deliveries right now</div>
+                <p className="text-xs text-[var(--ds-text-muted)] max-w-sm mx-auto leading-relaxed">
+                  Keep your status <strong className="text-emerald-700 dark:text-emerald-300">ON</strong>. New assignments from Counter will appear here with sound alert.
                 </p>
               </div>
             ) : (
@@ -2838,29 +2951,29 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                     key={a.id}
                     type="button"
                     onClick={() => setSelectedId(a.id)}
-                    className="w-full text-left rounded-2xl bg-[#1C1F26] hover:bg-[#262A33] border border-[#323846] hover:border-[#10B981] p-4 space-y-2.5 transition cursor-pointer active:scale-[0.99]"
+                    className="w-full text-left ds-glass-card rounded-2xl hover:border-emerald-500 p-4 space-y-2.5 transition cursor-pointer active:scale-[0.99]"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono text-xs font-black text-[#34D399] tabular-nums">
+                          <span className="font-mono text-xs font-black text-emerald-700 dark:text-emerald-300 tabular-nums">
                             {a.orderNumber || a.orderId}
                           </span>
-                          <span className="px-2 py-0.5 rounded-lg text-[10px] font-black uppercase bg-[#262A33] text-[#FB923C] border border-[#F97316]/50">
+                          <span className="px-2 py-0.5 rounded-lg text-[10px] font-black uppercase bg-[var(--ds-accent-soft)] text-[var(--ds-accent-text)] border border-[var(--ds-accent)]/40">
                             {String(a.status || 'assigned').replace(/_/g, ' ')}
                           </span>
                         </div>
-                        <div className="text-base font-black text-white mt-1">
+                        <div className="text-base font-black text-[var(--ds-text)] mt-1">
                           {unlocked ? a.customerName || 'Customer' : 'Pickup · Dera Shanwari Counter'}
                         </div>
                       </div>
-                      <div className="text-right text-[11px] text-slate-300 font-mono">
+                      <div className="text-right text-[11px] text-[var(--ds-text-muted)] font-mono">
                         {formatKarachiTime(a.assignedAt || a.updatedAt)}
                       </div>
                     </div>
 
-                    <div className="flex items-start gap-2 text-xs text-slate-200">
-                      <MapPin className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                    <div className="flex items-start gap-2 text-xs text-[var(--ds-text-muted)]">
+                      <MapPin className="w-4 h-4 text-[var(--ds-accent-text)] shrink-0 mt-0.5" />
                       <span className="line-clamp-2">
                         {unlocked
                           ? a.deliveryAddress || 'Tap to open Customer Google Maps Pin'
@@ -2868,10 +2981,10 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                       </span>
                     </div>
 
-                    <div className="flex items-center justify-between pt-1 text-xs font-black text-emerald-300">
+                    <div className="flex items-center justify-between pt-1 text-xs font-black text-emerald-700 dark:text-emerald-300">
                       <span>{unlocked ? 'Open Delivery →' : 'Accept & Pick Up →'}</span>
                       {unlocked && a.customerPhone && (
-                        <span className="text-cyan-200 font-mono">{a.customerPhone}</span>
+                        <span className="text-sky-700 dark:text-cyan-200 font-mono">{a.customerPhone}</span>
                       )}
                     </div>
                   </button>
@@ -2882,18 +2995,18 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         ) : (
           /* DELIVERY HISTORY TAB */
           <div className="space-y-3" data-testid="rider-delivery-history-tab">
-            <div className="rounded-2xl bg-slate-900/80 backdrop-blur-xl border border-cyan-400/35 px-4 py-3 flex items-center justify-between text-xs">
+            <div className="ds-glass-card rounded-2xl px-4 py-3 flex items-center justify-between text-xs">
               <div>
-                <div className="font-extrabold text-white">Delivery History</div>
-                <div className="text-[11px] text-slate-300">Completed &amp; past deliveries</div>
+                <div className="font-extrabold text-[var(--ds-text)]">Delivery History</div>
+                <div className="text-[11px] text-[var(--ds-text-muted)]">Completed &amp; past deliveries</div>
               </div>
-              <span className="px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 font-black">
+              <span className="px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 font-black">
                 {completedDeliveryCount} Delivered
               </span>
             </div>
 
             {recentHistory.length === 0 ? (
-              <div className="rounded-3xl bg-slate-900/75 backdrop-blur-xl border border-slate-700/70 p-8 text-center text-xs text-slate-300">
+              <div className="ds-glass-card rounded-3xl p-8 text-center text-xs text-[var(--ds-text-muted)]">
                 No completed deliveries recorded yet.
               </div>
             ) : (
@@ -2901,36 +3014,36 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 {recentHistory.map((h) => (
                   <div
                     key={h.id}
-                    className="rounded-2xl bg-slate-900/80 backdrop-blur-xl border border-slate-700/70 p-4 space-y-1.5 text-xs"
+                    className="ds-glass-card rounded-2xl p-4 space-y-1.5 text-xs"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-mono font-black text-white">{h.orderNumber || h.orderId}</span>
+                        <span className="font-mono font-black text-[var(--ds-text)]">{h.orderNumber || h.orderId}</span>
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase border ${
                             h.status === 'delivered'
-                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50'
-                              : 'bg-rose-500/20 text-rose-300 border-rose-400/50'
+                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                              : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40'
                           }`}
                         >
                           {h.status}
                         </span>
                       </div>
-                      <span className="text-[11px] text-slate-300 font-mono">
+                      <span className="text-[11px] text-[var(--ds-text-muted)] font-mono">
                         {formatKarachiTime(h.deliveredAt || h.failedAt || h.declinedAt || h.updatedAt)}
                       </span>
                     </div>
                     {h.customerName && (
-                      <div className="text-white font-bold">{h.customerName}</div>
+                      <div className="text-[var(--ds-text)] font-bold">{h.customerName}</div>
                     )}
                     {h.deliveryAddress && (
-                      <div className="text-[11px] text-slate-300 flex items-start gap-1.5">
-                        <MapPin className="w-3.5 h-3.5 text-amber-300 shrink-0 mt-0.5" />
+                      <div className="text-[11px] text-[var(--ds-text-muted)] flex items-start gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-[var(--ds-accent-text)] shrink-0 mt-0.5" />
                         <span>{h.deliveryAddress}</span>
                       </div>
                     )}
                     {h.failureReason && (
-                      <div className="text-[11px] text-rose-300 font-semibold">Issue: {h.failureReason}</div>
+                      <div className="text-[11px] text-rose-600 dark:text-rose-300 font-semibold">Issue: {h.failureReason}</div>
                     )}
                   </div>
                 ))}
@@ -2945,7 +3058,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       {/* Fixed Bottom Navigation Bar: DELIVERIES | AI CHAT | HISTORY */}
       <nav
         aria-label="Rider bottom navigation"
-        className="fixed bottom-0 inset-x-0 z-40 bg-[#12141A]/95 backdrop-blur-md border-t border-[#323846] pb-safe"
+        className="fixed bottom-0 inset-x-0 z-40 ds-glass-header border-t pb-safe"
         style={{paddingBottom: 'env(safe-area-inset-bottom, 0px)'}}
       >
         <div className="max-w-3xl mx-auto grid grid-cols-3 h-16 px-2">
@@ -2956,7 +3069,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               setSelectedId(null);
             }}
             className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold tracking-wider cursor-pointer transition ${
-              activeTab === 'orders' ? 'text-[#10B981]' : 'text-zinc-400 hover:text-white'
+              activeTab === 'orders' ? 'text-emerald-600 dark:text-emerald-400' : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)]'
             }`}
           >
             {activeTab === 'orders' && (
@@ -2981,11 +3094,11 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               setSelectedId(null);
             }}
             className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold tracking-wider cursor-pointer transition ${
-              activeTab === 'ai_chat' ? 'text-[#F97316]' : 'text-zinc-400 hover:text-white'
+              activeTab === 'ai_chat' ? 'text-[var(--ds-accent-text)]' : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)]'
             }`}
           >
             {activeTab === 'ai_chat' && (
-              <span className="absolute top-0 inset-x-6 h-0.5 rounded-full bg-[#F97316]" />
+              <span className="absolute top-0 inset-x-6 h-0.5 rounded-full bg-[var(--ds-accent)]" />
             )}
             <Sparkles className="w-5 h-5" />
             <span>AI CHAT</span>
@@ -2998,11 +3111,11 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               setSelectedId(null);
             }}
             className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold tracking-wider cursor-pointer transition ${
-              activeTab === 'history' ? 'text-[#FB923C]' : 'text-zinc-400 hover:text-white'
+              activeTab === 'history' ? 'text-[var(--ds-accent-text)]' : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)]'
             }`}
           >
             {activeTab === 'history' && (
-              <span className="absolute top-0 inset-x-6 h-0.5 rounded-full bg-[#FB923C]" />
+              <span className="absolute top-0 inset-x-6 h-0.5 rounded-full bg-[var(--ds-accent)]" />
             )}
             <Clock className="w-5 h-5" />
             <span>HISTORY</span>
@@ -3014,14 +3127,14 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       {deliveringTarget && (() => {
         const payInfo = getRiderPaymentDisplay(deliveringTarget);
         return (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="max-w-sm w-full rounded-3xl bg-slate-900 border border-emerald-400/50 p-5 space-y-4 shadow-[0_0_40px_rgba(16,185,129,0.2)]">
-              <h3 className="text-lg font-black text-white">Confirm Delivery</h3>
-              <p className="text-xs text-slate-200">
-                Mark order <strong className="text-emerald-300">{deliveringTarget.orderNumber || deliveringTarget.orderId}</strong> for{' '}
-                <strong className="text-white">{deliveringTarget.customerName || 'Customer'}</strong> as delivered?
+          <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="max-w-sm w-full rounded-3xl bg-[var(--ds-surface-solid)] border border-[var(--ds-border)] text-[var(--ds-text)] p-5 space-y-4 shadow-2xl">
+              <h3 className="text-lg font-black">Confirm Delivery</h3>
+              <p className="text-xs text-[var(--ds-text-muted)]">
+                Mark order <strong className="text-emerald-700 dark:text-emerald-300">{deliveringTarget.orderNumber || deliveringTarget.orderId}</strong> for{' '}
+                <strong className="text-[var(--ds-text)]">{deliveringTarget.customerName || 'Customer'}</strong> as delivered?
               </p>
-              <div className="rounded-xl bg-emerald-950/60 border border-emerald-400/50 p-3 text-xs text-emerald-100">
+              <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-400/50 p-3 text-xs text-emerald-900 dark:text-emerald-100">
                 Order delivery status will update automatically for Counter and Admin.
               </div>
 
@@ -3029,7 +3142,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 <button
                   type="button"
                   onClick={() => setDeliveringTarget(null)}
-                  className="flex-1 h-11 rounded-xl bg-slate-800 border border-slate-600 text-white text-xs font-bold cursor-pointer"
+                  className="ds-glass-btn flex-1 h-11 rounded-xl text-[var(--ds-text)] text-xs font-bold cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -3037,7 +3150,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                   type="button"
                   disabled={Boolean(busyAction)}
                   onClick={() => void handleTransitionStatus(deliveringTarget, 'delivered')}
-                  className="flex-1 h-11 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-black cursor-pointer disabled:opacity-50"
+                  className="flex-1 h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black cursor-pointer disabled:opacity-50"
                 >
                   {busyAction ? 'Saving...' : 'Confirm Delivered'}
                 </button>
@@ -3049,21 +3162,21 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
       {/* Report Issue Modal */}
       {failingTarget && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="max-w-sm w-full rounded-3xl bg-slate-900 border border-rose-400/50 p-5 space-y-4">
-            <h3 className="text-lg font-black text-white">Report Delivery Issue</h3>
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="max-w-sm w-full rounded-3xl bg-[var(--ds-surface-solid)] border border-[var(--ds-border)] text-[var(--ds-text)] p-5 space-y-4 shadow-2xl">
+            <h3 className="text-lg font-black">Report Delivery Issue</h3>
             <textarea
               value={failReason}
               onChange={(e) => setFailReason(e.target.value)}
               rows={3}
               placeholder="e.g. Customer phone powered off / wrong address..."
-              className="w-full px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white"
+              className="w-full px-3 py-2.5 rounded-xl bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-xs text-[var(--ds-text)]"
             />
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setFailingTarget(null)}
-                className="flex-1 h-11 rounded-xl bg-slate-800 border border-slate-600 text-white text-xs font-bold cursor-pointer"
+                className="ds-glass-btn flex-1 h-11 rounded-xl text-[var(--ds-text)] text-xs font-bold cursor-pointer"
               >
                 Cancel
               </button>
@@ -3075,7 +3188,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                     failureReason: failReason.trim(),
                   })
                 }
-                className="flex-1 h-11 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-black cursor-pointer disabled:opacity-50"
+                className="flex-1 h-11 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black cursor-pointer disabled:opacity-50"
               >
                 Submit Issue
               </button>
@@ -3086,24 +3199,24 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
       {/* Decline Assignment Modal */}
       {decliningTarget && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="max-w-sm w-full rounded-3xl bg-slate-900 border border-rose-400/50 p-5 space-y-4">
-            <h3 className="text-lg font-black text-white">Decline Assignment</h3>
-            <p className="text-xs text-slate-200">
-              Order <strong>{decliningTarget.orderNumber}</strong> will return to Counter for reassignment.
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="max-w-sm w-full rounded-3xl bg-[var(--ds-surface-solid)] border border-[var(--ds-border)] text-[var(--ds-text)] p-5 space-y-4 shadow-2xl">
+            <h3 className="text-lg font-black">Decline Assignment</h3>
+            <p className="text-xs text-[var(--ds-text-muted)]">
+              Order <strong className="text-[var(--ds-text)]">{decliningTarget.orderNumber}</strong> will return to Counter for reassignment.
             </p>
             <textarea
               value={declineReason}
               onChange={(e) => setDeclineReason(e.target.value)}
               rows={3}
               placeholder="Reason (e.g. Bike issue / Too far) *"
-              className="w-full px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-white"
+              className="w-full px-3 py-2.5 rounded-xl bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-xs text-[var(--ds-text)]"
             />
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setDecliningTarget(null)}
-                className="flex-1 h-11 rounded-xl bg-slate-800 border border-slate-600 text-white text-xs font-bold cursor-pointer"
+                className="ds-glass-btn flex-1 h-11 rounded-xl text-[var(--ds-text)] text-xs font-bold cursor-pointer"
               >
                 Cancel
               </button>
@@ -3111,7 +3224,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 type="button"
                 disabled={Boolean(busyAction) || declineReason.trim().length < 3}
                 onClick={() => void handleDeclineAssignment(decliningTarget, declineReason)}
-                className="flex-1 h-11 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-black cursor-pointer disabled:opacity-50"
+                className="flex-1 h-11 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black cursor-pointer disabled:opacity-50"
               >
                 Confirm Decline
               </button>
@@ -3123,7 +3236,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       {/* Rider Profile, Bell Sound, Notifications & Controls Menu Modal */}
       {profileModalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
           onClick={() => {
             setProfileModalOpen(false);
             setConfirmDeleteProfile(false);
@@ -3131,16 +3244,16 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-slate-900 border border-cyan-400/40 rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-[0_0_40px_rgba(34,211,238,0.2)] max-h-[90vh] overflow-y-auto"
+            className="w-full max-w-md bg-[var(--ds-surface-solid)] border border-[var(--ds-border)] text-[var(--ds-text)] rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-cyan-500/20 border border-cyan-400/50 flex items-center justify-center text-cyan-300">
+                <div className="w-9 h-9 rounded-xl bg-[var(--ds-accent-soft)] border border-[var(--ds-accent)]/40 flex items-center justify-center text-[var(--ds-accent-text)]">
                   <UserIcon className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-base font-black text-white">{activeProfile.name}</h3>
-                  <div className="text-[11px] font-mono text-emerald-300">{activeProfile.phone}</div>
+                  <h3 className="text-base font-black">{activeProfile.name}</h3>
+                  <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300">{activeProfile.phone}</div>
                 </div>
               </div>
               <button
@@ -3149,26 +3262,26 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                   setProfileModalOpen(false);
                   setConfirmDeleteProfile(false);
                 }}
-                className="w-9 h-9 rounded-xl bg-slate-800 border border-slate-600 text-slate-200 hover:text-white flex items-center justify-center cursor-pointer"
+                className="ds-glass-btn w-9 h-9 rounded-xl text-[var(--ds-text)] flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="rounded-2xl bg-slate-900/80 border border-slate-700/70 p-3.5 space-y-2 text-xs">
+            <div className="rounded-2xl bg-[var(--ds-surface-2)] border border-[var(--ds-border)] p-3.5 space-y-2 text-xs">
               <div className="flex justify-between">
-                <span className="text-slate-300">Vehicle</span>
-                <span className="font-bold text-white">
+                <span className="text-[var(--ds-text-muted)]">Vehicle</span>
+                <span className="font-bold">
                   {activeProfile.vehicleType || 'Bike'} · {activeProfile.plateNumber || '—'}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-300">Account</span>
-                <span className="text-white">{user?.email || 'Phone Login'}</span>
+                <span className="text-[var(--ds-text-muted)]">Account</span>
+                <span>{user?.email || 'Phone Login'}</span>
               </div>
               <div className="flex justify-between items-center">
-                <span className="text-slate-300">Status</span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-500/20 border border-emerald-400/50 text-emerald-300">
+                <span className="text-[var(--ds-text-muted)]">Status</span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300">
                   {activeProfile.status}
                 </span>
               </div>
@@ -3186,9 +3299,9 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                       if (onSwitchPortal) onSwitchPortal('customer');
                       else (onBackToCustomer || onOpenCustomerMenu)?.();
                     }}
-                    className="h-11 px-3 rounded-2xl bg-emerald-500/15 border border-emerald-400/50 hover:bg-emerald-500/25 text-emerald-100 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="h-11 px-3 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-100 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <Store className="w-4 h-4 text-emerald-300 shrink-0" />
+                    <Store className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" />
                     <span className="truncate">Customer Menu</span>
                   </button>
                   <button
@@ -3197,9 +3310,9 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                       setProfileModalOpen(false);
                       setPortalSwitcherOpen(true);
                     }}
-                    className="h-11 px-3 rounded-2xl bg-cyan-500/15 border border-cyan-400/50 hover:bg-cyan-500/25 text-cyan-100 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="h-11 px-3 rounded-2xl ds-glass-btn text-[var(--ds-text)] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <LayoutGrid className="w-4 h-4 text-cyan-300 shrink-0" />
+                    <LayoutGrid className="w-4 h-4 text-[var(--ds-accent-text)] shrink-0" />
                     <span className="truncate">Switch App</span>
                   </button>
                 </div>
@@ -3212,13 +3325,13 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                   setProfileModalOpen(false);
                   setSoundPickerOpen(true);
                 }}
-                className="w-full h-12 px-4 rounded-2xl bg-slate-900/90 border border-amber-400/40 hover:border-amber-300 text-white font-bold text-xs flex items-center justify-between gap-2 cursor-pointer"
+                className="ds-glass-btn w-full h-12 px-4 rounded-2xl text-[var(--ds-text)] font-bold text-xs flex items-center justify-between gap-2 cursor-pointer"
               >
                 <span className="flex items-center gap-2.5">
-                  <Volume2 className="w-4 h-4 text-amber-300" />
+                  <Volume2 className="w-4 h-4 text-amber-600 dark:text-amber-300" />
                   <span>Alert Bell Sound</span>
                 </span>
-                <span className="text-[11px] font-semibold text-amber-300">Choose</span>
+                <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">Choose</span>
               </button>
 
               <button
@@ -3228,19 +3341,19 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                   setProfileModalOpen(false);
                   setNotificationsModalOpen(true);
                 }}
-                className="w-full h-12 px-4 rounded-2xl bg-slate-900/90 border border-cyan-400/40 hover:border-cyan-300 text-white font-bold text-xs flex items-center justify-between gap-2 cursor-pointer"
+                className="ds-glass-btn w-full h-12 px-4 rounded-2xl text-[var(--ds-text)] font-bold text-xs flex items-center justify-between gap-2 cursor-pointer"
               >
                 <span className="flex items-center gap-2.5">
                   {notifPerm === 'granted' ? (
-                    <BellRing className="w-4 h-4 text-emerald-300" />
+                    <BellRing className="w-4 h-4 text-emerald-600 dark:text-emerald-300" />
                   ) : (
-                    <Bell className="w-4 h-4 text-cyan-300" />
+                    <Bell className="w-4 h-4 text-sky-600 dark:text-cyan-300" />
                   )}
                   <span>Notifications</span>
                 </span>
                 <span
                   className={`text-[11px] font-bold ${
-                    notifPerm === 'granted' ? 'text-emerald-300' : 'text-amber-300'
+                    notifPerm === 'granted' ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'
                   }`}
                 >
                   {notifPerm === 'granted' ? 'Active' : 'Setup'}
@@ -3250,31 +3363,31 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               <button
                 type="button"
                 onClick={() => void flushRiderOutbox(true)}
-                className="w-full h-12 px-4 rounded-2xl bg-slate-900/90 border border-slate-700 hover:border-emerald-400/50 text-white font-bold text-xs flex items-center justify-between gap-2 cursor-pointer"
+                className="ds-glass-btn w-full h-12 px-4 rounded-2xl text-[var(--ds-text)] font-bold text-xs flex items-center justify-between gap-2 cursor-pointer"
               >
                 <span className="flex items-center gap-2.5">
                   {riderSyncing ? (
-                    <RefreshCw className="w-4 h-4 text-cyan-300 animate-spin" />
+                    <RefreshCw className="w-4 h-4 text-sky-600 dark:text-cyan-300 animate-spin" />
                   ) : isOnlineNet ? (
-                    <Wifi className="w-4 h-4 text-emerald-300" />
+                    <Wifi className="w-4 h-4 text-emerald-600 dark:text-emerald-300" />
                   ) : (
-                    <WifiOff className="w-4 h-4 text-amber-300" />
+                    <WifiOff className="w-4 h-4 text-amber-600 dark:text-amber-300" />
                   )}
                   <span>Sync Status</span>
                 </span>
-                <span className="text-[11px] font-semibold text-slate-300">{riderSyncBadge.label}</span>
+                <span className="text-[11px] font-semibold text-[var(--ds-text-muted)]">{riderSyncBadge.label}</span>
               </button>
             </div>
 
             {!confirmDeleteProfile ? (
-              <div className="space-y-2 pt-2 border-t border-slate-800">
+              <div className="space-y-2 pt-2 border-t border-[var(--ds-border)]">
                 <button
                   type="button"
                   onClick={() => {
                     setProfileModalOpen(false);
                     void handleManualSignOut();
                   }}
-                  className="w-full h-11 rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                  className="ds-glass-btn w-full h-11 rounded-2xl text-[var(--ds-text)] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <LogOut className="w-4 h-4" />
                   <span>Sign Out</span>
@@ -3282,23 +3395,23 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 <button
                   type="button"
                   onClick={() => setConfirmDeleteProfile(true)}
-                  className="w-full h-11 rounded-2xl bg-rose-950/60 border border-rose-400/50 hover:bg-rose-900/60 text-rose-200 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full h-11 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-400/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-200 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4" />
                   <span>Delete My Profile</span>
                 </button>
               </div>
             ) : (
-              <div className="rounded-2xl bg-rose-950/70 border border-rose-400/60 p-3.5 space-y-3 text-xs">
-                <div className="font-bold text-rose-100">Permanently Delete Account?</div>
-                <p className="text-[11px] text-rose-200/90 leading-relaxed">
+              <div className="rounded-2xl bg-rose-50 dark:bg-rose-950/70 border border-rose-300 dark:border-rose-400/60 p-3.5 space-y-3 text-xs">
+                <div className="font-bold text-rose-900 dark:text-rose-100">Permanently Delete Account?</div>
+                <p className="text-[11px] text-rose-700 dark:text-rose-200/90 leading-relaxed">
                   This removes your rider account from Dera Shanwari immediately.
                 </p>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => setConfirmDeleteProfile(false)}
-                    className="h-10 rounded-xl bg-slate-800 text-white font-bold text-xs cursor-pointer"
+                    className="ds-glass-btn h-10 rounded-xl text-[var(--ds-text)] font-bold text-xs cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -3338,22 +3451,22 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       {/* Rider Push Notification Settings Modal */}
       {notificationsModalOpen && (profile || phoneSession) && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4"
           onClick={() => setNotificationsModalOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg max-h-[90vh] rounded-t-3xl sm:rounded-3xl bg-slate-900 border border-cyan-400/40 flex flex-col overflow-hidden"
+            className="w-full max-w-lg max-h-[90vh] rounded-t-3xl sm:rounded-3xl bg-[var(--ds-surface-solid)] border border-[var(--ds-border)] text-[var(--ds-text)] flex flex-col overflow-hidden shadow-2xl"
           >
-            <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-800">
-              <div className="flex items-center gap-2 text-white">
-                <Bell className="w-4 h-4 text-amber-300" />
+            <div className="flex items-center justify-between px-4 py-3.5 border-b border-[var(--ds-border)]">
+              <div className="flex items-center gap-2">
+                <Bell className="w-4 h-4 text-[var(--ds-accent-text)]" />
                 <h3 className="text-sm font-extrabold">Order Alerts</h3>
               </div>
               <button
                 type="button"
                 onClick={() => setNotificationsModalOpen(false)}
-                className="w-8 h-8 rounded-xl bg-slate-900 border border-slate-700 text-slate-200 flex items-center justify-center cursor-pointer"
+                className="ds-glass-btn w-8 h-8 rounded-xl text-[var(--ds-text)] flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -3362,7 +3475,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               <NotificationSettingsPanel
                 portal="rider"
                 riderId={activeProfile.id}
-                theme="dark"
                 onStatusChange={(st) => {
                   setNotifPerm(st.permission);
                   setFcmStatus(st.tokenRegistered && st.fcmPushConfigured && st.enabled ? 'active' : 'fallback');
@@ -3383,7 +3495,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       <PortalSwitcherModal
         open={portalSwitcherOpen}
         currentPortal="rider"
-        tone="dark-glass"
+        tone="default"
         onClose={() => setPortalSwitcherOpen(false)}
         onSelectPortal={(portal) => {
           if (onSwitchPortal) onSwitchPortal(portal);

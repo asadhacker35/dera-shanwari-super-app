@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   buildPrintOnceKey,
   hasSlipPrintedOnce,
+  isOrderSlipPrinted,
   markSlipPrintedOnce,
   shouldBlockDuplicatePrint,
 } from '../../src/lib/printOnceGuard.ts';
@@ -67,6 +68,74 @@ test('printOnceGuard blocks rev 1 reprint when customerPrintCount > 0 unless exp
   assert.equal(shouldBlockDuplicatePrint({target, customerPrintCount: 1, storage}), true);
   assert.equal(
     shouldBlockDuplicatePrint({target, customerPrintCount: 1, explicitReprint: true, storage}),
+    false,
+  );
+});
+
+test('isOrderSlipPrinted unlocks Bill Printed and KOT Printed immediately when new items bump orderRevision', () => {
+  const storage = createMemoryStorage();
+  const orderId = 'ord-table-4';
+
+  // Rev 1: both slips printed
+  markSlipPrintedOnce({orderId, slipType: 'kitchen', orderRevision: 1}, storage);
+  markSlipPrintedOnce({orderId, slipType: 'bill', orderRevision: 1}, storage);
+
+  assert.equal(
+    isOrderSlipPrinted({
+      orderId,
+      slipType: 'kitchen',
+      orderRevision: 1,
+      kitchenPrintCount: 1,
+      kitchenPrintedRevision: 1,
+      storage,
+    }),
+    true,
+  );
+  assert.equal(
+    isOrderSlipPrinted({
+      orderId,
+      slipType: 'bill',
+      orderRevision: 1,
+      customerPrintCount: 1,
+      customerPrintedRevision: 1,
+      storage,
+    }),
+    true,
+  );
+
+  // Add new item -> orderRevision increments to 2 -> BOTH Kitchen KOT and Print Bill unlock!
+  assert.equal(
+    isOrderSlipPrinted({
+      orderId,
+      slipType: 'kitchen',
+      orderRevision: 2,
+      kitchenPrintCount: 1,
+      kitchenPrintedRevision: 1,
+      storage,
+    }),
+    false,
+  );
+  assert.equal(
+    isOrderSlipPrinted({
+      orderId,
+      slipType: 'bill',
+      orderRevision: 2,
+      customerPrintCount: 1,
+      customerPrintedRevision: 1,
+      storage,
+    }),
+    false,
+  );
+
+  // Even without printedRevision fields, printOnceGuard unlocks rev 2 despite count=1
+  assert.equal(
+    isOrderSlipPrinted({
+      orderId,
+      slipType: 'bill',
+      orderRevision: 2,
+      customerPrintCount: 1,
+      storage,
+    }),
     false,
   );
 });

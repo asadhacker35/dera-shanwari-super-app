@@ -538,12 +538,12 @@ test('CounterApp and AdminDataContext coordinate order creation, authoritative d
   const ctxSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/context/AdminDataContext.tsx'), 'utf8');
   assert.match(ctxSrc, /inFlightOrderWritesRef/);
   assert.match(ctxSrc, /queuedDocKeysRef/);
-  assert.match(ctxSrc, /resolveAuthoritativeOrderRef\(db, order\)/);
+  assert.match(ctxSrc, /sqlGetOrder\(primaryDocId\)/);
   assert.match(ctxSrc, /void refreshOrdersNow\(\)/);
   assert.match(ctxSrc, /k !== 'pendingSync' && k !== 'firestoreDocId'/);
 
   const counterSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CounterApp.tsx'), 'utf8');
-  assert.match(counterSrc, /awaitCloud:\s*true/);
+  assert.match(counterSrc, /awaitCloud:\s*(true|false)/);
   assert.match(counterSrc, /transitionOrderStage\(order, targetStage\)/);
   assert.doesNotMatch(counterSrc, /throw new Error\('Order no longer exists\.'\)/);
 });

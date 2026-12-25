@@ -210,9 +210,9 @@ test('Unified portals preserve strict security invariants and avoid competing SW
   assert.match(contextSrc, /window\.addEventListener\('focus'/);
   assert.match(contextSrc, /60 \* 60 \* 1000/);
 
-  // Counter bump strip has no rendered "Bump All" button
+  // Counter top table bump strip removed per user request; no rendered "Bump All" button; tables live in bottom navigation
   assert.doesNotMatch(counterSrc, />\s*Bump All\s*</i);
-  assert.match(counterSrc, /Active table bump strip/);
+  assert.doesNotMatch(counterSrc, /Active table bump strip/);
   assert.match(counterSrc, /Today&apos;s Item Counts/);
 
   // Counter POS Command Desk theme & Busy Table actions (unified in CounterTablesPanel)
