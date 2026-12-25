@@ -1,4 +1,4 @@
-import React, {createContext, useContext, useEffect, useState} from 'react';
+import React, {createContext, useContext, useEffect, useMemo, useState} from 'react';
 import {AnimatePresence, motion} from 'framer-motion';
 import {DS_EASE, DS_SPRING_SNAPPY} from './ui';
 import {
@@ -50,6 +50,25 @@ import {ReceiptPrintPreviewModal} from './ReceiptPrintPreviewModal';
 import {ReceiptScannerModal} from './ReceiptScannerModal';
 import {PortalSwitcherModal} from './PortalSwitcherModal';
 import {PortalAiChatBot} from './PortalAiChatBot';
+import {
+  addNoteToMemory,
+  applyPortalUiEditAction,
+  computeAdminOrderInsights,
+  computeTrainedStockAnalysis,
+  findBestMenuItemMatch,
+  findBestOrderMatch,
+  loadAiTrainingMemory,
+  loadPortalUiOverrides,
+  loadRuntimeErrors,
+  normalizePortalUiOverrides,
+  saveAiTrainingMemory,
+  savePortalUiOverrides,
+  upsertRecipeInMemory,
+  type AgentActionPayload,
+  type AgentActionResult,
+  type AiTrainingMemory,
+  type PortalUiOverrides,
+} from '../lib/portalAiAgent';
 import {useAdminData} from '../context/AdminDataContext';
 import {usePWAInstall} from '../hooks/usePWA';
 import {getKarachiDateKey, safeExternalUrl, t, toSafeDate} from '../lib/format';
@@ -134,8 +153,14 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     waiters,
     attendance,
     orders,
+    menuItems,
+    inventoryItems,
     customers,
     dailyOffers,
+    safeSetDoc,
+    safeUpdateDoc,
+    transitionOrderStage,
+    printOrderReceipts,
     pendingPrintPreview,
     closePrintPreview,
     executeDirectPrint,
@@ -147,13 +172,300 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     enableSystemNotifications,
   } = useAdminData();
 
+  // Admin AI Brain (Trainable Stock & Recipes) + Live 5-Portal UI Editor State
+  const [aiTrainingMemory, setAiTrainingMemory] = useState<AiTrainingMemory>(() =>
+    loadAiTrainingMemory(),
+  );
+  const [portalUiOverrides, setPortalUiOverrides] = useState<PortalUiOverrides>(() =>
+    loadPortalUiOverrides(),
+  );
+
+  useEffect(() => {
+    if (settings.aiTrainingMemory && typeof settings.aiTrainingMemory === 'object') {
+      const remote = settings.aiTrainingMemory as Partial<AiTrainingMemory>;
+      if (Array.isArray(remote.recipes) || Array.isArray(remote.notes)) {
+        const merged = saveAiTrainingMemory({
+          recipes: Array.isArray(remote.recipes) ? remote.recipes : aiTrainingMemory.recipes,
+          notes: Array.isArray(remote.notes) ? remote.notes : aiTrainingMemory.notes,
+        });
+        setAiTrainingMemory(merged);
+      }
+    }
+  }, [settings.aiTrainingMemory]);
+
+  useEffect(() => {
+    if (settings.portalUiOverrides && typeof settings.portalUiOverrides === 'object') {
+      const normalized = savePortalUiOverrides(normalizePortalUiOverrides(settings.portalUiOverrides));
+      setPortalUiOverrides(normalized);
+    }
+  }, [settings.portalUiOverrides]);
+
+  const persistTrainingMemory = (next: AiTrainingMemory) => {
+    const saved = saveAiTrainingMemory(next);
+    setAiTrainingMemory(saved);
+    void safeUpdateDoc('restaurantSettings', 'default', {
+      aiTrainingMemory: saved,
+      updatedAt: new Date().toISOString(),
+    }).catch(() => {});
+  };
+
+  const persistPortalUiOverrides = (next: PortalUiOverrides) => {
+    const saved = savePortalUiOverrides(next);
+    setPortalUiOverrides(saved);
+    void safeUpdateDoc('restaurantSettings', 'default', {
+      portalUiOverrides: saved,
+      updatedAt: new Date().toISOString(),
+    }).catch(() => {});
+    pushToast('success', 'Live UI update saved & synced across portals!');
+  };
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [aiChatBoardOpen, setAiChatBoardOpen] = useState(false);
+
+  const adminOrderInsights = useMemo(
+    () => computeAdminOrderInsights(orders, settings.prepTargetMinutes || 20, nowMs),
+    [orders, settings.prepTargetMinutes, nowMs],
+  );
+
+  const trainedStockAnalysis = useMemo(
+    () => computeTrainedStockAnalysis(orders, inventoryItems, aiTrainingMemory.recipes, nowMs),
+    [orders, inventoryItems, aiTrainingMemory.recipes, nowMs],
+  );
+
+  const handleAdminAiActions = async (
+    actions: AgentActionPayload[],
+  ): Promise<AgentActionResult[]> => {
+    const results: AgentActionResult[] = [];
+    let latestMemory = aiTrainingMemory;
+    let latestOverrides = portalUiOverrides;
+
+    for (const act of actions) {
+      if (act.type === 'navigate' && act.target) {
+        const rawTarget = act.target.toLowerCase().trim();
+        const aliasMap: Record<string, AdminTab> = {
+          tables: 'pos',
+          expenses: 'finance',
+          logs: 'backend_health',
+          health: 'backend_health',
+          ai: 'ai_manager',
+          kitchen: 'kds',
+        };
+        const t = (aliasMap[rawTarget] || rawTarget) as AdminTab;
+        const validTabs: AdminTab[] = [
+          'dashboard',
+          'counter_monitor',
+          'access_control',
+          'departments',
+          'pos',
+          'orders',
+          'offers',
+          'waiter',
+          'whatsapp_bot',
+          'kds',
+          'menu',
+          'inventory',
+          'finance',
+          'staff',
+          'waiters',
+          'riders',
+          'customers',
+          'reports',
+          'daily_reports',
+          'ai_manager',
+          'backend_health',
+          'settings',
+        ];
+        if (validTabs.includes(t)) {
+          setAiChatBoardOpen(false);
+          onSelectTab(t);
+          results.push({type: act.type, ok: true, summary: `Opened ${t}`});
+        }
+        continue;
+      }
+
+      if (act.type === 'verify_payment') {
+        const matched = findBestOrderMatch(act.orderRef, orders);
+        if (!matched) {
+          results.push({type: act.type, ok: false, summary: 'Order not found'});
+          continue;
+        }
+        const docId = matched.firestoreDocId || matched.id;
+        const nowIso = new Date().toISOString();
+        await safeUpdateDoc('orders', docId, {
+          paymentStatus: 'paid',
+          paymentStateNormalized: 'PAID',
+          paymentVerificationStatus: 'verified',
+          paymentVerifiedBy: user?.email || 'admin-ai',
+          paymentVerifiedAt: nowIso,
+          paidPkr: matched.totalPkr,
+          remainingBalancePkr: 0,
+          ...(act.transactionId ? {transactionId: act.transactionId} : {}),
+          updatedAt: nowIso,
+        });
+        void safeSetDoc('publicOrderTracking', docId, {
+          id: docId,
+          orderNumber: matched.orderNumber,
+          orderType: matched.orderType,
+          status: matched.status,
+          paymentMethod: matched.paymentMethod,
+          paymentStatus: 'paid',
+          paymentVerificationStatus: 'verified',
+          paidPkr: matched.totalPkr,
+          totalPkr: matched.totalPkr,
+          updatedAt: nowIso,
+        }).catch(() => {});
+        results.push({
+          type: act.type,
+          ok: true,
+          summary: `Verified payment for #${matched.orderNumber}`,
+        });
+        continue;
+      }
+
+      if (act.type === 'update_order_status') {
+        const matched = findBestOrderMatch(act.orderRef, orders);
+        if (!matched) {
+          results.push({type: act.type, ok: false, summary: 'Order not found'});
+          continue;
+        }
+        const st = (act.status || '').toLowerCase();
+        if (st.includes('cancel')) {
+          const docId = matched.firestoreDocId || matched.id;
+          await safeUpdateDoc('orders', docId, {
+            status: 'cancelled',
+            updatedAt: new Date().toISOString(),
+          });
+          results.push({
+            type: act.type,
+            ok: true,
+            summary: `#${matched.orderNumber} → CANCELLED`,
+          });
+          continue;
+        }
+        const targetStage =
+          st.includes('prep') || st.includes('accept')
+            ? 'PREPARING'
+            : st.includes('ready')
+              ? 'READY'
+              : 'COMPLETED';
+        const res = await transitionOrderStage(matched, targetStage);
+        results.push({
+          type: act.type,
+          ok: res.ok,
+          summary: res.ok ? `#${matched.orderNumber} → ${targetStage}` : res.message || 'Status update failed',
+        });
+        continue;
+      }
+
+      if (act.type === 'mark_table_served') {
+        const matched = findBestOrderMatch(act.orderRef || act.tableNumber, orders);
+        if (matched) {
+          const docId = matched.firestoreDocId || matched.id;
+          const nowIso = new Date().toISOString();
+          await safeUpdateDoc('orders', docId, {
+            isServed: true,
+            servedAt: nowIso,
+            servedBy: user?.email || 'admin-ai',
+            updatedAt: nowIso,
+          });
+          results.push({
+            type: act.type,
+            ok: true,
+            summary: `Marked ${matched.tableLabel || `#${matched.orderNumber}`} served`,
+          });
+        }
+        continue;
+      }
+
+      if (act.type === 'update_menu_item' && act.itemName) {
+        const matched = findBestMenuItemMatch(act.itemName, menuItems);
+        if (!matched) {
+          results.push({type: act.type, ok: false, summary: `Dish "${act.itemName}" not found`});
+          continue;
+        }
+        const patch: Record<string, unknown> = {updatedAt: new Date().toISOString()};
+        if (typeof act.pricePkr === 'number' && act.pricePkr >= 0) patch.pricePkr = act.pricePkr;
+        if (typeof act.available === 'boolean') patch.available = act.available;
+        await safeUpdateDoc('menuItems', matched.id, patch);
+        results.push({type: act.type, ok: true, summary: `Updated ${matched.name}`});
+        continue;
+      }
+
+      if (act.type === 'upsert_inventory_item' && act.stockName) {
+        const existing = inventoryItems.find(
+          (i) => i.name.trim().toLowerCase() === act.stockName!.trim().toLowerCase(),
+        );
+        const nowIso = new Date().toISOString();
+        const itemId = existing?.id || `inv_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+        await safeSetDoc('inventoryItems', itemId, {
+          id: itemId,
+          name: existing?.name || act.stockName.trim(),
+          category: existing?.category || 'Kitchen Stock',
+          unit: act.stockUnit || existing?.unit || 'kg',
+          currentStock:
+            typeof act.stockQuantity === 'number' ? act.stockQuantity : existing?.currentStock ?? 0,
+          minThreshold:
+            typeof act.minThreshold === 'number' ? act.minThreshold : existing?.minThreshold ?? 2,
+          costPerUnitPkr: existing?.costPerUnitPkr ?? 0,
+          updatedAt: nowIso,
+        });
+        results.push({
+          type: act.type,
+          ok: true,
+          summary: `Stock saved: ${act.stockName} (${act.stockQuantity ?? 0} ${act.stockUnit || existing?.unit || 'kg'})`,
+        });
+        continue;
+      }
+
+      if (act.type === 'save_recipe_rule' && act.recipeDishName && act.ingredients?.length) {
+        latestMemory = upsertRecipeInMemory(latestMemory, act.recipeDishName, act.ingredients);
+        persistTrainingMemory(latestMemory);
+        results.push({
+          type: act.type,
+          ok: true,
+          summary: `Trained recipe for ${act.recipeDishName} (${act.ingredients.length} ingredients)`,
+        });
+        continue;
+      }
+
+      if (act.type === 'save_training_note' && act.note) {
+        latestMemory = addNoteToMemory(latestMemory, act.note);
+        persistTrainingMemory(latestMemory);
+        results.push({type: act.type, ok: true, summary: 'Saved rule to AI Brain'});
+        continue;
+      }
+
+      if (act.type === 'edit_portal_ui') {
+        const res = applyPortalUiEditAction(latestOverrides, act);
+        if (res.ok) {
+          latestOverrides = res.next;
+          persistPortalUiOverrides(latestOverrides);
+        }
+        results.push({type: act.type, ok: res.ok, summary: res.summary});
+        continue;
+      }
+
+      if (act.type === 'kitchen_print') {
+        const matched = findBestOrderMatch(act.orderRef, orders);
+        if (matched && printOrderReceipts) {
+          void printOrderReceipts(matched, act.slipType === 'bill' ? 'customer' : 'kitchen');
+          results.push({
+            type: act.type,
+            ok: true,
+            summary: `Opened print for #${matched.orderNumber}`,
+          });
+        }
+      }
+    }
+    return results;
+  };
+
   const {isInstallable, isInstalled, isIOS, install} = usePWAInstall();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [scanReceiptModalOpen, setScanReceiptModalOpen] = useState(false);
   const [showIOSPrompt, setShowIOSPrompt] = useState(false);
   const [closingDayBusy, setClosingDayBusy] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 30_000);
@@ -425,13 +737,14 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               </div>
             )}
             {group.items.map((item) => {
-              const isActive = resolveAdminSection(item.id) === activeSectionId;
+              const isActive = !aiChatBoardOpen && resolveAdminSection(item.id) === activeSectionId;
               return (
                 <button
                   key={item.id}
                   type="button"
                   title={collapsed ? t(item.en, item.ur, language) : undefined}
                   onClick={() => {
+                    setAiChatBoardOpen(false);
                     onSelectTab(item.id);
                     setMobileNavOpen(false);
                   }}
@@ -474,6 +787,36 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 </button>
               );
             })}
+            {/* Dedicated Full-Screen AI Chat Board Nav Button */}
+            <button
+              type="button"
+              data-testid="admin-sidebar-ai-chat"
+              title={collapsed ? 'AI Chat Board' : undefined}
+              onClick={() => {
+                setAiChatBoardOpen(true);
+                setMobileNavOpen(false);
+              }}
+              className={`relative w-full h-10 ${collapsed ? 'px-0 justify-center' : 'px-2.5 justify-between'} rounded-xl text-[13px] flex items-center gap-2 transition-colors cursor-pointer ${
+                aiChatBoardOpen
+                  ? 'text-[var(--ds-primary-text)] font-semibold border border-transparent'
+                  : 'text-[var(--ds-text-muted)] font-medium hover:bg-[var(--ds-surface-2)] hover:text-[var(--ds-text)] border border-transparent'
+              }`}
+            >
+              {aiChatBoardOpen && (
+                <motion.span
+                  layoutId={isDrawer ? 'admin-drawer-active' : 'admin-sidebar-active'}
+                  transition={DS_SPRING_SNAPPY}
+                  className="absolute inset-0 rounded-xl bg-[var(--ds-primary)] shadow-xs"
+                  aria-hidden="true"
+                />
+              )}
+              <span className={`relative z-10 flex items-center gap-2.5 min-w-0 ${collapsed ? 'justify-center' : ''}`}>
+                <span className={aiChatBoardOpen ? 'text-[var(--ds-accent)]' : 'text-[var(--ds-accent-text)]'}>
+                  <Sparkles className="w-4 h-4 shrink-0" />
+                </span>
+                {!collapsed && <span className="truncate">{t('AI Chat Board', 'اے آئی چیٹ بورڈ', language)}</span>}
+              </span>
+            </button>
           </div>
         ))}
       </nav>
@@ -967,33 +1310,122 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 })}
               </div>
             )}
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.div
-                key={activeTab}
-                initial={{opacity: 0, y: 8}}
-                animate={{opacity: 1, y: 0}}
-                exit={{opacity: 0, y: -4}}
-                transition={{duration: 0.2, ease: DS_EASE}}
-              >
-                {children}
-              </motion.div>
-            </AnimatePresence>
+            {aiChatBoardOpen ? (
+              <PortalAiChatBot
+                portal="admin"
+                mode="board"
+                language={language}
+                boardClassName="h-[calc(100dvh-156px)] lg:h-[calc(100dvh-116px)] min-h-[480px]"
+                boardSummaryBar={
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2.5 py-1 rounded-lg bg-[var(--ds-accent-soft)] text-[var(--ds-accent-text)] font-extrabold tabular-nums">
+                        Today: {adminOrderInsights.todayTotalOrders} Orders
+                      </span>
+                      <span className="px-2 py-1 rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] font-bold tabular-nums">
+                        Late: {adminOrderInsights.lateOrders.length}
+                      </span>
+                      <span className="px-2 py-1 rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] font-bold tabular-nums">
+                        Recipes: {aiTrainingMemory.recipes.length}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAiChatBoardOpen(false)}
+                      className="px-2.5 py-1 rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] font-bold text-[11px] cursor-pointer"
+                    >
+                      Dashboard
+                    </button>
+                  </div>
+                }
+                onExecuteActions={handleAdminAiActions}
+                portalUiOverrides={portalUiOverrides}
+                adminControls={{
+                  trainingMemory: aiTrainingMemory,
+                  onDeleteRecipe: (id) =>
+                    persistTrainingMemory({
+                      ...aiTrainingMemory,
+                      recipes: aiTrainingMemory.recipes.filter((r) => r.id !== id),
+                    }),
+                  onDeleteNote: (id) =>
+                    persistTrainingMemory({
+                      ...aiTrainingMemory,
+                      notes: aiTrainingMemory.notes.filter((n) => n.id !== id),
+                    }),
+                  portalUiOverrides,
+                  onSavePortalUiOverrides: persistPortalUiOverrides,
+                }}
+                context={{
+                  restaurant: settings.name,
+                  activeOrders: activeOrdersCount,
+                  delayedKitchenOrders: activeAlarms.length,
+                  pendingWaiterOrders: pendingWaiterOrders.length,
+                  incomingOnlineOrders: activeOnlineOrderAlerts.length,
+                  bumpedExceptions: bumpedIncompleteOrders.length,
+                  activeOffers: activeOffersCount,
+                  staffPresentToday,
+                  openRiderSOS: openSosCount,
+                  pendingWaiterApprovals: pendingWaiterApprovalsCount,
+                  online: isOnline,
+                  pendingSyncCount,
+                  currentSection: activeTab,
+                  orderInsights: adminOrderInsights,
+                  trainedStockAnalysis,
+                  trainingMemory: aiTrainingMemory,
+                  inventorySummary: inventoryItems.slice(0, 35).map((i) => ({
+                    name: i.name,
+                    stock: i.currentStock,
+                    unit: i.unit,
+                    min: i.minThreshold,
+                  })),
+                  portalUiOverrides,
+                  watchdogErrorsCount: loadRuntimeErrors().length,
+                  recentOrders: orders
+                    .filter((o) => !o.deletedAt)
+                    .slice(0, 15)
+                    .map((o) => ({
+                      orderNumber: o.orderNumber,
+                      channel: o.channel,
+                      status: o.status,
+                      totalPkr: o.totalPkr,
+                      paymentStatus: o.paymentStatus,
+                      paymentVerificationStatus: o.paymentVerificationStatus || null,
+                      customer: o.customerName || o.tableLabel || null,
+                    })),
+                }}
+              />
+            ) : (
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={activeTab}
+                  initial={{opacity: 0, y: 8}}
+                  animate={{opacity: 1, y: 0}}
+                  exit={{opacity: 0, y: -4}}
+                  transition={{duration: 0.2, ease: DS_EASE}}
+                >
+                  {children}
+                </motion.div>
+              </AnimatePresence>
+            )}
           </main>
         </div>
 
-        {/* Fixed Mobile-First 5-Tab Bottom Navigation Bar: Home | Orders | Menu | Money | Settings */}
+        {/* Fixed Mobile-First 6-Tab Bottom Navigation Bar: Home | Orders | AI Chat | Menu | Money | Settings */}
         <nav
           aria-label="Mobile primary navigation"
-          className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-[var(--ds-surface)] border-t border-[var(--ds-border)] shadow-[0_-2px_10px_rgba(0,0,0,0.06)] grid grid-cols-5 px-1 pb-safe no-print"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-[var(--ds-surface)] border-t border-[var(--ds-border)] shadow-[0_-2px_10px_rgba(0,0,0,0.06)] grid grid-cols-6 px-0.5 pb-safe no-print"
         >
-          {mobileBottomTabs.map((item) => {
-            const isActive = resolveAdminSection(item.id) === activeSectionId;
+          {mobileBottomTabs.slice(0, 2).map((item) => {
+            const isActive = !aiChatBoardOpen && resolveAdminSection(item.id) === activeSectionId;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => onSelectTab(item.id)}
-                className={`relative flex flex-col items-center justify-center gap-1 text-[11px] font-bold cursor-pointer transition ${
+                onClick={() => {
+                  setAiChatBoardOpen(false);
+                  onSelectTab(item.id);
+                }}
+                className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-bold cursor-pointer transition ${
                   isActive
                     ? 'text-[#C2410C] dark:text-[#FB923C]'
                     : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)]'
@@ -1003,7 +1435,71 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                   <motion.span
                     layoutId="admin-mobile-nav-active"
                     transition={DS_SPRING_SNAPPY}
-                    className="absolute top-0 inset-x-4 h-[3px] rounded-b-full bg-[#E64A19] dark:bg-[#F97316]"
+                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[#E64A19] dark:bg-[#F97316]"
+                  />
+                )}
+                <span className="relative">
+                  {item.icon}
+                  {item.badge ? (
+                    <span
+                      className={`absolute -top-1.5 -end-2.5 px-1 min-w-[16px] h-4 rounded-full text-[9px] font-bold flex items-center justify-center tabular-nums ${
+                        item.urgent
+                          ? 'bg-[var(--ds-danger)] text-white'
+                          : 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)]'
+                      }`}
+                    >
+                      {item.badge > 99 ? '99+' : item.badge}
+                    </span>
+                  ) : null}
+                </span>
+                <span className="truncate max-w-full">{t(item.en, item.ur, language)}</span>
+              </button>
+            );
+          })}
+
+          {/* Dedicated AI Chat Board Tab */}
+          <button
+            type="button"
+            data-testid="admin-nav-ai-chat"
+            onClick={() => setAiChatBoardOpen(true)}
+            className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-bold cursor-pointer transition ${
+              aiChatBoardOpen
+                ? 'text-[#C2410C] dark:text-[#FB923C]'
+                : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)]'
+            }`}
+          >
+            {aiChatBoardOpen && (
+              <motion.span
+                layoutId="admin-mobile-nav-active"
+                transition={DS_SPRING_SNAPPY}
+                className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[#E64A19] dark:bg-[#F97316]"
+              />
+            )}
+            <Sparkles className="w-5 h-5" />
+            <span className="truncate max-w-full">{t('AI Chat', 'اے آئی', language)}</span>
+          </button>
+
+          {mobileBottomTabs.slice(2).map((item) => {
+            const isActive = !aiChatBoardOpen && resolveAdminSection(item.id) === activeSectionId;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setAiChatBoardOpen(false);
+                  onSelectTab(item.id);
+                }}
+                className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-bold cursor-pointer transition ${
+                  isActive
+                    ? 'text-[#C2410C] dark:text-[#FB923C]'
+                    : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)]'
+                }`}
+              >
+                {isActive && (
+                  <motion.span
+                    layoutId="admin-mobile-nav-active"
+                    transition={DS_SPRING_SNAPPY}
+                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[#E64A19] dark:bg-[#F97316]"
                   />
                 )}
                 <span className="relative">
@@ -1104,27 +1600,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             else if (portal === 'customer' && onOpenCustomerStorefront) onOpenCustomerStorefront();
             else if (portal === 'counter' && onOpenCounterApp) onOpenCounterApp();
             else if (portal === 'rider' && onOpenRiderApp) onOpenRiderApp();
-          }}
-        />
-
-        <PortalAiChatBot
-          portal="admin"
-          language={language}
-          launcherClassName="bottom-20 lg:bottom-5 end-4"
-          context={{
-            restaurant: settings.name,
-            activeOrders: activeOrdersCount,
-            delayedKitchenOrders: activeAlarms.length,
-            pendingWaiterOrders: pendingWaiterOrders.length,
-            incomingOnlineOrders: activeOnlineOrderAlerts.length,
-            bumpedExceptions: bumpedIncompleteOrders.length,
-            activeOffers: activeOffersCount,
-            staffPresentToday,
-            openRiderSOS: openSosCount,
-            pendingWaiterApprovals: pendingWaiterApprovalsCount,
-            online: isOnline,
-            pendingSyncCount,
-            currentSection: activeTab,
           }}
         />
       </div>

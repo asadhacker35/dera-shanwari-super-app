@@ -2,9 +2,18 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {AnimatePresence, motion} from 'framer-motion';
 import {DS_EASE, DS_SPRING_SNAPPY} from './ui';
+import {PortalAiChatBot} from './PortalAiChatBot';
+import {
+  findBestMenuItemMatch,
+  findBestOrderMatch,
+  findBestTableMatch,
+  normalizePortalUiOverrides,
+  type AgentActionPayload,
+  type AgentActionResult,
+} from '../lib/portalAiAgent';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -38,6 +47,7 @@ import {
   Settings2,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Store,
   Trash2,
   User,
@@ -406,7 +416,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     }
   };
 
-  const [activeView, setActiveView] = useState<'menu' | 'tables' | 'orders'>('menu');
+  const [activeView, setActiveView] = useState<'menu' | 'tables' | 'orders' | 'ai_chat'>('menu');
   const [waiterName, setWaiterName] = useState<string>(() => {
     try {
       return localStorage.getItem('dera_waiter_name_v1') || 'Waiter';
@@ -1132,6 +1142,136 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
 
   // ------------------------------------------------------------------
   // Standalone Waiter Access Gate: Google Sign-In + Admin Approval Only
+  // Autonomous Waiter AI Action Executor (strictly respects canReleaseOccupiedTables)
+  const waiterAiSubmitPendingRef = useRef(false);
+  const [waiterAiSubmitTick, setWaiterAiSubmitTick] = useState(0);
+
+  useEffect(() => {
+    if (!waiterAiSubmitPendingRef.current) return;
+    if (cart.length === 0) {
+      waiterAiSubmitPendingRef.current = false;
+      return;
+    }
+    waiterAiSubmitPendingRef.current = false;
+    void handleSendOrderToAdmin();
+  }, [waiterAiSubmitTick, cart.length]);
+
+  const handleWaiterAiActions = async (
+    actions: AgentActionPayload[],
+  ): Promise<AgentActionResult[]> => {
+    const results: AgentActionResult[] = [];
+    for (const act of actions) {
+      if (act.type === 'navigate') {
+        const t = (act.target || '').toLowerCase();
+        if (t === 'tables') {
+          setActiveView('tables');
+          results.push({type: act.type, ok: true, summary: 'Opened Tables'});
+        } else if (t === 'orders') {
+          setActiveView('orders');
+          results.push({type: act.type, ok: true, summary: 'Opened Orders'});
+        } else {
+          setActiveView('menu');
+          results.push({type: act.type, ok: true, summary: 'Opened Menu'});
+        }
+        continue;
+      }
+
+      if (act.type === 'search_menu' && act.query) {
+        setSearchQuery(act.query);
+        setActiveView('menu');
+        results.push({type: act.type, ok: true, summary: `Searched "${act.query}"`});
+        continue;
+      }
+
+      if (act.type === 'add_to_cart' && act.itemName) {
+        const matched = findBestMenuItemMatch(act.itemName, menuItems);
+        if (matched) {
+          const qty = Math.max(1, act.quantity || 1);
+          for (let i = 0; i < qty; i++) {
+            handleAddItem(matched);
+          }
+          results.push({type: act.type, ok: true, summary: `Added ${qty}× ${matched.name}`});
+        } else {
+          results.push({type: act.type, ok: false, summary: `"${act.itemName}" not found`});
+        }
+        continue;
+      }
+
+      if (act.type === 'remove_from_cart' && act.itemName) {
+        const matched = findBestMenuItemMatch(act.itemName, menuItems);
+        if (matched) {
+          const line = cart.find((l) => l.itemId === matched.id);
+          if (line) {
+            updateQuantity(line.lineId, -(act.quantity || line.quantity));
+            results.push({type: act.type, ok: true, summary: `Removed ${matched.name}`});
+          }
+        }
+        continue;
+      }
+
+      if (act.type === 'clear_cart') {
+        setCart([]);
+        results.push({type: act.type, ok: true, summary: 'Cleared tray'});
+        continue;
+      }
+
+      if (act.type === 'set_order_details') {
+        if (act.tableNumber) {
+          const tbl = findBestTableMatch(act.tableNumber, tables);
+          if (tbl) {
+            handleSelectTable(tbl);
+          } else {
+            setSelectedTableNumber(String(act.tableNumber));
+          }
+        }
+        if (act.guestCount) setGuestCount(act.guestCount);
+        results.push({
+          type: act.type,
+          ok: true,
+          summary: `Selected Table ${act.tableNumber || selectedTableNumber}`,
+        });
+        continue;
+      }
+
+      if (act.type === 'place_order') {
+        waiterAiSubmitPendingRef.current = true;
+        setWaiterAiSubmitTick((n) => n + 1);
+        results.push({type: act.type, ok: true, summary: 'Sending table order & Kitchen KOT'});
+        continue;
+      }
+
+      if (act.type === 'kitchen_print') {
+        const matched = findBestOrderMatch(act.orderRef || selectedTableNumber, orders);
+        if (matched) {
+          await handleDirectPrintOrder(matched, true, 'kitchen_ticket');
+          results.push({type: act.type, ok: true, summary: `Printed KOT for #${matched.orderNumber}`});
+        } else if (cart.length > 0) {
+          waiterAiSubmitPendingRef.current = true;
+          setWaiterAiSubmitTick((n) => n + 1);
+          results.push({type: act.type, ok: true, summary: 'Sending order & printing KOT'});
+        } else {
+          results.push({type: act.type, ok: false, summary: 'No active table order to print'});
+        }
+        continue;
+      }
+
+      if (act.type === 'mark_table_served') {
+        const matched = findBestOrderMatch(act.orderRef || act.tableNumber || selectedTableNumber, orders);
+        if (matched) {
+          await markDineInOrderServed(matched);
+          results.push({
+            type: act.type,
+            ok: true,
+            summary: `Marked ${matched.tableLabel || `#${matched.orderNumber}`} served`,
+          });
+        } else {
+          results.push({type: act.type, ok: false, summary: 'Active table order not found'});
+        }
+      }
+    }
+    return results;
+  };
+
   // (Approved waiters stay unlocked offline via cached session)
   // ------------------------------------------------------------------
   const hasWaiterAccess = embedded || isApprovedWaiter || isAuthorizedAdmin;
@@ -1512,12 +1652,12 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       {/* Main Responsive Content */}
       <main
         className={`w-full max-w-7xl min-w-0 mx-auto space-y-3 ${
-          embedded ? 'pt-0.5' : 'px-3 sm:px-5 pt-3'
+          embedded ? 'pt-0.5' : 'px-3 sm:px-5 pt-3 pb-24'
         }`}
       >
-        {/* Top Mode Switcher: Menu (main ordering), Tables (dedicated 3D hall & serving status), Orders */}
+        {/* Top Mode Switcher: Menu, Tables, Orders, AI Chat */}
         <div
-          className="w-full min-w-0 grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-[var(--ds-surface)] border border-[var(--ds-border)] shadow-xs"
+          className="w-full min-w-0 grid grid-cols-4 gap-1.5 p-1 rounded-2xl bg-[var(--ds-surface)] border border-[var(--ds-border)] shadow-xs"
           role="tablist"
           aria-label="Waiter workspace views"
         >
@@ -1549,7 +1689,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             }`}
           >
             <LayoutGrid className="w-4 h-4 shrink-0" />
-            <span>
+            <span className="truncate">
               Tables ({occupiedCount}/{selectableTables.length})
             </span>
           </button>
@@ -1566,7 +1706,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             }`}
           >
             <ClipboardList className="w-4 h-4 shrink-0" />
-            <span>Orders ({activeDineInOrders.length})</span>
+            <span className="truncate">Orders ({activeDineInOrders.length})</span>
             {pendingSyncCount > 0 && (
               <span
                 className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold ${
@@ -1578,6 +1718,21 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                 {pendingSyncCount}
               </span>
             )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'ai_chat'}
+            data-testid="waiter-tab-ai-chat"
+            onClick={() => setActiveView('ai_chat')}
+            className={`min-h-[44px] px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap active:scale-[0.98] ${
+              activeView === 'ai_chat'
+                ? 'bg-[#E64A19] text-white shadow-xs'
+                : 'text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
+            }`}
+          >
+            <Sparkles className="w-4 h-4 shrink-0" />
+            <span>AI Chat</span>
           </button>
         </div>
 
@@ -2473,6 +2628,62 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             )}
           </>
         )}
+
+        {/* VIEW 4: DEDICATED FULL-SCREEN WAITER AI CHAT BOARD */}
+        {activeView === 'ai_chat' && (
+          <PortalAiChatBot
+            portal="waiter"
+            mode="board"
+            boardClassName={embedded ? 'h-[600px]' : 'h-[calc(100dvh-215px)] min-h-[450px]'}
+            boardSummaryBar={
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-2.5 py-1 rounded-lg bg-[var(--ds-accent-soft)] text-[var(--ds-accent-text)] font-extrabold">
+                    Table {selectedTableNumber} · {guestCount} Guests
+                  </span>
+                  <span className="px-2 py-1 rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] font-bold">
+                    Tray: {totalLines} items ({formatPkr(cartTotalPkr)})
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {cart.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setCart([])}
+                      className="px-2 py-1 rounded-lg border border-rose-500/40 text-rose-600 dark:text-rose-400 font-bold text-[11px] cursor-pointer"
+                    >
+                      Clear Tray
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('menu')}
+                    className="px-2.5 py-1 rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] font-bold text-[11px] cursor-pointer"
+                  >
+                    Menu
+                  </button>
+                </div>
+              </div>
+            }
+            onExecuteActions={handleWaiterAiActions}
+            portalUiOverrides={normalizePortalUiOverrides(settings?.portalUiOverrides)}
+            context={{
+              selectedTableNumber,
+              guestCount,
+              activeView,
+              trayCount: cart.reduce((s, li) => s + li.quantity, 0),
+              menuCatalog: menuItems
+                .filter((m) => m.available !== false)
+                .slice(0, 120)
+                .map((m) => ({name: m.name, pkr: m.pricePkr})),
+              tablesSummary: tables.slice(0, 30).map((t) => ({
+                number: t.number,
+                label: t.label,
+                status: t.status,
+              })),
+            }}
+          />
+        )}
       </main>
 
       {/* Compact Sticky Bottom Order Tray Bar (Shown on Menu tab when cart has items) */}
@@ -2483,7 +2694,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           animate={{opacity: 1, y: 0}}
           exit={{opacity: 0, y: 20}}
           transition={DS_SPRING_SNAPPY}
-          className="fixed bottom-0 inset-x-0 z-40 bg-[var(--ds-surface)]/98 backdrop-blur-lg border-t border-[var(--ds-border)] shadow-2xl"
+          className={`fixed ${embedded ? 'bottom-0' : 'bottom-16'} inset-x-0 z-40 bg-[var(--ds-surface)]/98 backdrop-blur-lg border-t border-[var(--ds-border)] shadow-2xl`}
         >
           {/* Expandable Tray Sheet */}
           <AnimatePresence initial={false}>
@@ -3376,6 +3587,86 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           else if (portal === 'customer') (onBackToCustomer || onOpenCustomerMenu)?.();
         }}
       />
+
+      {/* Fixed Bottom Navigation Bar for Standalone Waiter App: MENU | TABLES | ORDERS | AI CHAT */}
+      {!embedded && (
+        <nav
+          aria-label="Waiter bottom navigation"
+          className="fixed bottom-0 inset-x-0 z-40 h-16 bg-[var(--ds-surface)] border-t border-[var(--ds-border)] shadow-[0_-4px_14px_rgba(0,0,0,0.08)] grid grid-cols-4 px-1 pb-safe no-print"
+          style={{paddingBottom: 'env(safe-area-inset-bottom, 0px)'}}
+        >
+          <button
+            type="button"
+            onClick={() => setActiveView('menu')}
+            className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold tracking-wider cursor-pointer transition ${
+              activeView === 'menu' ? 'text-[var(--ds-accent-text)]' : 'text-[var(--ds-text-muted)]'
+            }`}
+          >
+            {activeView === 'menu' && (
+              <span className="absolute top-0 inset-x-4 h-[3px] rounded-b-full bg-[var(--ds-accent)]" />
+            )}
+            <UtensilsCrossed className="w-5 h-5" />
+            <span>MENU</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveView('tables')}
+            className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold tracking-wider cursor-pointer transition ${
+              activeView === 'tables' ? 'text-[var(--ds-accent-text)]' : 'text-[var(--ds-text-muted)]'
+            }`}
+          >
+            {activeView === 'tables' && (
+              <span className="absolute top-0 inset-x-4 h-[3px] rounded-b-full bg-[var(--ds-accent)]" />
+            )}
+            <span className="relative">
+              <LayoutGrid className="w-5 h-5" />
+              {occupiedCount > 0 && (
+                <span className="absolute -top-1.5 -end-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] text-[9px] font-black flex items-center justify-center tabular-nums">
+                  {occupiedCount}
+                </span>
+              )}
+            </span>
+            <span>TABLES</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveView('orders')}
+            className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold tracking-wider cursor-pointer transition ${
+              activeView === 'orders' ? 'text-[var(--ds-accent-text)]' : 'text-[var(--ds-text-muted)]'
+            }`}
+          >
+            {activeView === 'orders' && (
+              <span className="absolute top-0 inset-x-4 h-[3px] rounded-b-full bg-[var(--ds-accent)]" />
+            )}
+            <span className="relative">
+              <ClipboardList className="w-5 h-5" />
+              {activeDineInOrders.length > 0 && (
+                <span className="absolute -top-1.5 -end-2.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-slate-950 text-[9px] font-black flex items-center justify-center tabular-nums">
+                  {activeDineInOrders.length}
+                </span>
+              )}
+            </span>
+            <span>ORDERS</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="waiter-nav-ai-chat"
+            onClick={() => setActiveView('ai_chat')}
+            className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold tracking-wider cursor-pointer transition ${
+              activeView === 'ai_chat' ? 'text-[var(--ds-accent-text)]' : 'text-[var(--ds-text-muted)]'
+            }`}
+          >
+            {activeView === 'ai_chat' && (
+              <span className="absolute top-0 inset-x-4 h-[3px] rounded-b-full bg-[var(--ds-accent)]" />
+            )}
+            <Sparkles className="w-5 h-5" />
+            <span>AI CHAT</span>
+          </button>
+        </nav>
+      )}
     </div>
   );
 };

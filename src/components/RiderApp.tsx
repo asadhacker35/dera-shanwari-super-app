@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AnimatePresence, motion} from 'framer-motion';
 import {DS_SPRING_SNAPPY, OrderTimeline} from './ui';
 import {PortalAiChatBot} from './PortalAiChatBot';
+import type {AgentActionPayload, AgentActionResult} from '../lib/portalAiAgent';
 import {
   deleteUser,
   getRedirectResult,
@@ -30,6 +31,7 @@ import {
   Power,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Store,
   Trash2,
   Truck,
@@ -158,7 +160,7 @@ interface RiderAppProps {
   onExploreDemo?: () => void;
 }
 
-type RiderTab = 'orders' | 'history';
+type RiderTab = 'orders' | 'history' | 'ai_chat';
 
 function isTerminalStatus(status: RiderAssignment['status']): boolean {
   return (
@@ -2296,7 +2298,142 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       )}
 
       {/* Main Content */}
-      <main className="max-w-3xl mx-auto px-3 sm:px-5 py-4 space-y-4">
+      <main className="max-w-3xl mx-auto px-3 sm:px-5 pt-4 pb-24 space-y-4">
+        {activeTab === 'ai_chat' ? (
+          <PortalAiChatBot
+            portal="rider"
+            mode="board"
+            theme="dark"
+            boardClassName="h-[calc(100dvh-154px)] min-h-[460px]"
+            boardSummaryBar={
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-extrabold ${
+                      activeProfile.isOnline
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-zinc-700/60 text-zinc-300'
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        activeProfile.isOnline ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-400'
+                      }`}
+                    />
+                    {activeProfile.isOnline ? 'ONLINE' : 'OFFLINE'}
+                  </span>
+                  <span className="px-2 py-1 rounded-lg bg-[#262A33] text-zinc-200 font-bold">
+                    {activeAssignments.length} Active
+                  </span>
+                  <span className="px-2 py-1 rounded-lg bg-[#262A33] text-zinc-200 font-bold">
+                    GPS: {isLiveSharing ? 'ON' : 'OFF'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleToggleOnline()}
+                  className="px-2.5 py-1 rounded-lg bg-[#F97316] text-[#111827] font-extrabold text-[11px] cursor-pointer"
+                >
+                  {activeProfile.isOnline ? 'Go Offline' : 'Go Online'}
+                </button>
+              </div>
+            }
+            onExecuteActions={async (actions: AgentActionPayload[]): Promise<AgentActionResult[]> => {
+              const results: AgentActionResult[] = [];
+              for (const act of actions) {
+                if (act.type === 'navigate') {
+                  const t = (act.target || '').toLowerCase();
+                  if (t === 'history' || t === 'completed') {
+                    setActiveTab('history');
+                    results.push({type: act.type, ok: true, summary: 'Opened Delivery History'});
+                  } else {
+                    setActiveTab('orders');
+                    results.push({type: act.type, ok: true, summary: 'Opened Active Deliveries'});
+                  }
+                  continue;
+                }
+                if (act.type === 'toggle_rider_online') {
+                  const desired = typeof act.enabled === 'boolean' ? act.enabled : !activeProfile.isOnline;
+                  if (Boolean(activeProfile.isOnline) !== desired) {
+                    await handleToggleOnline();
+                  }
+                  results.push({
+                    type: act.type,
+                    ok: true,
+                    summary: desired ? 'Switched Online' : 'Switched Offline',
+                  });
+                  continue;
+                }
+                if (act.type === 'toggle_rider_gps') {
+                  const desired = typeof act.enabled === 'boolean' ? act.enabled : !isLiveSharing;
+                  setIsLiveSharing(desired);
+                  results.push({
+                    type: act.type,
+                    ok: true,
+                    summary: desired ? 'Live GPS Sharing ON' : 'Live GPS Sharing OFF',
+                  });
+                  continue;
+                }
+                if (act.type === 'update_delivery_status') {
+                  const targetAssign =
+                    activeAssignments.find(
+                      (a) =>
+                        act.orderRef &&
+                        (a.orderNumber.toLowerCase().includes(act.orderRef.toLowerCase()) ||
+                          a.id === act.orderRef),
+                    ) ||
+                    selectedAssignment ||
+                    activeAssignments[0];
+                  if (!targetAssign) {
+                    results.push({type: act.type, ok: false, summary: 'No active delivery found'});
+                    continue;
+                  }
+                  const st = (act.status || '').toLowerCase();
+                  const nextStatus =
+                    st.includes('accept')
+                      ? 'accepted'
+                      : st.includes('restaurant')
+                        ? 'arrived_restaurant'
+                        : st.includes('pick')
+                          ? 'picked_up'
+                          : st.includes('arriv')
+                            ? 'arrived_customer'
+                            : st.includes('deliver')
+                              ? 'delivered'
+                              : null;
+                  if (!nextStatus) {
+                    results.push({type: act.type, ok: false, summary: 'Unclear delivery step'});
+                    continue;
+                  }
+                  await handleTransitionStatus(targetAssign, nextStatus);
+                  results.push({
+                    type: act.type,
+                    ok: true,
+                    summary: `#${targetAssign.orderNumber} → ${nextStatus.replace(/_/g, ' ')}`,
+                  });
+                }
+              }
+              return results;
+            }}
+            context={{
+              riderOnline: activeProfile.isOnline,
+              activeDeliveriesCount: activeAssignments.length,
+              completedDeliveriesCount: completedDeliveryCount,
+              gpsLiveSharing: isLiveSharing,
+              networkOnline: isOnlineNet,
+              pendingSyncUpdates: riderPendingSyncCount,
+              selectedOrderNumber: selectedAssignment?.orderNumber || null,
+              selectedOrderStatus: selectedAssignment?.status || null,
+              activeDeliveries: activeAssignments.slice(0, 6).map((a) => ({
+                orderNumber: a.orderNumber,
+                status: a.status,
+                customerName: a.customerName || 'Guest',
+                address: a.deliveryAddress || '',
+              })),
+            }}
+          />
+        ) : (
+        <>
         {/* High-Contrast Tab Cards */}
         <div className="grid grid-cols-2 gap-3">
           <motion.button
@@ -2801,7 +2938,77 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             )}
           </div>
         )}
+        </>
+        )}
       </main>
+
+      {/* Fixed Bottom Navigation Bar: DELIVERIES | AI CHAT | HISTORY */}
+      <nav
+        aria-label="Rider bottom navigation"
+        className="fixed bottom-0 inset-x-0 z-40 bg-[#12141A]/95 backdrop-blur-md border-t border-[#323846] pb-safe"
+        style={{paddingBottom: 'env(safe-area-inset-bottom, 0px)'}}
+      >
+        <div className="max-w-3xl mx-auto grid grid-cols-3 h-16 px-2">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('orders');
+              setSelectedId(null);
+            }}
+            className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold tracking-wider cursor-pointer transition ${
+              activeTab === 'orders' ? 'text-[#10B981]' : 'text-zinc-400 hover:text-white'
+            }`}
+          >
+            {activeTab === 'orders' && (
+              <span className="absolute top-0 inset-x-6 h-0.5 rounded-full bg-[#10B981]" />
+            )}
+            <span className="relative">
+              <Truck className="w-5 h-5" />
+              {activeAssignments.length > 0 && (
+                <span className="absolute -top-1.5 -end-2.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[#10B981] text-[#052e16] text-[10px] font-black flex items-center justify-center">
+                  {activeAssignments.length}
+                </span>
+              )}
+            </span>
+            <span>DELIVERIES</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="rider-nav-ai-chat"
+            onClick={() => {
+              setActiveTab('ai_chat');
+              setSelectedId(null);
+            }}
+            className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold tracking-wider cursor-pointer transition ${
+              activeTab === 'ai_chat' ? 'text-[#F97316]' : 'text-zinc-400 hover:text-white'
+            }`}
+          >
+            {activeTab === 'ai_chat' && (
+              <span className="absolute top-0 inset-x-6 h-0.5 rounded-full bg-[#F97316]" />
+            )}
+            <Sparkles className="w-5 h-5" />
+            <span>AI CHAT</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('history');
+              setSelectedId(null);
+            }}
+            className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold tracking-wider cursor-pointer transition ${
+              activeTab === 'history' ? 'text-[#FB923C]' : 'text-zinc-400 hover:text-white'
+            }`}
+          >
+            {activeTab === 'history' && (
+              <span className="absolute top-0 inset-x-6 h-0.5 rounded-full bg-[#FB923C]" />
+            )}
+            <Clock className="w-5 h-5" />
+            <span>HISTORY</span>
+          </button>
+        </div>
+      </nav>
 
       {/* Confirm Delivery Modal */}
       {deliveringTarget && (() => {
@@ -3181,21 +3388,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         onSelectPortal={(portal) => {
           if (onSwitchPortal) onSwitchPortal(portal);
           else if (portal === 'customer') (onBackToCustomer || onOpenCustomerMenu)?.();
-        }}
-      />
-      <PortalAiChatBot
-        portal="rider"
-        theme="dark"
-        launcherClassName="bottom-4 end-4"
-        context={{
-          riderOnline: activeProfile.isOnline,
-          activeDeliveriesCount: activeAssignments.length,
-          completedDeliveriesCount: completedDeliveryCount,
-          gpsLiveSharing: isLiveSharing,
-          networkOnline: isOnlineNet,
-          pendingSyncUpdates: riderPendingSyncCount,
-          selectedOrderNumber: selectedAssignment?.orderNumber || null,
-          selectedOrderStatus: selectedAssignment?.status || null,
         }}
       />
     </div>

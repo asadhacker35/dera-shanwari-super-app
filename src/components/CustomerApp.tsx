@@ -3,6 +3,12 @@ import {motion} from 'framer-motion';
 import {DS_SPRING_SNAPPY} from './ui';
 import {PortalAiChatBot} from './PortalAiChatBot';
 import {
+  findBestMenuItemMatch,
+  normalizePortalUiOverrides,
+  type AgentActionPayload,
+  type AgentActionResult,
+} from '../lib/portalAiAgent';
+import {
   AlertTriangle,
   Bell,
   BellOff,
@@ -207,7 +213,7 @@ function enqueuePendingTrackingDoc(trackingDoc: Record<string, unknown>): void {
   writePendingTrackingDocs(current);
 }
 
-type CustomerPageView = 'home' | 'cart' | 'offers' | 'settings' | 'favorites' | 'track';
+type CustomerPageView = 'home' | 'cart' | 'offers' | 'settings' | 'favorites' | 'track' | 'ai_chat';
 type PaymentChoice = CustomerPaymentPreference;
 
 interface CustomerAppProps {
@@ -1987,6 +1993,210 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
     );
   };
 
+  // Autonomous AI Agent action executor for Customer Portal
+  const aiAutoPlacePendingRef = useRef(false);
+  const [aiAutoPlaceTick, setAiAutoPlaceTick] = useState(0);
+
+  useEffect(() => {
+    if (!aiAutoPlacePendingRef.current) return;
+    if (cartLines.length === 0) {
+      aiAutoPlacePendingRef.current = false;
+      return;
+    }
+    aiAutoPlacePendingRef.current = false;
+    void handlePlaceOrder();
+  }, [aiAutoPlaceTick, cartLines.length]);
+
+  const handleCustomerAiActions = async (
+    actions: AgentActionPayload[],
+    meta?: {paymentProofDataUrl?: string | null},
+  ): Promise<AgentActionResult[]> => {
+    const results: AgentActionResult[] = [];
+    if (meta?.paymentProofDataUrl) {
+      setPaymentProofDataUrl(meta.paymentProofDataUrl);
+    }
+
+    for (const act of actions) {
+      if (act.type === 'navigate') {
+        const t = (act.target || '').toLowerCase();
+        if (t === 'menu' || t === 'home') {
+          setView('home');
+          results.push({type: act.type, ok: true, summary: 'Opened Menu'});
+        } else if (t === 'cart' || t === 'checkout') {
+          setView('cart');
+          results.push({type: act.type, ok: true, summary: 'Opened Cart'});
+        } else if (t === 'offers' || t === 'deals') {
+          setView('offers');
+          results.push({type: act.type, ok: true, summary: 'Opened Offers'});
+        } else if (t === 'favorites' || t === 'saved') {
+          setView('favorites');
+          results.push({type: act.type, ok: true, summary: 'Opened Favorites'});
+        } else if (t === 'orders' || t === 'history' || t === 'track') {
+          setView('track');
+          results.push({type: act.type, ok: true, summary: 'Opened My Orders'});
+        } else if (t === 'settings' || t === 'profile') {
+          setView('settings');
+          results.push({type: act.type, ok: true, summary: 'Opened Profile'});
+        }
+        continue;
+      }
+
+      if (act.type === 'search_menu' && act.query) {
+        setSearchQuery(act.query);
+        setView('home');
+        results.push({type: act.type, ok: true, summary: `Searched "${act.query}"`});
+        continue;
+      }
+
+      if (act.type === 'add_to_cart' && act.itemName) {
+        const matched = findBestMenuItemMatch(act.itemName, menuItems);
+        if (matched) {
+          const qty = Math.max(1, act.quantity || 1);
+          addDishSelectionToCart(matched, null, qty);
+          results.push({type: act.type, ok: true, summary: `Added ${qty}× ${matched.name}`});
+        } else {
+          results.push({type: act.type, ok: false, summary: `"${act.itemName}" not found in menu`});
+        }
+        continue;
+      }
+
+      if (act.type === 'remove_from_cart' && act.itemName) {
+        const matched = findBestMenuItemMatch(act.itemName, menuItems);
+        if (matched) {
+          const key = Object.keys(cart).find((k) => k === matched.id || k.startsWith(`${matched.id}::`));
+          if (key) {
+            adjustCart(key, -(act.quantity || 99));
+            results.push({type: act.type, ok: true, summary: `Removed ${matched.name}`});
+          } else {
+            results.push({type: act.type, ok: false, summary: `${matched.name} was not in cart`});
+          }
+        }
+        continue;
+      }
+
+      if (act.type === 'clear_cart') {
+        setCart({});
+        results.push({type: act.type, ok: true, summary: 'Cleared cart'});
+        continue;
+      }
+
+      if (act.type === 'set_order_details') {
+        if (act.orderType) setOrderType(act.orderType);
+        if (act.tableNumber) {
+          setDineInTable(String(act.tableNumber));
+          setOrderType('dine_in');
+        }
+        if (act.guestCount) setDineInGuests(act.guestCount);
+        if (act.customerName || act.customerPhone || act.deliveryAddress) {
+          setAddrForm((prev) => {
+            const next = {
+              ...prev,
+              name: act.customerName?.trim() || prev.name,
+              phone: act.customerPhone?.trim() || prev.phone,
+              address: act.deliveryAddress?.trim() || prev.address,
+              updatedAt: new Date().toISOString(),
+            };
+            if (next.name && next.phone) {
+              writeSavedCustomerAddress(next);
+              setSavedAddress(next);
+            }
+            return next;
+          });
+        }
+        if (act.paymentMethod) {
+          const pm = act.paymentMethod.toLowerCase();
+          if (pm.includes('easy')) setPaymentMethod('EasyPaisa');
+          else if (pm.includes('jazz')) setPaymentMethod('JazzCash');
+          else if (pm.includes('bank') || pm.includes('online') || pm.includes('raast')) setPaymentMethod('Bank Transfer');
+          else setPaymentMethod('Cash on Delivery');
+        }
+        if (act.transactionId) {
+          setTransactionId(act.transactionId.trim().slice(0, 80));
+        }
+        results.push({type: act.type, ok: true, summary: 'Updated order & payment details'});
+        continue;
+      }
+
+      if (act.type === 'place_order') {
+        aiAutoPlacePendingRef.current = true;
+        setView('cart');
+        setAiAutoPlaceTick((n) => n + 1);
+        results.push({type: act.type, ok: true, summary: 'Submitting order to Counter & Kitchen'});
+        continue;
+      }
+
+      if (act.type === 'add_items_to_active_order' && act.itemName) {
+        const matched = findBestMenuItemMatch(act.itemName, menuItems);
+        const activeOrd = orderHistory.find(
+          (o) =>
+            !['completed', 'delivered', 'cancelled'].includes(o.status) &&
+            (!act.orderRef ||
+              o.orderNumber.toLowerCase().includes(act.orderRef.toLowerCase()) ||
+              o.id === act.orderRef),
+        );
+        if (!matched) {
+          results.push({type: act.type, ok: false, summary: `"${act.itemName}" not found`});
+          continue;
+        }
+        if (!activeOrd) {
+          const qty = Math.max(1, act.quantity || 1);
+          addDishSelectionToCart(matched, null, qty);
+          results.push({
+            type: act.type,
+            ok: true,
+            summary: `No active order found — added ${qty}× ${matched.name} to cart`,
+          });
+          continue;
+        }
+        try {
+          const qty = Math.max(1, act.quantity || 1);
+          const nowIso = new Date().toISOString();
+          const addOnId = `addon_${Date.now()}`;
+          const newLine: OrderLineItem = {
+            lineId: `${matched.id}_${Date.now()}`,
+            itemId: matched.id,
+            name: matched.name,
+            quantity: qty,
+            unitPricePkr: matched.pricePkr,
+            lineTotalPkr: matched.pricePkr * qty,
+            addedAt: nowIso,
+            source: 'customer_qr',
+          };
+          const mergedItems = [...(activeOrd.items || []), newLine];
+          const mergedTotal = (Number(activeOrd.totalPkr) || 0) + newLine.lineTotalPkr;
+          await updateDoc(doc(db, 'orders', activeOrd.id), {
+            items: mergedItems,
+            totalPkr: mergedTotal,
+            subtotalPkr: mergedTotal,
+            lastAddOnId: addOnId,
+            lastAddOnAt: nowIso,
+            lastAddOnItems: [newLine],
+            notes: `${activeOrd.orderNumber} ADD-ON +${qty}x ${matched.name}`,
+            updatedAt: nowIso,
+          });
+          setOrderHistory((prev) =>
+            prev.map((o) =>
+              o.id === activeOrd.id ? {...o, items: mergedItems, totalPkr: mergedTotal} : o,
+            ),
+          );
+          showToast(`Added ${qty}× ${matched.name} to #${activeOrd.orderNumber} — Kitchen Add-On KOT triggered!`);
+          results.push({
+            type: act.type,
+            ok: true,
+            summary: `Added ${qty}× ${matched.name} to #${activeOrd.orderNumber} (Add-On KOT sent)`,
+          });
+        } catch (err) {
+          results.push({
+            type: act.type,
+            ok: false,
+            summary: err instanceof Error ? err.message : 'Could not update active order',
+          });
+        }
+      }
+    }
+    return results;
+  };
+
   const handleResubmitPaymentProof = async (orderId: string) => {
     if (!resubmitTid.trim() && !resubmitProofUrl) {
       showToast('Please paste your new Transaction ID (TID) or attach payment screenshot.');
@@ -3292,6 +3502,19 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
             </button>
             <button
               type="button"
+              data-testid="customer-desktop-nav-ai-chat"
+              onClick={() => setView('ai_chat')}
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer inline-flex items-center gap-1.5 ${
+                view === 'ai_chat'
+                  ? 'text-amber-700 border-amber-500 font-bold'
+                  : 'border-transparent hover:text-stone-950'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+              <span>AI Chat</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setView('offers')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer inline-flex items-center gap-1.5 ${
                 view === 'offers'
@@ -3487,7 +3710,128 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
         )}
 
         {/* DEDICATED CART & CHECKOUT TAB */}
-        {view === 'cart' ? (
+        {view === 'ai_chat' ? (
+          <section className="max-w-4xl mx-auto">
+            <PortalAiChatBot
+              portal="customer"
+              mode="board"
+              theme="gold"
+              boardClassName="h-[calc(100dvh-154px)] lg:h-[calc(100dvh-116px)] min-h-[480px]"
+              boardSummaryBar={
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 font-extrabold">
+                      <ShoppingBag className="w-3.5 h-3.5" />
+                      <span>{totalQty} {totalQty === 1 ? 'Item' : 'Items'}</span>
+                    </span>
+                    <span className="font-extrabold text-[var(--ds-text)] tabular-nums">
+                      Rs. {grandTotalPkr.toLocaleString()}
+                    </span>
+                    {cartLines.length > 0 && (
+                      <span className="hidden sm:inline text-[11px] text-[var(--ds-text-muted)] truncate max-w-[260px]">
+                        {cartLines.map((l) => `${l.quantity}x ${l.name}`).join(', ')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {cartLines.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setView('cart')}
+                          className="px-2.5 py-1 rounded-lg bg-[#0A0A0B] text-[#C9A24B] font-extrabold text-[11px] cursor-pointer hover:opacity-90"
+                        >
+                          Checkout
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCart({})}
+                          className="px-2 py-1 rounded-lg border border-rose-500/40 text-rose-600 dark:text-rose-400 font-bold text-[11px] cursor-pointer hover:bg-rose-500/10"
+                        >
+                          Clear
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setView('home')}
+                      className="px-2.5 py-1 rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] font-bold text-[11px] cursor-pointer"
+                    >
+                      Menu
+                    </button>
+                  </div>
+                </div>
+              }
+              onExecuteActions={handleCustomerAiActions}
+              onPaymentScreenshotAttached={(dataUrl) => {
+                setPaymentProofDataUrl(dataUrl);
+                showToast('Payment screenshot attached to your order!');
+              }}
+              onCustomButtonClick={(btn) => {
+                if (btn.action.startsWith('view:')) {
+                  const raw = btn.action.slice(5).trim();
+                  const target = raw === 'orders' ? 'track' : raw;
+                  if (
+                    target === 'offers' ||
+                    target === 'track' ||
+                    target === 'cart' ||
+                    target === 'favorites' ||
+                    target === 'home' ||
+                    target === 'settings' ||
+                    target === 'ai_chat'
+                  ) {
+                    setView(target);
+                  }
+                } else if (btn.action.startsWith('search:')) {
+                  setSearchQuery(btn.action.slice(7).trim());
+                  setView('home');
+                }
+              }}
+              portalUiOverrides={normalizePortalUiOverrides(settings?.portalUiOverrides)}
+              context={{
+                restaurant: settings?.name || 'Dera Shanwari',
+                categories: categories.slice(0, 20).map((c) => c.name),
+                menuCatalog: menuItems
+                  .filter((m) => m.available !== false)
+                  .slice(0, 160)
+                  .map((m) => ({
+                    name: m.name,
+                    cat: categories.find((c) => c.id === m.categoryId)?.name || m.primaryCategory || '',
+                    pkr: m.pricePkr,
+                  })),
+                activeOffers: liveOffers.slice(0, 12).map((o) => ({title: o.title, pkr: o.discountedPricePkr})),
+                customerProfile: {
+                  name: (savedAddress?.name || addrForm.name || '').trim() || null,
+                  phone: (savedAddress?.phone || addrForm.phone || '').trim() || null,
+                  address: (savedAddress?.address || addrForm.address || '').trim() || null,
+                },
+                paymentAccounts: {
+                  easypaisa: settings?.easypaisaNumber || null,
+                  easypaisaTitle: settings?.easypaisaTitle || null,
+                  jazzcash: settings?.jazzcashNumber || null,
+                  jazzcashTitle: settings?.jazzcashTitle || null,
+                },
+                orderType,
+                paymentMethod,
+                hasPaymentScreenshot: Boolean(paymentProofDataUrl),
+                deliveryFeePkr,
+                cartItems: cartLines.map((l) => ({name: l.name, qty: l.quantity, linePkr: l.lineTotalPkr})),
+                cartTotalPkr: grandTotalPkr,
+                activeOrders: orderHistory
+                  .filter((o) => !['completed', 'delivered', 'cancelled'].includes(o.status))
+                  .slice(0, 5)
+                  .map((o) => ({
+                    orderNumber: o.orderNumber,
+                    status: o.status,
+                    totalPkr: o.totalPkr,
+                    itemsCount: o.items?.length || 0,
+                  })),
+                dineInTable: qrDetectedTable || dineInTable || undefined,
+                currentView: view,
+              }}
+            />
+          </section>
+        ) : view === 'cart' ? (
           <section className="max-w-3xl mx-auto">
             <div className="rounded-3xl bg-white/95 border border-stone-200/80 p-4 sm:p-6 shadow-[0_18px_42px_-20px_rgba(24,24,27,0.16)] space-y-4">
               <div className="flex items-center justify-between gap-2 pb-2 border-b border-stone-100">
@@ -4886,13 +5230,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
         )}
       </main>
 
-      {/* Fixed 4-Button Mobile-First Bottom Navigation Bar: HOME | CART | OFFERS | SETTINGS */}
+      {/* Fixed 5-Button Mobile-First Bottom Navigation Bar: HOME | AI CHAT | CART | OFFERS | SETTINGS */}
       <nav
         aria-label="Primary customer navigation"
         className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-stone-950/95 backdrop-blur-md border-t border-amber-500/25 shadow-[0_-10px_30px_-10px_rgba(0,0,0,0.45)] pb-safe"
         style={{paddingBottom: 'env(safe-area-inset-bottom, 0px)'}}
       >
-        <div className="max-w-xl mx-auto grid grid-cols-4 h-16 px-1">
+        <div className="max-w-xl mx-auto grid grid-cols-5 h-16 px-1">
           {(
             [
               {
@@ -4901,6 +5245,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
                 icon: Home,
                 badge: 0,
                 activeMatch: view === 'home' || view === 'favorites' || view === 'track',
+              },
+              {
+                id: 'ai_chat' as CustomerPageView,
+                label: 'AI CHAT',
+                icon: Sparkles,
+                badge: 0,
+                activeMatch: view === 'ai_chat',
               },
               {
                 id: 'cart' as CustomerPageView,
@@ -5532,24 +5883,6 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({onOpenAdminPortal, onOp
         onClose={() => setScanReceiptModalOpen(false)}
         orders={orderHistory as unknown as OrderRecord[]}
         settings={settings as unknown as RestaurantSettings}
-      />
-      <PortalAiChatBot
-        portal="customer"
-        theme="gold"
-        launcherClassName="bottom-20 lg:bottom-5 end-4"
-        context={{
-          restaurant: settings?.name || 'Dera Shanwari',
-          categories: categories.slice(0, 15).map((c) => c.name),
-          sampleMenu: menuItems.slice(0, 28).map((m) => ({
-            name: m.name,
-            pricePkr: m.pricePkr,
-            available: m.available !== false,
-          })),
-          activeOffersCount: liveOffers.length,
-          cartItemCount: totalQty,
-          dineInTable: qrDetectedTable || undefined,
-          currentView: view,
-        }}
       />
     </div>
   );

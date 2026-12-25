@@ -521,6 +521,8 @@ export interface RestaurantSettings {
   autoAssignRiderWhenReady?: boolean; // Default false; auto-assigns best available rider when order hits Ready
   minDeliveryOrderPkr?: number; // Minimum delivery subtotal (PKR)
   blockedPhones?: string[]; // Phone numbers blocked from placing online orders
+  aiTrainingMemory?: Record<string, unknown>; // Admin AI trained stock/recipe rules & notes
+  portalUiOverrides?: Record<string, unknown>; // Live Admin AI UI button/banner overrides across all 5 portals
   updatedAt?: string;
 }
 

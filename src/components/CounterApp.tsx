@@ -1,7 +1,19 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AnimatePresence, motion} from 'framer-motion';
 import {DS_SPRING_SNAPPY} from './ui';
 import {PortalAiChatBot} from './PortalAiChatBot';
+import {
+  evaluateOnlineOrderAutopilot,
+  findBestMenuItemMatch,
+  findBestOrderMatch,
+  findBestTableMatch,
+  loadOnlineAutopilotConfig,
+  normalizePortalUiOverrides,
+  saveOnlineAutopilotConfig,
+  type AgentActionPayload,
+  type AgentActionResult,
+  type OnlineAutopilotConfig,
+} from '../lib/portalAiAgent';
 import {
   Bell,
   Bike,
@@ -270,6 +282,7 @@ export const CounterApp: React.FC<{
   const [operatorDraft, setOperatorDraft] = useState<string>(readInitialCashierName);
   const [browserPrintText, setBrowserPrintText] = useState<string>('');
   const [shiftStarted, setShiftStarted] = useState<boolean>(false);
+  const [counterScreen, setCounterScreen] = useState<'pos' | 'ai_chat'>('pos');
   const [fastCounterOk] = useState<boolean>(() =>
     Boolean(auth.currentUser && readValidFastSessionMarker('counter', auth.currentUser.uid)),
   );
@@ -1322,6 +1335,420 @@ export const CounterApp: React.FC<{
     }
   };
 
+  // ============================================================================
+  // COUNTER ONLINE ORDER AUTOPILOT (STRICTLY FOR ONLINE ORDERS ONLY)
+  // Local POS / walk-in / counter / waiter orders remain 100% manual for manager.
+  // ============================================================================
+  const [autopilotConfig, setAutopilotConfig] = useState<OnlineAutopilotConfig>(() =>
+    loadOnlineAutopilotConfig(),
+  );
+  const [autopilotLogs, setAutopilotLogs] = useState<
+    Array<{id: string; text: string; time: string}>
+  >([]);
+  const autopilotVerifiedPaymentIdsRef = useRef<Set<string>>(new Set());
+  const autopilotAcceptedIdsRef = useRef<Set<string>>(new Set());
+  const autopilotPrintedAddOnKeysRef = useRef<Set<string>>(new Set());
+  const autopilotReadyAssignedIdsRef = useRef<Set<string>>(new Set());
+  const autopilotRunningRef = useRef(false);
+
+  const pushAutopilotLog = useCallback((text: string) => {
+    const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+    setAutopilotLogs((prev) =>
+      [
+        {id: `ap_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, text, time},
+        ...prev,
+      ].slice(0, 30),
+    );
+  }, []);
+
+  const handleUpdateAutopilotConfig = useCallback(
+    (next: OnlineAutopilotConfig) => {
+      const saved = saveOnlineAutopilotConfig(next);
+      setAutopilotConfig(saved);
+      pushAutopilotLog(
+        saved.enabled
+          ? `Autopilot ON (Accept <=${saved.autoAcceptDelayMinutes}m · Assign rider @ ${saved.autoAssignDelayMinutes}m)`
+          : 'Autopilot paused by Counter Manager',
+      );
+    },
+    [pushAutopilotLog],
+  );
+
+  const runOnlineAutopilotTick = useCallback(async () => {
+    if (!isCounterAuthorized || !autopilotConfig.enabled || autopilotRunningRef.current) return;
+    autopilotRunningRef.current = true;
+    try {
+      const plan = evaluateOnlineOrderAutopilot(
+        orders,
+        riders,
+        riderAssignments,
+        Date.now(),
+        autopilotConfig,
+        {
+          verifiedPaymentOrderIds: autopilotVerifiedPaymentIdsRef.current,
+          autoAcceptedOrderIds: autopilotAcceptedIdsRef.current,
+          printedAddOnKeys: autopilotPrintedAddOnKeysRef.current,
+          autoReadyOrAssignedOrderIds: autopilotReadyAssignedIdsRef.current,
+        },
+      );
+
+      // 1. AI Vision verification for online payment screenshots
+      for (const ord of plan.ordersToVerifyPayment) {
+        autopilotVerifiedPaymentIdsRef.current.add(ord.id);
+        try {
+          const resp = await fetch('/api/ai/verify-payment-proof', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+              imageDataUrl: ord.paymentProofDataUrl,
+              expectedAmountPkr: ord.totalPkr,
+              orderNumber: ord.orderNumber,
+              accountTitle: settings.easypaisaTitle || settings.jazzcashTitle || settings.name,
+              accountNumber: settings.easypaisaNumber || settings.jazzcashNumber || '',
+            }),
+          });
+          const vr = (await resp.json().catch(() => ({}))) as {
+            verified?: boolean;
+            detectedAmountPkr?: number | null;
+            transactionId?: string;
+            provider?: string;
+            summary?: string;
+          };
+          const docId = resolveOrderDocId(ord);
+          const nowIso = new Date().toISOString();
+          if (resp.ok && vr.verified) {
+            await safeUpdateDoc('orders', docId, {
+              paymentStatus: 'paid',
+              paymentStateNormalized: 'PAID',
+              paymentVerificationStatus: 'verified',
+              paymentVerifiedBy: 'counter-ai-autopilot',
+              paymentVerifiedAt: nowIso,
+              paidPkr: ord.totalPkr,
+              remainingBalancePkr: 0,
+              ...(vr.transactionId ? {transactionId: vr.transactionId} : {}),
+              updatedAt: nowIso,
+            });
+            void safeSetDoc('publicOrderTracking', docId, {
+              id: docId,
+              orderNumber: ord.orderNumber,
+              orderType: ord.orderType,
+              status: ord.status,
+              paymentMethod: ord.paymentMethod,
+              paymentStatus: 'paid',
+              paymentVerificationStatus: 'verified',
+              paidPkr: ord.totalPkr,
+              totalPkr: ord.totalPkr,
+              updatedAt: nowIso,
+            }).catch(() => {});
+            pushAutopilotLog(
+              `Payment AI-Verified for #${ord.orderNumber} (${vr.provider || ord.paymentMethod}${vr.transactionId ? ` · TID ${vr.transactionId}` : ''})`,
+            );
+            pushToast('success', `AI verified online payment for #${ord.orderNumber}`);
+          } else {
+            pushAutopilotLog(
+              `Payment screenshot for #${ord.orderNumber} needs manual check: ${vr.summary || 'unclear receipt'}`,
+            );
+          }
+        } catch {
+          autopilotVerifiedPaymentIdsRef.current.delete(ord.id);
+        }
+      }
+
+      // 2. Auto-Accept & Auto Kitchen Print within 5-minute window
+      for (const ord of plan.ordersToAutoAcceptAndPrint) {
+        autopilotAcceptedIdsRef.current.add(ord.id);
+        handlePipelineTransition(ord, 'PREPARING', true);
+        pushAutopilotLog(`Auto-accepted online #${ord.orderNumber} & sent Kitchen KOT print`);
+      }
+
+      // 3. Customer added new items later -> Auto Kitchen Add-On Reprint
+      for (const {order: ord, addOnKey} of plan.ordersToReprintAddOn) {
+        autopilotPrintedAddOnKeysRef.current.add(addOnKey);
+        const addOnItems =
+          ord.lastAddOnItems && ord.lastAddOnItems.length > 0 ? ord.lastAddOnItems : ord.items;
+        const addOnSlipOrder: OrderRecord = {
+          ...ord,
+          items: addOnItems,
+          notes: `ADD-ON KOT (${ord.orderNumber})`,
+        };
+        await triggerSlipPrint(addOnSlipOrder, 'kitchen', false);
+        pushAutopilotLog(
+          `Printed Kitchen ADD-ON KOT for #${ord.orderNumber} (+${addOnItems.length} new item(s))`,
+        );
+      }
+
+      // 4. After 15-20 min prep -> Auto-Ready & Auto-Assign Free Online Rider
+      for (const {order: ord, rider} of plan.ordersToMarkReadyAndAssign) {
+        if (ord.status !== 'ready') {
+          handlePipelineTransition(ord, 'READY', false);
+        }
+        if (ord.orderType === 'delivery' && !ord.riderId) {
+          if (rider) {
+            autopilotReadyAssignedIdsRef.current.add(ord.id);
+            await assignRiderToOrder(ord, rider, {allowReassign: false});
+            pushAutopilotLog(
+              `Marked #${ord.orderNumber} READY & auto-assigned free online rider ${rider.name}`,
+            );
+            pushToast('success', `AI assigned #${ord.orderNumber} to online rider ${rider.name}`);
+          } else if (ord.status !== 'ready') {
+            pushAutopilotLog(`Marked #${ord.orderNumber} READY (waiting for a free online rider)`);
+          }
+        } else {
+          autopilotReadyAssignedIdsRef.current.add(ord.id);
+          pushAutopilotLog(`Marked online #${ord.orderNumber} READY`);
+        }
+      }
+    } finally {
+      autopilotRunningRef.current = false;
+    }
+  }, [
+    isCounterAuthorized,
+    autopilotConfig,
+    orders,
+    riders,
+    riderAssignments,
+    settings,
+    safeUpdateDoc,
+    safeSetDoc,
+    pushAutopilotLog,
+    pushToast,
+    assignRiderToOrder,
+  ]);
+
+  useEffect(() => {
+    if (!isCounterAuthorized || !autopilotConfig.enabled) return;
+    void runOnlineAutopilotTick();
+    const timer = window.setInterval(() => {
+      void runOnlineAutopilotTick();
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [isCounterAuthorized, autopilotConfig.enabled, runOnlineAutopilotTick]);
+
+  // ============================================================================
+  // COUNTER AUTONOMOUS VOICE / TEXT AI ACTION EXECUTOR
+  // ============================================================================
+  const counterAiSubmitRef = useRef<{
+    pending: boolean;
+    slipType: 'kitchen' | 'bill';
+    tableId?: string;
+  }>({
+    pending: false,
+    slipType: 'kitchen',
+  });
+  const [counterAiSubmitTick, setCounterAiSubmitTick] = useState(0);
+
+  useEffect(() => {
+    if (!counterAiSubmitRef.current.pending) return;
+    if (cart.length === 0) {
+      counterAiSubmitRef.current.pending = false;
+      return;
+    }
+    const {slipType, tableId} = counterAiSubmitRef.current;
+    counterAiSubmitRef.current.pending = false;
+    void submitCounterOrder(slipType, tableId);
+  }, [counterAiSubmitTick, cart.length]);
+
+  const handleCounterAiActions = async (
+    actions: AgentActionPayload[],
+  ): Promise<AgentActionResult[]> => {
+    const results: AgentActionResult[] = [];
+    let resolvedTableIdForOrder = selectedTableId;
+
+    for (const act of actions) {
+      if (act.type === 'navigate') {
+        const t = (act.target || '').toLowerCase();
+        if (t === 'tables') {
+          setTablesModalOpen(true);
+          setOrdersModalOpen(false);
+          results.push({type: act.type, ok: true, summary: 'Opened Tables'});
+        } else if (t === 'orders') {
+          setOrdersModalOpen(true);
+          setTablesModalOpen(false);
+          results.push({type: act.type, ok: true, summary: 'Opened Live Orders'});
+        } else if (t === 'checkout' || t === 'cart') {
+          setViewOrderModalOpen(true);
+          results.push({type: act.type, ok: true, summary: 'Opened Current Order'});
+        } else {
+          setTablesModalOpen(false);
+          setOrdersModalOpen(false);
+          results.push({type: act.type, ok: true, summary: 'Opened POS Menu'});
+        }
+        continue;
+      }
+
+      if (act.type === 'search_menu' && act.query) {
+        setSearchQuery(act.query);
+        setTablesModalOpen(false);
+        setOrdersModalOpen(false);
+        results.push({type: act.type, ok: true, summary: `Searched "${act.query}"`});
+        continue;
+      }
+
+      if (act.type === 'add_to_cart' && act.itemName) {
+        const matched = findBestMenuItemMatch(act.itemName, menuItems);
+        if (matched) {
+          const qty = Math.max(1, act.quantity || 1);
+          for (let i = 0; i < qty; i++) {
+            addItemToCart(matched);
+          }
+          results.push({type: act.type, ok: true, summary: `Added ${qty}× ${matched.name}`});
+        } else {
+          results.push({type: act.type, ok: false, summary: `"${act.itemName}" not found`});
+        }
+        continue;
+      }
+
+      if (act.type === 'remove_from_cart' && act.itemName) {
+        const matched = findBestMenuItemMatch(act.itemName, menuItems);
+        if (matched) {
+          const line = cart.find((l) => l.itemId === matched.id || l.lineId === matched.id);
+          if (line) {
+            updateCartLineQty(line.lineId, -(act.quantity || line.quantity));
+            results.push({type: act.type, ok: true, summary: `Removed ${matched.name}`});
+          } else {
+            results.push({type: act.type, ok: false, summary: `${matched.name} not in cart`});
+          }
+        }
+        continue;
+      }
+
+      if (act.type === 'clear_cart') {
+        setCart([]);
+        results.push({type: act.type, ok: true, summary: 'Cleared POS cart'});
+        continue;
+      }
+
+      if (act.type === 'set_order_details') {
+        if (act.orderType) setOrderType(act.orderType);
+        if (act.customerName) setCustomerName(act.customerName);
+        if (act.customerPhone) setCustomerPhone(act.customerPhone);
+        if (act.deliveryAddress) {
+          setDeliveryAddress(act.deliveryAddress);
+          if (!act.orderType) setOrderType('delivery');
+        }
+        if (act.tableNumber) {
+          const tbl = findBestTableMatch(act.tableNumber, tables);
+          if (tbl) {
+            setSelectedTableId(tbl.id);
+            resolvedTableIdForOrder = tbl.id;
+            setOrderType('dine_in');
+          }
+        }
+        if (act.guestCount) setGuestCount(act.guestCount);
+        results.push({type: act.type, ok: true, summary: 'Updated POS order details'});
+        continue;
+      }
+
+      if (act.type === 'place_order') {
+        const slip = act.slipType === 'bill' ? 'bill' : 'kitchen';
+        counterAiSubmitRef.current = {
+          pending: true,
+          slipType: slip,
+          tableId: resolvedTableIdForOrder || undefined,
+        };
+        setCounterAiSubmitTick((n) => n + 1);
+        results.push({
+          type: act.type,
+          ok: true,
+          summary: `Placing POS order & printing ${slip === 'kitchen' ? 'Kitchen KOT' : 'Bill'}`,
+        });
+        continue;
+      }
+
+      if (act.type === 'kitchen_print') {
+        const slip = act.slipType === 'bill' ? 'bill' : 'kitchen';
+        const matched = findBestOrderMatch(act.orderRef, orders);
+        if (matched) {
+          await triggerSlipPrint(matched, slip, true);
+          results.push({
+            type: act.type,
+            ok: true,
+            summary: `Printed ${slip === 'kitchen' ? 'Kitchen KOT' : 'Bill'} for #${matched.orderNumber}`,
+          });
+        } else if (cart.length > 0) {
+          counterAiSubmitRef.current = {pending: true, slipType: slip};
+          setCounterAiSubmitTick((n) => n + 1);
+          results.push({type: act.type, ok: true, summary: 'Submitting cart & printing Kitchen KOT'});
+        } else {
+          results.push({type: act.type, ok: false, summary: 'No matching order to print'});
+        }
+        continue;
+      }
+
+      if (act.type === 'update_order_status') {
+        const matched = findBestOrderMatch(act.orderRef, orders);
+        if (!matched) {
+          results.push({type: act.type, ok: false, summary: 'Order not found'});
+          continue;
+        }
+        const st = (act.status || '').toLowerCase();
+        if (st.includes('prep') || st.includes('accept')) {
+          handlePipelineTransition(matched, 'PREPARING', true);
+          results.push({type: act.type, ok: true, summary: `#${matched.orderNumber} → Preparing & KOT`});
+        } else if (st.includes('ready')) {
+          handlePipelineTransition(matched, 'READY', false);
+          results.push({type: act.type, ok: true, summary: `#${matched.orderNumber} → Ready`});
+        } else if (st.includes('deliver')) {
+          await handleMarkOrderDelivered(matched);
+          results.push({type: act.type, ok: true, summary: `#${matched.orderNumber} → Delivered`});
+        } else if (st.includes('complet') || st.includes('done') || st.includes('clear')) {
+          handlePipelineTransition(matched, 'COMPLETED', false);
+          results.push({type: act.type, ok: true, summary: `#${matched.orderNumber} → Completed`});
+        }
+        continue;
+      }
+
+      if (act.type === 'mark_table_served') {
+        const matched = findBestOrderMatch(act.orderRef || act.tableNumber, orders);
+        if (matched) {
+          const docId = resolveOrderDocId(matched);
+          const nowIso = new Date().toISOString();
+          await safeUpdateDoc('orders', docId, {
+            isServed: true,
+            servedAt: nowIso,
+            servedBy: user?.email || 'counter-ai',
+            updatedAt: nowIso,
+          });
+          results.push({
+            type: act.type,
+            ok: true,
+            summary: `Marked ${matched.tableLabel || `#${matched.orderNumber}`} served`,
+          });
+        } else {
+          results.push({type: act.type, ok: false, summary: 'Table order not found'});
+        }
+        continue;
+      }
+
+      if (act.type === 'verify_payment') {
+        const matched = findBestOrderMatch(act.orderRef, orders);
+        if (!matched) {
+          results.push({type: act.type, ok: false, summary: 'Order not found for payment verify'});
+          continue;
+        }
+        const docId = resolveOrderDocId(matched);
+        const nowIso = new Date().toISOString();
+        await safeUpdateDoc('orders', docId, {
+          paymentStatus: 'paid',
+          paymentStateNormalized: 'PAID',
+          paymentVerificationStatus: 'verified',
+          paymentVerifiedBy: user?.email || 'counter-ai',
+          paymentVerifiedAt: nowIso,
+          paidPkr: matched.totalPkr,
+          remainingBalancePkr: 0,
+          ...(act.transactionId ? {transactionId: act.transactionId} : {}),
+          updatedAt: nowIso,
+        });
+        results.push({
+          type: act.type,
+          ok: true,
+          summary: `Verified payment for #${matched.orderNumber}`,
+        });
+      }
+    }
+    return results;
+  };
+
   const handleConfirmRejectOrder = async () => {
     if (!rejectingOrder || rejectSubmitting) return;
     const reason = rejectReason.trim();
@@ -2111,6 +2538,30 @@ export const CounterApp: React.FC<{
             <span>Orders</span>
           </motion.button>
 
+          {/* AI Chat Board Toggle Button */}
+          <motion.button
+            type="button"
+            data-testid="counter-header-ai-chat"
+            whileTap={{scale: 0.94}}
+            transition={DS_SPRING_SNAPPY}
+            onClick={() => setCounterScreen((s) => (s === 'ai_chat' ? 'pos' : 'ai_chat'))}
+            title="Open Counter AI Chat Board"
+            className={`relative hidden sm:flex flex-col items-center justify-center min-w-[56px] h-[44px] px-2 rounded-xl border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors whitespace-nowrap ${
+              counterScreen === 'ai_chat'
+                ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-[var(--ds-accent-ink)]'
+                : `${ui.surface} ${ui.border} hover:border-[var(--ds-accent)]`
+            }`}
+          >
+            <Sparkles className="w-[16px] h-[16px]" />
+            <span>AI Chat</span>
+            {autopilotConfig.enabled && (
+              <span
+                className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-400 border border-[var(--ds-surface)]"
+                title="Online Autopilot ON"
+              />
+            )}
+          </motion.button>
+
           {/* Unified More Menu (houses WhatsApp Bot, Sync History, Start Shift/Alerts, Alert Sound, Printer & Profile) */}
           <button
             type="button"
@@ -2285,8 +2736,102 @@ export const CounterApp: React.FC<{
         </div>
       </div>
 
-      {/* MAIN POS WORKSPACE (MENU UPFRONT) */}
-      <main className="max-w-[1180px] mx-auto px-3.5 py-3">
+      {/* MAIN POS WORKSPACE (MENU UPFRONT OR DEDICATED AI CHAT BOARD) */}
+      <main className="max-w-[1180px] mx-auto px-3.5 pt-3 pb-24">
+        {counterScreen === 'ai_chat' ? (
+          <PortalAiChatBot
+            portal="counter"
+            mode="board"
+            boardClassName="h-[calc(100dvh-204px)] min-h-[450px]"
+            boardSummaryBar={
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-2.5 py-1 rounded-lg bg-[var(--ds-accent-soft)] text-[var(--ds-accent-text)] font-extrabold tabular-nums">
+                    Cart: {cartItemCount} · {formatPkr(cartTotal)}
+                  </span>
+                  <span
+                    className={`px-2 py-1 rounded-lg font-bold text-[11px] ${
+                      autopilotConfig.enabled
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                        : 'bg-zinc-500/15 text-[var(--ds-text-muted)]'
+                    }`}
+                  >
+                    Autopilot: {autopilotConfig.enabled ? 'ON' : 'OFF'}
+                  </span>
+                  <span className="px-2 py-1 rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] font-bold text-[11px]">
+                    Tables: {activeTablesCount} · Active: {nonTableActiveCount}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {cartItemCount > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={submittingOrder}
+                        onClick={() => void submitCounterOrder('kitchen')}
+                        className="px-2.5 py-1 rounded-lg bg-[var(--ds-warning)] text-slate-950 font-extrabold text-[11px] cursor-pointer"
+                      >
+                        KOT Print
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCart([])}
+                        className="px-2 py-1 rounded-lg border border-rose-500/40 text-rose-600 dark:text-rose-400 font-bold text-[11px] cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setCounterScreen('pos')}
+                    className="px-2.5 py-1 rounded-lg bg-[var(--ds-surface)] border border-[var(--ds-border)] font-bold text-[11px] cursor-pointer"
+                  >
+                    POS Menu
+                  </button>
+                </div>
+              </div>
+            }
+            onExecuteActions={handleCounterAiActions}
+            portalUiOverrides={normalizePortalUiOverrides(settings?.portalUiOverrides)}
+            autopilotControls={{
+              config: autopilotConfig,
+              onChangeConfig: handleUpdateAutopilotConfig,
+              onRunNow: () => void runOnlineAutopilotTick(),
+              logs: autopilotLogs,
+            }}
+            context={{
+              orderType,
+              activeTablesCount,
+              nonTableActiveOrders: nonTableActiveCount,
+              cartItemCount,
+              isOnline,
+              pendingSyncCount,
+              selectedTable: selectedTableObj?.number || null,
+              autopilotEnabled: autopilotConfig.enabled,
+              menuCatalog: menuItems
+                .filter((m) => m.available !== false)
+                .slice(0, 140)
+                .map((m) => ({name: m.name, pkr: m.pricePkr})),
+              activeOrders: orders
+                .filter((o) => !o.deletedAt && !['completed', 'delivered', 'cancelled'].includes(o.status))
+                .slice(0, 20)
+                .map((o) => ({
+                  orderNumber: o.orderNumber,
+                  channel: o.channel,
+                  orderType: o.orderType,
+                  status: o.status,
+                  table: o.tableLabel || null,
+                  customer: o.customerName || null,
+                  totalPkr: o.totalPkr,
+                  paymentStatus: o.paymentStatus,
+                  paymentVerificationStatus: o.paymentVerificationStatus || null,
+                })),
+              onlineFreeRidersCount: riders.filter((r) => r.status === 'approved' && r.isOnline).length,
+            }}
+          />
+        ) : (
+        <>
         {/* Search Toolbar */}
         <div className="flex items-center gap-2 flex-wrap">
           <div
@@ -2502,17 +3047,19 @@ export const CounterApp: React.FC<{
             })}
           </div>
         )}
+        </>
+        )}
       </main>
 
-      {/* FLOATING BOTTOM CART BAR */}
+      {/* FLOATING BOTTOM CART BAR (positioned cleanly above bottom navigation) */}
       <AnimatePresence>
-      {cartItemCount > 0 && (
+      {counterScreen === 'pos' && cartItemCount > 0 && (
         <motion.div
           initial={{opacity: 0, y: 28, scale: 0.96}}
           animate={{opacity: 1, y: 0, scale: 1}}
           exit={{opacity: 0, y: 24, scale: 0.96}}
           transition={DS_SPRING_SNAPPY}
-          className={`fixed bottom-3 left-1/2 -translate-x-1/2 w-[calc(100%-20px)] max-w-[620px] z-40 flex items-center justify-between gap-2 px-3 py-2.5 rounded-[18px] border border-[var(--ds-accent)] shadow-[0_14px_32px_rgba(0,0,0,0.55)] ${ui.surface}`}
+          className={`fixed bottom-[72px] left-1/2 -translate-x-1/2 w-[calc(100%-20px)] max-w-[620px] z-40 flex items-center justify-between gap-2 px-3 py-2.5 rounded-[18px] border border-[var(--ds-accent)] shadow-[0_14px_32px_rgba(0,0,0,0.55)] ${ui.surface}`}
         >
           <div className="flex items-center gap-2">
             <motion.span
@@ -4004,19 +4551,99 @@ export const CounterApp: React.FC<{
           else if (portal === 'customer' && onOpenCustomerMenu) onOpenCustomerMenu();
         }}
       />
-      <PortalAiChatBot
-        portal="counter"
-        launcherClassName={cartItemCount > 0 ? 'bottom-20 end-4' : 'bottom-4 end-4'}
-        context={{
-          orderType,
-          activeTablesCount,
-          nonTableActiveOrders: nonTableActiveCount,
-          cartItemCount,
-          isOnline,
-          pendingSyncCount,
-          selectedTable: selectedTableObj?.number || null,
-        }}
-      />
+
+      {/* FIXED COUNTER BOTTOM NAVIGATION BAR: POS | TABLES | ORDERS | AI CHAT */}
+      <nav
+        aria-label="Counter bottom navigation"
+        className={`fixed bottom-0 inset-x-0 z-40 h-16 border-t shadow-[0_-4px_16px_rgba(0,0,0,0.12)] grid grid-cols-4 px-1 pb-safe no-print ${ui.surface} ${ui.border}`}
+        style={{paddingBottom: 'env(safe-area-inset-bottom, 0px)'}}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setTablesModalOpen(false);
+            setOrdersModalOpen(false);
+            setCounterScreen('pos');
+          }}
+          className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold tracking-wider cursor-pointer transition ${
+            counterScreen === 'pos' && !tablesModalOpen && !ordersModalOpen
+              ? 'text-[var(--ds-accent-text)]'
+              : ui.muted
+          }`}
+        >
+          {counterScreen === 'pos' && !tablesModalOpen && !ordersModalOpen && (
+            <span className="absolute top-0 inset-x-4 h-[3px] rounded-b-full bg-[var(--ds-accent)]" />
+          )}
+          <UtensilsCrossed className="w-5 h-5" />
+          <span>POS</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setOrdersModalOpen(false);
+            setTablesModalOpen(true);
+          }}
+          className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold tracking-wider cursor-pointer transition ${
+            tablesModalOpen ? 'text-[var(--ds-accent-text)]' : ui.muted
+          }`}
+        >
+          <span className="relative">
+            <LayoutGrid className="w-5 h-5" />
+            {activeTablesCount > 0 && (
+              <span className="absolute -top-1.5 -end-2.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] text-[9px] font-black flex items-center justify-center tabular-nums">
+                {activeTablesCount}
+              </span>
+            )}
+          </span>
+          <span>TABLES</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setTablesModalOpen(false);
+            setOrdersModalOpen(true);
+          }}
+          className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold tracking-wider cursor-pointer transition ${
+            ordersModalOpen ? 'text-[var(--ds-accent-text)]' : ui.muted
+          }`}
+        >
+          <span className="relative">
+            <FileText className="w-5 h-5" />
+            {nonTableActiveCount > 0 && (
+              <span className="absolute -top-1.5 -end-2.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[var(--ds-primary)] text-[var(--ds-primary-text)] text-[9px] font-black flex items-center justify-center tabular-nums">
+                {nonTableActiveCount}
+              </span>
+            )}
+          </span>
+          <span>ORDERS</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="counter-nav-ai-chat"
+          onClick={() => {
+            setTablesModalOpen(false);
+            setOrdersModalOpen(false);
+            setCounterScreen('ai_chat');
+          }}
+          className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold tracking-wider cursor-pointer transition ${
+            counterScreen === 'ai_chat' ? 'text-[var(--ds-accent-text)]' : ui.muted
+          }`}
+        >
+          {counterScreen === 'ai_chat' && (
+            <span className="absolute top-0 inset-x-4 h-[3px] rounded-b-full bg-[var(--ds-accent)]" />
+          )}
+          <span className="relative">
+            <Sparkles className="w-5 h-5" />
+            {autopilotConfig.enabled && (
+              <span className="absolute -top-1 -end-1.5 w-2.5 h-2.5 rounded-full bg-emerald-400" />
+            )}
+          </span>
+          <span>AI CHAT</span>
+        </button>
+      </nav>
     </div>
   );
 };
