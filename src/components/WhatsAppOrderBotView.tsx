@@ -9,7 +9,6 @@ import {
   MapPin,
   MessageCircle,
   Plus,
-  Printer,
   RotateCcw,
   Send,
   Sparkles,

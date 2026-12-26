@@ -234,6 +234,14 @@ supabaseOrdersRouter.post('/orders', requireAuth, async (req: AuthRequest, res: 
       return;
     }
 
+    if (!isStaff) {
+      res.status(403).json({
+        ok: false,
+        error: 'Customers must place orders through /api/orders/create for server-side price verification.',
+      });
+      return;
+    }
+
     const sanitizedItems = rawItems.slice(0, 100).map((item) => {
       const qty = Math.max(1, Math.min(99, Math.floor(Number(item.quantity) || 1)));
       const unitPrice = Math.max(0, Number(item.unitPricePkr ?? item.pricePkr ?? 0) || 0);

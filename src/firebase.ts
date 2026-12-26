@@ -237,7 +237,20 @@ export function handleFirestoreError(
 
 const FS_QUOTA_COOLDOWN_KEY = 'dera_fs_quota_cooldown_until_v1';
 
-export async function testConnection(): Promise<{ok: boolean; message?: string}> {
+function hasValidFirebaseClientConfig(): boolean {
+  const projectId = String(firebaseConfig?.projectId || '').trim();
+  const apiKey = String(firebaseConfig?.apiKey || '').trim();
+  const dbId = String(firebaseConfig?.firestoreDatabaseId || '').trim();
+  if (!projectId || !apiKey || !dbId) return false;
+  if (projectId === 'remixed-project-id' || apiKey.startsWith('YOUR_')) return false;
+  return true;
+}
+
+export async function testConnection(retryAttempt = 0): Promise<{ok: boolean; message?: string}> {
+  if (!hasValidFirebaseClientConfig()) {
+    console.error('Please check your Firebase configuration.');
+    return {ok: false, message: 'Firebase configuration is missing or incomplete'};
+  }
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return {ok: false, message: 'Offline mode active'};
   }
@@ -255,7 +268,8 @@ export async function testConnection(): Promise<{ok: boolean; message?: string}>
     return {ok: true};
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    if (msg.toLowerCase().includes('resource-exhausted') || msg.toLowerCase().includes('quota exceeded')) {
+    const lower = msg.toLowerCase();
+    if (lower.includes('resource-exhausted') || lower.includes('quota exceeded')) {
       try {
         localStorage.setItem(FS_QUOTA_COOLDOWN_KEY, String(Date.now() + 15 * 60_000));
       } catch {
@@ -263,19 +277,33 @@ export async function testConnection(): Promise<{ok: boolean; message?: string}>
       }
       return {ok: false, message: 'Firestore daily quota reached'};
     }
-    if (msg.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-      return {ok: false, message: 'Offline or Firebase unreachable'};
-    }
-    if (msg.includes('offline') || msg.includes('unavailable')) {
-      return {ok: false, message: 'Offline or Firebase unreachable'};
+    if (lower.includes('the client is offline') || lower.includes('unavailable') || lower.includes('offline')) {
+      // Transient slow network / proxy stall: retry once after a short wait without resetting active watch streams
+      if (retryAttempt < 1 && (typeof navigator === 'undefined' || navigator.onLine)) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 2500));
+        return testConnection(retryAttempt + 1);
+      }
+      console.warn(
+        '[Firebase] Firestore backend temporarily unreachable — continuing with cached data until connection resumes.',
+      );
+      return {ok: false, message: 'Offline or Firestore temporarily unreachable'};
     }
     return {ok: true};
   }
 }
 
+// Defer startup connectivity probe until page finishes initial boot so it never competes with auth/bundle startup
 if (typeof window !== 'undefined' && typeof navigator !== 'undefined' && navigator.onLine) {
-  void testConnection();
+  const scheduleProbe = () => {
+    window.setTimeout(() => {
+      if (navigator.onLine) void testConnection();
+    }, 1500);
+  };
+  if (document.readyState === 'complete') {
+    scheduleProbe();
+  } else {
+    window.addEventListener('load', scheduleProbe, {once: true});
+  }
 }
 
 /**

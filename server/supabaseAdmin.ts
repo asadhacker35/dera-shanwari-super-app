@@ -38,7 +38,7 @@ const LEGACY_TO_CANONICAL_STATUS: Record<string, CanonicalOrderStatus> = {
 
 const CANONICAL_TO_UI_STATUS: Record<CanonicalOrderStatus, string> = {
   NEW: 'new',
-  ACCEPTED: 'preparing',
+  ACCEPTED: 'accepted',
   PREPARING: 'preparing',
   READY: 'ready',
   ON_THE_WAY: 'dispatched',
@@ -427,11 +427,18 @@ export function mapSupabaseOrderToUiRecord(row: Record<string, unknown>): Record
         }),
     ),
     autoAcceptedAt: row.auto_accepted_at ?? metadata.autoAcceptedAt ?? row.accepted_at ?? undefined,
+    acceptanceMode: row.acceptance_mode ?? metadata.acceptanceMode ?? undefined,
+    acceptanceDueAt: row.acceptance_due_at ?? metadata.acceptanceDueAt ?? undefined,
     kitchenPrintedAt: row.kitchen_printed_at ?? metadata.kitchenPrintedAt ?? undefined,
+    printStatus: row.print_status ?? metadata.lastPrintStatus ?? metadata.printStatus ?? undefined,
+    kitchenHold: Boolean(row.kitchen_hold ?? metadata.kitchenHold ?? false),
+    kitchenHoldReason: row.kitchen_hold_reason ?? metadata.kitchenHoldReason ?? undefined,
     prepTargetMinutes: row.prep_target_minutes ?? metadata.prepTargetMinutes ?? undefined,
     prepStartedAt: row.prep_started_at ?? metadata.prepStartedAt ?? row.preparing_at ?? undefined,
+    prepDueAt: row.prep_due_at ?? metadata.prepDueAt ?? undefined,
     prepReadyAt: row.prep_ready_at ?? metadata.prepReadyAt ?? row.ready_at ?? undefined,
     prepExtendedMinutes: Number(row.prep_extended_minutes ?? metadata.prepExtendedMinutes ?? 0),
+    menuPrepBreakdown: row.menu_prep_breakdown ?? metadata.menuPrepBreakdown ?? undefined,
     automationException: row.automation_exception ?? metadata.automationException ?? undefined,
     riderDispatchAttempts: Number(row.rider_dispatch_attempts ?? metadata.riderDispatchAttempts ?? 0),
     lastRiderDispatchAt: row.last_rider_dispatch_at ?? metadata.lastRiderDispatchAt ?? undefined,
@@ -1053,6 +1060,18 @@ export async function upsertSupabaseRiderAssignmentFromUi(
         customer_phone: payload.customerPhone ? String(payload.customerPhone).slice(0, 40) : (orderRow.customer_phone ?? null),
         delivery_address:
           payload.deliveryAddress ? String(payload.deliveryAddress).slice(0, 300) : (orderRow.delivery_address ?? null),
+        delivery_instructions:
+          payload.deliveryInstructions ? String(payload.deliveryInstructions).slice(0, 240) : (orderRow.delivery_instructions ?? null),
+        delivery_lat:
+          typeof payload.deliveryLat === 'number' && Number.isFinite(payload.deliveryLat)
+            ? payload.deliveryLat
+            : (orderRow.delivery_lat ?? null),
+        delivery_lng:
+          typeof payload.deliveryLng === 'number' && Number.isFinite(payload.deliveryLng)
+            ? payload.deliveryLng
+            : (orderRow.delivery_lng ?? null),
+        location_map_url:
+          payload.locationMapUrl ? String(payload.locationMapUrl).slice(0, 500) : (orderRow.location_map_url ?? null),
         status: safeStatus,
         failure_reason: payload.failureReason ? String(payload.failureReason).slice(0, 240) : null,
         decline_reason: payload.declineReason ? String(payload.declineReason).slice(0, 240) : null,
@@ -1062,6 +1081,19 @@ export async function upsertSupabaseRiderAssignmentFromUi(
     .select('*')
     .single();
   if (error) throw error;
+
+  // Keep authoritative orders.assigned_rider_* synchronized for Rider & Counter portals
+  if (safeStatus === 'assigned' || safeStatus === 'accepted' || safeStatus === 'picked_up') {
+    await sb
+      .from('orders')
+      .update({
+        assigned_rider_uid: riderUid,
+        assigned_rider_name: payload.riderName ? String(payload.riderName).slice(0, 120) : null,
+        assigned_rider_phone: payload.riderPhone ? String(payload.riderPhone).slice(0, 40) : null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', orderRow.id);
+  }
   return sanitizeRiderAssignmentRecord((data || { id: assignmentId, ...payload }) as Record<string, unknown>);
 }
 
@@ -1107,6 +1139,10 @@ export async function upsertSupabasePrintJobFromUi(
       : 'kitchen_ticket';
   const rawOrderId = String(payload.orderId || '').trim();
   const orderRow = rawOrderId ? await findSupabaseOrderRow(rawOrderId) : null;
+  const normalizedStatus = ['queued', 'printing', 'sent_to_rawbt', 'printed', 'failed'].includes(String(payload.status || ''))
+    ? String(payload.status)
+    : 'queued';
+  const dbStatus = normalizedStatus === 'sent_to_rawbt' ? 'printing' : normalizedStatus;
   const { data, error } = await sb
     .from('print_jobs')
     .upsert(
@@ -1116,13 +1152,13 @@ export async function upsertSupabasePrintJobFromUi(
         order_number: payload.orderNumber ? String(payload.orderNumber).slice(0, 40) : (orderRow?.order_number ?? null),
         job_type: jobType,
         printer_channel: 'rawbt',
-        status: ['queued', 'printing', 'printed', 'failed'].includes(String(payload.status || ''))
-          ? String(payload.status)
-          : 'printed',
+        status: dbStatus,
         requested_by_uid: payload.actorUid ? String(payload.actorUid).slice(0, 120) : null,
         requested_by_name: payload.actorName ? String(payload.actorName).slice(0, 120) : null,
         payload,
-        printed_at: new Date().toISOString(),
+        error_message: payload.lastError ? String(payload.lastError).slice(0, 300) : null,
+        // NEVER falsely stamp printed_at until printer actually confirms 'printed'
+        printed_at: normalizedStatus === 'printed' ? new Date().toISOString() : null,
       },
       { onConflict: 'idempotency_key' },
     )

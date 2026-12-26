@@ -341,7 +341,13 @@ export async function clearAdminOrderCache(accountKey?: string): Promise<void> {
       const tx = db.transaction(ADMIN_ORDER_CACHE_STORE, 'readwrite');
       const store = tx.objectStore(ADMIN_ORDER_CACHE_STORE);
       if (accountKey && accountKey.trim()) {
-        store.delete(normalizeAccountKey(accountKey));
+        const target = normalizeAccountKey(accountKey);
+        store.delete(target);
+        for (const prefix of ['admin_', 'counter_', 'waiter_', 'kitchen_']) {
+          if (!target.startsWith(prefix)) {
+            store.delete(`${prefix}${target}`);
+          }
+        }
       } else {
         store.clear();
       }

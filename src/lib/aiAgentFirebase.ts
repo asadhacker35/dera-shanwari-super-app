@@ -26,7 +26,6 @@ import {
   normalizeText,
   preprocessCommandText,
   type AgentStoragePort,
-  type AiActionItemInput,
   type AiResetScope,
   type PrintOutcome,
   type PrinterStatusInfo,

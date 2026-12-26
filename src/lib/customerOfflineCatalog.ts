@@ -7,12 +7,24 @@ export interface CustomerCatalogSnapshot {
   dailyOffers: DailyOffer[];
   settings?: Partial<RestaurantSettings> | null;
   updatedAt: string;
+  schemaVersion?: number;
+  expiresAtMs?: number;
 }
 
 const DB_NAME = 'dera_customer_catalog_v1';
 const STORE_NAME = 'catalog_snapshots';
 const LS_FALLBACK_KEY = 'dera_customer_catalog_snapshot_v1';
-const MEDIA_CACHE_NAME = 'dera-media-cache-v5';
+export const MEDIA_CACHE_NAME = 'dera-media-cache-v6';
+const CATALOG_SCHEMA_VERSION = 2;
+const CATALOG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+let memoryCatalogSnapshot: CustomerCatalogSnapshot | null = null;
+
+function isCatalogSnapshotUsable(snap: CustomerCatalogSnapshot | null | undefined): snap is CustomerCatalogSnapshot {
+  if (!snap || !Array.isArray(snap.menuItems) || snap.menuItems.length === 0) return false;
+  if (typeof snap.expiresAtMs === 'number' && Date.now() >= snap.expiresAtMs) return false;
+  return true;
+}
 
 function openCatalogDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -39,7 +51,8 @@ function readLsFallback(): CustomerCatalogSnapshot | null {
     const raw = localStorage.getItem(LS_FALLBACK_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CustomerCatalogSnapshot;
-    if (!parsed || !Array.isArray(parsed.menuItems) || parsed.menuItems.length === 0) return null;
+    if (!isCatalogSnapshotUsable(parsed)) return null;
+    memoryCatalogSnapshot = parsed;
     return parsed;
   } catch {
     return null;
@@ -56,6 +69,9 @@ function writeLsFallback(snapshot: CustomerCatalogSnapshot): void {
 }
 
 export async function loadCustomerCatalogFromIdb(): Promise<CustomerCatalogSnapshot | null> {
+  if (isCatalogSnapshotUsable(memoryCatalogSnapshot)) {
+    return memoryCatalogSnapshot;
+  }
   const db = await openCatalogDb();
   if (!db) return readLsFallback();
 
@@ -65,7 +81,8 @@ export async function loadCustomerCatalogFromIdb(): Promise<CustomerCatalogSnaps
       const req = tx.objectStore(STORE_NAME).get('primary');
       req.onsuccess = () => {
         const res = req.result as CustomerCatalogSnapshot | undefined;
-        if (res && Array.isArray(res.menuItems) && res.menuItems.length > 0) {
+        if (isCatalogSnapshotUsable(res)) {
+          memoryCatalogSnapshot = res;
           resolve(res);
           return;
         }
@@ -89,15 +106,19 @@ export async function saveCustomerCatalogToIdb(input: {
     return null;
   }
 
+  const nowMs = Date.now();
   const snapshot: CustomerCatalogSnapshot = {
     key: 'primary',
     categories: input.categories,
     menuItems: input.menuItems,
     dailyOffers: input.dailyOffers,
     settings: input.settings ?? null,
-    updatedAt: new Date().toISOString(),
+    updatedAt: new Date(nowMs).toISOString(),
+    schemaVersion: CATALOG_SCHEMA_VERSION,
+    expiresAtMs: nowMs + CATALOG_MAX_AGE_MS,
   };
 
+  memoryCatalogSnapshot = snapshot;
   writeLsFallback(snapshot);
 
   const db = await openCatalogDb();

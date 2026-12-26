@@ -36,70 +36,70 @@ export type StaffActionSize = 'sm' | 'md' | 'lg';
 export type StaffSemanticTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger' | 'accent';
 
 export const STAFF_PALETTE = {
-  primary: '#F1F5F9',
-  primaryHover: '#E2E8F0',
-  secondary: '#A7B2C0',
-  accent: '#C9A24B',
-  accentDark: '#9A742F',
-  canvasLight: '#F5F7FA',
-  canvasDark: '#0B0F14',
+  primary: '#111827',
+  primaryHover: '#1F2937',
+  secondary: '#4B5563',
+  accent: '#E64A19',
+  accentDark: '#C2410C',
+  canvasLight: '#F4F5F7',
+  canvasDark: '#121212',
   surfaceLight: '#FFFFFF',
-  surfaceDark: '#161F29',
-  borderLight: '#DCE2E9',
-  borderDark: '#2B3744',
-  textPrimaryLight: '#17212B',
-  textSecondaryLight: '#526170',
-  success: '#22C55E',
-  warning: '#F59E0B',
-  danger: '#EF4444',
-  info: '#3B82F6',
+  surfaceDark: '#1C1F26',
+  borderLight: '#D8DCE3',
+  borderDark: '#323846',
+  textPrimaryLight: '#111827',
+  textSecondaryLight: '#4B5563',
+  success: '#059669',
+  warning: '#D97706',
+  danger: '#DC2626',
+  info: '#2563EB',
 } as const;
 
 export const STAFF_UI_TOKENS = {
   canvas: 'bg-[var(--ds-bg)] text-[var(--ds-text)]',
   header:
-    'bg-[var(--ds-bg-secondary)] border-b border-[var(--ds-border)]',
-  card: 'bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl',
+    'bg-[var(--ds-surface)]/95 backdrop-blur-md border-b border-[var(--ds-border)]',
+  card: 'bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-2xl',
   cardSubtle:
-    'bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] rounded-xl',
+    'bg-[var(--ds-surface-2)] border border-[var(--ds-border)] rounded-2xl',
   input:
-    'min-h-[44px] w-full rounded-[var(--ds-radius-control)] bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] px-3.5 text-sm text-[var(--ds-text)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--ds-accent)]/40 focus:border-[var(--ds-accent)] transition-colors',
+    'min-h-[46px] w-full rounded-xl bg-[var(--ds-surface)] border border-[var(--ds-border)] px-3.5 text-sm text-[var(--ds-text)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#E64A19]/30 focus:border-[#E64A19] transition-colors',
   select:
-    'min-h-[44px] rounded-[var(--ds-radius-control)] bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] px-3 text-sm text-[var(--ds-text)] focus:outline-none focus:ring-2 focus:ring-[var(--ds-accent)]/40 focus:border-[var(--ds-accent)] transition-colors',
+    'min-h-[46px] rounded-xl bg-[var(--ds-surface)] border border-[var(--ds-border)] px-3 text-sm text-[var(--ds-text)] focus:outline-none focus:ring-2 focus:ring-[#E64A19]/30 focus:border-[#E64A19] transition-colors',
   textarea:
-    'w-full rounded-[var(--ds-radius-control)] bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] px-3.5 py-2.5 text-sm text-[var(--ds-text)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--ds-accent)]/40 focus:border-[var(--ds-accent)] transition-colors',
+    'w-full rounded-xl bg-[var(--ds-surface)] border border-[var(--ds-border)] px-3.5 py-2.5 text-sm text-[var(--ds-text)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-[#E64A19]/30 focus:border-[#E64A19] transition-colors',
   divider: 'border-[var(--ds-border)]',
-  labelMuted: 'text-[11px] font-semibold uppercase tracking-wider text-[var(--ds-text-muted)]',
+  labelMuted: 'text-[11px] font-bold uppercase tracking-wider text-[var(--ds-text-muted)]',
   tableHeader:
-    'bg-[var(--ds-bg-secondary)] text-[11px] font-semibold uppercase tracking-wider text-[var(--ds-text-muted)] border-b border-[var(--ds-border)]',
+    'bg-[var(--ds-surface-2)] text-[11px] font-bold uppercase tracking-wider text-[var(--ds-text-muted)] border-b border-[var(--ds-border)]',
   segmentedWrap:
-    'inline-flex items-center gap-1 p-1 rounded-lg bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)]',
+    'inline-flex items-center gap-1 p-1 rounded-xl bg-[var(--ds-surface-2)] border border-[var(--ds-border)]',
   segmentedItemActive:
-    'bg-[var(--ds-surface)] text-[var(--ds-text)] shadow-xs border border-[var(--ds-border)] font-semibold',
+    'bg-[var(--ds-surface)] text-[var(--ds-text)] shadow-sm font-bold',
   segmentedItemIdle:
-    'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] font-medium',
+    'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] font-semibold',
 } as const;
 
 const BUTTON_VARIANTS: Record<StaffActionVariant, string> = {
   primary:
-    'bg-[var(--ds-primary)] hover:opacity-92 text-[var(--ds-primary-text)] border border-transparent',
+    'bg-[var(--ds-primary)] hover:opacity-90 text-[var(--ds-primary-text)] border border-transparent',
   accent:
-    'bg-[var(--ds-accent)] hover:brightness-105 text-[var(--ds-accent-ink)] border border-transparent',
+    'bg-[#E64A19] hover:bg-[#D84315] text-white border border-transparent',
   success:
-    'bg-[var(--ds-success)] hover:brightness-95 text-white border border-transparent',
+    'bg-[#059669] hover:bg-[#047857] text-white border border-transparent',
   secondary:
-    'bg-[var(--ds-surface)] hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] border border-[var(--ds-border)]',
+    'bg-[var(--ds-surface)] hover:bg-[var(--ds-surface-2)] text-[var(--ds-text)] border border-[var(--ds-border)]',
   outline:
-    'bg-transparent hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] border border-[var(--ds-border)]',
+    'bg-transparent hover:bg-[var(--ds-surface-2)] text-[var(--ds-text)] border border-[var(--ds-border)]',
   danger:
-    'bg-[var(--ds-danger)] hover:brightness-95 text-white border border-transparent',
+    'bg-[#DC2626] hover:bg-[#B91C1C] text-white border border-transparent',
   ghost:
-    'bg-transparent hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] border border-transparent',
+    'bg-transparent hover:bg-[var(--ds-surface-2)] text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] border border-transparent',
 };
 
 const BUTTON_SIZES: Record<StaffActionSize, string> = {
-  sm: 'min-h-[40px] sm:min-h-[36px] px-3 py-1.5 text-xs gap-1.5',
-  md: 'min-h-[44px] sm:min-h-[40px] px-4 py-2 text-xs sm:text-sm gap-2',
+  sm: 'min-h-[40px] sm:min-h-[38px] px-3.5 py-1.5 text-xs gap-1.5',
+  md: 'min-h-[46px] sm:min-h-[42px] px-4 py-2 text-xs sm:text-sm gap-2',
   lg: 'min-h-[48px] px-5 py-2.5 text-sm gap-2',
 };
 
@@ -124,7 +124,7 @@ export const StaffActionButton: React.FC<StaffActionButtonProps> = ({
   <button
     type={type}
     disabled={disabled || loading}
-    className={`inline-flex items-center justify-center rounded-[var(--ds-radius-control)] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ds-accent)]/50 active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[size]} ${fullWidth ? 'w-full' : ''} ${className}`}
+    className={`inline-flex items-center justify-center rounded-xl font-bold whitespace-nowrap shrink-0 cursor-pointer transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E64A19]/45 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed ${BUTTON_VARIANTS[variant]} ${BUTTON_SIZES[size]} ${fullWidth ? 'w-full' : ''} ${className}`}
     {...rest}
   >
     {loading && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />}
@@ -348,30 +348,30 @@ export const StaffModal: React.FC<{
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/65"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-label={title}
       onClick={onClose}
     >
       <div
-        className={`w-full ${maxWidthClass} bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-t-2xl sm:rounded-xl shadow-xl overflow-hidden max-h-[90vh] flex flex-col`}
+        className={`w-full ${maxWidthClass} bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-t-2xl sm:rounded-xl shadow-xl overflow-hidden max-h-[90vh] flex flex-col`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--ds-border)] flex items-start justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3 shrink-0">
           <div className="min-w-0">
-            <h3 className="text-base font-semibold text-[var(--ds-text)] leading-snug truncate">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white leading-snug truncate">
               {title}
             </h3>
             {subtitle && (
-              <p className="text-xs text-[var(--ds-text-muted)] mt-0.5 truncate">{subtitle}</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">{subtitle}</p>
             )}
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="min-w-[36px] min-h-[36px] rounded-lg border border-[var(--ds-border)] text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] hover:bg-[var(--ds-surface-elevated)] inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+            className="min-w-[36px] min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -380,7 +380,7 @@ export const StaffModal: React.FC<{
         <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4">{children}</div>
 
         {footer && (
-          <div className="px-4 sm:px-5 py-3 border-t border-[var(--ds-border)] bg-[var(--ds-bg-secondary)] flex items-center justify-end gap-2 shrink-0 flex-wrap">
+          <div className="px-4 sm:px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 flex items-center justify-end gap-2 shrink-0 flex-wrap">
             {footer}
           </div>
         )}
@@ -455,20 +455,20 @@ export const StaffToastStack: React.FC<{
           ) : toast.type === 'warning' ? (
             <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
           ) : (
-            <Info className="w-4 h-4 text-[var(--ds-info)] shrink-0" />
+            <Info className="w-4 h-4 text-[var(--ds-accent-text)] shrink-0" />
           );
         const borderTone =
           toast.type === 'error'
-            ? 'border-[var(--ds-danger)]/45'
+            ? 'border-red-200 dark:border-red-500/40'
             : toast.type === 'warning'
-              ? 'border-[var(--ds-warning)]/45'
+              ? 'border-amber-200 dark:border-amber-500/40'
               : toast.type === 'success'
-                ? 'border-[var(--ds-success)]/45'
-                : 'border-[var(--ds-border)]';
+                ? 'border-emerald-200 dark:border-emerald-500/40'
+                : 'border-slate-200 dark:border-slate-700';
         return (
           <div
             key={toast.id}
-            className={`pointer-events-auto bg-[var(--ds-surface)] border ${borderTone} rounded-xl shadow-lg px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-xs text-[var(--ds-text)]`}
+            className={`pointer-events-auto bg-white dark:bg-[#111827] border ${borderTone} rounded-xl shadow-lg px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-xs text-slate-800 dark:text-slate-100`}
           >
             <div className="flex items-center gap-2 min-w-0">
               {icon}
@@ -478,7 +478,7 @@ export const StaffToastStack: React.FC<{
               type="button"
               onClick={() => onDismiss(toast.id)}
               aria-label="Dismiss notification"
-              className="p-1 rounded-md text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] cursor-pointer shrink-0"
+              className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -492,7 +492,7 @@ export const StaffToastStack: React.FC<{
 export const StaffLoadingScreen: React.FC<{label: string}> = ({label}) => (
   <div className="min-h-screen bg-[var(--ds-bg)] text-[var(--ds-text)] flex items-center justify-center p-5">
     <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl px-5 py-4 text-sm font-semibold flex items-center gap-3">
-      <Loader2 className="w-4 h-4 text-[var(--ds-accent)] animate-spin shrink-0" />
+      <Loader2 className="w-4 h-4 text-[#C9A24B] animate-spin shrink-0" />
       <span>{label}</span>
     </div>
   </div>
@@ -506,19 +506,19 @@ export const StaffSkeletonCards: React.FC<{
     {Array.from({length: count}).map((_, idx) => (
       <div
         key={idx}
-        className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-4 space-y-3 animate-pulse"
+        className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3 animate-pulse"
       >
         <div className="flex items-center justify-between gap-3">
-          <div className="h-4 w-28 rounded bg-[var(--ds-surface-elevated)]" />
-          <div className="h-3.5 w-16 rounded bg-[var(--ds-surface-elevated)]" />
+          <div className="h-4 w-28 rounded bg-slate-200 dark:bg-slate-800" />
+          <div className="h-3.5 w-16 rounded bg-slate-200 dark:bg-slate-800" />
         </div>
         <div className="space-y-2">
-          <div className="h-3.5 w-3/4 rounded bg-[var(--ds-surface-elevated)]" />
-          <div className="h-3 w-1/2 rounded bg-[var(--ds-surface-elevated)]" />
+          <div className="h-3.5 w-3/4 rounded bg-slate-200/80 dark:bg-slate-800/80" />
+          <div className="h-3 w-1/2 rounded bg-slate-200/60 dark:bg-slate-800/60" />
         </div>
-        <div className="pt-2 border-t border-[var(--ds-border)] flex items-center justify-between gap-2">
-          <div className="h-9 w-24 rounded-lg bg-[var(--ds-surface-elevated)]" />
-          <div className="h-9 w-28 rounded-lg bg-[var(--ds-surface-elevated)]" />
+        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+          <div className="h-9 w-24 rounded-lg bg-slate-200 dark:bg-slate-800" />
+          <div className="h-9 w-28 rounded-lg bg-slate-200 dark:bg-slate-800" />
         </div>
       </div>
     ))}
@@ -526,15 +526,15 @@ export const StaffSkeletonCards: React.FC<{
 );
 
 export const StaffSkeletonRows: React.FC<{rows?: number}> = ({rows = 4}) => (
-  <div className="divide-y divide-[var(--ds-border)]" aria-busy="true" aria-label="Loading table">
+  <div className="divide-y divide-slate-200 dark:divide-slate-800" aria-busy="true" aria-label="Loading table">
     {Array.from({length: rows}).map((_, idx) => (
       <div key={idx} className="px-4 py-3.5 flex items-center justify-between gap-4 animate-pulse">
         <div className="space-y-2 flex-1 min-w-0">
-          <div className="h-3.5 w-40 rounded bg-[var(--ds-surface-elevated)]" />
-          <div className="h-3 w-56 rounded bg-[var(--ds-surface-elevated)]" />
+          <div className="h-3.5 w-40 rounded bg-slate-200 dark:bg-slate-800" />
+          <div className="h-3 w-56 rounded bg-slate-200/70 dark:bg-slate-800/70" />
         </div>
-        <div className="h-4 w-20 rounded bg-[var(--ds-surface-elevated)] shrink-0" />
-        <div className="h-8 w-24 rounded-lg bg-[var(--ds-surface-elevated)] shrink-0" />
+        <div className="h-4 w-20 rounded bg-slate-200 dark:bg-slate-800 shrink-0" />
+        <div className="h-8 w-24 rounded-lg bg-slate-200 dark:bg-slate-800 shrink-0" />
       </div>
     ))}
   </div>
@@ -551,12 +551,12 @@ export const StaffEmptyState: React.FC<{
     className={`flex flex-col items-center justify-center text-center px-6 py-10 sm:py-12 ${className}`}
   >
     {icon && (
-      <div className="w-11 h-11 rounded-xl bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] flex items-center justify-center text-[var(--ds-text-muted)] mb-3">
+      <div className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/80 flex items-center justify-center text-slate-500 dark:text-slate-400 mb-3">
         {icon}
       </div>
     )}
-    <h3 className="text-sm font-semibold text-[var(--ds-text)]">{title}</h3>
-    <p className="text-xs sm:text-sm text-[var(--ds-text-muted)] mt-1 max-w-md leading-relaxed">
+    <h3 className="text-sm font-semibold text-slate-900 dark:text-white">{title}</h3>
+    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-md leading-relaxed">
       {description}
     </p>
     {action && <div className="mt-4">{action}</div>}
@@ -583,12 +583,12 @@ export const StaffFriendlyErrorBanner: React.FC<{
   return (
     <div
       role="alert"
-      className={`rounded-xl border border-[var(--ds-danger)]/35 bg-[var(--ds-danger-bg)] px-4 py-3 flex items-start gap-3 ${className}`}
+      className={`rounded-xl border border-red-200 dark:border-red-500/35 bg-red-50/80 dark:bg-red-950/30 px-4 py-3 flex items-start gap-3 ${className}`}
     >
-      <AlertTriangle className="w-4 h-4 text-[var(--ds-danger)] shrink-0 mt-0.5" aria-hidden="true" />
+      <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
       <div className="flex-1 min-w-0">
-        <div className="text-xs font-semibold text-[var(--ds-danger)]">{title}</div>
-        <p className="text-xs text-[var(--ds-text)] mt-0.5 leading-relaxed break-words">
+        <div className="text-xs font-semibold text-red-900 dark:text-red-200">{title}</div>
+        <p className="text-xs text-red-800/90 dark:text-red-200/85 mt-0.5 leading-relaxed break-words">
           {message}
         </p>
       </div>
@@ -597,7 +597,7 @@ export const StaffFriendlyErrorBanner: React.FC<{
           <button
             type="button"
             onClick={onRetry}
-            className="min-h-[36px] px-3 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            className="min-h-[36px] px-3 rounded-lg border border-red-300 dark:border-red-500/45 bg-white dark:bg-red-950/60 hover:bg-red-50 dark:hover:bg-red-900/40 text-red-700 dark:text-red-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span>{retryLabel}</span>
@@ -608,7 +608,7 @@ export const StaffFriendlyErrorBanner: React.FC<{
             type="button"
             onClick={onDismiss}
             aria-label="Dismiss error"
-            className="min-h-[36px] min-w-[36px] rounded-lg text-[var(--ds-danger)] hover:bg-[var(--ds-surface)]/30 inline-flex items-center justify-center cursor-pointer transition-colors"
+            className="min-h-[36px] min-w-[36px] rounded-lg text-red-600 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/40 inline-flex items-center justify-center cursor-pointer transition-colors"
           >
             <X className="w-4 h-4" />
           </button>

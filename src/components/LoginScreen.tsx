@@ -20,8 +20,7 @@ const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/
 
 export const LoginScreen: React.FC<{
   onBackToCustomer?: () => void;
-  onExploreDemo?: () => void;
-}> = ({onBackToCustomer, onExploreDemo}) => {
+}> = ({onBackToCustomer}) => {
   const {
     signInWithGoogle,
     signInWithGoogleRedirect,
@@ -31,7 +30,7 @@ export const LoginScreen: React.FC<{
     logout,
     settings,
   } = useAdminData();
-  const logoSrc = './branding/admin/admin-logo.svg';
+  const logoSrc = safeExternalUrl(settings.logoUrl) || './branding/admin/admin-icon-192.png';
 
   const envInfo = useMemo(() => {
     if (typeof window === 'undefined') {
@@ -147,16 +146,15 @@ export const LoginScreen: React.FC<{
         </div>
       )}
 
-      {(envInfo.isFile || showUnauthorizedCard || !envInfo.isFile) && (
-        <div className="rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] text-xs">
-          <button
-            type="button"
-            onClick={() => setHelpOpen((v) => !v)}
-            className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-medium text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] cursor-pointer"
-          >
-            <span>Need help signing in?</span>
-            <span>{helpOpen ? 'Hide' : 'Show'}</span>
-          </button>
+      <div className="rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] text-xs">
+        <button
+          type="button"
+          onClick={() => setHelpOpen((v) => !v)}
+          className="w-full min-h-[44px] px-3 py-2 flex items-center justify-between text-xs font-medium text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] cursor-pointer"
+        >
+          <span>Need help signing in?</span>
+          <span>{helpOpen ? 'Hide' : 'Show'}</span>
+        </button>
           {helpOpen && (
             <div className="px-3 pb-3 pt-1 space-y-2.5 border-t border-[var(--ds-border)] text-[var(--ds-text-muted)]">
               {envInfo.isFile && (
@@ -170,7 +168,7 @@ export const LoginScreen: React.FC<{
                       href={LIVE_ADMIN_URL}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--ds-primary)] text-[var(--ds-primary-text)] font-semibold"
+                      className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-lg bg-[var(--ds-primary)] text-[var(--ds-primary-text)] font-semibold"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       <span>Open Live Admin</span>
@@ -178,7 +176,7 @@ export const LoginScreen: React.FC<{
                     <button
                       type="button"
                       onClick={() => void copyValue(LIVE_ADMIN_URL, 'live-url')}
-                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] font-medium cursor-pointer"
+                      className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] font-medium cursor-pointer"
                     >
                       {copiedText === 'live-url' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                       <span>{copiedText === 'live-url' ? 'Copied' : 'Copy Live URL'}</span>
@@ -199,7 +197,7 @@ export const LoginScreen: React.FC<{
                     <button
                       type="button"
                       onClick={() => void copyValue(envInfo.hostname, 'domain')}
-                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] font-medium cursor-pointer"
+                      className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] font-medium cursor-pointer"
                     >
                       {copiedText === 'domain' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                       <span>{copiedText === 'domain' ? 'Copied' : `Copy ${envInfo.hostname}`}</span>
@@ -208,7 +206,7 @@ export const LoginScreen: React.FC<{
                       href={FIREBASE_AUTH_SETTINGS_URL}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] font-medium"
+                      className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] font-medium"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       <span>Firebase Auth Settings</span>
@@ -225,7 +223,7 @@ export const LoginScreen: React.FC<{
                   <button
                     type="button"
                     onClick={() => void signInWithGoogleRedirect()}
-                    className="h-8 px-3 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] font-medium cursor-pointer"
+                    className="min-h-[44px] px-3.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] font-medium cursor-pointer"
                   >
                     Use redirect sign-in
                   </button>
@@ -234,7 +232,6 @@ export const LoginScreen: React.FC<{
             </div>
           )}
         </div>
-      )}
     </div>
   );
 
@@ -248,8 +245,6 @@ export const LoginScreen: React.FC<{
       signInDisabled={envInfo.isFile}
       onSignIn={() => void signInWithGoogle()}
       onRedirectSignIn={!envInfo.isFile ? () => void signInWithGoogleRedirect() : undefined}
-      onExploreDemo={onExploreDemo}
-      demoLabel="Try demo"
       onBackToCustomer={onBackToCustomer}
       extraAlerts={extraAlerts}
     />

@@ -49,17 +49,16 @@ export function isIncomingNewOrderStatus(status?: string | null): boolean {
   return st === 'new' || st === 'pending';
 }
 
-export function resolveOperationalState(
+function deriveOperationalStateFromStatus(
   order: Pick<
     OrderRecord,
-    'status' | 'operationalState' | 'orderType' | 'riderId' | 'paymentMethod' | 'paymentStatus' | 'paymentVerificationStatus' | 'paymentState' | 'codCollectionStatus' | 'bumpedAt'
+    'status' | 'orderType' | 'riderId' | 'paymentMethod' | 'paymentStatus' | 'paymentVerificationStatus' | 'paymentState' | 'codCollectionStatus' | 'bumpedAt'
   >,
 ): OperationalOrderState {
-  if (order.operationalState) return order.operationalState;
   if (order.bumpedAt && order.status !== 'completed' && order.status !== 'cancelled') {
     return 'BUMPED_INCOMPLETE';
   }
-  switch (order.status) {
+  switch (String(order.status || '').toLowerCase()) {
     case 'new':
     case 'pending':
       return 'NEW';
@@ -83,6 +82,45 @@ export function resolveOperationalState(
     default:
       return 'NEW';
   }
+}
+
+export function resolveOperationalState(
+  order: Pick<
+    OrderRecord,
+    'status' | 'operationalState' | 'orderType' | 'riderId' | 'paymentMethod' | 'paymentStatus' | 'paymentVerificationStatus' | 'paymentState' | 'codCollectionStatus' | 'bumpedAt'
+  >,
+): OperationalOrderState {
+  const fromStatus = deriveOperationalStateFromStatus(order);
+  const explicit = order.operationalState;
+  if (!explicit) return fromStatus;
+
+  // Always allow explicit BUMPED_INCOMPLETE / ABANDONED flags on non-terminal orders
+  if (
+    (explicit === 'BUMPED_INCOMPLETE' || explicit === 'ABANDONED') &&
+    fromStatus !== 'COMPLETED' &&
+    fromStatus !== 'CANCELLED'
+  ) {
+    return explicit;
+  }
+
+  const st = String(order.status || '').toLowerCase();
+  // Never let a stale operationalState override a contradictory authoritative status
+  if (
+    (explicit === 'DELIVERED_PENDING_HANDOVER' || explicit === 'COMPLETED') &&
+    ['new', 'pending', 'accepted', 'preparing', 'ready', 'dispatched'].includes(st)
+  ) {
+    return fromStatus;
+  }
+  if (explicit === 'CANCELLED' && st && st !== 'cancelled') {
+    return fromStatus;
+  }
+  if (
+    ['NEW', 'NEW_INCOMING', 'CONFIRMED', 'SENT_TO_KITCHEN', 'PREPARING', 'READY', 'ASSIGNED_TO_RIDER'].includes(explicit) &&
+    ['dispatched', 'delivered', 'completed', 'cancelled'].includes(st)
+  ) {
+    return fromStatus;
+  }
+  return explicit;
 }
 
 export function resolvePaymentLifecycleState(

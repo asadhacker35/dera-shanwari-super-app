@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import type { DecodedIdToken } from 'firebase-admin/auth';
+import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
 import { adminAuth } from '../lib/firebase-admin.ts';
 
 export interface AuthRequest extends Request {
@@ -14,6 +15,63 @@ export function __setAuthMiddlewareTestVerifier(
   authTestVerifier = fn;
 }
 
+async function verifyTokenWithIdentityToolkit(token: string): Promise<DecodedIdToken> {
+  const apiKey = String((firebaseConfig as { apiKey?: string }).apiKey || '').trim();
+  if (!apiKey) {
+    throw new Error('Unauthorized: Missing Firebase API key configuration');
+  }
+  const resp = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken: token }),
+    },
+  );
+  if (!resp.ok) {
+    throw new Error('Unauthorized: Invalid or expired Firebase session');
+  }
+  const data = (await resp.json()) as {
+    users?: Array<{
+      localId?: string;
+      email?: string;
+      emailVerified?: boolean;
+      displayName?: string;
+      photoUrl?: string;
+      customAttributes?: string;
+    }>;
+  };
+  const rawUser = data.users?.[0];
+  if (!rawUser?.localId) {
+    throw new Error('Unauthorized: Invalid Firebase user');
+  }
+  let customClaims: Record<string, unknown> = {};
+  if (typeof rawUser.customAttributes === 'string' && rawUser.customAttributes.trim()) {
+    try {
+      const parsed = JSON.parse(rawUser.customAttributes) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object') customClaims = parsed;
+    } catch {
+      // ignore malformed customAttributes
+    }
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  return {
+    ...customClaims,
+    aud: firebaseConfig.projectId,
+    auth_time: nowSec,
+    exp: nowSec + 3600,
+    firebase: { identities: {}, sign_in_provider: 'custom' },
+    iat: nowSec,
+    iss: `https://securetoken.google.com/${firebaseConfig.projectId}`,
+    sub: rawUser.localId,
+    uid: rawUser.localId,
+    email: rawUser.email,
+    email_verified: rawUser.emailVerified === true,
+    name: rawUser.displayName,
+    picture: rawUser.photoUrl,
+  } as DecodedIdToken;
+}
+
 async function verifyTokenInternal(token: string): Promise<DecodedIdToken> {
   if (authTestVerifier) {
     const mocked = await authTestVerifier(token);
@@ -22,7 +80,11 @@ async function verifyTokenInternal(token: string): Promise<DecodedIdToken> {
     }
     return mocked;
   }
-  return adminAuth.verifyIdToken(token);
+  try {
+    return await adminAuth.verifyIdToken(token);
+  } catch {
+    return verifyTokenWithIdentityToolkit(token);
+  }
 }
 
 export const requireAuth = async (

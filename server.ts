@@ -10,7 +10,7 @@ import {cert, getApp, getApps, initializeApp, type App as FirebaseAdminApp} from
 import {getAppCheck} from 'firebase-admin/app-check';
 import {getAuth} from 'firebase-admin/auth';
 import {getFirestore} from 'firebase-admin/firestore';
-import {GoogleGenAI, Type} from '@google/genai';
+import {GoogleGenAI} from '@google/genai';
 import {
   formatSequentialOrderNumber,
   getKarachiCounterDateKey,
@@ -77,6 +77,8 @@ import {
   resolveSupabaseStaffAccess,
 } from './server/supabaseAdmin.ts';
 import {
+  calculateOrderPrepDurationMinutes,
+  computeAcceptanceCountdown,
   normalizeCanonicalOrderSource,
   resolveOperationalMode,
   type AutomationSettingsConfig,
@@ -110,6 +112,10 @@ app.use(express.json({limit: '15mb'}));
 // CORS Policy (GitHub Pages + Local Dev + AI Studio)
 // ---------------------------------------------------------------------------
 const STATIC_ALLOWED_ORIGINS = new Set<string>([
+  'https://dera-shanwari-super-app.web.app',
+  'https://dera-shanwari-super-app.firebaseapp.com',
+  'https://derashanwariseeray.cc.cd',
+  'https://www.derashanwariseeray.cc.cd',
   'https://derashanwariss.cc.cd',
   'https://www.derashanwariss.cc.cd',
   'https://dhacker35.github.io',
@@ -886,7 +892,6 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: str
 // FCM HTTP v1 Push Notification Helper (Server-Only Service Account)
 // ---------------------------------------------------------------------------
 let cachedFcmAccessToken: {token: string; expiresAt: number} | null = null;
-const processedPushEventIds = new Map<string, number>();
 
 function parseServiceAccount(): ServiceAccountJson | null {
   return parseServiceAccountFromEnv();
@@ -1788,7 +1793,97 @@ async function verifyRequestAppCheckToken(token: string): Promise<boolean> {
   }
 }
 
+// Short-TTL in-memory catalog & settings cache to eliminate full Firestore collection scans on every checkout
+export interface CachedOrderCatalog {
+  menuItems: CatalogItemPriceRef[];
+  dailyOffers: CatalogOfferPriceRef[];
+  settings: {
+    defaultDeliveryFeePkr: number;
+    taxPercent: number;
+    minDeliveryOrderPkr: number;
+    pauseOnlineOrders: boolean;
+    pauseOnlineOrdersMessage: string;
+    blockedPhones: string[];
+  };
+}
+const ORDER_CATALOG_CACHE_TTL_MS = 45_000;
+let orderCatalogCache: {data: CachedOrderCatalog; expiresAt: number} | null = null;
+let orderCatalogInFlight: Promise<CachedOrderCatalog> | null = null;
+
+export function invalidateOrderCatalogCache(): void {
+  orderCatalogCache = null;
+}
+
+export async function loadOrderCatalogCached(params: {
+  adminDb: ReturnType<typeof getAdminFirestoreInstance>;
+  supabaseReady: boolean;
+}): Promise<CachedOrderCatalog> {
+  const now = Date.now();
+  if (orderCatalogCache && orderCatalogCache.expiresAt > now) {
+    return orderCatalogCache.data;
+  }
+  if (orderCatalogInFlight) {
+    return orderCatalogInFlight;
+  }
+  const fetchTask = (async (): Promise<CachedOrderCatalog> => {
+    try {
+      if (params.adminDb) {
+        const db = params.adminDb;
+        const [menuSnap, offerSnap, settingsSnap] = await Promise.all([
+          db.collection('menuItems').get(),
+          db.collection('dailyOffers').get(),
+          db.collection('restaurantSettings').doc('default').get(),
+        ]);
+        const settingsData = (settingsSnap.data() || {}) as Record<string, unknown>;
+        const data: CachedOrderCatalog = {
+          menuItems: menuSnap.docs.map((d) => ({id: d.id, ...(d.data() as Record<string, unknown>)})) as CatalogItemPriceRef[],
+          dailyOffers: offerSnap.docs.map((d) => ({id: d.id, ...(d.data() as Record<string, unknown>)})) as CatalogOfferPriceRef[],
+          settings: {
+            defaultDeliveryFeePkr: Number(settingsData.defaultDeliveryFeePkr ?? 150),
+            taxPercent: Number(settingsData.taxPercent ?? 0),
+            minDeliveryOrderPkr: Number(settingsData.minDeliveryOrderPkr ?? 0),
+            pauseOnlineOrders: Boolean(settingsData.pauseOnlineOrders),
+            pauseOnlineOrdersMessage: String(settingsData.pauseOnlineOrdersMessage || ''),
+            blockedPhones: Array.isArray(settingsData.blockedPhones)
+              ? settingsData.blockedPhones.map(String)
+              : [],
+          },
+        };
+        orderCatalogCache = {data, expiresAt: Date.now() + ORDER_CATALOG_CACHE_TTL_MS};
+        return data;
+      }
+    } catch {
+      // Fall through to Supabase settings fallback (or stale cache if available)
+      if (orderCatalogCache) {
+        return orderCatalogCache.data;
+      }
+    }
+    const sbSettings = params.supabaseReady
+      ? await getSupabaseRestaurantSettings().catch(() => null)
+      : null;
+    const fallbackData: CachedOrderCatalog = {
+      menuItems: [],
+      dailyOffers: [],
+      settings: {
+        defaultDeliveryFeePkr: sbSettings?.defaultDeliveryFeePkr ?? 150,
+        taxPercent: sbSettings?.taxPercent ?? 0,
+        minDeliveryOrderPkr: sbSettings?.minDeliveryOrderPkr ?? 0,
+        pauseOnlineOrders: sbSettings?.pauseOnlineOrders ?? false,
+        pauseOnlineOrdersMessage: sbSettings?.pauseOnlineOrdersMessage ?? '',
+        blockedPhones: [],
+      },
+    };
+    orderCatalogCache = {data: fallbackData, expiresAt: Date.now() + 10_000};
+    return fallbackData;
+  })().finally(() => {
+    orderCatalogInFlight = null;
+  });
+  orderCatalogInFlight = fetchTask;
+  return fetchTask;
+}
+
 app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Request, res: Response) => {
+  const reqStartedMs = Date.now();
   try {
     // Optional Firebase App Check enforcement when enabled in production
     if (process.env.REQUIRE_APP_CHECK === 'true') {
@@ -1920,41 +2015,60 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
       return;
     }
 
-    // Persistent duplicate check against Supabase / Cloud SQL / Firestore / orderStore before sequence increment
-    if (hasClientOrderId) {
-      const existingOrder = orderStore?.getExistingOrder
-        ? await orderStore.getExistingOrder(idSeed)
+    // Run persistent duplicate check, cached catalog load, auth token verification, and automation settings in parallel
+    const duplicateCheckPromise = hasClientOrderId
+      ? orderStore?.getExistingOrder
+        ? orderStore.getExistingOrder(idSeed)
         : supabaseReady
-          ? await getSupabaseOrderForUi(idSeed).catch(() => null)
+          ? getSupabaseOrderForUi(idSeed).catch(() => null)
           : sqlReady
-            ? await getSqlOrderById(idSeed).catch(() => null)
+            ? getSqlOrderById(idSeed).catch(() => null)
             : adminDb
-              ? await adminDb
+              ? adminDb
                   .collection('orders')
                   .doc(idSeed)
                   .get()
                   .then((snap) => (snap.exists ? (snap.data() as Record<string, unknown>) : null))
                   .catch(() => null)
-              : null;
-      if (existingOrder) {
-        const dupPayload = {
-          ok: true,
-          duplicate: true,
-          orderId: idSeed,
-          orderNumber: String(existingOrder.orderNumber || idSeed),
-          dailySequence: typeof existingOrder.dailySequence === 'number' ? existingOrder.dailySequence : undefined,
-          subtotalPkr: Number(existingOrder.subtotalPkr || 0),
-          deliveryFeePkr: Number(existingOrder.deliveryFeePkr || 0),
-          taxPkr: Number(existingOrder.taxPkr || 0),
-          discountPkr: Number(existingOrder.discountPkr || 0),
-          totalPkr: Number(existingOrder.totalPkr || 0),
-          status: String(existingOrder.status || 'new'),
-          items: Array.isArray(existingOrder.items) ? existingOrder.items : undefined,
-        };
-        orderIdempotencyCache.set(idSeed, {expiresAt: nowMs + ORDER_IDEMPOTENCY_TTL_MS, response: dupPayload});
-        res.status(200).json(dupPayload);
-        return;
-      }
+              : Promise.resolve(null)
+      : Promise.resolve(null);
+
+    const catalogPromise = orderStore
+      ? orderStore.getCatalog()
+      : loadOrderCatalogCached({adminDb, supabaseReady});
+
+    const verifiedCustomerPromise = verifyAnyFirebaseCustomerToken(req).catch(() => null);
+    const automationCfgPromise = orderStore
+      ? Promise.resolve(null)
+      : getAutomationSettings()
+          .then((r) => r.settings)
+          .catch(() => null);
+
+    const [existingOrder, catalog, verifiedCustomer, automationCfg] = await Promise.all([
+      duplicateCheckPromise,
+      catalogPromise,
+      verifiedCustomerPromise,
+      automationCfgPromise,
+    ]);
+
+    if (hasClientOrderId && existingOrder) {
+      const dupPayload = {
+        ok: true,
+        duplicate: true,
+        orderId: idSeed,
+        orderNumber: String(existingOrder.orderNumber || idSeed),
+        dailySequence: typeof existingOrder.dailySequence === 'number' ? existingOrder.dailySequence : undefined,
+        subtotalPkr: Number(existingOrder.subtotalPkr || 0),
+        deliveryFeePkr: Number(existingOrder.deliveryFeePkr || 0),
+        taxPkr: Number(existingOrder.taxPkr || 0),
+        discountPkr: Number(existingOrder.discountPkr || 0),
+        totalPkr: Number(existingOrder.totalPkr || 0),
+        status: String(existingOrder.status || 'new'),
+        items: Array.isArray(existingOrder.items) ? existingOrder.items : undefined,
+      };
+      orderIdempotencyCache.set(idSeed, {expiresAt: nowMs + ORDER_IDEMPOTENCY_TTL_MS, response: dupPayload});
+      res.status(200).json(dupPayload);
+      return;
     }
 
     // Per-phone rate limiting
@@ -1971,64 +2085,6 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
         return;
       }
     }
-
-    const catalog = orderStore
-      ? await orderStore.getCatalog()
-      : adminDb
-        ? await (async () => {
-            try {
-              const db = adminDb!;
-              const [menuSnap, offerSnap, settingsSnap] = await Promise.all([
-                db.collection('menuItems').get(),
-                db.collection('dailyOffers').get(),
-                db.collection('restaurantSettings').doc('default').get(),
-              ]);
-              const settingsData = (settingsSnap.data() || {}) as Record<string, unknown>;
-              return {
-                menuItems: menuSnap.docs.map((d) => ({id: d.id, ...(d.data() as Record<string, unknown>)})) as CatalogItemPriceRef[],
-                dailyOffers: offerSnap.docs.map((d) => ({id: d.id, ...(d.data() as Record<string, unknown>)})) as CatalogOfferPriceRef[],
-                settings: {
-                  defaultDeliveryFeePkr: Number(settingsData.defaultDeliveryFeePkr ?? 150),
-                  taxPercent: Number(settingsData.taxPercent ?? 0),
-                  minDeliveryOrderPkr: Number(settingsData.minDeliveryOrderPkr ?? 0),
-                  pauseOnlineOrders: Boolean(settingsData.pauseOnlineOrders),
-                  pauseOnlineOrdersMessage: String(settingsData.pauseOnlineOrdersMessage || ''),
-                  blockedPhones: Array.isArray(settingsData.blockedPhones)
-                    ? settingsData.blockedPhones.map(String)
-                    : [],
-                },
-              };
-            } catch {
-              const sbSettings = supabaseReady ? await getSupabaseRestaurantSettings().catch(() => null) : null;
-              return {
-                menuItems: [] as CatalogItemPriceRef[],
-                dailyOffers: [] as CatalogOfferPriceRef[],
-                settings: {
-                  defaultDeliveryFeePkr: sbSettings?.defaultDeliveryFeePkr ?? 150,
-                  taxPercent: sbSettings?.taxPercent ?? 0,
-                  minDeliveryOrderPkr: sbSettings?.minDeliveryOrderPkr ?? 0,
-                  pauseOnlineOrders: sbSettings?.pauseOnlineOrders ?? false,
-                  pauseOnlineOrdersMessage: sbSettings?.pauseOnlineOrdersMessage ?? '',
-                  blockedPhones: [] as string[],
-                },
-              };
-            }
-          })()
-        : await (async () => {
-            const sbSettings = supabaseReady ? await getSupabaseRestaurantSettings().catch(() => null) : null;
-            return {
-              menuItems: [] as CatalogItemPriceRef[],
-              dailyOffers: [] as CatalogOfferPriceRef[],
-              settings: {
-                defaultDeliveryFeePkr: sbSettings?.defaultDeliveryFeePkr ?? 150,
-                taxPercent: sbSettings?.taxPercent ?? 0,
-                minDeliveryOrderPkr: sbSettings?.minDeliveryOrderPkr ?? 0,
-                pauseOnlineOrders: sbSettings?.pauseOnlineOrders ?? false,
-                pauseOnlineOrdersMessage: sbSettings?.pauseOnlineOrdersMessage ?? '',
-                blockedPhones: [] as string[],
-              },
-            };
-          })();
 
     if (catalog.settings.pauseOnlineOrders) {
       res.status(503).json({
@@ -2134,8 +2190,7 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
       sqlReady,
     });
 
-    // Bind verified customerUid only from verified Bearer token (never trust body.customerUid)
-    const verifiedCustomer = await verifyAnyFirebaseCustomerToken(req).catch(() => null);
+    // verifiedCustomer was resolved in parallel above
 
     const dateKey = getKarachiCounterDateKey(new Date(nowMs));
     const seq = orderStore
@@ -2201,6 +2256,22 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
       ...(it.modifiers && it.modifiers.length > 0 ? {modifiers: it.modifiers} : {}),
     }));
 
+    const prepEstimate =
+      operationalMode === 'ONLINE_AUTOMATED'
+        ? calculateOrderPrepDurationMinutes({
+            items: resolvedItems,
+            config: automationCfg || undefined,
+          })
+        : null;
+    const acceptCountdown =
+      operationalMode === 'ONLINE_AUTOMATED' && !isDigitalMethod
+        ? computeAcceptanceCountdown({
+            createdAt: nowIso,
+            nowMs,
+            config: automationCfg || undefined,
+          })
+        : null;
+
     const orderDoc: Record<string, unknown> = {
       id: safeClientOrderId,
       orderNumber: `${displayNumber}`,
@@ -2216,6 +2287,18 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
           : isDigitalMethod
             ? 'PENDING_PAYMENT_VERIFY'
             : 'NEW_ONLINE',
+      ...(acceptCountdown?.dueAtIso ? {acceptanceDueAt: acceptCountdown.dueAtIso} : {}),
+      ...(prepEstimate
+        ? {
+            prepTargetMinutes: prepEstimate.durationMinutes,
+            menuPrepBreakdown: {
+              strategy: prepEstimate.strategy,
+              stationMinutes: prepEstimate.stationMinutes,
+              items: prepEstimate.breakdown,
+            },
+            printStatus: 'pending',
+          }
+        : {}),
       orderType,
       status: 'new',
       operationalState: 'NEW_INCOMING',
@@ -2316,9 +2399,9 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
           orderNumber: displayNumber,
         });
       }
-      // Best-effort mirror to Firestore (never blocks or fails a confirmed Supabase/SQL order)
+      // Mirror to Firestore: non-blocking when authoritative Supabase/Cloud SQL already confirmed persistence
       if (adminDb) {
-        try {
+        const mirrorToFirestore = async () => {
           const batch = adminDb.batch();
           batch.set(adminDb.collection('orders').doc(safeClientOrderId), orderDoc, {merge: false});
           batch.set(adminDb.collection('publicOrderTracking').doc(safeClientOrderId), trackingDoc, {merge: true});
@@ -2363,11 +2446,14 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
             }
           }
           await batch.commit();
-        } catch (fsMirrorErr) {
-          if (!supabaseReady && !sqlReady) {
-            throw fsMirrorErr;
-          }
-          console.warn('[OrdersCreate] Firestore mirror skipped after authoritative DB save:', safeClientOrderId);
+        };
+
+        if (supabaseReady || sqlReady) {
+          void mirrorToFirestore().catch(() => {
+            console.warn('[OrdersCreate] Async Firestore mirror skipped after authoritative DB save:', safeClientOrderId);
+          });
+        } else {
+          await mirrorToFirestore();
         }
       }
     }
@@ -2410,6 +2496,7 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
       }).catch(() => {});
     }
 
+    const processingMs = Math.max(0, Date.now() - reqStartedMs);
     const responseBody = {
       ok: true,
       orderId: safeClientOrderId,
@@ -2423,6 +2510,9 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
       discountPkr: totals.discountPkr,
       totalPkr: totals.totalPkr,
       status: 'new',
+      ...(acceptCountdown?.dueAtIso ? {acceptanceDueAt: acceptCountdown.dueAtIso} : {}),
+      ...(prepEstimate ? {prepTargetMinutes: prepEstimate.durationMinutes} : {}),
+      processingMs,
       items: resolvedItems,
     };
 
@@ -5695,6 +5785,8 @@ app.post('/api/automation/orders/:id/override', requireAuth, async (req: AuthReq
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const action = String(body.action || '').trim();
     const validActions = new Set([
+      'accept_manual',
+      'toggle_hold',
       'mark_ready_early',
       'extend_prep',
       'mark_delayed',
@@ -5711,13 +5803,19 @@ app.post('/api/automation/orders/:id/override', requireAuth, async (req: AuthReq
       res.status(400).json({ok: false, error: 'Unsupported override action.'});
       return;
     }
+    const rawPrintStatus = String(body.printStatus || '').trim();
+    const parsedPrintStatus =
+      rawPrintStatus === 'printed' || rawPrintStatus === 'sent_to_rawbt' || rawPrintStatus === 'failed'
+        ? rawPrintStatus
+        : undefined;
     const result = await overrideOnlineAutomationOrder({
       orderId: String(req.params.id || '').trim(),
       action: action as Parameters<typeof overrideOnlineAutomationOrder>[0]['action'],
       minutes: typeof body.minutes === 'number' ? body.minutes : undefined,
       riderId: typeof body.riderId === 'string' ? body.riderId : undefined,
       note: typeof body.note === 'string' ? body.note : undefined,
-      printStatus: body.printStatus === 'failed' ? 'failed' : body.printStatus === 'printed' ? 'printed' : undefined,
+      hold: typeof body.hold === 'boolean' ? body.hold : undefined,
+      printStatus: parsedPrintStatus,
       actorUid: access.uid,
       actorRole: access.isSuperAdmin ? 'Super Admin' : access.roles.includes('counter') ? 'Counter' : 'Admin',
     });
@@ -5802,6 +5900,7 @@ export async function startServer() {
 
   // Explicit allowlisted download route for the 5 standalone GitHub-ready portal ZIP bundles
   const ALLOWED_PORTAL_ZIPS = new Set([
+    'dera-shanwari-super-app-updated.zip',
     'dera-shanwari-customer-github.zip',
     'dera-shanwari-counter-github.zip',
     'dera-shanwari-waiter-github.zip',

@@ -6,14 +6,12 @@ import {
   Bot,
   CheckCircle2,
   ChefHat,
-  Clock,
   CreditCard,
   Monitor,
   OctagonAlert,
   Play,
   Printer,
   RefreshCw,
-  ShieldCheck,
   Sliders,
   Smartphone,
   Truck,
@@ -29,13 +27,16 @@ import {formatKarachiTime, formatPkr, toSafeDate} from '../lib/format';
 import {resolveCounterBoardStage} from '../lib/orderStateMachine';
 import {isTableCurrentlyOccupied} from '../lib/counterOperations';
 import {
+  AUTO_ACCEPT_PRESET_SECONDS,
   DEFAULT_AUTOMATION_SETTINGS,
+  computeAcceptanceCountdown,
   computePrepRemainingSeconds,
   deriveAutomationPipelineState,
   normalizeCanonicalOrderSource,
   resolveOperationalMode,
   sanitizeAutomationSettings,
   type AutomationSettingsConfig,
+  type PrepScheduleStrategy,
 } from '../lib/onlineAutomation';
 import type {AdminTab, OrderRecord} from '../types';
 
@@ -78,6 +79,7 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
 }) => {
   const {
     orders,
+    menuItems,
     tables,
     waiters,
     riders,
@@ -238,6 +240,8 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
   const handleAdminOverrideOrder = async (
     orderId: string,
     action:
+      | 'accept_manual'
+      | 'toggle_hold'
       | 'mark_ready_early'
       | 'extend_prep'
       | 'mark_delayed'
@@ -805,14 +809,14 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
                     Mode 1 · ONLINE_AUTOMATED
                   </span>
                   <h3 className="text-sm font-extrabold text-[#172033] dark:text-white">
-                    Online Automation Control Center
+                    AI ORDER AUTOMATION CONTROL CENTER
                   </h3>
                 </div>
                 <p className="text-[11px] text-[#667085] dark:text-slate-400 mt-0.5">
                   Persistent backend scheduler governs CUSTOMER_WEBSITE, CUSTOMER_AI_CHATBOT, ONLINE_TAKEAWAY &amp; WHATSAPP_ORDER even when browsers close.
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   disabled={automationLoading}
@@ -823,26 +827,47 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
                   <span>{automationLoading ? 'Running...' : 'Run Cycle Now'}</span>
                 </button>
                 {isOwner && (
-                  <button
-                    type="button"
-                    disabled={automationSaving}
-                    onClick={() =>
-                      void handleSaveAutomationSettings({
-                        ...settingsDraft,
-                        emergencyStopAutomation: !settingsDraft.emergencyStopAutomation,
-                      })
-                    }
-                    className={`h-8 px-3 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer ${
-                      settingsDraft.emergencyStopAutomation
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-rose-600 hover:bg-rose-500 text-white'
-                    }`}
-                  >
-                    <OctagonAlert className="w-3.5 h-3.5" />
-                    <span>
-                      {settingsDraft.emergencyStopAutomation ? 'Resume AI' : 'Emergency Stop'}
-                    </span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={automationSaving}
+                      onClick={() =>
+                        void handleSaveAutomationSettings({
+                          ...settingsDraft,
+                          automationPaused: !settingsDraft.automationPaused,
+                        })
+                      }
+                      className={`h-8 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer border ${
+                        settingsDraft.automationPaused
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-amber-500/15 text-amber-800 dark:text-amber-200 border-amber-500/40'
+                      }`}
+                    >
+                      <span>
+                        {settingsDraft.automationPaused ? 'Resume Auto' : 'Pause Auto'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={automationSaving}
+                      onClick={() =>
+                        void handleSaveAutomationSettings({
+                          ...settingsDraft,
+                          emergencyStopAutomation: !settingsDraft.emergencyStopAutomation,
+                        })
+                      }
+                      className={`h-8 px-3 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer ${
+                        settingsDraft.emergencyStopAutomation
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-rose-600 hover:bg-rose-500 text-white'
+                      }`}
+                    >
+                      <OctagonAlert className="w-3.5 h-3.5" />
+                      <span>
+                        {settingsDraft.emergencyStopAutomation ? 'Resume AI' : 'Emergency Stop'}
+                      </span>
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -864,12 +889,12 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
                 {
                   label: 'Awaiting Rider',
                   val: automationData?.summary?.readyAwaitingRider ?? 0,
-                  tone: 'text-orange-600',
+                  tone: 'text-[var(--ds-warning)]',
                 },
                 {
                   label: 'On The Way',
                   val: automationData?.summary?.onTheWay ?? 0,
-                  tone: 'text-teal-600',
+                  tone: 'text-[var(--ds-accent-text)]',
                 },
                 {
                   label: 'Completed Today',
@@ -936,14 +961,27 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
                         statusLower === 'preparing' || statusLower === 'accepted'
                           ? computePrepRemainingSeconds({
                               prepStartedAt: (ord.prepStartedAt || ord.preparationStartedAt) as string | undefined,
+                              prepDueAt: ord.prepDueAt as string | undefined,
                               prepTargetMinutes: Number(ord.prepTargetMinutes ?? ord.preparationTargetMinutes) || undefined,
                               prepExtendedMinutes: Number(ord.prepExtendedMinutes) || 0,
                               config: settingsDraft,
                             })
                           : null;
+                      const acceptTimer =
+                        statusLower === 'new'
+                          ? computeAcceptanceCountdown({
+                              createdAt: ord.createdAt as string | undefined,
+                              acceptanceDueAt: ord.acceptanceDueAt as string | undefined,
+                              config: settingsDraft,
+                            })
+                          : null;
+                      const pPrint = String(ord.printStatus || ord.lastPrintStatus || '').toLowerCase();
+                      const isHeld = Boolean(ord.kitchenHold);
                       const busy = automationActionBusyId === oid;
                       const onlineApprovedRiders = riders.filter((r) => r.status === 'approved' && r.isOnline);
-                      const chosenRiderId = selectedRiderAssignMap[oid] || onlineApprovedRiders[0]?.id || '';
+                      const chosenRiderId =
+                        selectedRiderAssignMap[oid] ||
+                        (onlineApprovedRiders[0] ? onlineApprovedRiders[0].uid || onlineApprovedRiders[0].id : '');
 
                       return (
                         <div
@@ -962,6 +1000,36 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
                                 <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-extrabold">
                                   {pipeline.replace(/_/g, ' ')}
                                 </span>
+                                {acceptTimer && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-200 text-[10px] font-extrabold tabular-nums">
+                                    {acceptTimer.mode === 'manual'
+                                      ? 'MANUAL ACCEPT'
+                                      : `AUTO ${acceptTimer.remainingSeconds}s`}
+                                  </span>
+                                )}
+                                {pPrint && (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold uppercase ${
+                                      pPrint === 'printed'
+                                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                        : pPrint === 'failed'
+                                          ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                          : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                                    }`}
+                                  >
+                                    PRINT: {pPrint}
+                                  </span>
+                                )}
+                                {isHeld && (
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-600/20 text-rose-700 dark:text-rose-200 text-[10px] font-extrabold">
+                                    HOLD
+                                  </span>
+                                )}
+                                {String(ord.orderType || '') === 'delivery' && statusLower === 'ready' && !ord.riderId && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-900 dark:text-amber-200 text-[10px] font-extrabold">
+                                    AWAITING RIDER
+                                  </span>
+                                )}
                                 {exc && (
                                   <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px] font-extrabold">
                                     {exc}
@@ -979,6 +1047,16 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
 
                           {!['completed', 'delivered', 'cancelled'].includes(statusLower) && (
                             <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+                              {statusLower === 'new' && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleAdminOverrideOrder(oid, 'accept_manual')}
+                                  className="px-2 py-1 rounded-lg bg-[#E64A19] text-white text-[10px] font-bold cursor-pointer"
+                                >
+                                  Accept Now
+                                </button>
+                              )}
                               {pStat !== 'paid' && pVer !== 'verified' && (
                                 <>
                                   <button
@@ -1024,6 +1102,19 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
                               <button
                                 type="button"
                                 disabled={busy}
+                                onClick={() =>
+                                  void handleAdminOverrideOrder(oid, 'toggle_hold', {
+                                    hold: !isHeld,
+                                    note: isHeld ? 'Hold cleared by Admin' : 'Manual hold by Admin',
+                                  })
+                                }
+                                className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-bold cursor-pointer"
+                              >
+                                {isHeld ? 'Resume Auto' : 'Hold'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
                                 onClick={() => void handleAdminOverrideOrder(oid, 'retry_print')}
                                 className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-bold cursor-pointer"
                               >
@@ -1052,7 +1143,7 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
                                         className="px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[10px]"
                                       >
                                         {onlineApprovedRiders.map((r) => (
-                                          <option key={r.id} value={r.id}>
+                                          <option key={r.id} value={r.uid || r.id}>
                                             {r.name}
                                           </option>
                                         ))}
@@ -1138,7 +1229,7 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
                 </div>
 
                 {/* Super Admin Automation Controls */}
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 p-3 space-y-2.5">
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 p-3 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
                       <Sliders className="w-3.5 h-3.5 text-sky-600" />
@@ -1149,16 +1240,17 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
                     </span>
                   </div>
 
+                  {/* Toggle Controls */}
                   <div className="grid grid-cols-2 gap-1.5 text-[11px]">
                     {(
                       [
                         {key: 'customerAiEnabled', label: 'Customer AI'},
                         {key: 'counterAiEnabled', label: 'Counter AI'},
                         {key: 'autoAcceptEnabled', label: 'Auto Accept'},
-                        {key: 'autoKitchenPrintEnabled', label: 'Auto KOT Print'},
+                        {key: 'autoKitchenPrintEnabled', label: 'Auto KOT Queue'},
+                        {key: 'silentPrintEnabled', label: 'Silent Print (Native)'},
                         {key: 'requireCodVerification', label: 'Verify COD Phone'},
                         {key: 'autoReadyEnabled', label: 'Auto Mark Ready'},
-                        {key: 'riderAiEnabled', label: 'Rider AI'},
                         {key: 'autoRiderAssignEnabled', label: 'Auto Rider Assign'},
                       ] as const
                     ).map((item) => {
@@ -1170,7 +1262,13 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
                           disabled={!isOwner}
                           onClick={() => {
                             setSettingsDirty(true);
-                            setSettingsDraft((prev) => ({...prev, [item.key]: !prev[item.key]}));
+                            setSettingsDraft((prev) => ({
+                              ...prev,
+                              [item.key]: !prev[item.key],
+                              ...(item.key === 'autoAcceptEnabled'
+                                ? {autoAcceptMode: !prev.autoAcceptEnabled ? 'auto' : 'manual'}
+                                : {}),
+                            }));
                           }}
                           className={`px-2.5 py-1.5 rounded-lg border text-left font-bold flex items-center justify-between cursor-pointer disabled:opacity-60 ${
                             val
@@ -1185,7 +1283,73 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
                     })}
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 text-[11px]">
+                  {/* Auto-Accept Countdown Presets (Seconds) */}
+                  <div className="rounded-lg border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-2.5 space-y-1.5 text-[11px]">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-700 dark:text-slate-200">
+                        Auto-Accept Countdown
+                      </span>
+                      <span className="font-mono font-extrabold text-sky-700 dark:text-sky-300">
+                        {settingsDraft.autoAcceptMode === 'manual' || !settingsDraft.autoAcceptEnabled
+                          ? 'Manual Mode'
+                          : `${settingsDraft.autoAcceptSeconds}s`}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {AUTO_ACCEPT_PRESET_SECONDS.map((sec) => {
+                        const active =
+                          settingsDraft.autoAcceptMode === 'auto' &&
+                          settingsDraft.autoAcceptEnabled &&
+                          settingsDraft.autoAcceptSeconds === sec;
+                        return (
+                          <button
+                            key={sec}
+                            type="button"
+                            disabled={!isOwner}
+                            onClick={() => {
+                              setSettingsDirty(true);
+                              setSettingsDraft((prev) => ({
+                                ...prev,
+                                autoAcceptEnabled: true,
+                                autoAcceptMode: 'auto',
+                                autoAcceptSeconds: sec,
+                                maxAcceptMinutes: Math.max(1, Math.ceil(sec / 60)),
+                              }));
+                            }}
+                            className={`px-2.5 py-1 rounded-md border text-[10px] font-extrabold cursor-pointer disabled:opacity-60 ${
+                              active
+                                ? 'bg-sky-600 border-sky-600 text-white'
+                                : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            {sec}s
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        disabled={!isOwner}
+                        onClick={() => {
+                          setSettingsDirty(true);
+                          setSettingsDraft((prev) => ({
+                            ...prev,
+                            autoAcceptEnabled: false,
+                            autoAcceptMode: 'manual',
+                          }));
+                        }}
+                        className={`px-2.5 py-1 rounded-md border text-[10px] font-extrabold cursor-pointer disabled:opacity-60 ${
+                          settingsDraft.autoAcceptMode === 'manual' || !settingsDraft.autoAcceptEnabled
+                            ? 'bg-slate-800 border-slate-800 text-white dark:bg-white dark:text-slate-900'
+                            : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        Manual
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Kitchen Scheduling & Rider Dispatch Numbers */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
                     <label className="space-y-0.5">
                       <span className="text-slate-500 block">Prep Min (m)</span>
                       <input
@@ -1240,6 +1404,198 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
                         className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold"
                       />
                     </label>
+                    <label className="space-y-0.5">
+                      <span className="text-slate-500 block">Rider Cap</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={5}
+                        disabled={!isOwner}
+                        value={settingsDraft.riderMaxActiveOrders}
+                        onChange={(e) => {
+                          setSettingsDirty(true);
+                          setSettingsDraft((prev) => ({
+                            ...prev,
+                            riderMaxActiveOrders: Math.max(1, Math.min(5, Number(e.target.value) || 1)),
+                          }));
+                        }}
+                        className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <label className="space-y-0.5">
+                      <span className="text-slate-500 block">Kitchen Prep Strategy</span>
+                      <select
+                        disabled={!isOwner}
+                        value={settingsDraft.prepScheduleStrategy}
+                        onChange={(e) => {
+                          setSettingsDirty(true);
+                          setSettingsDraft((prev) => ({
+                            ...prev,
+                            prepScheduleStrategy: e.target.value as PrepScheduleStrategy,
+                          }));
+                        }}
+                        className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold"
+                      >
+                        <option value="parallel_max">Parallel Max (Longest Item)</option>
+                        <option value="station_batch">Station Batch (+25% Overlap)</option>
+                        <option value="sequential_buffer">Sequential Buffer (+35%)</option>
+                      </select>
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-slate-500 block">Distance Weight (0.1–10)</span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min={0.1}
+                        max={10}
+                        disabled={!isOwner}
+                        value={settingsDraft.riderDistanceWeight}
+                        onChange={(e) => {
+                          setSettingsDirty(true);
+                          setSettingsDraft((prev) => ({
+                            ...prev,
+                            riderDistanceWeight: Math.max(0.1, Math.min(10, Number(e.target.value) || 1)),
+                          }));
+                        }}
+                        className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-bold"
+                      />
+                    </label>
+                  </div>
+
+                  {/* Per-Menu-Item & Variant Preparation Time Config */}
+                  <div className="rounded-lg border border-slate-200/70 dark:border-slate-800 p-2.5 space-y-2 text-[11px]">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1">
+                        <ChefHat className="w-3.5 h-3.5 text-amber-600" />
+                        <span>Item &amp; Variant Prep Times (min)</span>
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        {Object.keys(settingsDraft.menuItemPrepTimes || {}).length} configured
+                      </span>
+                    </div>
+                    <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                      {(menuItems || []).slice(0, 24).map((mi) => {
+                        const existing = settingsDraft.menuItemPrepTimes?.[mi.id];
+                        const baseMins = existing?.prepMinutes ?? settingsDraft.prepDefaultMinutes;
+                        const station = existing?.station ?? 'main';
+                        const variants = Array.isArray(mi.variants) ? mi.variants : [];
+                        return (
+                          <div
+                            key={mi.id}
+                            className="rounded-md bg-slate-50 dark:bg-slate-800/70 px-2 py-1.5 space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold truncate text-slate-800 dark:text-slate-100">
+                                {mi.name}
+                              </span>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <input
+                                  type="text"
+                                  disabled={!isOwner}
+                                  value={station}
+                                  onChange={(e) => {
+                                    setSettingsDirty(true);
+                                    setSettingsDraft((prev) => ({
+                                      ...prev,
+                                      menuItemPrepTimes: {
+                                        ...(prev.menuItemPrepTimes || {}),
+                                        [mi.id]: {
+                                          ...(prev.menuItemPrepTimes?.[mi.id] || {prepMinutes: baseMins}),
+                                          station: e.target.value,
+                                        },
+                                      },
+                                    }));
+                                  }}
+                                  placeholder="station"
+                                  className="w-16 px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px]"
+                                />
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={180}
+                                  disabled={!isOwner}
+                                  value={baseMins}
+                                  onChange={(e) => {
+                                    const nextM = Math.max(1, Math.min(180, Number(e.target.value) || settingsDraft.prepDefaultMinutes));
+                                    setSettingsDirty(true);
+                                    setSettingsDraft((prev) => ({
+                                      ...prev,
+                                      menuItemPrepTimes: {
+                                        ...(prev.menuItemPrepTimes || {}),
+                                        [mi.id]: {
+                                          ...(prev.menuItemPrepTimes?.[mi.id] || {}),
+                                          prepMinutes: nextM,
+                                          station,
+                                        },
+                                      },
+                                    }));
+                                  }}
+                                  className="w-12 px-1 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-bold text-center"
+                                />
+                                <span className="text-[9px] text-slate-400">m</span>
+                              </div>
+                            </div>
+                            {variants.length > 0 && (
+                              <div className="flex flex-wrap gap-1 pt-0.5">
+                                {variants.slice(0, 4).map((v) => {
+                                  const vLabel = String(v.name || '').trim();
+                                  if (!vLabel) return null;
+                                  const vMins = existing?.variantPrepMinutes?.[vLabel] ?? baseMins;
+                                  return (
+                                    <label
+                                      key={vLabel}
+                                      className="inline-flex items-center gap-1 rounded bg-white dark:bg-slate-900 px-1.5 py-0.5 border border-slate-200 dark:border-slate-700 text-[9px]"
+                                    >
+                                      <span className="text-slate-500">{vLabel}:</span>
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        max={180}
+                                        disabled={!isOwner}
+                                        value={vMins}
+                                        onChange={(e) => {
+                                          const nextVm = Math.max(1, Math.min(180, Number(e.target.value) || baseMins));
+                                          setSettingsDirty(true);
+                                          setSettingsDraft((prev) => {
+                                            const cur = prev.menuItemPrepTimes?.[mi.id] || {
+                                              prepMinutes: baseMins,
+                                              station,
+                                            };
+                                            return {
+                                              ...prev,
+                                              menuItemPrepTimes: {
+                                                ...(prev.menuItemPrepTimes || {}),
+                                                [mi.id]: {
+                                                  ...cur,
+                                                  variantPrepMinutes: {
+                                                    ...(cur.variantPrepMinutes || {}),
+                                                    [vLabel]: nextVm,
+                                                  },
+                                                },
+                                              },
+                                            };
+                                          });
+                                        }}
+                                        className="w-9 text-center font-bold bg-transparent outline-none"
+                                      />
+                                      <span>m</span>
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {(!menuItems || menuItems.length === 0) && (
+                        <div className="text-[10px] text-slate-500">
+                          Load menu items to configure dish-level &amp; variant preparation times.
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   {isOwner && (

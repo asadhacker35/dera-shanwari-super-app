@@ -737,11 +737,13 @@ export async function sqlUpsertPrintJob(
               printer_channel: 'rawbt',
               status: ['queued', 'printing', 'printed', 'failed'].includes(String(payload.status || ''))
                 ? String(payload.status)
-                : 'printed',
+                : String(payload.status || '') === 'sent_to_rawbt'
+                  ? 'printing'
+                  : 'queued',
               requested_by_uid: payload.actorUid ? String(payload.actorUid).slice(0, 120) : null,
               requested_by_name: payload.actorName ? String(payload.actorName).slice(0, 120) : null,
               payload,
-              printed_at: new Date().toISOString(),
+              printed_at: String(payload.status || '') === 'printed' ? new Date().toISOString() : null,
             },
             { onConflict: 'idempotency_key' },
           );

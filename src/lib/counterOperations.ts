@@ -197,28 +197,38 @@ export function classifyCounterPipelineStage(order: OrderRecord): CounterPipelin
   if (isTableOrderForCounter(order)) return null;
   if (isTerminalCounterOrder(order)) return null;
 
-  const st = String(order.status || 'pending').toLowerCase();
+  const st = String(order.status || '').trim().toLowerCase();
   const op = order.operationalState;
   const isPaid = String(order.paymentStatus || '').toLowerCase() === 'paid';
 
-  if (st === 'delivered' || op === 'DELIVERED_PENDING_HANDOVER') {
+  if (st === 'delivered') {
     return isPaid ? null : 'cod_unpaid';
   }
-  if (
-    st === 'dispatched' ||
-    op === 'PICKED_UP' ||
-    op === 'OUT_FOR_DELIVERY'
-  ) {
+  if (st === 'dispatched') {
     return 'on_way';
   }
-  if (st === 'ready' || op === 'READY' || op === 'ASSIGNED_TO_RIDER') {
+  if (st === 'ready') {
     return 'ready';
   }
-  if (st === 'preparing' || op === 'PREPARING') {
+  if (st === 'preparing') {
     return 'preparing';
   }
-  if (st === 'new' || st === 'pending' || st === 'accepted' || op === 'NEW' || op === 'CONFIRMED') {
+  if (st === 'new' || st === 'pending' || st === 'accepted') {
     return 'new';
+  }
+
+  // Fallback for legacy documents missing order.status
+  if (op === 'DELIVERED_PENDING_HANDOVER') {
+    return isPaid ? null : 'cod_unpaid';
+  }
+  if (op === 'PICKED_UP' || op === 'OUT_FOR_DELIVERY') {
+    return 'on_way';
+  }
+  if (op === 'READY' || op === 'ASSIGNED_TO_RIDER') {
+    return 'ready';
+  }
+  if (op === 'PREPARING') {
+    return 'preparing';
   }
   return 'new';
 }

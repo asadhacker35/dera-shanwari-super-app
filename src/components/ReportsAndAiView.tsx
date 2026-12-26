@@ -9,7 +9,6 @@ import {useAdminData} from '../context/AdminDataContext';
 import {computeCashDrawerSummary, resolveOpeningCashPkr} from '../lib/businessDay';
 import {formatPkr, getKarachiDateKey} from '../lib/format';
 import {
-  computeDepartmentSalesBreakdown,
   computeTablePeriodStats,
   exportCsvFile,
   generateOperationsPdfReport,

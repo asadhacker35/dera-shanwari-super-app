@@ -9,7 +9,6 @@ import {
   Edit3,
   ExternalLink,
   MapPin,
-  MessageCircle,
   Plus,
   RotateCcw,
   Search,

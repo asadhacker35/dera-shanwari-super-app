@@ -108,17 +108,17 @@ export const KitchenDisplayView: React.FC<{
   };
 
   return (
-    <div className="staff-portal-root min-h-screen bg-[var(--ds-bg)] text-[var(--ds-text)] flex flex-col">
-      <header className="sticky top-0 z-20 h-14 px-2.5 sm:px-4 bg-[var(--ds-bg-secondary)] border-b border-[var(--ds-border)] flex items-center justify-between gap-2">
+    <div className="staff-portal-root ds-glass-canvas min-h-screen text-[var(--ds-text)] flex flex-col">
+      <header className="sticky top-0 z-20 h-14 px-3 sm:px-4 ds-glass-header border-b flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
           <PortalExitButton onClick={onBackToCustomer} compact />
           <ChefHat className="w-5 h-5 text-[var(--ds-accent-text)] shrink-0" />
-          <h1 className="text-sm sm:text-base font-semibold truncate">Kitchen</h1>
-          <span className="hidden min-[380px]:inline text-xs text-[var(--ds-text-muted)] tabular-nums shrink-0">
+          <h1 className="text-base font-semibold truncate">Kitchen</h1>
+          <span className="text-xs text-[var(--ds-text-muted)] tabular-nums">
             {tickets.length} open
           </span>
         </div>
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-2">
           {(onSwitchPortal || onBackToCustomer) && (
             <Button
               variant="secondary"
@@ -127,17 +127,17 @@ export const KitchenDisplayView: React.FC<{
               onClick={() => setPortalSwitcherOpen(true)}
               leftIcon={<LayoutGrid className="w-4 h-4" />}
             >
-              <span className="hidden sm:inline">Apps</span>
+              Apps
             </Button>
           )}
           <ThemeSegmentedControl />
-          <Button variant="ghost" size="sm" onClick={() => void logout()} leftIcon={<LogOut className="w-4 h-4" />} aria-label="Sign out">
-            <span className="hidden sm:inline">Sign out</span>
+          <Button variant="ghost" size="sm" onClick={() => void logout()} leftIcon={<LogOut className="w-4 h-4" />}>
+            Sign out
           </Button>
         </div>
       </header>
 
-      <main className="flex-1 p-3 sm:p-4 max-w-[1920px] w-full mx-auto">
+      <main className="flex-1 p-4">
         {tickets.length === 0 ? (
           <EmptyState
             icon={<ChefHat className="w-6 h-6" />}
@@ -145,36 +145,24 @@ export const KitchenDisplayView: React.FC<{
             description="New kitchen tickets appear here automatically."
           />
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
             {tickets.map((order) => {
               const isPreparing = String(order.status || '').toLowerCase() === 'preparing';
               const createdMs = Date.parse(String(order.createdAt || '')) || Date.now();
               const ageMin = Math.max(0, Math.floor((Date.now() - createdMs) / 60_000));
-              const ageTone =
-                ageMin >= 20
-                  ? 'text-[var(--ds-danger)] font-semibold'
-                  : ageMin >= 10
-                    ? 'text-[var(--ds-warning)] font-semibold'
-                    : 'text-[var(--ds-text-muted)]';
-              const cardBorder =
-                ageMin >= 20
-                  ? 'border-[var(--ds-danger)]/60'
-                  : isPreparing
-                    ? 'border-[var(--ds-warning)]/45'
-                    : 'border-[var(--ds-border)]';
               return (
                 <div
                   key={order.id}
-                  className={`rounded-[var(--ds-radius-card)] border ${cardBorder} bg-[var(--ds-surface)] p-4 flex flex-col gap-3 shadow-[var(--ds-shadow)]`}
+                  className="rounded-[var(--ds-radius-card)] border border-[var(--ds-border)] bg-[var(--ds-surface)] p-4 flex flex-col gap-3"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-lg font-bold tabular-nums text-[var(--ds-text)] truncate">{order.orderNumber}</div>
-                      <div className={`text-xs capitalize flex items-center gap-1.5 mt-0.5 flex-wrap ${ageTone}`}>
+                    <div>
+                      <div className="text-lg font-bold tabular-nums">{order.orderNumber}</div>
+                      <div className="text-xs text-[var(--ds-text-muted)] capitalize flex items-center gap-1.5 mt-0.5">
                         <span>{order.orderType.replace('_', ' ')}</span>
                         {order.tableLabel ? <span>· {order.tableLabel}</span> : null}
                         <span>·</span>
-                        <Clock className="w-3.5 h-3.5 shrink-0" />
+                        <Clock className="w-3.5 h-3.5" />
                         <span className="tabular-nums">{ageMin}m</span>
                       </div>
                     </div>
@@ -189,8 +177,8 @@ export const KitchenDisplayView: React.FC<{
                     {(order.items || []).map((it, idx) => (
                       <div key={it.lineId || idx} className="py-1.5 text-sm">
                         <div className="flex items-baseline gap-2">
-                          <span className="font-semibold tabular-nums text-[var(--ds-accent-text)]">{it.quantity}×</span>
-                          <span className="font-medium text-[var(--ds-text)]">{it.name}</span>
+                          <span className="font-semibold tabular-nums">{it.quantity}×</span>
+                          <span className="font-medium">{it.name}</span>
                         </div>
                         {it.note && (
                           <div className="text-xs text-[var(--ds-warning)] mt-0.5">{it.note}</div>
@@ -210,7 +198,7 @@ export const KitchenDisplayView: React.FC<{
                       loading={busyId === order.id}
                       onClick={() => void handleMarkReady(order)}
                     >
-                      Mark Ready
+                      Ready
                     </Button>
                   ) : (
                     <Button

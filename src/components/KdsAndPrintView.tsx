@@ -1,5 +1,5 @@
 import React, {useEffect, useMemo, useState} from 'react';
-import {AlertTriangle, Bell, Bluetooth, CheckCircle2, Clock, Printer, RefreshCw, Truck, Usb, Wifi} from 'lucide-react';
+import {AlertTriangle, Bell, Bluetooth, Clock, Printer, RefreshCw, Usb, Wifi} from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
 import {auth} from '../firebase';
 import {downloadPrintBridgeScript} from '../lib/apiClient';
@@ -9,7 +9,6 @@ import {
   connectSerialPrinter,
   disconnectBluetoothPrinter,
   disconnectSerialPrinter,
-  formatReceiptText,
   getBluetoothPrinterStatus,
   getSerialPrinterStatus,
   pairBluetoothPrinter,
@@ -28,19 +27,14 @@ import {
   setPrinterConnectionMode,
   setWifiPrinterConfig,
 } from '../lib/rawbtPrint';
-import {resolveOrderDocId} from '../lib/orderDocumentRef';
-import type {OrderRecord, PrintJob} from '../types';
+import type { PrintJob} from '../types';
 
 export const KdsAndPrintView: React.FC = () => {
   const {
-    user,
     orders,
-    riders,
     printJobs,
     settings,
-    safeSetDoc,
     safeUpdateDoc,
-    dismissKitchenAlarm,
     enableSystemNotifications,
     pushToast,
   } = useAdminData();
@@ -60,8 +54,6 @@ export const KdsAndPrintView: React.FC = () => {
   const [bleStatus, setBleStatus] = useState(() => getBluetoothPrinterStatus());
   const [serialStatus, setSerialStatus] = useState(() => getSerialPrinterStatus());
   const [testingPrint, setTestingPrint] = useState(false);
-
-  const approvedRiders = useMemo(() => riders.filter((r) => r.status === 'approved'), [riders]);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);

@@ -1,13 +1,11 @@
 /**
  * Minimal unified sign-in screen for internal Dera Shanwari apps.
- * Displays only logo, app name, ONE Google sign-in button, and optional error text.
- * Demo button is strictly gated behind dev / VITE_ENABLE_DEMO=true.
+ * Displays logo, app name, Google sign-in button, and optional alert/help content.
  */
 
 import React from 'react';
-import {LogIn, Play} from 'lucide-react';
+import {LogIn} from 'lucide-react';
 import {ThemeSegmentedControl} from '../../design/theme';
-import {isDemoEnabled} from '../../lib/orderFlowHardening';
 import {PortalExitButton} from '../PortalExitButton';
 import {StaffActionButton} from './StaffDesignSystem';
 
@@ -26,14 +24,8 @@ export interface StaffLoginShellProps {
   signInLoading?: boolean;
   onSignIn: () => void;
   onRedirectSignIn?: () => void;
-  redirectLabel?: string;
-  onExploreDemo?: () => void;
-  demoLabel?: string;
-  demoDescription?: string;
   onBackToCustomer?: () => void;
   extraAlerts?: React.ReactNode;
-  secondaryActions?: React.ReactNode;
-  footerNote?: string;
 }
 
 function isWebViewBrowser(): boolean {
@@ -51,12 +43,9 @@ export const StaffLoginShell: React.FC<StaffLoginShellProps> = ({
   signInLoading = false,
   onSignIn,
   onRedirectSignIn,
-  onExploreDemo,
-  demoLabel = 'Try demo',
   onBackToCustomer,
   extraAlerts,
 }) => {
-  const showDemo = Boolean(onExploreDemo) && isDemoEnabled();
   const handlePrimarySignIn = () => {
     // Auto-fallback to redirect sign-in inside Android WebViews where popups fail
     if (isWebViewBrowser() && onRedirectSignIn) {
@@ -78,7 +67,7 @@ export const StaffLoginShell: React.FC<StaffLoginShellProps> = ({
       </div>
 
       <main className="w-full max-w-sm mx-auto my-auto py-8">
-        <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-6 sm:p-7 space-y-6 text-center shadow-[var(--ds-shadow-md)]">
+        <div className="ds-glass-card rounded-[20px] p-6 sm:p-7 space-y-6 text-center">
           <div className="flex flex-col items-center gap-3">
             <img
               src={logoSrc}
@@ -91,19 +80,16 @@ export const StaffLoginShell: React.FC<StaffLoginShellProps> = ({
                   target.src = logoFallbackSrc;
                 }
               }}
-              className="w-16 h-16 rounded-xl object-cover border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)]"
+              className="w-16 h-16 rounded-[var(--ds-radius-card)] object-cover border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)]"
             />
-            <div className="space-y-1">
-              <h1 className="text-xl font-semibold tracking-tight text-[var(--ds-text)]">
-                {title}
-              </h1>
-              <p className="text-xs text-[var(--ds-text-muted)]">Authorized staff access</p>
-            </div>
+            <h1 className="text-xl font-semibold tracking-tight text-[var(--ds-text)]">
+              {title}
+            </h1>
           </div>
 
           {extraAlerts && <div className="text-left space-y-2">{extraAlerts}</div>}
 
-          <div className="space-y-2.5">
+          <div>
             <StaffActionButton
               variant="primary"
               size="lg"
@@ -111,24 +97,12 @@ export const StaffLoginShell: React.FC<StaffLoginShellProps> = ({
               disabled={signInDisabled}
               loading={signInLoading}
               onClick={handlePrimarySignIn}
+              className="min-h-[44px]"
               data-testid={`${portal}-google-signin-btn`}
             >
               {!signInLoading && <LogIn className="w-4 h-4 shrink-0" aria-hidden="true" />}
               <span>{signInLabel}</span>
             </StaffActionButton>
-
-            {showDemo && onExploreDemo && (
-              <StaffActionButton
-                variant="secondary"
-                size="md"
-                fullWidth
-                onClick={onExploreDemo}
-                data-testid={`${portal}-explore-demo-btn`}
-              >
-                <Play className="w-4 h-4 shrink-0 text-[var(--ds-accent-text)]" aria-hidden="true" />
-                <span>{demoLabel}</span>
-              </StaffActionButton>
-            )}
           </div>
         </div>
       </main>

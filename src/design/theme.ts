@@ -29,21 +29,13 @@ function getSystemPrefersDark(): boolean {
   }
 }
 
-export function readStoredThemePreference(fallback: ThemePreference = 'dark'): ThemePreference {
+export function readStoredThemePreference(fallback: ThemePreference = 'light'): ThemePreference {
   if (typeof window === 'undefined') return fallback;
   try {
     const v2 = window.localStorage.getItem(THEME_STORAGE_KEY);
     if (isValidThemePreference(v2)) return v2;
     const v1 = window.localStorage.getItem(LEGACY_THEME_STORAGE_KEY);
-    if (isValidThemePreference(v1)) {
-      // Migrate legacy theme preference seamlessly to v2
-      try {
-        window.localStorage.setItem(THEME_STORAGE_KEY, v1);
-      } catch {
-        // ignore migration write failure
-      }
-      return v1;
-    }
+    if (isValidThemePreference(v1)) return v1;
   } catch {
     // ignore storage errors
   }
@@ -54,7 +46,6 @@ export function applyThemePreference(preference: ThemePreference): ResolvedTheme
   const resolved = resolveEffectiveTheme(preference, getSystemPrefersDark());
   if (typeof document === 'undefined') return resolved;
   const root = document.documentElement;
-  const bgColor = resolved === 'dark' ? '#0B0F14' : '#F5F7FA';
   if (resolved === 'dark') {
     root.classList.add('dark');
     root.dataset.theme = 'dark';
@@ -64,14 +55,9 @@ export function applyThemePreference(preference: ThemePreference): ResolvedTheme
     root.dataset.theme = 'light';
     root.style.colorScheme = 'light';
   }
-  root.style.backgroundColor = bgColor;
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
-    meta.setAttribute('content', bgColor);
-  }
-  const tileMeta = document.querySelector('meta[name="msapplication-TileColor"]');
-  if (tileMeta) {
-    tileMeta.setAttribute('content', bgColor);
+    meta.setAttribute('content', resolved === 'dark' ? '#000000' : '#FFFFFF');
   }
   return resolved;
 }
@@ -90,7 +76,7 @@ export function setStoredThemePreference(preference: ThemePreference): ResolvedT
   return resolved;
 }
 
-export function useThemeMode(defaultPreference: ThemePreference = 'dark'): {
+export function useThemeMode(defaultPreference: ThemePreference = 'light'): {
   preference: ThemePreference;
   theme: ResolvedTheme;
   isDark: boolean;
@@ -162,13 +148,13 @@ export function useThemeMode(defaultPreference: ThemePreference = 'dark'): {
   };
 }
 
-/** Three-option segmented theme switcher: Dark / Light / System */
+/** Three-option segmented theme switcher: Light / Dark / System */
 export const ThemeSegmentedControl: React.FC<{className?: string}> = ({className = ''}) => {
-  const {preference, setTheme} = useThemeMode('dark');
+  const {preference, setTheme} = useThemeMode('light');
   const options: Array<{id: ThemePreference; label: string; icon: React.ReactNode}> = [
-    {id: 'dark', label: 'Dark', icon: React.createElement(Moon, {className: 'w-3.5 h-3.5 shrink-0'})},
-    {id: 'light', label: 'Light', icon: React.createElement(Sun, {className: 'w-3.5 h-3.5 shrink-0'})},
-    {id: 'system', label: 'System', icon: React.createElement(Monitor, {className: 'w-3.5 h-3.5 shrink-0'})},
+    {id: 'light', label: 'Light', icon: React.createElement(Sun, {className: 'w-3.5 h-3.5'})},
+    {id: 'dark', label: 'Dark', icon: React.createElement(Moon, {className: 'w-3.5 h-3.5'})},
+    {id: 'system', label: 'System', icon: React.createElement(Monitor, {className: 'w-3.5 h-3.5'})},
   ];
   return React.createElement(
     'div',
@@ -176,7 +162,7 @@ export const ThemeSegmentedControl: React.FC<{className?: string}> = ({className
       role: 'group',
       'aria-label': 'Theme mode',
       className:
-        `inline-flex items-center gap-0.5 p-1 rounded-lg bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] ${className}`.trim(),
+        `inline-flex items-center p-1 rounded-xl bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] ${className}`.trim(),
     },
     options.map((opt) => {
       const active = preference === opt.id;
@@ -190,9 +176,9 @@ export const ThemeSegmentedControl: React.FC<{className?: string}> = ({className
           'aria-label': `${opt.label} theme`,
           title: `${opt.label} theme`,
           className: [
-            'flex-1 inline-flex items-center justify-center gap-1.5 min-h-[34px] min-w-[34px] px-2 sm:px-2.5 rounded-md text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0',
+            'inline-flex items-center justify-center gap-1.5 min-h-[36px] min-w-[36px] px-2.5 sm:px-3 rounded-lg text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0',
             active
-              ? 'bg-[var(--ds-surface)] text-[var(--ds-text)] border border-[var(--ds-border)] shadow-xs'
+              ? 'bg-[var(--ds-surface)] text-[var(--ds-text)] shadow-xs border border-[var(--ds-border)]'
               : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] border border-transparent',
           ].join(' '),
         },

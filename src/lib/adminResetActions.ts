@@ -1,5 +1,8 @@
 import {collection, deleteDoc, doc, getDocs, writeBatch} from 'firebase/firestore';
 import {db} from '../firebase';
+import {clearAdminOrderCache} from './adminOrderCache';
+import {recordDeletedOrderTombstones} from './deletedOrderTombstones';
+import {sqlDeleteOrder} from './sqlOrdersClient';
 import type {RiderRecord, WaiterRecord} from '../types';
 import {
   chunkItems,
@@ -138,10 +141,17 @@ export async function deleteAllNonOwnerAccountsInFirestore(): Promise<ResetOpera
 }
 
 export async function deleteAllOrdersAndHistoryInFirestore(): Promise<ResetOperationResult> {
+  const existingSnap = await getDocs(collection(db, 'orders'));
+  const existingIds = existingSnap.docs.map((d) => d.id);
+  if (existingIds.length > 0) {
+    recordDeletedOrderTombstones(existingIds);
+    await Promise.allSettled(existingIds.map((id) => sqlDeleteOrder(id)));
+  }
   const o = await deleteCollectionDocuments('orders');
   const t = await deleteCollectionDocuments('publicOrderTracking');
   const k = await deleteCollectionDocuments('khataTransactions');
   const h = await deleteCollectionDocuments('heldSales');
+  await clearAdminOrderCache().catch(() => {});
   return {
     deletedCount: o.deleted + t.deleted + k.deleted + h.deleted,
     skippedOwnerCount: 0,
@@ -151,6 +161,7 @@ export async function deleteAllOrdersAndHistoryInFirestore(): Promise<ResetOpera
 
 export async function deleteOrdersByIds(orderDocIds: readonly string[]): Promise<number> {
   if (orderDocIds.length === 0) return 0;
+  recordDeletedOrderTombstones(orderDocIds);
   let deleted = 0;
   for (const chunk of chunkItems(orderDocIds, 200)) {
     const batch = writeBatch(db);
@@ -159,6 +170,7 @@ export async function deleteOrdersByIds(orderDocIds: readonly string[]): Promise
       batch.delete(doc(db, 'publicOrderTracking', id));
     }
     await batch.commit();
+    await Promise.allSettled(chunk.map((id) => sqlDeleteOrder(id)));
     deleted += chunk.length;
   }
   return deleted;

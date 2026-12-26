@@ -20,7 +20,6 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
-  Flame,
   LayoutGrid,
   LogOut,
   MapPin,
@@ -67,11 +66,9 @@ import {
   compareDateDesc,
   formatKarachiTime,
   normalizePkPhone,
-  toSafeIsoString,
   toWhatsAppNumber,
 } from '../lib/format';
 import {checkServerConnectivity} from '../lib/offlineSyncEngine';
-import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
 import {resolveEffectiveRoles} from '../lib/staffRoles';
 import {
   buildGoogleRiderOnlineWrite,
@@ -102,15 +99,23 @@ import {
   sqlFetchRiderAssignments,
   sqlPatchRiderAssignment,
 } from '../lib/sqlOrdersClient';
+import {subscribeSupabaseOperationalChanges} from '../lib/supabaseRealtimeBridge';
 import {
   createOutboxRecord,
+  deleteLocalCacheKv,
   listOutboxItems,
   loadLocalCacheKv,
   markOutboxItemRetry,
   putOutboxItem,
   removeOutboxItem,
-  saveLocalCacheKv,
 } from '../lib/offlineOutbox';
+import {
+  CACHE_TTL_POLICIES,
+  clearAccountPortalCache,
+  readScopedCache,
+  stripFinancialFieldsForRider,
+  writeScopedCache,
+} from '../lib/persistentCache';
 import {
   buildGoogleMapsUrl,
   isValidLatLng,
@@ -120,8 +125,6 @@ import {
   type LocationTrackingStatus,
 } from '../lib/locationSharing';
 import {
-  getLocationFreshness,
-  getOrCreateDeviceId,
   isRiderAuthorizedForCustomerDetails,
   normalizeAuthorizedEmailKey,
 } from '../lib/orderStateMachine';
@@ -130,11 +133,6 @@ import {
   readValidFastSessionMarker,
   saveFastSessionMarker,
 } from '../lib/fastAuthSession';
-import {
-  AlertsStatusChip,
-  PushSetupChecklist,
-  resolveAlertsChipState,
-} from './staff-ui/PushSetupChecklist';
 import {Skeleton} from '../design';
 import type {AuthorizedStaffEmail, PortalKey, RiderAssignment, RiderRecord} from '../types';
 import {PortalSwitcherModal} from './PortalSwitcherModal';
@@ -142,13 +140,9 @@ import {LiveDeliveryMap} from './LiveDeliveryMap';
 import {LocationShareControls} from './LocationShareControls';
 import {recordOpsError} from '../lib/opsDiagnostics';
 import {
-  StaffEmptyState,
   StaffFriendlyErrorBanner,
   StaffLoadingScreen,
-  StaffStatusIndicator,
-  mapOrderStatusToTone,
 } from './staff-ui/StaffDesignSystem';
-import {StaffLoginShell} from './staff-ui/StaffLoginShell';
 import {PortalExitButton} from './PortalExitButton';
 import {OverflowMenu} from '../design/components';
 import {ThemeToggleButton} from '../lib/theme';
@@ -158,7 +152,6 @@ interface RiderAppProps {
   onOpenCustomerMenu?: () => void;
   onBackToCustomer?: () => void;
   onSwitchPortal?: (portal: PortalKey | 'kitchen') => void;
-  onExploreDemo?: () => void;
 }
 
 type RiderTab = 'orders' | 'history' | 'ai_chat';
@@ -251,7 +244,6 @@ function saveStoredRiderPhoneSession(session: RiderPhoneSession | null): void {
 }
 
 export const RiderApp: React.FC<RiderAppProps> = ({
-  onExploreDemo,
   onBackToCustomer,
   onOpenCustomerMenu,
   onSwitchPortal,
@@ -319,7 +311,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   const [riderLastSyncError, setRiderLastSyncError] = useState<string | null>(null);
   const [riderHasSyncedOnce, setRiderHasSyncedOnce] = useState(false);
   const [gmailAuthEntry, setGmailAuthEntry] = useState<AuthorizedStaffEmail | null>(null);
-  const [fcmStatus, setFcmStatus] = useState<'idle' | 'active' | 'fallback'>('idle');
+  const [, setFcmStatus] = useState<'idle' | 'active' | 'fallback'>('idle');
   const [gpsStatus, setGpsStatus] = useState<'idle' | 'watching' | 'error'>('idle');
   const [isLiveSharing, setIsLiveSharing] = useState(false);
   const [locationMode, setLocationMode] = useState<LocationTrackingStatus>('idle');
@@ -347,7 +339,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       }),
     [effectiveProfile, gmailAuthEntry, isOwnerEmail, user],
   );
-  const {isGmailPreAuthorizedRider, isEffectiveApproved, canSelfHealStatus} = approvalState;
+  const {isEffectiveApproved, canSelfHealStatus} = approvalState;
 
   // Persist fast session marker & self-heal stale rider status doc for Owner/Admin (permitted by firestore.rules)
   useEffect(() => {
@@ -802,15 +794,36 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         compareDateDesc(a.assignedAt || a.updatedAt, b.assignedAt || b.updatedAt),
       );
       setAssignments(list);
-      void saveLocalCacheKv(`rider_assignments_${user.uid}`, list);
+      const riderSafeList = stripFinancialFieldsForRider(list);
+      void writeScopedCache({
+        portal: 'rider',
+        uid: user.uid,
+        slice: 'assignments',
+        data: riderSafeList,
+        policy: CACHE_TTL_POLICIES.riderAssignments,
+      });
+      // Purge any legacy KV cache entry that may have held financial fields
+      void deleteLocalCacheKv(`rider_assignments_${user.uid}`);
     };
 
+    const candidateRiderIds = Array.from(
+      new Set([user.uid, profile.id].filter((v): v is string => Boolean(v && v.trim()))),
+    );
+    const fsQuery =
+      candidateRiderIds.length > 1
+        ? query(
+            collection(db, 'riderAssignments'),
+            where('riderId', 'in', candidateRiderIds),
+            limit(80),
+          )
+        : query(
+            collection(db, 'riderAssignments'),
+            where('riderId', '==', candidateRiderIds[0] || profile.id),
+            limit(80),
+          );
+
     const fsUnsub = onSnapshot(
-      query(
-        collection(db, 'riderAssignments'),
-        where('riderId', '==', profile.id),
-        limit(80),
-      ),
+      fsQuery,
       (snap) => {
         if (cancelled) return;
         fsRows = snap.docs.map((d) => ({
@@ -825,7 +838,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     );
 
     const pollSqlAssignments = async () => {
-      const rows = await sqlFetchRiderAssignments(profile.id);
+      const rows = await sqlFetchRiderAssignments(user.uid || profile.id);
       if (cancelled || !rows) return;
       sqlRows = rows.map((d) => ({
         id: String(d.id || ''),
@@ -834,6 +847,18 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       publishMerged();
     };
     void pollSqlAssignments();
+
+    // Direct Supabase Realtime subscription so newly assigned orders appear immediately without page reload
+    const unsubRealtime = subscribeSupabaseOperationalChanges({
+      onRiderAssignmentChange: () => {
+        void pollSqlAssignments();
+      },
+      onOrderChange: () => {
+        void pollSqlAssignments();
+      },
+      debounceMs: 120,
+    });
+
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void pollSqlAssignments();
@@ -841,6 +866,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     return () => {
       cancelled = true;
       clearInterval(timer);
+      unsubRealtime();
       fsUnsub();
     };
   }, [user, profile?.id, isEffectiveApproved]);
@@ -891,7 +917,8 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     };
   }, [user, profile, isEffectiveApproved, notifPerm, syncRiderFcmDevice]);
 
-  // Hydrate cached rider assignments locally for offline continuity (live feed comes from Firebase Firestore realtime)
+  // Hydrate cached rider assignments locally for instant load & offline continuity
+  // (strictly scoped by Firebase UID + stripped of all financial fields)
   useEffect(() => {
     if (isPhoneMode) return;
     if (!user || !profile || !isEffectiveApproved) {
@@ -901,24 +928,54 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       return;
     }
 
-    const cacheKey = `rider_assignments_${user.uid}`;
     let cancelled = false;
-    void loadLocalCacheKv<RiderAssignment[]>(cacheKey).then((cached) => {
-      if (cancelled || !cached || !Array.isArray(cached.value)) return;
-      const ownCached = cached.value.filter((a) => a.riderId === user.uid || a.riderId === profile.id);
-      if (ownCached.length > 0) {
-        setAssignments((prev) => (prev.length === 0 ? ownCached : prev));
+    void (async () => {
+      const scoped = await readScopedCache<RiderAssignment[]>({
+        portal: 'rider',
+        uid: user.uid,
+        slice: 'assignments',
+      });
+      if (cancelled) return;
+      if (scoped && Array.isArray(scoped.data)) {
+        const ownCached = stripFinancialFieldsForRider(
+          scoped.data.filter((a) => a.riderId === user.uid || a.riderId === profile.id),
+        );
+        if (ownCached.length > 0) {
+          setAssignments((prev) => (prev.length === 0 ? ownCached : prev));
+          return;
+        }
       }
-    });
+      // One-time migration from legacy KV entry -> sanitized scoped IndexedDB cache
+      const legacy = await loadLocalCacheKv<RiderAssignment[]>(`rider_assignments_${user.uid}`);
+      if (cancelled || !legacy || !Array.isArray(legacy.value)) return;
+      const ownLegacy = stripFinancialFieldsForRider(
+        legacy.value.filter((a) => a.riderId === user.uid || a.riderId === profile.id),
+      );
+      if (ownLegacy.length > 0) {
+        setAssignments((prev) => (prev.length === 0 ? ownLegacy : prev));
+        void writeScopedCache({
+          portal: 'rider',
+          uid: user.uid,
+          slice: 'assignments',
+          data: ownLegacy,
+          policy: CACHE_TTL_POLICIES.riderAssignments,
+        });
+      }
+      void deleteLocalCacheKv(`rider_assignments_${user.uid}`);
+    })();
     return () => {
       cancelled = true;
     };
   }, [user, profile, isEffectiveApproved, isPhoneMode]);
 
-  const ownAssignments = useMemo(
-    () => (activeRiderId ? assignments.filter((a) => a.riderId === activeRiderId) : []),
-    [assignments, activeRiderId],
-  );
+  const ownAssignments = useMemo(() => {
+    const allowed = new Set<string>();
+    if (activeRiderId) allowed.add(activeRiderId);
+    if (user?.uid) allowed.add(user.uid);
+    if (profile?.id) allowed.add(profile.id);
+    if (allowed.size === 0) return [];
+    return assignments.filter((a) => allowed.has(a.riderId) || (a.riderDocId ? allowed.has(a.riderDocId) : false));
+  }, [assignments, activeRiderId, user?.uid, profile?.id]);
 
   const activeAssignments = useMemo(
     () => ownAssignments.filter((a) => !isTerminalStatus(a.status)),
@@ -1313,16 +1370,35 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
   const handleManualSignOut = async () => {
     if (isPhoneMode) {
+      const prevPhoneId = phoneSession?.rider?.id;
       saveStoredRiderPhoneSession(null);
       setPhoneSession(null);
       setAssignments([]);
       setSelectedId(null);
+      if (prevPhoneId) {
+        await clearAccountPortalCache(prevPhoneId, 'rider').catch(() => {});
+      }
       clearFastSessionMarker('rider');
       return;
     }
+    const prevUid = user?.uid;
+    const prevEmail = user?.email;
     const idToken = await user?.getIdToken().catch(() => null);
     if (idToken) {
       await unregisterPortalPush({idToken, portal: 'rider'}).catch(() => {});
+    }
+    setAssignments([]);
+    setSelectedId(null);
+    if (prevUid) {
+      await clearAccountPortalCache(prevUid, 'rider').catch(() => {});
+      await deleteLocalCacheKv(`rider_assignments_${prevUid}`).catch(() => {});
+    }
+    if (prevEmail) {
+      try {
+        localStorage.removeItem(`${RIDER_GOOGLE_PROFILE_CACHE_PREFIX}${normalizeAuthorizedEmailKey(prevEmail)}`);
+      } catch {
+        // ignore
+      }
     }
     clearFastSessionMarker('rider');
     await signOut(auth).catch(() => {});
@@ -1784,7 +1860,13 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       const updated = prev.map((item) =>
         item.id === assignment.id ? ({...item, ...assignPatch} as RiderAssignment) : item,
       );
-      void saveLocalCacheKv(`rider_assignments_${user.uid}`, updated);
+      void writeScopedCache({
+        portal: 'rider',
+        uid: user.uid,
+        slice: 'assignments',
+        data: stripFinancialFieldsForRider(updated),
+        policy: CACHE_TTL_POLICIES.riderAssignments,
+      });
       return updated;
     });
     setDeliveringTarget(null);
@@ -1894,7 +1976,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         <div className="w-full max-w-md mx-auto flex items-center justify-between gap-3 pt-1">
           <PortalExitButton onClick={onBackToCustomer || onOpenCustomerMenu} compact />
           <ThemeToggleButton
-            defaultMode="dark"
+            defaultMode="light"
             className="ds-glass-btn inline-flex items-center justify-center w-9 h-9 rounded-xl text-[var(--ds-text)] cursor-pointer shrink-0"
           />
         </div>
@@ -2005,7 +2087,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               type="button"
               disabled={authBusy}
               onClick={() => void handleGoogleLogin()}
-              className="w-full h-10 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] hover:opacity-90 text-[var(--ds-text)] font-semibold text-xs cursor-pointer disabled:opacity-60"
+              className="w-full min-h-[44px] rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] hover:opacity-90 text-[var(--ds-text)] font-semibold text-xs cursor-pointer disabled:opacity-60"
             >
               {authBusy ? 'Signing in...' : 'Or sign in with Google'}
             </button>
@@ -2014,22 +2096,17 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 {authError}
               </p>
             )}
-            <div className="flex items-center justify-center gap-4 text-xs text-[var(--ds-text-muted)]">
-              {onExploreDemo && (
-                <button type="button" onClick={onExploreDemo} className="hover:text-[var(--ds-text)] underline cursor-pointer">
-                  Try demo
-                </button>
-              )}
-              {(onBackToCustomer || onOpenCustomerMenu) && (
+            {(onBackToCustomer || onOpenCustomerMenu) && (
+              <div className="flex items-center justify-center">
                 <button
                   type="button"
                   onClick={onBackToCustomer || onOpenCustomerMenu}
-                  className="hover:text-[var(--ds-text)] underline cursor-pointer"
+                  className="min-h-[44px] px-4 text-xs font-medium text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] underline cursor-pointer"
                 >
                   Back to Menu
                 </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -2289,7 +2366,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <ThemeToggleButton
-              defaultMode="dark"
+              defaultMode="light"
               className="ds-glass-btn inline-flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl text-[var(--ds-text)] cursor-pointer shrink-0"
             />
             <button
@@ -2652,7 +2729,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 className={`flex-1 sm:flex-initial min-h-[42px] px-4 rounded-xl text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer border transition disabled:opacity-60 ${
                   isLiveSharing
                     ? 'bg-[#059669] text-white border-[#10B981]'
-                    : 'bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] border-[var(--ds-accent)] hover:brightness-105'
+                    : 'bg-[#E64A19] text-white border-[#F97316] hover:bg-[#D84315]'
                 }`}
               >
                 <Navigation className="w-4 h-4" />
@@ -2883,7 +2960,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                       onClick={() =>
                         void handleTransitionStatus(selectedAssignment, 'picked_up')
                       }
-                      className="w-full min-h-[52px] rounded-[var(--ds-radius-control)] bg-[var(--ds-accent)] hover:brightness-105 text-[var(--ds-accent-ink)] font-bold text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 active:scale-[0.99]"
+                      className="w-full min-h-[54px] rounded-xl bg-[#E64A19] hover:bg-[#D84315] text-white font-black text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 active:scale-[0.98]"
                     >
                       <Truck className="w-5 h-5" />
                       <span>Accept &amp; Pick Up (On The Way)</span>
@@ -3124,41 +3201,38 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       </nav>
 
       {/* Confirm Delivery Modal */}
-      {deliveringTarget && (() => {
-        const payInfo = getRiderPaymentDisplay(deliveringTarget);
-        return (
-          <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="max-w-sm w-full rounded-3xl bg-[var(--ds-surface-solid)] border border-[var(--ds-border)] text-[var(--ds-text)] p-5 space-y-4 shadow-2xl">
-              <h3 className="text-lg font-black">Confirm Delivery</h3>
-              <p className="text-xs text-[var(--ds-text-muted)]">
-                Mark order <strong className="text-emerald-700 dark:text-emerald-300">{deliveringTarget.orderNumber || deliveringTarget.orderId}</strong> for{' '}
-                <strong className="text-[var(--ds-text)]">{deliveringTarget.customerName || 'Customer'}</strong> as delivered?
-              </p>
-              <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-400/50 p-3 text-xs text-emerald-900 dark:text-emerald-100">
-                Order delivery status will update automatically for Counter and Admin.
-              </div>
+      {deliveringTarget && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="max-w-sm w-full rounded-3xl bg-[var(--ds-surface-solid)] border border-[var(--ds-border)] text-[var(--ds-text)] p-5 space-y-4 shadow-2xl">
+            <h3 className="text-lg font-black">Confirm Delivery</h3>
+            <p className="text-xs text-[var(--ds-text-muted)]">
+              Mark order <strong className="text-emerald-700 dark:text-emerald-300">{deliveringTarget.orderNumber || deliveringTarget.orderId}</strong> for{' '}
+              <strong className="text-[var(--ds-text)]">{deliveringTarget.customerName || 'Customer'}</strong> as delivered?
+            </p>
+            <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-400/50 p-3 text-xs text-emerald-900 dark:text-emerald-100">
+              Order delivery status will update automatically for Counter and Admin.
+            </div>
 
-              <div className="flex items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setDeliveringTarget(null)}
-                  className="ds-glass-btn flex-1 h-11 rounded-xl text-[var(--ds-text)] text-xs font-bold cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={Boolean(busyAction)}
-                  onClick={() => void handleTransitionStatus(deliveringTarget, 'delivered')}
-                  className="flex-1 h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black cursor-pointer disabled:opacity-50"
-                >
-                  {busyAction ? 'Saving...' : 'Confirm Delivered'}
-                </button>
-              </div>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeliveringTarget(null)}
+                className="ds-glass-btn flex-1 h-11 rounded-xl text-[var(--ds-text)] text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(busyAction)}
+                onClick={() => void handleTransitionStatus(deliveringTarget, 'delivered')}
+                className="flex-1 h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black cursor-pointer disabled:opacity-50"
+              >
+                {busyAction ? 'Saving...' : 'Confirm Delivered'}
+              </button>
             </div>
           </div>
-        );
-      })()}
+        </div>
+      )}
 
       {/* Report Issue Modal */}
       {failingTarget && (
@@ -3422,16 +3496,19 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                       setIsDeletingProfile(true);
                       try {
                         if (user) {
+                          const prevUid = user.uid;
                           const idToken = await user.getIdToken().catch(() => null);
                           if (idToken) {
                             await unregisterPortalPush({idToken, portal: 'rider'}).catch(() => {});
                           }
+                          await clearAccountPortalCache(prevUid, 'rider').catch(() => {});
+                          await deleteLocalCacheKv(`rider_assignments_${prevUid}`).catch(() => {});
                           await deleteUser(user).catch(() => {});
                           await signOut(auth).catch(() => {});
                         }
                         saveStoredRiderPhoneSession(null);
                         setPhoneSession(null);
-                        localStorage.clear();
+                        clearFastSessionMarker('rider');
                       } catch (err) {
                         showToast('error', 'Failed to delete profile: ' + (err instanceof Error ? err.message : String(err)));
                         setIsDeletingProfile(false);

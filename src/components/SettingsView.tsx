@@ -20,9 +20,7 @@ import {
   History,
   Info,
   KeyRound,
-  Lock,
   LogOut,
-  MapPin,
   Monitor,
   Plus,
   Printer,
@@ -152,8 +150,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
     lastSyncError,
     syncHealthState,
     flushSyncQueue,
-    notificationPermission,
-    enableSystemNotifications,
     authorizedEmails,
     dailyOffers,
     riders,
@@ -519,13 +515,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
       pushToast('success', 'Sync queue checked & refreshed.');
     } finally {
       setRetryingSync(false);
-    }
-  };
-
-  const openRestaurantSettings = (focusAddress = false) => {
-    setActiveSubScreen('profile_form');
-    if (focusAddress) {
-      window.setTimeout(() => addressInputRef.current?.focus(), 120);
     }
   };
 

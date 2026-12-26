@@ -34,7 +34,7 @@ const LEGACY_TO_CANONICAL_STATUS: Record<string, CanonicalOrderStatus> = {
 
 const CANONICAL_TO_UI_STATUS: Record<CanonicalOrderStatus, OrderRecord['status']> = {
   NEW: 'new',
-  ACCEPTED: 'preparing',
+  ACCEPTED: 'accepted',
   PREPARING: 'preparing',
   READY: 'ready',
   ON_THE_WAY: 'dispatched',
@@ -220,9 +220,15 @@ export function mapSupabaseRowToUiOrder(row: Record<string, unknown>): Record<st
         }),
     ),
     autoAcceptedAt: row.auto_accepted_at ?? metadata.autoAcceptedAt ?? row.accepted_at ?? undefined,
+    acceptanceMode: row.acceptance_mode ?? metadata.acceptanceMode ?? undefined,
+    acceptanceDueAt: row.acceptance_due_at ?? metadata.acceptanceDueAt ?? undefined,
     kitchenPrintedAt: row.kitchen_printed_at ?? metadata.kitchenPrintedAt ?? undefined,
+    printStatus: row.print_status ?? metadata.lastPrintStatus ?? metadata.printStatus ?? undefined,
+    kitchenHold: Boolean(row.kitchen_hold ?? metadata.kitchenHold ?? false),
+    kitchenHoldReason: row.kitchen_hold_reason ?? metadata.kitchenHoldReason ?? undefined,
     prepTargetMinutes: row.prep_target_minutes ?? metadata.prepTargetMinutes ?? undefined,
     prepStartedAt: row.prep_started_at ?? metadata.prepStartedAt ?? row.preparing_at ?? undefined,
+    prepDueAt: row.prep_due_at ?? metadata.prepDueAt ?? undefined,
     prepReadyAt: row.prep_ready_at ?? metadata.prepReadyAt ?? row.ready_at ?? undefined,
     prepExtendedMinutes: Number(row.prep_extended_minutes ?? metadata.prepExtendedMinutes ?? 0),
     automationException: row.automation_exception ?? metadata.automationException ?? undefined,
@@ -233,6 +239,28 @@ export function mapSupabaseRowToUiOrder(row: Record<string, unknown>): Record<st
     orderType: String(row.order_type || metadata.orderType || 'delivery'),
     status: CANONICAL_TO_UI_STATUS[canonical] || rawUiStatus || 'new',
     canonicalStatus: canonical,
+    operationalState: (() => {
+      const uiSt = CANONICAL_TO_UI_STATUS[canonical] || rawUiStatus || 'new';
+      const metaOp = typeof metadata.operationalState === 'string' ? metadata.operationalState : '';
+      const hasRider = Boolean(row.assigned_rider_uid ?? metadata.riderId);
+      const isPaidOrder =
+        normalizePaymentStatusForDb(row.payment_status ?? metadata.paymentStatus) === 'paid';
+      if (
+        (metaOp === 'BUMPED_INCOMPLETE' || metaOp === 'ABANDONED') &&
+        uiSt !== 'completed' &&
+        uiSt !== 'cancelled'
+      ) {
+        return metaOp;
+      }
+      if (uiSt === 'cancelled') return 'CANCELLED';
+      if (uiSt === 'completed') return 'COMPLETED';
+      if (uiSt === 'delivered') return isPaidOrder ? 'COMPLETED' : 'DELIVERED_PENDING_HANDOVER';
+      if (uiSt === 'dispatched') return 'OUT_FOR_DELIVERY';
+      if (uiSt === 'ready') return hasRider ? 'ASSIGNED_TO_RIDER' : 'READY';
+      if (uiSt === 'preparing') return 'PREPARING';
+      if (uiSt === 'accepted') return 'CONFIRMED';
+      return 'NEW';
+    })(),
     items: mappedItems,
     tableId: row.table_code || metadata.tableId,
     tableLabel: row.table_label || metadata.tableLabel,
@@ -305,6 +333,35 @@ export function buildSupabaseOrderUpsertPayload(
   mergedMeta.orderSource = canonicalOrderSource;
   mergedMeta.canonicalOrderSource = canonicalOrderSource;
   mergedMeta.operationalMode = operationalMode;
+  if (orderDoc.status !== undefined && orderDoc.operationalState === undefined) {
+    const nextUi = CANONICAL_TO_UI_STATUS[canonicalStatus] || 'new';
+    const hasRider = Boolean(
+      orderDoc.riderId ?? orderDoc.assignedRiderUid ?? existing?.assigned_rider_uid ?? existingMeta.riderId,
+    );
+    const isPaid =
+      normalizePaymentStatusForDb(orderDoc.paymentStatus ?? existing?.payment_status ?? existingMeta.paymentStatus) ===
+      'paid';
+    mergedMeta.operationalState =
+      nextUi === 'cancelled'
+        ? 'CANCELLED'
+        : nextUi === 'completed'
+          ? 'COMPLETED'
+          : nextUi === 'delivered'
+            ? isPaid
+              ? 'COMPLETED'
+              : 'DELIVERED_PENDING_HANDOVER'
+            : nextUi === 'dispatched'
+              ? 'OUT_FOR_DELIVERY'
+              : nextUi === 'ready'
+                ? hasRider
+                  ? 'ASSIGNED_TO_RIDER'
+                  : 'READY'
+                : nextUi === 'preparing'
+                  ? 'PREPARING'
+                  : nextUi === 'accepted'
+                    ? 'CONFIRMED'
+                    : 'NEW';
+  }
 
   const orderSource = normalizeOrderSourceForDb(
     orderDoc.orderSource ?? orderDoc.channel ?? existing?.order_source ?? existingMeta.channel,
@@ -537,6 +594,8 @@ export function sanitizeRiderAssignmentRow(row: Record<string, unknown>): Record
     status: row.status || 'assigned',
     declineReason: row.decline_reason ?? row.declineReason,
     failureReason: row.failure_reason ?? row.failureReason,
+    itemsSummary: row.items_summary ?? row.itemsSummary,
+    orderType: row.order_type ?? row.orderType,
     assignedAt: row.assigned_at ?? row.assignedAt,
     acceptedAt: row.accepted_at ?? row.acceptedAt,
     pickedUpAt: row.picked_up_at ?? row.pickedUpAt,
@@ -558,18 +617,34 @@ export function mergeUnifiedOrderLists(params: {
   supabaseOrders?: OrderRecord[] | null;
   firestoreOrders?: OrderRecord[];
   pendingLocalOrders?: OrderRecord[];
+  deletedOrderIds?: ReadonlySet<string>;
 }): OrderRecord[] {
+  const deletedSet = params.deletedOrderIds;
+  const isBlocked = (ord: OrderRecord | undefined): boolean => {
+    if (!ord?.id) return true;
+    if (ord.deletedAt) return true;
+    if (!deletedSet || deletedSet.size === 0) return false;
+    if (deletedSet.has(ord.id)) return true;
+    if (ord.firestoreDocId && deletedSet.has(ord.firestoreDocId)) return true;
+    if (ord.supabaseId && deletedSet.has(ord.supabaseId)) return true;
+    const cleanedNum = String(ord.orderNumber || '').trim().replace(/^#/, '').toUpperCase();
+    if (/^DS-[A-Z0-9]{2,}-[A-Z0-9]{2,}$/.test(cleanedNum) && deletedSet.has(`num:${cleanedNum}`)) {
+      return true;
+    }
+    return false;
+  };
+
   const byId = new Map<string, OrderRecord>();
 
   // 1. Seed with Firestore orders (catches Customer mobile fallback orders + Counter fallback orders)
   for (const fsOrder of params.firestoreOrders || []) {
-    if (!fsOrder?.id) continue;
+    if (isBlocked(fsOrder)) continue;
     byId.set(fsOrder.id, fsOrder);
   }
 
   // 2. Overlay Supabase orders when fresher or equal (preferring higher revision or newer updatedAt)
   for (const sbOrder of params.supabaseOrders || []) {
-    if (!sbOrder?.id) continue;
+    if (isBlocked(sbOrder)) continue;
     const existing = byId.get(sbOrder.id);
     if (!existing) {
       byId.set(sbOrder.id, sbOrder);
@@ -584,9 +659,9 @@ export function mergeUnifiedOrderLists(params: {
     }
   }
 
-  // 3. Always preserve unsynced local pending / in-flight orders on top
+  // 3. Always preserve unsynced local pending / in-flight orders on top (unless deleted)
   for (const localItem of params.pendingLocalOrders || []) {
-    if (!localItem?.id) continue;
+    if (isBlocked(localItem)) continue;
     byId.set(localItem.id, localItem);
   }
 

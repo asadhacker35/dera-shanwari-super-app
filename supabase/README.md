@@ -29,7 +29,10 @@ Execute each file in order in Supabase Dashboard → SQL Editor:
 1. `supabase/migrations/0001_dera_shanwari_core_schema.sql`
 2. `supabase/migrations/0002_dera_shanwari_rls_and_security.sql`
 3. `supabase/migrations/0003_dera_shanwari_transactional_functions.sql`
-4. `supabase/migrations/0004_verification_and_rollback.sql` (read-only verification queries)
+4. `supabase/migrations/0005_master_ai_automation_ecosystem.sql`
+5. `supabase/migrations/0006_order_flow_single_source_of_truth.sql`
+6. `supabase/migrations/0007_ai_order_automation_upgrade.sql`
+7. `supabase/migrations/0004_verification_and_rollback.sql` (read-only verification queries)
 
 All scripts are **100% idempotent and non-destructive** (no `DROP TABLE`, no `TRUNCATE`, no `auth.users` FK references). Existing `public.profiles` rows are safely preserved and backfilled before `staff_roles` and `staff_permissions` foreign keys are attached.
 

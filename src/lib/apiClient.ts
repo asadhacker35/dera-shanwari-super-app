@@ -34,6 +34,8 @@ export function isStaticHostEnvironment(): boolean {
     host.endsWith('.pages.dev') ||
     host.endsWith('.web.app') ||
     host.endsWith('.firebaseapp.com') ||
+    host === 'derashanwariseeray.cc.cd' ||
+    host === 'www.derashanwariseeray.cc.cd' ||
     host === 'derashanwariss.cc.cd' ||
     host === 'www.derashanwariss.cc.cd'
   );

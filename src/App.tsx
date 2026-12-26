@@ -5,11 +5,9 @@
 import React, {Suspense, lazy, useEffect, useState} from 'react';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {OfflineBanner, Skeleton} from './design';
-import {isDemoEnabled} from './lib/orderFlowHardening';
 import {applyRoleManifest, type ManifestRole} from './lib/roleManifest';
 import {prefetchPortalOnIdle} from './lib/portalPrefetch';
 import {readLastUsedPortal, saveLastUsedPortal} from './lib/fastAuthSession';
-import type {InternalStaffPortal} from './components/staff-ui/StaffLoginShell';
 import type {AdminTab, PortalKey} from './types';
 
 // Lazy-loaded portals for fast initial load & isolated chunks (< 500 kB entry)
@@ -33,21 +31,6 @@ const AdminDataProvider = lazy(() =>
 );
 const AdminAppShell = lazy(() => import('./components/AdminPortalShell'));
 
-// Isolated Demo Mode workspaces (loaded only in dev or VITE_ENABLE_DEMO=true)
-const DemoAdminWorkspace = lazy(() =>
-  import('./components/demo/DemoAdminWorkspace').then((m) => ({default: m.DemoAdminWorkspace})),
-);
-const DemoCounterWorkspace = lazy(() =>
-  import('./components/demo/DemoCounterWorkspace').then((m) => ({default: m.DemoCounterWorkspace})),
-);
-const DemoWaiterWorkspace = lazy(() =>
-  import('./components/demo/DemoWaiterWorkspace').then((m) => ({default: m.DemoWaiterWorkspace})),
-);
-const DemoRiderWorkspace = lazy(() =>
-  import('./components/demo/DemoRiderWorkspace').then((m) => ({default: m.DemoRiderWorkspace})),
-);
-
-const DEMO_ALLOWED = isDemoEnabled();
 
 type AppMode = PortalKey | 'kitchen';
 type EnvAppMode = AppMode | 'dual';
@@ -124,18 +107,6 @@ function detectInitialMode(): AppMode {
   return 'customer';
 }
 
-function detectInitialDemoPortal(initialMode: AppMode): InternalStaffPortal | null {
-  if (!DEMO_ALLOWED || initialMode === 'customer' || initialMode === 'kitchen') return null;
-  try {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('demo') === '1' || params.get('demo') === 'true') {
-      return initialMode;
-    }
-  } catch {
-    // ignore URL parsing errors
-  }
-  return null;
-}
 
 const PortalLoadingFallback: React.FC<{label?: string}> = ({label = 'Loading Dera Shanwari...'}) => (
   <div className="min-h-screen bg-[var(--ds-bg)] text-[var(--ds-text)] flex flex-col items-center justify-center p-6">
@@ -157,9 +128,6 @@ export type {AdminTab};
 
 export default function App() {
   const [appMode, setAppMode] = useState<AppMode>(() => detectInitialMode());
-  const [demoPortal, setDemoPortal] = useState<InternalStaffPortal | null>(() =>
-    detectInitialDemoPortal(detectInitialMode()),
-  );
   const [customerSettingsSignal, setCustomerSettingsSignal] = useState(0);
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
 
@@ -175,7 +143,6 @@ export default function App() {
       const data = event.data as {type?: string; orderId?: string; mode?: AppMode} | undefined;
       if (data?.type === 'NOTIFICATION_ORDER_CLICK') {
         if (ENV_APP_MODE === 'dual' && data.mode && ['admin', 'counter', 'waiter', 'rider', 'kitchen', 'customer'].includes(data.mode)) {
-          setDemoPortal(null);
           setAppMode(data.mode);
         }
         window.setTimeout(() => {
@@ -192,16 +159,15 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const activeDisplayMode = (demoPortal || appMode) as ManifestRole;
-    const suffix = demoPortal ? ' (Demo)' : '';
-    applyRoleManifest(activeDisplayMode, suffix);
+    const activeDisplayMode = appMode as ManifestRole;
+    applyRoleManifest(activeDisplayMode, '');
     if (activeDisplayMode === 'customer') {
       document.documentElement.dir = 'ltr';
       document.documentElement.lang = 'en';
     } else {
       saveLastUsedPortal(activeDisplayMode);
     }
-  }, [appMode, demoPortal]);
+  }, [appMode]);
 
   useEffect(() => {
     const last = readLastUsedPortal();
@@ -225,13 +191,12 @@ export default function App() {
         portalUrl.pathname = baseUrl.pathname;
         portalUrl.searchParams.set('mode', appMode);
         portalUrl.searchParams.delete('app');
-        if (demoPortal && DEMO_ALLOWED) portalUrl.searchParams.set('demo', '1');
-        else portalUrl.searchParams.delete('demo');
+        portalUrl.searchParams.delete('demo');
 
-        const existingState = window.history.state as {mode?: AppMode; demo?: boolean; backToCustomerSeeded?: boolean} | null;
+        const existingState = window.history.state as {mode?: AppMode; backToCustomerSeeded?: boolean} | null;
         if (!existingState?.backToCustomerSeeded) {
-          window.history.replaceState({mode: 'customer', demo: false, backToCustomerSeeded: true}, '', baseUrl.pathname + baseUrl.search);
-          window.history.pushState({mode: appMode, demo: Boolean(demoPortal), backToCustomerSeeded: true}, '', portalUrl.pathname + portalUrl.search);
+          window.history.replaceState({mode: 'customer', backToCustomerSeeded: true}, '', baseUrl.pathname + baseUrl.search);
+          window.history.pushState({mode: appMode, backToCustomerSeeded: true}, '', portalUrl.pathname + portalUrl.search);
         }
       } catch {
         // ignore URL errors
@@ -242,27 +207,23 @@ export default function App() {
 
   useEffect(() => {
     const onPopState = (event: PopStateEvent) => {
-      const state = event.state as {mode?: AppMode; demo?: boolean} | null;
+      const state = event.state as {mode?: AppMode} | null;
       if (state?.mode === 'customer') {
-        setDemoPortal(null);
         setAppMode('customer');
         saveLastUsedPortal('customer');
         return;
       }
       if (state?.mode && ['admin', 'counter', 'waiter', 'rider', 'kitchen'].includes(state.mode)) {
         setAppMode(state.mode);
-        setDemoPortal(state.demo && DEMO_ALLOWED && state.mode !== 'kitchen' ? state.mode : null);
         return;
       }
-      const nextMode = detectInitialMode();
-      setAppMode(nextMode);
-      setDemoPortal(detectInitialDemoPortal(nextMode));
+      setAppMode(detectInitialMode());
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const syncBrowserUrl = (nextMode: AppMode, isDemo: boolean) => {
+  const syncBrowserUrl = (nextMode: AppMode) => {
     try {
       const url = new URL(window.location.href);
       const cleanedPath = url.pathname.replace(
@@ -270,17 +231,14 @@ export default function App() {
         '/',
       );
       url.pathname = cleanedPath.endsWith('/') ? cleanedPath : `${cleanedPath}/`;
+      url.searchParams.delete('app');
+      url.searchParams.delete('demo');
       if (nextMode === 'customer') {
         url.searchParams.delete('mode');
-        url.searchParams.delete('app');
-        url.searchParams.delete('demo');
       } else {
         url.searchParams.set('mode', nextMode);
-        url.searchParams.delete('app');
-        if (isDemo && DEMO_ALLOWED) url.searchParams.set('demo', '1');
-        else url.searchParams.delete('demo');
       }
-      window.history.pushState({mode: nextMode, demo: isDemo}, '', url.pathname + url.search);
+      window.history.pushState({mode: nextMode}, '', url.pathname + url.search);
     } catch {
       // ignore history errors
     }
@@ -288,36 +246,17 @@ export default function App() {
 
   const switchMode = (nextMode: AppMode) => {
     if (ENV_APP_MODE !== 'dual') return;
-    setDemoPortal(null);
     setAppMode(nextMode);
     saveLastUsedPortal(nextMode);
-    syncBrowserUrl(nextMode, false);
-  };
-
-  const enterDemoPortal = (portal: InternalStaffPortal) => {
-    if (!DEMO_ALLOWED) return;
-    setDemoPortal(portal);
-    if (ENV_APP_MODE === 'dual') {
-      setAppMode(portal);
-      syncBrowserUrl(portal, true);
-    }
-  };
-
-  const exitDemoPortal = () => {
-    const targetMode: AppMode = demoPortal || appMode;
-    setDemoPortal(null);
-    if (ENV_APP_MODE === 'dual') {
-      syncBrowserUrl(targetMode, false);
-    }
+    syncBrowserUrl(nextMode);
   };
 
   const exitToStaffPortalSettings = () => {
-    setDemoPortal(null);
     if (ENV_APP_MODE === 'dual') {
       setAppMode('customer');
       setCustomerSettingsSignal((n) => n + 1);
       saveLastUsedPortal('customer');
-      syncBrowserUrl('customer', false);
+      syncBrowserUrl('customer');
       return;
     }
     // Standalone portal build: redirect to configured Customer storefront Staff Portal Settings if set
@@ -348,28 +287,6 @@ export default function App() {
     </div>
   ) : null;
 
-  // Isolated Demo Mode workspaces (strictly gated behind DEV / VITE_ENABLE_DEMO=true)
-  if (DEMO_ALLOWED && demoPortal) {
-    return (
-      <ErrorBoundary>
-        <OfflineBanner />
-        <Suspense fallback={<PortalLoadingFallback label="Opening demo workspace..." />}>
-          {demoPortal === 'admin' && (
-            <DemoAdminWorkspace onSwitchPortal={enterDemoPortal} onExitDemo={exitDemoPortal} />
-          )}
-          {demoPortal === 'counter' && (
-            <DemoCounterWorkspace onSwitchPortal={enterDemoPortal} onExitDemo={exitDemoPortal} />
-          )}
-          {demoPortal === 'waiter' && (
-            <DemoWaiterWorkspace onSwitchPortal={enterDemoPortal} onExitDemo={exitDemoPortal} />
-          )}
-          {demoPortal === 'rider' && (
-            <DemoRiderWorkspace onSwitchPortal={enterDemoPortal} onExitDemo={exitDemoPortal} />
-          )}
-        </Suspense>
-      </ErrorBoundary>
-    );
-  }
 
   if (appMode === 'kitchen') {
     return (
@@ -397,7 +314,6 @@ export default function App() {
             onBackToCustomer={exitToStaffPortalSettings}
             onOpenCustomerMenu={exitToStaffPortalSettings}
             onSwitchPortal={(portal) => switchMode(portal)}
-            onExploreDemo={() => enterDemoPortal('rider')}
           />
         </Suspense>
       </ErrorBoundary>
@@ -414,7 +330,6 @@ export default function App() {
             <CounterApp
               onOpenCustomerMenu={exitToStaffPortalSettings}
               onSwitchPortal={(portal) => switchMode(portal)}
-              onExploreDemo={() => enterDemoPortal('counter')}
             />
           </AdminDataProvider>
         </Suspense>
@@ -433,7 +348,6 @@ export default function App() {
               onBackToCustomer={exitToStaffPortalSettings}
               onOpenCustomerMenu={exitToStaffPortalSettings}
               onSwitchPortal={(portal) => switchMode(portal)}
-              onExploreDemo={() => enterDemoPortal('waiter')}
             />
           </AdminDataProvider>
         </Suspense>
@@ -467,7 +381,6 @@ export default function App() {
             onOpenCounterApp={() => switchMode('counter')}
             onOpenRiderApp={() => switchMode('rider')}
             onSwitchPortal={(portal) => switchMode(portal)}
-            onExploreDemo={() => enterDemoPortal('admin')}
           />
         </AdminDataProvider>
       </Suspense>

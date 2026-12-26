@@ -1185,6 +1185,7 @@ export function installGlobalRuntimeWatchdog(portalName: string): void {
   window.addEventListener('error', (event) => {
     const msg = event.message || event.error?.message || '';
     if (!msg || /ResizeObserver|WebSocket|HMR/i.test(msg)) return;
+    if (/^script error\.?$/i.test(msg.trim()) && !event.filename && !event.error?.stack) return;
     recordRuntimeError({
       portal: portalName,
       source: 'window_error',

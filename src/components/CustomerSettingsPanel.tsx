@@ -1,17 +1,14 @@
 import React, {useEffect, useState} from 'react';
 import {
-  AlertTriangle,
   Bell,
   Bike,
   Building2,
   Check,
-  CheckCircle2,
   ChefHat,
   ChevronDown,
   ChevronRight,
   ClipboardList,
   Clock,
-  Code2,
   Crosshair,
   Edit3,
   FileText,
@@ -21,7 +18,6 @@ import {
   Lock,
   LogIn,
   LogOut,
-  Mail,
   MapPin,
   MessageCircle,
   Phone,
@@ -31,7 +27,6 @@ import {
   ShieldCheck,
   Store,
   Trash2,
-  User,
   Wallet,
 } from 'lucide-react';
 import {
@@ -1544,38 +1539,6 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
           )}
         </div>
 
-        {/* 8b. About Developer (Fan Studio 17 — accessible to all visitors without admin login) */}
-        <div data-testid="customer-about-developer-section">
-          <button
-            type="button"
-            data-testid="about-developer-toggle"
-            aria-expanded={openSection === 'developer'}
-            onClick={() => setOpenSection(openSection === 'developer' ? null : 'developer')}
-            className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-stone-50 transition cursor-pointer"
-          >
-            <span className="flex items-center gap-3 min-w-0">
-              <Code2 className="w-4 h-4 text-stone-500 shrink-0" />
-              <span className="text-sm font-medium text-stone-900 truncate">About Developer</span>
-            </span>
-            <span className="flex items-center gap-2 shrink-0">
-              <span className="text-[11px] text-stone-500 whitespace-nowrap">Developer Contact</span>
-              {openSection === 'developer' ? (
-                <ChevronDown className="w-4 h-4 text-stone-400 shrink-0" />
-              ) : (
-                <ChevronRight className="w-4 h-4 text-stone-400 shrink-0" />
-              )}
-            </span>
-          </button>
-
-          {openSection === 'developer' && (
-            <div className="px-4 pb-4 pt-2 bg-[var(--ds-surface-elevated)]">
-              <AboutDeveloperSection
-                initialLanguage={settings.language === 'ur' ? 'ur' : 'en'}
-              />
-            </div>
-          )}
-        </div>
-
         {/* 9. Staff portals (after Terms & Conditions, before Logout — collapsed by default) */}
         <div
           ref={staffPortalsRef}
@@ -1707,6 +1670,26 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
             </div>
           )}
         </div>
+      </div>
+
+      {/* Subtle footer developer info link */}
+      <div className="pt-2 text-center space-y-3" data-testid="customer-about-developer-section">
+        <button
+          type="button"
+          data-testid="about-developer-toggle"
+          aria-expanded={openSection === 'developer'}
+          onClick={() => setOpenSection(openSection === 'developer' ? null : 'developer')}
+          className="text-[11px] text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] underline underline-offset-2 transition cursor-pointer"
+        >
+          Developer info
+        </button>
+        {openSection === 'developer' && (
+          <div className="text-left">
+            <AboutDeveloperSection
+              initialLanguage={settings.language === 'ur' ? 'ur' : 'en'}
+            />
+          </div>
+        )}
       </div>
     </section>
   );

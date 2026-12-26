@@ -70,29 +70,45 @@ export const PortalSwitcherModal: React.FC<PortalSwitcherModalProps> = ({
   currentPortal,
   onClose,
   onSelectPortal,
+  tone = 'default',
 }) => {
   if (!open) return null;
+  const isDarkGlass = tone === 'dark-glass';
 
   return (
     <div
-      className="fixed inset-0 z-[70] bg-black/65 flex items-end sm:items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-[70] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Switch App"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] p-4 sm:p-5 space-y-3.5 shadow-xl"
+        className={`w-full max-w-md rounded-2xl border p-4 sm:p-5 space-y-3.5 shadow-2xl ${
+          isDarkGlass
+            ? 'bg-[#0B1220] border-cyan-400/40 text-white'
+            : 'bg-[var(--ds-surface)] border-[var(--ds-border)] text-[var(--ds-text)]'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 bg-[var(--ds-accent-soft)] border border-[var(--ds-accent)]/30 text-[var(--ds-accent-text)]">
+            <div
+              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                isDarkGlass
+                  ? 'bg-cyan-500/20 border border-cyan-400/40 text-cyan-300'
+                  : 'bg-[var(--ds-accent-soft)] border border-[var(--ds-accent)]/35 text-[var(--ds-accent-text)]'
+              }`}
+            >
               <LayoutGrid className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-semibold truncate">Switch App</h3>
-              <p className="text-xs text-[var(--ds-text-muted)] truncate">
+              <h3 className="text-sm font-bold truncate">Switch App</h3>
+              <p
+                className={`text-[11px] truncate ${
+                  isDarkGlass ? 'text-cyan-200/75' : 'text-[var(--ds-text-muted)]'
+                }`}
+              >
                 Open customer menu or another staff portal
               </p>
             </div>
@@ -101,7 +117,11 @@ export const PortalSwitcherModal: React.FC<PortalSwitcherModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close app switcher"
-            className="w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer shrink-0 bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] transition-colors"
+            className={`w-9 h-9 rounded-lg flex items-center justify-center cursor-pointer shrink-0 ${
+              isDarkGlass
+                ? 'bg-slate-800/90 border border-slate-600 text-slate-200 hover:text-white'
+                : 'bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-[var(--ds-text-muted)] hover:text-[var(--ds-text)]'
+            }`}
           >
             <X className="w-4 h-4" />
           </button>
@@ -120,31 +140,53 @@ export const PortalSwitcherModal: React.FC<PortalSwitcherModalProps> = ({
                   onClose();
                   if (!isActive) onSelectPortal(item.key);
                 }}
-                className={`min-h-[54px] px-3 py-2.5 rounded-lg border text-left flex items-center gap-2.5 cursor-pointer transition-colors ${
+                className={`min-h-[54px] px-3 py-2.5 rounded-xl border text-left flex items-center gap-2.5 cursor-pointer transition ${
                   isActive
-                    ? 'bg-[var(--ds-accent-soft)] border-[var(--ds-accent)] text-[var(--ds-text)]'
+                    ? isDarkGlass
+                      ? 'bg-cyan-500/20 border-cyan-400 text-white'
+                      : 'bg-[var(--ds-primary)] border-[var(--ds-primary)] text-[var(--ds-primary-text)]'
                     : isCustomer
-                      ? 'bg-[var(--ds-surface-elevated)] border-[var(--ds-border)] text-[var(--ds-text)] hover:border-[var(--ds-accent)] sm:col-span-2'
-                      : 'bg-[var(--ds-surface-elevated)] border-[var(--ds-border)] text-[var(--ds-text)] hover:border-[var(--ds-accent)]'
+                      ? isDarkGlass
+                        ? 'bg-emerald-500/15 border-emerald-400/55 text-emerald-100 hover:bg-emerald-500/25 sm:col-span-2'
+                        : 'bg-[var(--ds-accent-soft)] border-[var(--ds-accent)]/50 text-[var(--ds-text)] hover:opacity-90 sm:col-span-2'
+                      : isDarkGlass
+                        ? 'bg-slate-900/90 border-slate-700/80 text-white hover:border-cyan-400/60'
+                        : 'bg-[var(--ds-surface-elevated)] border-[var(--ds-border)] text-[var(--ds-text)] hover:border-[var(--ds-accent)]'
                 }`}
               >
                 <span
                   className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
                     isActive
-                      ? 'bg-[var(--ds-accent)] text-[var(--ds-accent-ink)]'
-                      : 'bg-[var(--ds-surface)] border border-[var(--ds-border)] text-[var(--ds-accent-text)]'
+                      ? isDarkGlass
+                        ? 'bg-cyan-400 text-slate-950'
+                        : 'bg-[var(--ds-accent)] text-[var(--ds-accent-ink)]'
+                      : isCustomer
+                        ? isDarkGlass
+                          ? 'bg-emerald-400 text-slate-950'
+                          : 'bg-[var(--ds-accent)] text-[var(--ds-accent-ink)]'
+                        : isDarkGlass
+                          ? 'bg-slate-800 text-cyan-300'
+                          : 'bg-[var(--ds-surface)] text-[var(--ds-accent-text)]'
                   }`}
                 >
                   {item.icon}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <div className="text-xs font-semibold truncate flex items-center gap-1.5">
+                  <div className="text-xs font-bold truncate flex items-center gap-1.5">
                     <span className="truncate">{item.label}</span>
                     {isActive && (
-                      <span className="text-[10px] font-medium text-[var(--ds-accent-text)] shrink-0">(Open)</span>
+                      <span className="text-[10px] opacity-80 shrink-0">(Open)</span>
                     )}
                   </div>
-                  <div className="text-[11px] text-[var(--ds-text-muted)] truncate">
+                  <div
+                    className={`text-[10px] truncate ${
+                      isActive
+                        ? 'opacity-80'
+                        : isDarkGlass
+                          ? 'text-slate-300'
+                          : 'text-[var(--ds-text-muted)]'
+                    }`}
+                  >
                     {item.subtitle}
                   </div>
                 </div>

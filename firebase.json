@@ -1,6 +1,6 @@
 {
   "hosting": {
-    "site": "gen-lang-client-0720723059-d0609",
+    "site": "dera-shanwari-super-app",
     "public": "dist",
     "ignore": [
       "firebase.json",

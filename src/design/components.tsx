@@ -137,7 +137,7 @@ export const Card: React.FC<CardProps> = ({
 }) => (
   <div
     className={[
-      'rounded-[var(--ds-radius-card)] border border-[var(--ds-border)] transition-colors',
+      'rounded-2xl border border-[var(--ds-border)] transition-colors',
       elevated ? 'bg-[var(--ds-surface-elevated)]' : 'bg-[var(--ds-surface)]',
       'shadow-[var(--ds-shadow)]',
       CARD_PAD[padding],
@@ -152,15 +152,14 @@ export const Card: React.FC<CardProps> = ({
 /* -------------------------------------------------------------------------- */
 /* Badge (status colors ONLY for status badges)                               */
 /* -------------------------------------------------------------------------- */
-export type BadgeTone = 'neutral' | 'success' | 'warning' | 'danger' | 'accent' | 'info';
+export type BadgeTone = 'neutral' | 'success' | 'warning' | 'danger' | 'accent';
 
 const BADGE_TONES: Record<BadgeTone, string> = {
-  neutral: 'bg-[var(--ds-surface-elevated)] text-[var(--ds-text-secondary)]',
+  neutral: 'bg-[var(--ds-surface-elevated)] text-[var(--ds-text-muted)]',
   success: 'bg-[var(--ds-success-bg)] text-[var(--ds-success)]',
   warning: 'bg-[var(--ds-warning-bg)] text-[var(--ds-warning)]',
   danger: 'bg-[var(--ds-danger-bg)] text-[var(--ds-danger)]',
   accent: 'bg-[var(--ds-accent-soft)] text-[var(--ds-accent-text)]',
-  info: 'bg-[var(--ds-info-bg)] text-[var(--ds-info)]',
 };
 
 export const Badge: React.FC<{
@@ -170,7 +169,7 @@ export const Badge: React.FC<{
 }> = ({tone = 'neutral', children, className = ''}) => (
   <span
     className={[
-      'inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold leading-5 whitespace-nowrap shrink-0',
+      'inline-flex items-center px-2.5 py-0.5 rounded-lg text-[11px] font-semibold leading-5 whitespace-nowrap shrink-0',
       BADGE_TONES[tone],
       className,
     ].join(' ')}
@@ -275,7 +274,7 @@ export function BottomNav<T extends string>({
   return (
     <nav
       aria-label={ariaLabel}
-      className="fixed bottom-0 inset-x-0 z-40 bg-[var(--ds-bg-secondary)] border-t border-[var(--ds-border)] pb-[env(safe-area-inset-bottom)] md:hidden"
+      className="fixed bottom-0 inset-x-0 z-40 bg-[var(--ds-surface)]/95 backdrop-blur-md border-t border-[var(--ds-border)] pb-[env(safe-area-inset-bottom)] md:hidden"
     >
       <div
         className="grid items-center h-16 max-w-lg mx-auto"
@@ -334,14 +333,14 @@ export const Sheet: React.FC<{
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/65"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/55 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-label={title}
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-lg max-h-[90vh] flex flex-col bg-[var(--ds-surface)] text-[var(--ds-text)] border border-[var(--ds-border)] rounded-t-2xl sm:rounded-xl overflow-hidden shadow-xl"
+        className="w-full sm:max-w-lg max-h-[90vh] flex flex-col bg-[var(--ds-surface)] text-[var(--ds-text)] border border-[var(--ds-border)] rounded-t-2xl sm:rounded-2xl overflow-hidden shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="sm:hidden flex justify-center pt-2.5">

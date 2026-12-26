@@ -288,12 +288,35 @@ export async function markOutboxItemRetry(
   return updated;
 }
 
-export async function saveLocalCacheKv<T>(key: string, value: T): Promise<void> {
-  const envelope = {key, value, savedAt: new Date().toISOString()};
-  try {
-    localStorage.setItem(`dera_kv_${key}`, JSON.stringify(envelope));
-  } catch {
-    // ignore quota errors
+const kvMemoryCache = new Map<string, {value: unknown; savedAt: string; expiresAtMs?: number}>();
+
+export async function saveLocalCacheKv<T>(
+  key: string,
+  value: T,
+  options?: {maxAgeMs?: number; skipLocalStorage?: boolean},
+): Promise<void> {
+  const nowMs = Date.now();
+  const envelope = {
+    key,
+    value,
+    savedAt: new Date(nowMs).toISOString(),
+    ...(options?.maxAgeMs ? {expiresAtMs: nowMs + options.maxAgeMs} : {}),
+  };
+  kvMemoryCache.set(key, envelope);
+  // Avoid duplicating private rider assignments into synchronous localStorage
+  const skipLs = options?.skipLocalStorage ?? key.startsWith('rider_assignments_');
+  if (!skipLs) {
+    try {
+      localStorage.setItem(`dera_kv_${key}`, JSON.stringify(envelope));
+    } catch {
+      // ignore quota errors
+    }
+  } else {
+    try {
+      localStorage.removeItem(`dera_kv_${key}`);
+    } catch {
+      // ignore
+    }
   }
   try {
     const db = await openOpsDb();
@@ -309,15 +332,28 @@ export async function saveLocalCacheKv<T>(key: string, value: T): Promise<void> 
 }
 
 export async function loadLocalCacheKv<T>(key: string): Promise<{value: T; savedAt: string} | null> {
+  const nowMs = Date.now();
+  const mem = kvMemoryCache.get(key);
+  if (mem && (!mem.expiresAtMs || nowMs < mem.expiresAtMs)) {
+    return {value: mem.value as T, savedAt: mem.savedAt};
+  }
   try {
     const db = await openOpsDb();
-    const res = await new Promise<{key: string; value: T; savedAt: string} | undefined>((resolve, reject) => {
+    const res = await new Promise<
+      {key: string; value: T; savedAt: string; expiresAtMs?: number} | undefined
+    >((resolve, reject) => {
       const tx = db.transaction(STORE_KV, 'readonly');
       const req = tx.objectStore(STORE_KV).get(key);
-      req.onsuccess = () => resolve(req.result as {key: string; value: T; savedAt: string} | undefined);
+      req.onsuccess = () =>
+        resolve(req.result as {key: string; value: T; savedAt: string; expiresAtMs?: number} | undefined);
       req.onerror = () => reject(req.error);
     });
     if (res && res.value !== undefined) {
+      if (res.expiresAtMs && nowMs >= res.expiresAtMs) {
+        void deleteLocalCacheKv(key);
+        return null;
+      }
+      kvMemoryCache.set(key, {value: res.value, savedAt: res.savedAt, expiresAtMs: res.expiresAtMs});
       return {value: res.value, savedAt: res.savedAt};
     }
   } catch {
@@ -326,10 +362,70 @@ export async function loadLocalCacheKv<T>(key: string): Promise<{value: T; saved
   try {
     const raw = localStorage.getItem(`dera_kv_${key}`);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as {value: T; savedAt: string};
-    return parsed?.value !== undefined ? parsed : null;
+    const parsed = JSON.parse(raw) as {value: T; savedAt: string; expiresAtMs?: number};
+    if (parsed?.expiresAtMs && nowMs >= parsed.expiresAtMs) {
+      localStorage.removeItem(`dera_kv_${key}`);
+      return null;
+    }
+    return parsed?.value !== undefined ? {value: parsed.value, savedAt: parsed.savedAt} : null;
   } catch {
     return null;
+  }
+}
+
+export async function deleteLocalCacheKv(key: string): Promise<void> {
+  kvMemoryCache.delete(key);
+  try {
+    localStorage.removeItem(`dera_kv_${key}`);
+  } catch {
+    // ignore
+  }
+  try {
+    const db = await openOpsDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_KV, 'readwrite');
+      tx.objectStore(STORE_KV).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // ignore
+  }
+}
+
+export async function deleteLocalCacheKvByPrefix(prefix: string): Promise<void> {
+  for (const k of Array.from(kvMemoryCache.keys())) {
+    if (k.startsWith(prefix)) kvMemoryCache.delete(k);
+  }
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(`dera_kv_${prefix}`)) {
+        localStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  try {
+    const db = await openOpsDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_KV, 'readwrite');
+      const req = tx.objectStore(STORE_KV).openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        const row = cursor.value as {key?: string};
+        if (row?.key && row.key.startsWith(prefix)) {
+          cursor.delete();
+        }
+        cursor.continue();
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // ignore
   }
 }
 

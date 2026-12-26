@@ -1,7 +1,5 @@
 import type {AdminRole, AuthorizedStaffEmail, PortalKey, StaffRoleOption} from '../types';
 
-const ADMIN_PORTAL_ROLES = new Set<StaffRoleOption>(['owner']);
-
 const COUNTER_PORTAL_ROLES = new Set<StaffRoleOption>([
   'owner',
   'manager',

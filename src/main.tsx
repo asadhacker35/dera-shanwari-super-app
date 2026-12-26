@@ -23,6 +23,52 @@ const BUILD_VERSION = String(import.meta.env.VITE_BUILD_VERSION || 'dev');
 window.gm_authFailure = () => {
   markGmpAuthFailed();
 };
+window.addEventListener('vite:preloadError', (event) => {
+  try {
+    const guardKey = 'dera_bundle_auto_recovered_at';
+    const lastAttempt = Number(sessionStorage.getItem(guardKey) || '0');
+    if (!Number.isFinite(lastAttempt) || Date.now() - lastAttempt > 15_000) {
+      sessionStorage.setItem(guardKey, String(Date.now()));
+      event.preventDefault();
+      window.location.reload();
+    }
+  } catch {
+    // ignore storage errors
+  }
+});
+
+// Recover once if Firestore SDK hits an unrecoverable internal watch-stream assertion (ID: ca9 / b815)
+const isFirestoreAssertionError = (reason: unknown): boolean => {
+  const msg = reason instanceof Error ? reason.message : String(reason || '');
+  return (
+    msg.includes('INTERNAL ASSERTION FAILED') ||
+    msg.includes('Unexpected state (ID:') ||
+    msg.includes('ID: b815') ||
+    msg.includes('ID: ca9')
+  );
+};
+const recoverFromFirestoreAssertionOnce = (reason: unknown, prevent?: () => void) => {
+  if (!isFirestoreAssertionError(reason)) return;
+  try {
+    const guardKey = 'dera_fs_assertion_reloaded_at';
+    const lastAttempt = Number(sessionStorage.getItem(guardKey) || '0');
+    if (!Number.isFinite(lastAttempt) || Date.now() - lastAttempt > 60_000) {
+      sessionStorage.setItem(guardKey, String(Date.now()));
+      prevent?.();
+      window.location.reload();
+    } else {
+      prevent?.();
+    }
+  } catch {
+    // ignore storage errors
+  }
+};
+window.addEventListener('unhandledrejection', (evt) => {
+  recoverFromFirestoreAssertionOnce(evt.reason, () => evt.preventDefault());
+});
+window.addEventListener('error', (evt) => {
+  recoverFromFirestoreAssertionOnce(evt.error || evt.message, () => evt.preventDefault());
+});
 if (!window.__GMP_ERROR_HOOKED__) {
   window.__GMP_ERROR_HOOKED__ = true;
   const origConsoleError = console.error;
@@ -43,6 +89,9 @@ if (!window.__GMP_ERROR_HOOKED__) {
   };
   window.addEventListener('error', (evt) => {
     const stack = evt.error instanceof Error ? evt.error.stack || '' : '';
+    if (/^script error\.?$/i.test((evt.message || '').trim()) && !evt.filename && !stack) {
+      return;
+    }
     const kind = classifyMapsErrorMessage(`${evt.message || ''} ${stack}`, evt.filename || '');
     if (kind === 'auth') {
       markGmpAuthFailed();

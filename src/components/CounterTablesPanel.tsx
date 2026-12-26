@@ -8,7 +8,6 @@ import {
   Minus,
   Plus,
   Printer,
-  RotateCcw,
   Scissors,
   Search,
   Sparkles,

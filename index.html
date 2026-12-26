@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="dark" data-theme="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -10,8 +10,8 @@
     <meta property="og:description" content="Unified Dera Shanwari Super App — Customer Ordering, Counter POS, Waiter Terminal, Rider Delivery & Admin Control Center." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#0B0F14" />
-    <meta name="msapplication-TileColor" content="#0B0F14" />
+    <meta name="theme-color" content="#0A0A0B" />
+    <meta name="msapplication-TileColor" content="#0A0A0B" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -22,30 +22,26 @@
     <link rel="icon" type="image/png" href="./pwa-192x192.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Nastaliq+Urdu:wght@400;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Nastaliq+Urdu:wght@400;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" crossorigin="anonymous" />
     <script>
       (function () {
         try {
           var saved = localStorage.getItem('dera_theme_mode_v2') || localStorage.getItem('dera_theme_mode_v1');
-          var mode = saved === 'dark' || saved === 'light' || saved === 'system' ? saved : 'dark';
-          var prefersDark = true;
+          var mode = saved === 'dark' || saved === 'light' || saved === 'system' ? saved : 'light';
+          var prefersDark = false;
           try { prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches; } catch (e) {}
           var resolved = mode === 'system' ? (prefersDark ? 'dark' : 'light') : mode;
           if (resolved === 'dark') {
             document.documentElement.classList.add('dark');
             document.documentElement.dataset.theme = 'dark';
             document.documentElement.style.colorScheme = 'dark';
-            document.documentElement.style.backgroundColor = '#0B0F14';
           } else {
             document.documentElement.classList.remove('dark');
             document.documentElement.dataset.theme = 'light';
             document.documentElement.style.colorScheme = 'light';
-            document.documentElement.style.backgroundColor = '#F5F7FA';
           }
           var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute('content', resolved === 'dark' ? '#0B0F14' : '#F5F7FA');
-          var tileMeta = document.querySelector('meta[name="msapplication-TileColor"]');
-          if (tileMeta) tileMeta.setAttribute('content', resolved === 'dark' ? '#0B0F14' : '#F5F7FA');
+          if (meta) meta.setAttribute('content', resolved === 'dark' ? '#000000' : '#FFFFFF');
 
           window.addEventListener('vite:preloadError', function (ev) {
             if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
@@ -110,18 +106,18 @@
             var safeMsg = esc(msg || 'Application failed to start. Please clear cache and reload.');
             var safeStack = esc(stack || '');
             var detailsHtml = safeStack
-              ? '<details style="margin:0 0 16px;padding:8px 12px;border:1px solid #2B3744;border-radius:10px;background:#1C2733;font-size:12px"><summary style="cursor:pointer;color:#A7B2C0;font-weight:500">Details</summary><pre style="margin:8px 0 0;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,monospace;font-size:11px;color:#A7B2C0;max-height:160px;overflow:auto">' + safeStack + '</pre></details>'
+              ? '<details style="margin:0 0 16px;padding:8px 12px;border:1px solid #26262A;border-radius:10px;background:#16161A;font-size:12px"><summary style="cursor:pointer;color:#A1A1AA;font-weight:500">Details</summary><pre style="margin:8px 0 0;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,monospace;font-size:11px;color:#A1A1AA;max-height:160px;overflow:auto">' + safeStack + '</pre></details>'
               : '';
             root.innerHTML =
-              '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:#0B0F14;color:#F1F5F9;font-family:DM Sans,Plus Jakarta Sans,system-ui,-apple-system,sans-serif">' +
-              '<div style="max-width:440px;width:100%;background:#161F29;border:1px solid #2B3744;border-radius:12px;padding:24px">' +
+              '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:#000000;color:#FFFFFF;font-family:Inter,system-ui,-apple-system,sans-serif">' +
+              '<div style="max-width:440px;width:100%;background:#0E0E10;border:1px solid #26262A;border-radius:16px;padding:24px">' +
               '<div style="font-size:12px;font-weight:600;color:#C9A24B;margin-bottom:4px">Dera Shanwari Super App</div>' +
-              '<h1 style="margin:0 0 8px;font-size:18px;font-weight:600;color:#F1F5F9">Application Recovery</h1>' +
-              '<p style="margin:0 0 16px;font-size:13px;line-height:1.55;color:#A7B2C0;word-break:break-word">' + safeMsg + '</p>' +
+              '<h1 style="margin:0 0 8px;font-size:18px;font-weight:600;color:#FFFFFF">Application Recovery</h1>' +
+              '<p style="margin:0 0 16px;font-size:13px;line-height:1.55;color:#A1A1AA;word-break:break-word">' + safeMsg + '</p>' +
               detailsHtml +
               '<div style="display:flex;flex-wrap:wrap;gap:10px">' +
-              '<button type="button" onclick="window.__DERA_RESET_CACHE_AND_RELOAD__()" style="min-height:44px;padding:0 18px;border:0;border-radius:10px;background:#C9A24B;color:#0B0F14;font-weight:600;font-size:13px;cursor:pointer">Clear Cache &amp; Reload</button>' +
-              '<button type="button" onclick="window.location.reload()" style="min-height:44px;padding:0 18px;border:1px solid #2B3744;border-radius:10px;background:#1C2733;color:#F1F5F9;font-weight:500;font-size:13px;cursor:pointer">Reload Page</button>' +
+              '<button type="button" onclick="window.__DERA_RESET_CACHE_AND_RELOAD__()" style="min-height:44px;padding:0 18px;border:0;border-radius:12px;background:#C9A24B;color:#0A0A0B;font-weight:600;font-size:13px;cursor:pointer">Clear Cache &amp; Reload</button>' +
+              '<button type="button" onclick="window.location.reload()" style="min-height:44px;padding:0 18px;border:1px solid #26262A;border-radius:12px;background:#16161A;color:#FFFFFF;font-weight:500;font-size:13px;cursor:pointer">Reload Page</button>' +
               '</div></div></div>';
           };
 
@@ -159,7 +155,12 @@
               }
               var err = ev && ev.error;
               var errMsg = (ev && (ev.message || (err && err.message))) || '';
-              if (isIgnoredDevNoise(errMsg) || isIgnoredDevNoise(ev && ev.filename)) {
+              var errFile = (ev && ev.filename) || '';
+              // Ignore opaque cross-origin "Script error." with no filename or stack (browser extensions / preview iframe scripts)
+              if (/^script error\.?$/i.test(String(errMsg).trim()) && !errFile && !(err && err.stack)) {
+                return;
+              }
+              if (isIgnoredDevNoise(errMsg) || isIgnoredDevNoise(errFile)) {
                 return;
               }
               window.__DERA_SHOW_BOOT_ERROR__(errMsg || 'Startup runtime error', err && err.stack ? err.stack : '');

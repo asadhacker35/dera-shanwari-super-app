@@ -2,41 +2,28 @@ import React, {createContext, useContext, useEffect, useMemo, useState} from 're
 import {AnimatePresence, motion} from 'framer-motion';
 import {DS_EASE, DS_SPRING_SNAPPY} from './ui';
 import {
-  Activity,
   AlertOctagon,
-  Archive,
-  BarChart3,
   Bell,
   BellRing,
-  Bot,
   CheckCircle2,
-  ChefHat,
   ClipboardList,
   Clock,
   Crown,
   Download,
   FileText,
   Home,
-  KeyRound,
   Languages,
-  LayoutDashboard,
   LayoutGrid,
   LogOut,
   Menu,
-  MessageSquarePlus,
-  Monitor,
-  Package,
   PanelLeftClose,
   PanelLeftOpen,
-  PieChart,
   QrCode,
   RefreshCw,
   Settings,
   Sparkles,
   Store,
-  Tag,
   Truck,
-  UserCheck,
   Users,
   Utensils,
   Volume2,
@@ -156,7 +143,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     orders,
     menuItems,
     inventoryItems,
-    customers,
     dailyOffers,
     safeSetDoc,
     safeUpdateDoc,
@@ -974,7 +960,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 animate={{opacity: 1}}
                 exit={{opacity: 0}}
                 transition={{duration: 0.18}}
-                className="fixed inset-0 bg-black/65"
+                className="fixed inset-0 bg-slate-950/60 backdrop-blur-[2px]"
                 onClick={() => setMobileNavOpen(false)}
               />
               <motion.aside
@@ -1112,8 +1098,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               )}
 
               <ThemeToggleButton
-                defaultMode="dark"
-                className="ds-glass-btn inline-flex items-center justify-center w-8 h-8 rounded-lg transition cursor-pointer shrink-0 text-[var(--ds-text)]"
+                defaultMode="light"
+                className="ds-glass-btn inline-flex items-center justify-center w-8 h-8 rounded-lg transition cursor-pointer shrink-0 text-[var(--ds-text)] dark:text-amber-300"
               />
 
               <button
@@ -1441,7 +1427,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                   <motion.span
                     layoutId="admin-mobile-nav-active"
                     transition={DS_SPRING_SNAPPY}
-                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[var(--ds-accent)]"
+                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[#E64A19] dark:bg-[#F97316]"
                   />
                 )}
                 <span className="relative">
@@ -1478,7 +1464,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               <motion.span
                 layoutId="admin-mobile-nav-active"
                 transition={DS_SPRING_SNAPPY}
-                className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[var(--ds-accent)]"
+                className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[#E64A19] dark:bg-[#F97316]"
               />
             )}
             <Sparkles className="w-5 h-5" />
@@ -1505,7 +1491,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                   <motion.span
                     layoutId="admin-mobile-nav-active"
                     transition={DS_SPRING_SNAPPY}
-                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[var(--ds-accent)]"
+                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[#E64A19] dark:bg-[#F97316]"
                   />
                 )}
                 <span className="relative">

@@ -42,16 +42,16 @@ export const StaffDemoBanner: React.FC<StaffDemoBannerProps> = ({
         role="region"
         aria-label="Demo mode controls"
         data-testid="demo-mode-banner"
-        className="w-full bg-[#111820] text-[#F1F5F9] border-b border-[#2B3744] px-3 sm:px-5 py-2 no-print"
+        className="w-full bg-[#0F172A] text-slate-100 border-b border-slate-800 px-3 sm:px-5 py-2 no-print"
       >
         <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2">
           {/* Left: Clear Demo Indicator */}
           <div className="flex items-center gap-2 min-w-0">
-            <FlaskConical className="w-4 h-4 text-[#C9A24B] shrink-0" aria-hidden="true" />
-            <span className="text-xs font-bold tracking-wide text-[#F1F5F9] whitespace-nowrap">
+            <FlaskConical className="w-4 h-4 text-teal-400 shrink-0" aria-hidden="true" />
+            <span className="text-xs font-bold tracking-wide text-white whitespace-nowrap">
               DEMO MODE
             </span>
-            <span className="hidden md:inline text-xs text-[#A7B2C0] truncate">
+            <span className="hidden md:inline text-xs text-slate-400 truncate">
               · Connected local sandbox · Sample data only (no production writes)
             </span>
           </div>
@@ -61,7 +61,7 @@ export const StaffDemoBanner: React.FC<StaffDemoBannerProps> = ({
             <div
               role="tablist"
               aria-label="Switch demo application"
-              className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#161F29] border border-[#2B3744]"
+              className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-800/90 border border-slate-700"
             >
               {PORTALS.map((portal) => {
                 const isActive = portal.id === activePortal;
@@ -75,8 +75,8 @@ export const StaffDemoBanner: React.FC<StaffDemoBannerProps> = ({
                     onClick={() => onSwitchPortal(portal.id)}
                     className={`min-h-[32px] px-2.5 rounded-md text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
                       isActive
-                        ? 'bg-[#C9A24B] text-[#0B0F14]'
-                        : 'text-[#A7B2C0] hover:text-[#F1F5F9] hover:bg-[#1C2733]'
+                        ? 'bg-teal-600 text-white'
+                        : 'text-slate-300 hover:text-white hover:bg-slate-700/80'
                     }`}
                   >
                     {portal.label}
@@ -89,8 +89,8 @@ export const StaffDemoBanner: React.FC<StaffDemoBannerProps> = ({
           {/* Right: Theme + Reset + Exit */}
           <div className="flex items-center gap-1.5 shrink-0">
             <ThemeToggleButton
-              defaultMode="dark"
-              className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-[#2B3744] bg-[#161F29] text-[#F1F5F9] hover:bg-[#1C2733] cursor-pointer transition-colors"
+              defaultMode="light"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer transition-colors"
             />
             <StaffActionButton
               variant="secondary"

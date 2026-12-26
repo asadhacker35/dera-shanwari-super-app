@@ -5,35 +5,40 @@ const prefetched = new Set<string>();
 export function prefetchPortalChunk(portal: FastSessionPortal | 'customer'): void {
   if (prefetched.has(portal)) return;
   prefetched.add(portal);
+  const swallow = (p: Promise<unknown>) => {
+    void p.catch(() => {
+      prefetched.delete(portal);
+    });
+  };
   try {
     switch (portal) {
       case 'admin':
-        void import('../context/AdminDataContext');
-        void import('../components/AdminPortalShell');
+        swallow(import('../context/AdminDataContext'));
+        swallow(import('../components/AdminPortalShell'));
         break;
       case 'counter':
-        void import('../context/AdminDataContext');
-        void import('../components/CounterApp');
+        swallow(import('../context/AdminDataContext'));
+        swallow(import('../components/CounterApp'));
         break;
       case 'waiter':
-        void import('../context/AdminDataContext');
-        void import('../components/WaiterApp');
+        swallow(import('../context/AdminDataContext'));
+        swallow(import('../components/WaiterApp'));
         break;
       case 'rider':
-        void import('../components/RiderApp');
+        swallow(import('../components/RiderApp'));
         break;
       case 'kitchen':
-        void import('../context/AdminDataContext');
-        void import('../components/KitchenDisplayView');
+        swallow(import('../context/AdminDataContext'));
+        swallow(import('../components/KitchenDisplayView'));
         break;
       case 'customer':
-        void import('../components/CustomerApp');
+        swallow(import('../components/CustomerApp'));
         break;
       default:
         break;
     }
   } catch {
-    // Ignore transient preload errors
+    prefetched.delete(portal);
   }
 }
 

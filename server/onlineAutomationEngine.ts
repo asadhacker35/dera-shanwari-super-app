@@ -2,12 +2,14 @@ import crypto from 'node:crypto';
 import type { Firestore } from 'firebase-admin/firestore';
 import {
   DEFAULT_AUTOMATION_SETTINGS,
+  calculateOrderPrepDurationMinutes,
+  computeAcceptanceCountdown,
   computePrepRemainingSeconds,
   deriveAutomationPipelineState,
   evaluatePaymentGateForAutomation,
   isDigitalPaymentMethod,
+  isEligibleForAutoAccept,
   isReadyForAutoReadyTransition,
-  normalizeCanonicalOrderSource,
   rankEligibleRidersForOrder,
   resolveOperationalMode,
   resolveOrderPrepTargetMinutes,
@@ -487,6 +489,7 @@ async function emitSupabaseNotification(params: {
   targetPortal: 'customer' | 'counter' | 'waiter' | 'rider' | 'admin' | 'kitchen';
   targetUid?: string | null;
   orderId?: string | null;
+  eventType?: string;
   title: string;
   body: string;
   deliveryMode?: 'in_app' | 'fcm_push' | 'realtime_fallback';
@@ -501,19 +504,33 @@ async function emitSupabaseNotification(params: {
       const row = await findSupabaseOrderRow(params.orderId).catch(() => null);
       if (row?.id) orderUuid = String(row.id);
     }
-    await sb.from('notifications').insert({
-      target_portal: params.targetPortal,
+    const eventType =
+      params.eventType ||
+      (typeof params.metadata?.event === 'string' && params.metadata.event.trim()
+        ? params.metadata.event.trim()
+        : 'automation_update');
+    const safePortal =
+      params.targetPortal === 'kitchen' ? 'counter' : params.targetPortal;
+    const payload = {
+      target_portal: safePortal,
       target_firebase_uid: params.targetUid || null,
       order_id: orderUuid,
+      event_type: eventType.slice(0, 80),
       title: params.title.slice(0, 140),
       body: params.body.slice(0, 300),
-      delivery_mode: params.deliveryMode || 'realtime_fallback',
-      status: params.status || 'sent',
-      metadata: params.metadata || {},
-      sent_at: new Date().toISOString(),
-    });
+      is_read: false,
+      metadata: {
+        ...(params.metadata || {}),
+        deliveryMode: params.deliveryMode || 'realtime_fallback',
+        requestedPortal: params.targetPortal,
+      },
+    };
+    const { error } = await sb.from('notifications').insert(payload);
+    if (error && /notifications_target_portal_check/i.test(error.message || '')) {
+      await sb.from('notifications').insert({ ...payload, target_portal: 'counter' });
+    }
   } catch {
-    // non-fatal
+    // non-fatal — notification failures must never block order processing
   }
 }
 
@@ -687,7 +704,7 @@ export async function runOnlineAutomationCycle(options?: {
             }
           }
 
-          if (!settings.autoAcceptEnabled) continue;
+          if (settings.automationPaused || settings.emergencyStopAutomation) continue;
 
           const gate = evaluatePaymentGateForAutomation(
             {
@@ -723,31 +740,104 @@ export async function runOnlineAutomationCycle(options?: {
             continue;
           }
 
-          const prepTargetMinutes = resolveOrderPrepTargetMinutes(
-            {
-              prepTargetMinutes: order.prepTargetMinutes,
-              prepExtendedMinutes: order.prepExtendedMinutes,
-              items: Array.isArray(order.items) ? (order.items as Array<{ quantity?: number }>) : [],
-            },
-            settings,
+          // Compute durable acceptance_due_at if missing so countdown survives page reloads & server restarts
+          const countdown = computeAcceptanceCountdown({
+            createdAt: typeof order.createdAt === 'string' ? order.createdAt : nowIso,
+            acceptanceDueAt: typeof order.acceptanceDueAt === 'string' ? order.acceptanceDueAt : null,
+            nowMs,
+            config: settings,
+          });
+          if (!order.acceptanceDueAt && countdown.dueAtIso) {
+            await upsertSupabaseOrderFromUiRecord(orderId, {
+              acceptanceDueAt: countdown.dueAtIso,
+              updatedAt: nowIso,
+            });
+            order.acceptanceDueAt = countdown.dueAtIso;
+          }
+
+          const acceptCheck = isEligibleForAutoAccept({
+            status,
+            operationalMode: opMode,
+            createdAt: typeof order.createdAt === 'string' ? order.createdAt : nowIso,
+            acceptanceDueAt: typeof order.acceptanceDueAt === 'string' ? order.acceptanceDueAt : countdown.dueAtIso,
+            kitchenHold: Boolean(order.kitchenHold),
+            paymentAllowed: gate.allowedToAutoAccept,
+            nowMs,
+            config: settings,
+          });
+          if (!acceptCheck.eligible) {
+            continue;
+          }
+
+          const prepCalc = calculateOrderPrepDurationMinutes({
+            items: Array.isArray(order.items) ? (order.items as Array<Record<string, unknown>>) : [],
+            config: settings,
+          });
+          const prepTargetMinutes = Math.max(
+            1,
+            Number(order.prepTargetMinutes) || prepCalc.durationMinutes,
           );
 
+          // Atomic acceptance guard prevents simultaneous manual + auto acceptance & blocks cancelled orders
+          let acceptConfirmed = false;
+          if (orderUuid) {
+            try {
+              const { data: rpcRes, error: rpcErr } = await sb.rpc('accept_order_atomic', {
+                p_order_id: orderUuid,
+                p_acceptance_mode: 'auto',
+                p_actor_uid: 'online-automation-ai',
+                p_actor_role: 'system',
+                p_prep_target_minutes: prepTargetMinutes,
+                p_prep_breakdown: prepCalc.breakdown,
+              });
+              if (!rpcErr && rpcRes && typeof rpcRes === 'object') {
+                const resObj = rpcRes as { ok?: boolean; already_accepted?: boolean };
+                acceptConfirmed = Boolean(resObj.ok && !resObj.already_accepted);
+                if (!resObj.ok) continue;
+              } else if (rpcErr && isMissingRelationError(rpcErr)) {
+                // Safe conditional update fallback when migration 0007 RPC is not yet applied
+                const { data: condRows } = await sb
+                  .from('orders')
+                  .update({
+                    status: 'ACCEPTED',
+                    auto_accepted_at: nowIso,
+                    accepted_at: nowIso,
+                    automation_state: 'AUTO_ACCEPTED',
+                    prep_target_minutes: prepTargetMinutes,
+                    updated_by_uid: 'online-automation-ai',
+                    updated_at: nowIso,
+                  })
+                  .eq('id', orderUuid)
+                  .eq('status', 'NEW')
+                  .select('id');
+                acceptConfirmed = Array.isArray(condRows) && condRows.length > 0;
+              }
+            } catch {
+              continue;
+            }
+          }
+
+          if (!acceptConfirmed) continue;
+
+          // Keep JSONB metadata aligned with new ACCEPTED stage (do NOT skip straight to preparing!)
           await upsertSupabaseOrderFromUiRecord(orderId, {
-            status: 'preparing',
+            status: 'accepted',
             operationalMode: 'ONLINE_AUTOMATED',
-            automationState: 'PREPARING',
+            automationState: 'AUTO_ACCEPTED',
+            acceptanceMode: 'auto',
             autoAcceptedAt: nowIso,
             acceptedAt: nowIso,
             acceptedBy: 'online-automation-ai',
-            prepStartedAt: nowIso,
             prepTargetMinutes,
+            menuPrepBreakdown: prepCalc.breakdown,
+            printStatus: 'pending',
             automationException: null,
             updatedBy: 'online-automation-ai',
             updatedAt: nowIso,
           });
-          order.status = 'preparing';
+          order.status = 'accepted';
+          order.acceptanceMode = 'auto';
           order.autoAcceptedAt = nowIso;
-          order.prepStartedAt = nowIso;
           order.prepTargetMinutes = prepTargetMinutes;
           summary.autoAccepted += 1;
 
@@ -757,8 +847,14 @@ export async function runOnlineAutomationCycle(options?: {
             orderNumber,
             eventType: 'ONLINE_ORDER_AUTO_ACCEPTED',
             severity: 'success',
-            message: `Auto-accepted online order #${orderNumber} (${normalizeCanonicalOrderSource(order.orderSource ?? order.channel, order.orderType)}) · Prep timer ${prepTargetMinutes}m started.`,
-            details: { prepTargetMinutes, paymentMethod: order.paymentMethod },
+            message: `Auto-accepted online order #${orderNumber} after ${settings.autoAcceptSeconds}s countdown · Est. prep ${prepTargetMinutes}m (${prepCalc.strategy}). Print order to start preparing.`,
+            details: {
+              acceptanceMode: 'auto',
+              autoAcceptSeconds: settings.autoAcceptSeconds,
+              prepTargetMinutes,
+              prepStrategy: prepCalc.strategy,
+              paymentMethod: order.paymentMethod,
+            },
           });
 
           await Promise.all([
@@ -766,28 +862,40 @@ export async function runOnlineAutomationCycle(options?: {
               targetPortal: 'customer',
               targetUid: typeof order.customerUid === 'string' ? order.customerUid : null,
               orderId,
+              eventType: 'order_auto_accepted',
               title: `Order #${orderNumber} Accepted`,
-              body: `Your order has been accepted and kitchen preparation (~${prepTargetMinutes} min) has started.`,
+              body: `Your order has been accepted! Estimated preparation time: ~${prepTargetMinutes} min.`,
               metadata: { event: 'auto_accepted', orderNumber, prepTargetMinutes },
             }),
             emitSupabaseNotification({
               targetPortal: 'counter',
               orderId,
+              eventType: 'order_auto_accepted',
+              title: `Online #${orderNumber} Auto-Accepted — Print KOT`,
+              body: `Order #${orderNumber} auto-accepted. Tap PRINT ORDER to confirm kitchen ticket and start prep countdown.`,
+              metadata: { event: 'auto_accepted', orderNumber },
+            }),
+            emitSupabaseNotification({
+              targetPortal: 'admin',
+              orderId,
+              eventType: 'order_auto_accepted',
               title: `Online #${orderNumber} Auto-Accepted`,
-              body: `AI accepted online order #${orderNumber} and queued kitchen preparation.`,
+              body: `Auto-accepted after ${settings.autoAcceptSeconds}s countdown (est. prep ${prepTargetMinutes}m).`,
               metadata: { event: 'auto_accepted', orderNumber },
             }),
           ]);
         }
 
         // -------------------------------------------------------------------
-        // STAGE B: IDEMPOTENT KITCHEN TICKET (KOT) DISPATCH
+        // STAGE B: IDEMPOTENT KITCHEN TICKET (KOT) QUEUE (HONEST STATUS ONLY!)
+        // Never falsely stamp kitchenPrintedAt when merely queued.
         // -------------------------------------------------------------------
         const currentStatusAfterAccept = String(order.status || 'new').toLowerCase();
         if (
           settings.autoKitchenPrintEnabled &&
-          (currentStatusAfterAccept === 'accepted' || currentStatusAfterAccept === 'preparing') &&
-          !order.kitchenPrintedAt
+          currentStatusAfterAccept === 'accepted' &&
+          !order.kitchenPrintedAt &&
+          order.printStatus !== 'printed'
         ) {
           const rev = Math.max(1, Number(order.orderRevision || 1));
           const kotKey = `auto_kot_${orderUuid || orderId}_rev${rev}`;
@@ -800,7 +908,7 @@ export async function runOnlineAutomationCycle(options?: {
                 jobType: rev > 1 ? 'kitchen_addon' : 'kitchen_ticket',
                 status: 'queued',
                 actorUid: 'online-automation-ai',
-                actorName: 'Counter AI Automation',
+                actorName: 'Counter Print Queue',
                 items: order.items,
                 orderType: order.orderType,
                 customerName: order.customerName,
@@ -808,12 +916,12 @@ export async function runOnlineAutomationCycle(options?: {
                 operationalMode: 'ONLINE_AUTOMATED',
               });
               await upsertSupabaseOrderFromUiRecord(orderId, {
-                kitchenPrintedAt: nowIso,
-                kitchenPrintCount: Number(order.kitchenPrintCount || 0) + 1,
                 lastPrintStatus: 'queued',
+                printStatus: 'queued',
                 updatedAt: nowIso,
               });
-              order.kitchenPrintedAt = nowIso;
+              order.lastPrintStatus = 'queued';
+              order.printStatus = 'queued';
               summary.kotQueued += 1;
               await recordAutomationLog({
                 orderId,
@@ -821,11 +929,13 @@ export async function runOnlineAutomationCycle(options?: {
                 orderNumber,
                 eventType: 'KOT_PRINT_QUEUED',
                 severity: 'info',
-                message: `Queued idempotent Kitchen KOT (${kotKey}) for online order #${orderNumber}.`,
+                message: `Queued Kitchen KOT (${kotKey}) for #${orderNumber}. Awaiting confirmed printer output before moving to Preparing.`,
                 details: { idempotencyKey: kotKey, revision: rev },
               });
             } catch (printErr) {
               await upsertSupabaseOrderFromUiRecord(orderId, {
+                lastPrintStatus: 'failed',
+                printStatus: 'failed',
                 automationException: 'KITCHEN_TICKET_FAILED',
                 automationState: 'EXCEPTION_HOLD',
                 updatedAt: nowIso,
@@ -846,6 +956,8 @@ export async function runOnlineAutomationCycle(options?: {
 
         if (kotFailed && order.automationException !== 'KITCHEN_TICKET_FAILED' && order.automationException !== 'KITCHEN_PRINTER_OFFLINE') {
           await upsertSupabaseOrderFromUiRecord(orderId, {
+            lastPrintStatus: 'failed',
+            printStatus: 'failed',
             automationException: 'KITCHEN_TICKET_FAILED',
             automationState: 'EXCEPTION_HOLD',
             updatedAt: nowIso,
@@ -857,19 +969,30 @@ export async function runOnlineAutomationCycle(options?: {
             eventType: 'KITCHEN_TICKET_FAILED',
             severity: 'error',
             exceptionCode: 'KITCHEN_TICKET_FAILED',
-            message: `KOT printing failed for #${orderNumber}. Auto-READY is blocked until resolved or retried.`,
+            message: `KOT printing failed for #${orderNumber}. Auto-READY is blocked until retried and confirmed.`,
+          });
+          await emitSupabaseNotification({
+            targetPortal: 'admin',
+            orderId,
+            eventType: 'print_failed',
+            title: `Print Failed — #${orderNumber}`,
+            body: `Kitchen ticket failed to print. Order remains safely in queue awaiting retry.`,
+            metadata: { event: 'print_failed', orderNumber },
           });
           continue;
         }
 
         // -------------------------------------------------------------------
-        // STAGE C: DB-TIMESTAMP PREP TIMER -> AUTO READY
+        // STAGE C: DB-TIMESTAMP ITEM-BASED PREP TIMER -> AUTO READY
+        // Only runs when order is in PREPARING (after confirmed RawBT print).
         // -------------------------------------------------------------------
-        if (currentStatusAfterAccept === 'preparing' || currentStatusAfterAccept === 'accepted') {
+        if (currentStatusAfterAccept === 'preparing') {
           const hasBlockingExc = Boolean(order.automationException && order.automationException !== 'PREP_DELAYED');
+          const resolvedPrepTarget = resolveOrderPrepTargetMinutes(order as Record<string, unknown>, settings);
           const timer = computePrepRemainingSeconds({
-            prepStartedAt: typeof order.prepStartedAt === 'string' ? order.prepStartedAt : typeof order.createdAt === 'string' ? order.createdAt : nowIso,
-            prepTargetMinutes: resolveOrderPrepTargetMinutes(order as Record<string, unknown>, settings),
+            prepStartedAt: typeof order.prepStartedAt === 'string' ? order.prepStartedAt : nowIso,
+            prepDueAt: typeof order.prepDueAt === 'string' ? order.prepDueAt : null,
+            prepTargetMinutes: resolvedPrepTarget,
             prepExtendedMinutes: Number(order.prepExtendedMinutes || 0),
             nowMs,
             config: settings,
@@ -895,12 +1018,15 @@ export async function runOnlineAutomationCycle(options?: {
           const readyAllowed = isReadyForAutoReadyTransition({
             status: currentStatusAfterAccept,
             operationalMode: opMode,
-            prepStartedAt: typeof order.prepStartedAt === 'string' ? order.prepStartedAt : typeof order.createdAt === 'string' ? order.createdAt : nowIso,
-            prepTargetMinutes: resolveOrderPrepTargetMinutes(order as Record<string, unknown>, settings),
+            prepStartedAt: typeof order.prepStartedAt === 'string' ? order.prepStartedAt : nowIso,
+            prepDueAt: typeof order.prepDueAt === 'string' ? order.prepDueAt : null,
+            prepTargetMinutes: resolvedPrepTarget,
             prepExtendedMinutes: Number(order.prepExtendedMinutes || 0),
             hasBlockingException: hasBlockingExc,
-            printFailed: kotFailed,
+            kitchenHold: Boolean(order.kitchenHold),
+            printFailed: kotFailed || order.printStatus === 'failed',
             autoReadyEnabled: settings.autoReadyEnabled,
+            automationPaused: settings.automationPaused,
             emergencyStopAutomation: settings.emergencyStopAutomation,
             nowMs,
             config: settings,
@@ -928,20 +1054,31 @@ export async function runOnlineAutomationCycle(options?: {
               orderNumber,
               eventType: 'ORDER_AUTO_READY',
               severity: 'success',
-              message: `Prep timer elapsed — online order #${orderNumber} automatically marked READY.`,
+              message: `Item-based prep timer elapsed — online order #${orderNumber} automatically marked READY.`,
             });
 
-            await emitSupabaseNotification({
-              targetPortal: 'customer',
-              targetUid: typeof order.customerUid === 'string' ? order.customerUid : null,
-              orderId,
-              title: `Order #${orderNumber} is Ready`,
-              body:
-                order.orderType === 'delivery'
-                  ? `Your food is ready and being matched with an online delivery rider.`
-                  : `Your takeaway order #${orderNumber} is ready for pickup!`,
-              metadata: { event: 'auto_ready', orderNumber },
-            });
+            await Promise.all([
+              emitSupabaseNotification({
+                targetPortal: 'customer',
+                targetUid: typeof order.customerUid === 'string' ? order.customerUid : null,
+                orderId,
+                eventType: 'order_ready',
+                title: `Order #${orderNumber} is Ready`,
+                body:
+                  order.orderType === 'delivery'
+                    ? `Your food is ready and being matched with an online delivery rider.`
+                    : `Your takeaway order #${orderNumber} is ready for pickup!`,
+                metadata: { event: 'auto_ready', orderNumber },
+              }),
+              emitSupabaseNotification({
+                targetPortal: 'counter',
+                orderId,
+                eventType: 'order_ready',
+                title: `Order #${orderNumber} READY`,
+                body: `Preparation finished — ready for ${order.orderType === 'delivery' ? 'rider dispatch' : 'pickup'}.`,
+                metadata: { event: 'auto_ready', orderNumber },
+              }),
+            ]);
           }
         }
 
@@ -973,6 +1110,7 @@ export async function runOnlineAutomationCycle(options?: {
             restaurantLng: settings.restaurantLng ?? null,
             orderZone: typeof order.deliveryAddressLabel === 'string' ? order.deliveryAddressLabel : null,
             maxActiveOrdersPerRider: settings.riderMaxActiveOrders,
+            distanceWeight: settings.riderDistanceWeight,
           });
 
           const attempts = Number(order.riderDispatchAttempts || 0) + 1;
@@ -999,6 +1137,7 @@ export async function runOnlineAutomationCycle(options?: {
             await emitSupabaseNotification({
               targetPortal: 'counter',
               orderId,
+              eventType: 'no_available_rider',
               title: `No Free Rider for #${orderNumber}`,
               body: `Order #${orderNumber} is READY but no online rider is free. Auto-retry continues every ${settings.riderRetryIntervalSeconds}s.`,
               metadata: { event: 'no_available_rider', orderNumber, attempts },
@@ -1015,7 +1154,7 @@ export async function runOnlineAutomationCycle(options?: {
                 p_rider_name: chosen.name,
                 p_rider_phone: chosen.phone || null,
                 p_actor_uid: 'online-automation-ai',
-                p_actor_name: 'Rider Dispatch AI',
+                p_actor_role: 'admin',
               });
               if (rpcErr) throw rpcErr;
             }
@@ -1120,6 +1259,8 @@ export async function runOnlineAutomationCycle(options?: {
 export async function overrideOnlineAutomationOrder(params: {
   orderId: string;
   action:
+    | 'accept_manual'
+    | 'toggle_hold'
     | 'mark_ready_early'
     | 'extend_prep'
     | 'mark_delayed'
@@ -1134,7 +1275,8 @@ export async function overrideOnlineAutomationOrder(params: {
   minutes?: number;
   riderId?: string;
   note?: string;
-  printStatus?: 'printed' | 'failed';
+  hold?: boolean;
+  printStatus?: 'sent_to_rawbt' | 'printed' | 'failed';
   actorUid: string;
   actorRole: string;
 }): Promise<{ ok: boolean; order?: Record<string, unknown>; error?: string }> {
@@ -1250,17 +1392,39 @@ export async function overrideOnlineAutomationOrder(params: {
       break;
     }
 
-    case 'report_print_result': {
-      const st = params.printStatus === 'failed' ? 'failed' : 'printed';
+    case 'accept_manual': {
+      const { settings } = await getAutomationSettings();
+      const prepCalc = calculateOrderPrepDurationMinutes({
+        items: Array.isArray(order.items) ? (order.items as Array<Record<string, unknown>>) : [],
+        config: settings,
+      });
+      const prepTargetMinutes = Math.max(1, Number(order.prepTargetMinutes) || prepCalc.durationMinutes);
+      const roleKey = params.actorRole.toLowerCase().includes('super')
+        ? 'super_admin'
+        : params.actorRole.toLowerCase().includes('counter')
+          ? 'counter'
+          : 'admin';
+      if (sb && orderUuid) {
+        const { error: rpcErr } = await sb.rpc('accept_order_atomic', {
+          p_order_id: orderUuid,
+          p_acceptance_mode: 'manual',
+          p_actor_uid: params.actorUid,
+          p_actor_role: roleKey,
+          p_prep_target_minutes: prepTargetMinutes,
+          p_prep_breakdown: prepCalc.breakdown,
+        });
+        if (rpcErr && !isMissingRelationError(rpcErr)) {
+          return { ok: false, error: rpcErr.message || 'Unable to accept order.' };
+        }
+      }
       await upsertSupabaseOrderFromUiRecord(orderId, {
-        lastPrintStatus: st,
-        automationException:
-          st === 'failed'
-            ? 'KITCHEN_PRINTER_OFFLINE'
-            : order.automationException === 'KITCHEN_PRINTER_OFFLINE' ||
-                order.automationException === 'KITCHEN_TICKET_FAILED'
-              ? null
-              : order.automationException,
+        status: 'accepted',
+        acceptanceMode: 'manual',
+        acceptedAt: nowIso,
+        acceptedBy: params.actorUid,
+        automationState: 'AUTO_ACCEPTED',
+        prepTargetMinutes,
+        menuPrepBreakdown: prepCalc.breakdown,
         updatedBy: params.actorUid,
         updatedAt: nowIso,
       });
@@ -1268,13 +1432,90 @@ export async function overrideOnlineAutomationOrder(params: {
         orderId,
         supabaseOrderUuid: orderUuid,
         orderNumber,
-        eventType: st === 'failed' ? 'KOT_PRINTER_OFFLINE' : 'KOT_PRINT_CONFIRMED',
-        severity: st === 'failed' ? 'error' : 'success',
+        eventType: 'ORDER_MANUALLY_ACCEPTED',
+        severity: 'success',
+        message: `${params.actorRole} manually accepted #${orderNumber} · Est. prep ${prepTargetMinutes}m.`,
+        actorUid: params.actorUid,
+      });
+      break;
+    }
+
+    case 'toggle_hold': {
+      const holdState = params.hold !== undefined ? Boolean(params.hold) : !Boolean(order.kitchenHold);
+      await upsertSupabaseOrderFromUiRecord(orderId, {
+        kitchenHold: holdState,
+        kitchenHoldReason: holdState ? (params.note?.trim() || 'Placed on hold by staff') : null,
+        automationException: holdState ? 'MANUAL_HOLD' : null,
+        updatedBy: params.actorUid,
+        updatedAt: nowIso,
+      });
+      await recordAutomationLog({
+        orderId,
+        supabaseOrderUuid: orderUuid,
+        orderNumber,
+        eventType: holdState ? 'ORDER_PLACED_ON_HOLD' : 'ORDER_HOLD_RELEASED',
+        severity: holdState ? 'warning' : 'info',
+        message: `${params.actorRole} ${holdState ? 'placed on hold' : 'released hold on'} #${orderNumber}.`,
+        actorUid: params.actorUid,
+      });
+      break;
+    }
+
+    case 'report_print_result': {
+      const st =
+        params.printStatus === 'failed'
+          ? 'failed'
+          : params.printStatus === 'sent_to_rawbt'
+            ? 'sent_to_rawbt'
+            : 'printed';
+      const patch: Record<string, unknown> = {
+        lastPrintStatus: st,
+        printStatus: st,
+        automationException:
+          st === 'failed'
+            ? 'KITCHEN_PRINTER_OFFLINE'
+            : st === 'printed' &&
+                (order.automationException === 'KITCHEN_PRINTER_OFFLINE' ||
+                  order.automationException === 'KITCHEN_TICKET_FAILED')
+              ? null
+              : order.automationException,
+        updatedBy: params.actorUid,
+        updatedAt: nowIso,
+      };
+      // ONLY confirm kitchenPrintedAt & advance ACCEPTED -> PREPARING after CONFIRMED print!
+      if (st === 'printed') {
+        const { settings } = await getAutomationSettings();
+        const prepMins = resolveOrderPrepTargetMinutes(order as Record<string, unknown>, settings);
+        const prepDueAt = new Date(Date.now() + prepMins * 60_000).toISOString();
+        patch.kitchenPrintedAt = nowIso;
+        patch.kitchenPrintCount = Number(order.kitchenPrintCount || 0) + 1;
+        if (String(order.status || '').toLowerCase() === 'accepted') {
+          patch.status = 'preparing';
+          patch.automationState = 'PREPARING';
+          patch.prepStartedAt = nowIso;
+          patch.prepTargetMinutes = prepMins;
+          patch.prepDueAt = prepDueAt;
+        }
+      }
+      await upsertSupabaseOrderFromUiRecord(orderId, patch);
+      await recordAutomationLog({
+        orderId,
+        supabaseOrderUuid: orderUuid,
+        orderNumber,
+        eventType:
+          st === 'failed'
+            ? 'KOT_PRINTER_OFFLINE'
+            : st === 'sent_to_rawbt'
+              ? 'KOT_SENT_TO_RAWBT'
+              : 'KOT_PRINT_CONFIRMED',
+        severity: st === 'failed' ? 'error' : st === 'sent_to_rawbt' ? 'info' : 'success',
         exceptionCode: st === 'failed' ? 'KITCHEN_PRINTER_OFFLINE' : null,
         message:
           st === 'failed'
             ? `Kitchen printer reported offline/error for #${orderNumber}${params.note ? `: ${params.note}` : ''}`
-            : `Kitchen KOT confirmed printed for #${orderNumber}.`,
+            : st === 'sent_to_rawbt'
+              ? `Ticket handed to RawBT for #${orderNumber} — awaiting paper print confirmation.`
+              : `Kitchen KOT confirmed printed for #${orderNumber} — Preparing countdown started.`,
         actorUid: params.actorUid,
       });
       break;
@@ -1306,15 +1547,23 @@ export async function overrideOnlineAutomationOrder(params: {
       const riders = await listLiveRidersForAutomation();
       const chosen = riders.find((r) => r.id === targetRiderId);
       if (!chosen) return { ok: false, error: 'Selected rider not found.' };
+      const roleKey = params.actorRole.toLowerCase().includes('super')
+        ? 'super_admin'
+        : params.actorRole.toLowerCase().includes('counter')
+          ? 'counter'
+          : 'admin';
       if (sb && orderUuid) {
-        await sb.rpc('assign_rider_atomic', {
+        const { error: rpcErr } = await sb.rpc('assign_rider_atomic', {
           p_order_id: orderUuid,
           p_rider_uid: chosen.id,
           p_rider_name: chosen.name,
           p_rider_phone: chosen.phone || null,
           p_actor_uid: params.actorUid,
-          p_actor_name: params.actorRole,
+          p_actor_role: roleKey,
         });
+        if (rpcErr) {
+          return { ok: false, error: rpcErr.message || 'Atomic rider assignment failed.' };
+        }
       }
       await upsertSupabaseOrderFromUiRecord(orderId, {
         riderId: chosen.id,
@@ -1324,6 +1573,15 @@ export async function overrideOnlineAutomationOrder(params: {
         automationException: null,
         updatedBy: params.actorUid,
         updatedAt: nowIso,
+      });
+      await emitSupabaseNotification({
+        targetPortal: 'rider',
+        targetUid: chosen.id,
+        orderId,
+        eventType: 'rider_assigned',
+        title: `New Delivery #${orderNumber}`,
+        body: `Pickup ready at Dera Shanwari → ${String(order.deliveryAddress || 'Customer location').slice(0, 120)}`,
+        metadata: { event: 'rider_assigned', orderNumber },
       });
       await recordAutomationLog({
         orderId,

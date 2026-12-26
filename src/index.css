@@ -2,151 +2,146 @@
 @custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
 @layer base {
-  /* ==========================================================================
-   * Dera Shanwari Enterprise Design System — DARK THEME (DEFAULT)
-   * Clean charcoal & deep navy surfaces, neutral borders, restrained gold accent
-   * WCAG AA contrast verified across all text/surface pairs.
-   * ========================================================================== */
   :root,
-  .dark,
-  [data-theme="dark"] {
-    --font-display: 'Plus Jakarta Sans', 'Noto Nastaliq Urdu', system-ui, -apple-system, sans-serif;
-    --font-body: 'DM Sans', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  [data-theme="light"] {
+    --font-display: 'Plus Jakarta Sans', 'Outfit', 'Noto Nastaliq Urdu', system-ui, -apple-system, sans-serif;
+    --font-body: 'Plus Jakarta Sans', 'DM Sans', system-ui, -apple-system, sans-serif;
     --font-urdu: 'Noto Nastaliq Urdu', serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
-    /* Core Surfaces (Dark Default) */
-    --ds-bg: #0B0F14;
-    --ds-bg-secondary: #111820;
-    --ds-canvas-gradient: none;
-    --ds-surface: #161F29;
-    --ds-surface-solid: #161F29;
-    --ds-surface-2: #111820;
-    --ds-surface-elevated: #1C2733;
+    /* Dera Shanwari Staff Design System — Light Glassmorphism (High-Contrast Luminous Frost) */
+    --ds-bg: #EEF3FA;
+    --ds-canvas-gradient:
+      radial-gradient(960px 540px at 8% -6%, rgba(255, 219, 194, 0.55) 0%, rgba(255, 219, 194, 0) 60%),
+      radial-gradient(880px 520px at 94% 4%, rgba(191, 219, 254, 0.52) 0%, rgba(191, 219, 254, 0) 58%),
+      radial-gradient(760px 480px at 50% 100%, rgba(224, 231, 255, 0.45) 0%, rgba(224, 231, 255, 0) 62%),
+      linear-gradient(155deg, #F6F9FD 0%, #EDF2FA 52%, #F8F4F0 100%);
+    --ds-surface: rgba(255, 255, 255, 0.78);
+    --ds-surface-solid: #FFFFFF;
+    --ds-surface-2: rgba(241, 245, 252, 0.72);
+    --ds-surface-elevated: rgba(255, 255, 255, 0.88);
+    --ds-glass-bg: rgba(255, 255, 255, 0.70);
+    --ds-glass-bg-strong: rgba(255, 255, 255, 0.84);
+    --ds-glass-border: rgba(255, 255, 255, 0.82);
+    --ds-glass-btn-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(244, 247, 252, 0.74) 100%);
+    --ds-glass-btn-hover: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(238, 243, 251, 0.90) 100%);
+    --ds-border: rgba(15, 23, 42, 0.11);
+    --ds-text: #0F172A;
+    --ds-text-muted: #475569;
+    --ds-primary: #0F172A;
+    --ds-primary-text: #FFFFFF;
+    --ds-accent: #D9480F;
+    --ds-accent-ink: #FFFFFF;
+    --ds-accent-soft: rgba(217, 72, 15, 0.13);
+    --ds-accent-text: #B43403;
+    --ds-shadow:
+      0 10px 30px -14px rgba(15, 23, 42, 0.14),
+      0 2px 8px -2px rgba(15, 23, 42, 0.06),
+      inset 0 1px 0 rgba(255, 255, 255, 0.85);
 
-    /* Compatibility tokens (clean solid elevated surfaces, zero excessive blur) */
-    --ds-glass-bg: #161F29;
-    --ds-glass-bg-strong: #111820;
-    --ds-glass-border: #2B3744;
-    --ds-glass-btn-bg: #1C2733;
-    --ds-glass-btn-hover: #243241;
+    /* Vivid operational status colors (WCAG AA contrast) */
+    --ds-success: #047857;
+    --ds-success-bg: rgba(16, 185, 129, 0.14);
+    --ds-warning: #B45309;
+    --ds-warning-bg: rgba(245, 158, 11, 0.16);
+    --ds-danger: #DC2626;
+    --ds-danger-bg: rgba(239, 68, 68, 0.13);
 
-    /* Borders & Typography */
-    --ds-border: #2B3744;
-    --ds-border-subtle: #1F2A36;
-    --ds-text: #F1F5F9;
-    --ds-text-secondary: #A7B2C0;
-    --ds-text-muted: #8491A0;
-
-    /* Primary & Controlled Gold Accent */
-    --ds-primary: #F1F5F9;
-    --ds-primary-text: #0B0F14;
-    --ds-accent: #C9A24B;
-    --ds-accent-ink: #0B0F14;
-    --ds-accent-soft: rgba(201, 162, 75, 0.14);
-    --ds-accent-text: #DFC072;
-
-    /* Subtle Enterprise Elevation */
-    --ds-shadow: 0 1px 3px rgba(0, 0, 0, 0.32), 0 1px 2px rgba(0, 0, 0, 0.24);
-    --ds-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.36);
-
-    /* Unified Operational Status Colors (WCAG AA on #161F29) */
-    --ds-success: #22C55E;
-    --ds-success-bg: rgba(34, 197, 94, 0.14);
-    --ds-warning: #F59E0B;
-    --ds-warning-bg: rgba(245, 158, 11, 0.14);
-    --ds-danger: #EF4444;
-    --ds-danger-bg: rgba(239, 68, 68, 0.14);
-    --ds-info: #3B82F6;
-    --ds-info-bg: rgba(59, 130, 246, 0.14);
-
-    /* Unified Radii & Type Scale */
-    --ds-radius-control: 10px;
-    --ds-radius-card: 12px;
+    /* Unified radii & type scale */
+    --ds-radius-control: 12px;
+    --ds-radius-card: 16px;
     --ds-text-xs: 12px;
     --ds-text-sm: 14px;
     --ds-text-base: 16px;
     --ds-text-lg: 20px;
-    --ds-text-xl: 26px;
-    --ds-motion-fast: 140ms;
+    --ds-text-xl: 28px;
+    --ds-motion-fast: 150ms;
 
-    /* Legacy CSS variable aliases */
+    /* Legacy CSS variable aliases mapped to DS tokens */
     --surface-canvas: var(--ds-bg);
-    --surface-panel: var(--ds-bg-secondary);
+    --surface-panel: var(--ds-surface);
     --surface-card: var(--ds-surface);
     --surface-elevated: var(--ds-surface-elevated);
     --surface-border: var(--ds-border);
     --surface-shadow: var(--ds-shadow);
     --text-primary: var(--ds-text);
-    --text-secondary: var(--ds-text-secondary);
+    --text-secondary: var(--ds-text-muted);
     --accent-primary: var(--ds-accent);
     --accent-teal: var(--ds-accent-text);
     --accent-success: var(--ds-success);
     --accent-warning: var(--ds-warning);
     --accent-danger: var(--ds-danger);
-    --scroll-track: #0B0F14;
-    --scroll-thumb: #2B3744;
+    --scroll-track: rgba(226, 232, 240, 0.55);
+    --scroll-thumb: rgba(100, 116, 139, 0.45);
     --scroll-thumb-hover: #475569;
   }
 
-  /* ==========================================================================
-   * Dera Shanwari Enterprise Design System — LIGHT THEME
-   * Crisp white cards on soft neutral slate canvas with high WCAG AA contrast
-   * ========================================================================== */
-  html:not(.dark),
-  [data-theme="light"] {
-    --ds-bg: #F5F7FA;
-    --ds-bg-secondary: #FFFFFF;
-    --ds-canvas-gradient: none;
-    --ds-surface: #FFFFFF;
-    --ds-surface-solid: #FFFFFF;
-    --ds-surface-2: #F0F3F7;
-    --ds-surface-elevated: #F0F3F7;
-
-    --ds-glass-bg: #FFFFFF;
-    --ds-glass-bg-strong: #FFFFFF;
-    --ds-glass-border: #DCE2E9;
-    --ds-glass-btn-bg: #FFFFFF;
-    --ds-glass-btn-hover: #F0F3F7;
-
-    --ds-border: #DCE2E9;
-    --ds-border-subtle: #E8EDF2;
-    --ds-text: #17212B;
-    --ds-text-secondary: #526170;
-    --ds-text-muted: #5E6D7E;
-
-    --ds-primary: #17212B;
-    --ds-primary-text: #FFFFFF;
-    --ds-accent: #9A742F;
+  .dark,
+  [data-theme="dark"] {
+    /* Dera Shanwari Staff Design System — Dark Glassmorphism (Refined Frosted Obsidian + Crisp High Contrast) */
+    --ds-bg: #0B101B;
+    --ds-canvas-gradient:
+      radial-gradient(920px 520px at 10% -8%, rgba(234, 88, 12, 0.16) 0%, rgba(234, 88, 12, 0) 58%),
+      radial-gradient(880px 520px at 92% 4%, rgba(56, 189, 248, 0.14) 0%, rgba(56, 189, 248, 0) 56%),
+      linear-gradient(155deg, #090D16 0%, #0F1524 52%, #111827 100%);
+    --ds-surface: rgba(22, 30, 46, 0.78);
+    --ds-surface-solid: #161E2E;
+    --ds-surface-2: rgba(30, 41, 59, 0.72);
+    --ds-surface-elevated: rgba(30, 41, 59, 0.86);
+    --ds-glass-bg: rgba(18, 25, 40, 0.72);
+    --ds-glass-bg-strong: rgba(22, 30, 46, 0.86);
+    --ds-glass-border: rgba(255, 255, 255, 0.14);
+    --ds-glass-btn-bg: linear-gradient(180deg, rgba(38, 49, 71, 0.86) 0%, rgba(24, 33, 50, 0.76) 100%);
+    --ds-glass-btn-hover: linear-gradient(180deg, rgba(51, 65, 92, 0.94) 0%, rgba(30, 41, 59, 0.88) 100%);
+    --ds-border: rgba(148, 163, 184, 0.22);
+    --ds-text: #F8FAFC;
+    --ds-text-muted: #CBD5E1;
+    --ds-primary: #F8FAFC;
+    --ds-primary-text: #0F172A;
+    --ds-accent: #EA580C;
     --ds-accent-ink: #FFFFFF;
-    --ds-accent-soft: rgba(154, 116, 47, 0.11);
-    --ds-accent-text: #7C5B20;
+    --ds-accent-soft: rgba(234, 88, 12, 0.22);
+    --ds-accent-text: #FDBA74;
+    --ds-shadow:
+      0 14px 34px -16px rgba(0, 0, 0, 0.62),
+      0 2px 8px -2px rgba(0, 0, 0, 0.42),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
 
-    --ds-shadow: 0 1px 2px rgba(23, 33, 43, 0.05), 0 1px 3px rgba(23, 33, 43, 0.04);
-    --ds-shadow-md: 0 4px 12px rgba(23, 33, 43, 0.08);
+    /* Vivid operational status colors on dark glass surfaces */
+    --ds-success: #34D399;
+    --ds-success-bg: rgba(16, 185, 129, 0.18);
+    --ds-warning: #FBBF24;
+    --ds-warning-bg: rgba(251, 191, 36, 0.18);
+    --ds-danger: #F87171;
+    --ds-danger-bg: rgba(239, 68, 68, 0.18);
 
-    --ds-success: #15803D;
-    --ds-success-bg: rgba(21, 128, 61, 0.10);
-    --ds-warning: #B45309;
-    --ds-warning-bg: rgba(180, 83, 9, 0.10);
-    --ds-danger: #DC2626;
-    --ds-danger-bg: rgba(220, 38, 38, 0.10);
-    --ds-info: #1D4ED8;
-    --ds-info-bg: rgba(29, 78, 216, 0.10);
-
-    --scroll-track: #EEF2F6;
-    --scroll-thumb: #C4CED9;
-    --scroll-thumb-hover: #8B98A8;
+    /* Legacy CSS variable aliases mapped to DS tokens */
+    --surface-canvas: var(--ds-bg);
+    --surface-panel: var(--ds-surface);
+    --surface-card: var(--ds-surface);
+    --surface-elevated: var(--ds-surface-elevated);
+    --surface-border: var(--ds-border);
+    --surface-shadow: var(--ds-shadow);
+    --text-primary: var(--ds-text);
+    --text-secondary: var(--ds-text-muted);
+    --accent-primary: var(--ds-accent);
+    --accent-teal: var(--ds-accent-text);
+    --accent-success: var(--ds-success);
+    --accent-warning: var(--ds-warning);
+    --accent-danger: var(--ds-danger);
+    --scroll-track: #0F172A;
+    --scroll-thumb: #334155;
+    --scroll-thumb-hover: #F97316;
   }
 
   html,
   body {
     font-family: var(--font-body);
     background-color: var(--ds-bg);
+    background-image: var(--ds-canvas-gradient);
+    background-attachment: fixed;
     color: var(--ds-text);
     overflow-x: hidden;
-    max-width: 100%;
-    -webkit-text-size-adjust: 100%;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -163,27 +158,21 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
-
-  /* Smooth subtle theme transition without resetting state */
-  body,
-  .staff-portal-root,
-  .customer-surface,
-  .admin-surface {
-    transition: background-color 140ms ease, color 140ms ease;
-  }
 }
 
-/* ============================================================================
- * Clean Enterprise Surface Primitives (replaces heavy glassmorphism)
- * ============================================================================ */
+/* Shared Glassmorphism Primitives (Light & Dark Adaptive) */
 .ds-glass-canvas {
   background-color: var(--ds-bg);
+  background-image: var(--ds-canvas-gradient);
+  background-attachment: fixed;
 }
 
 .ds-glass-header {
-  background-color: var(--ds-bg-secondary);
+  background: var(--ds-glass-bg-strong);
+  backdrop-filter: blur(20px) saturate(170%);
+  -webkit-backdrop-filter: blur(20px) saturate(170%);
   border-color: var(--ds-border);
-  box-shadow: 0 1px 0 var(--ds-border);
+  box-shadow: 0 4px 20px -12px rgba(15, 23, 42, 0.14), inset 0 -1px 0 var(--ds-glass-border);
 }
 
 .ds-glass-card,
@@ -191,141 +180,148 @@
 .clay-card,
 .surface-box,
 .erp-card {
-  background-color: var(--ds-surface);
+  background: var(--ds-glass-bg);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
   border: 1px solid var(--ds-border);
-  border-radius: var(--ds-radius-card);
+  border-radius: 1rem;
   box-shadow: var(--ds-shadow);
 }
 
 .ds-glass-btn {
-  background-color: var(--ds-glass-btn-bg);
+  background: var(--ds-glass-btn-bg);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
   border: 1px solid var(--ds-border);
-  color: var(--ds-text);
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+  box-shadow: 0 2px 10px -4px rgba(15, 23, 42, 0.12), inset 0 1px 0 var(--ds-glass-border);
+  transition: background 150ms ease, border-color 150ms ease, transform 130ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 150ms ease;
 }
 
 .ds-glass-btn:hover {
-  background-color: var(--ds-glass-btn-hover);
+  background: var(--ds-glass-btn-hover);
   border-color: var(--ds-accent);
 }
 
-/* Clean Enterprise Operational Tiles (no bright neon gradients) */
+/* Adaptive Glassmorphism Dashboard Tiles (Light & Dark Frosted Glass with Guaranteed Contrast) */
 .ds-glass-tile {
-  background-color: var(--ds-surface);
-  border: 1px solid var(--ds-border);
-  color: var(--ds-text);
-  box-shadow: var(--ds-shadow);
-  transition: background-color 140ms ease, border-color 140ms ease;
-}
-.ds-glass-tile:hover {
-  background-color: var(--ds-surface-elevated);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 160ms ease, border-color 160ms ease;
 }
 .ds-glass-tile-emerald {
-  border-left: 3px solid var(--ds-success);
+  background: linear-gradient(145deg, rgba(16, 185, 129, 0.22) 0%, rgba(255, 255, 255, 0.88) 100%);
+  border: 1px solid rgba(5, 150, 105, 0.32);
+  color: #064E3B;
+  box-shadow: 0 10px 26px -14px rgba(5, 150, 105, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.88);
 }
 .ds-glass-tile-slate {
-  border-left: 3px solid var(--ds-accent);
+  background: linear-gradient(145deg, rgba(71, 85, 105, 0.16) 0%, rgba(255, 255, 255, 0.90) 100%);
+  border: 1px solid rgba(51, 65, 85, 0.26);
+  color: #0F172A;
+  box-shadow: 0 10px 26px -14px rgba(15, 23, 42, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.90);
 }
 .ds-glass-tile-terracotta {
-  border-left: 3px solid var(--ds-warning);
+  background: linear-gradient(145deg, rgba(234, 88, 12, 0.20) 0%, rgba(255, 255, 255, 0.88) 100%);
+  border: 1px solid rgba(217, 72, 15, 0.32);
+  color: #7C2D12;
+  box-shadow: 0 10px 26px -14px rgba(217, 72, 15, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.88);
 }
 .ds-glass-tile-cobalt {
-  border-left: 3px solid var(--ds-info);
+  background: linear-gradient(145deg, rgba(37, 99, 235, 0.20) 0%, rgba(255, 255, 255, 0.88) 100%);
+  border: 1px solid rgba(37, 99, 235, 0.32);
+  color: #1E3A8A;
+  box-shadow: 0 10px 26px -14px rgba(37, 99, 235, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.88);
+}
+html.dark .ds-glass-tile-emerald {
+  background: linear-gradient(145deg, rgba(16, 185, 129, 0.24) 0%, rgba(15, 23, 42, 0.84) 100%);
+  border-color: rgba(52, 211, 153, 0.36);
+  color: #ECFDF5;
+  box-shadow: 0 14px 30px -16px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(167, 243, 208, 0.14);
+}
+html.dark .ds-glass-tile-slate {
+  background: linear-gradient(145deg, rgba(71, 85, 105, 0.42) 0%, rgba(15, 23, 42, 0.88) 100%);
+  border-color: rgba(148, 163, 184, 0.30);
+  color: #F8FAFC;
+  box-shadow: 0 14px 30px -16px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+html.dark .ds-glass-tile-terracotta {
+  background: linear-gradient(145deg, rgba(234, 88, 12, 0.26) 0%, rgba(15, 23, 42, 0.84) 100%);
+  border-color: rgba(251, 146, 60, 0.36);
+  color: #FFF7ED;
+  box-shadow: 0 14px 30px -16px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(254, 215, 170, 0.14);
+}
+html.dark .ds-glass-tile-cobalt {
+  background: linear-gradient(145deg, rgba(37, 99, 235, 0.26) 0%, rgba(15, 23, 42, 0.84) 100%);
+  border-color: rgba(96, 165, 250, 0.36);
+  color: #EFF6FF;
+  box-shadow: 0 14px 30px -16px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(191, 219, 254, 0.14);
 }
 
-/* Staff Portal Root */
+/* Enhance buttons & frosted surfaces inside all staff portals */
 .staff-portal-root {
   background-color: var(--ds-bg);
-  color: var(--ds-text);
+  background-image: var(--ds-canvas-gradient);
 }
 
-/* ============================================================================
- * Admin Surface Palette Normalization (Dark-First + Light)
- * Harmonizes legacy Tailwind slate/stone/amber classes with DS tokens
- * ============================================================================ */
+.staff-portal-root header,
+.staff-portal-root nav {
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+}
+
+.staff-portal-root button:not([class*="bg-transparent"]) {
+  backdrop-filter: blur(12px) saturate(150%);
+  -webkit-backdrop-filter: blur(12px) saturate(150%);
+}
+
+/* Admin surface palette mapping — Light & Dark Glassmorphism */
 .admin-surface {
   background-color: var(--ds-bg);
+  background-image: var(--ds-canvas-gradient);
   color: var(--ds-text);
 }
-
-html.dark .admin-surface .bg-white,
-html.dark .admin-surface .bg-stone-50,
-html.dark .admin-surface .bg-slate-50 {
-  background-color: var(--ds-surface);
-}
-html.dark .admin-surface .bg-slate-100,
-html.dark .admin-surface .bg-slate-900,
-html.dark .admin-surface .bg-slate-900\/95,
-html.dark .admin-surface .bg-slate-900\/90,
-html.dark .admin-surface .bg-slate-900\/80,
-html.dark .admin-surface .bg-slate-900\/70,
-html.dark .admin-surface .bg-slate-900\/60,
-html.dark .admin-surface .bg-\[\#0B1120\],
-html.dark .admin-surface .bg-\[\#070b14\],
-html.dark .admin-surface .bg-\[\#060913\],
-html.dark .admin-surface .bg-\[\#111827\] {
-  background-color: var(--ds-surface);
-}
-html.dark .admin-surface .bg-slate-950,
-html.dark .admin-surface .bg-slate-950\/90,
-html.dark .admin-surface .bg-slate-950\/80 {
-  background-color: var(--ds-bg-secondary);
-}
-html.dark .admin-surface .bg-slate-800,
-html.dark .admin-surface .bg-slate-800\/90,
-html.dark .admin-surface .bg-slate-800\/80 {
-  background-color: var(--ds-surface-elevated);
-}
-html.dark .admin-surface .border-stone-200,
-html.dark .admin-surface .border-slate-200,
-html.dark .admin-surface .border-slate-700,
-html.dark .admin-surface .border-slate-700\/80,
-html.dark .admin-surface .border-slate-800,
-html.dark .admin-surface .border-slate-800\/90,
-html.dark .admin-surface .border-slate-800\/80,
-html.dark .admin-surface .border-\[\#E5E7EB\] {
-  border-color: var(--ds-border);
-}
-html.dark .admin-surface .text-slate-900,
-html.dark .admin-surface .text-slate-800,
-html.dark .admin-surface .text-stone-900,
-html.dark .admin-surface .text-stone-950 {
-  color: var(--ds-text);
-}
-html.dark .admin-surface .text-slate-400,
-html.dark .admin-surface .text-slate-500 {
-  color: var(--ds-text-muted);
-}
-html.dark .admin-surface .text-slate-300 {
-  color: var(--ds-text-secondary);
-}
-html.dark .admin-surface .text-cyan-300,
-html.dark .admin-surface .text-cyan-200,
-html.dark .admin-surface .text-cyan-400 {
-  color: var(--ds-accent-text);
-}
-html.dark .admin-surface .bg-cyan-400,
-html.dark .admin-surface .bg-cyan-500 {
-  background-color: var(--ds-accent);
-  color: var(--ds-accent-ink);
-}
-
 html:not(.dark) .admin-surface .bg-slate-950,
 html:not(.dark) .admin-surface .bg-slate-950\/90,
 html:not(.dark) .admin-surface .bg-slate-950\/80,
 html:not(.dark) .admin-surface .bg-slate-950\/75,
 html:not(.dark) .admin-surface .bg-slate-950\/70,
 html:not(.dark) .admin-surface .bg-slate-950\/60,
+html:not(.dark) .admin-surface .bg-slate-900,
 html:not(.dark) .admin-surface .bg-slate-900\/95,
 html:not(.dark) .admin-surface .bg-slate-900\/90,
 html:not(.dark) .admin-surface .bg-slate-900\/80,
 html:not(.dark) .admin-surface .bg-slate-900\/70,
-html:not(.dark) .admin-surface .bg-slate-900\/60 {
-  background-color: var(--ds-surface);
+html:not(.dark) .admin-surface .bg-slate-900\/60,
+html:not(.dark) .admin-surface .bg-slate-800,
+html:not(.dark) .admin-surface .bg-slate-800\/90,
+html:not(.dark) .admin-surface .bg-slate-800\/80 {
+  background-color: var(--ds-glass-bg-strong);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
 }
-html:not(.dark) .admin-surface .bg-stone-50,
-html:not(.dark) .admin-surface .bg-slate-50 {
-  background-color: var(--ds-surface-elevated);
+html.dark .admin-surface .bg-white,
+html.dark .admin-surface .bg-slate-50 {
+  background-color: var(--ds-glass-bg);
+}
+html.dark .admin-surface .bg-slate-100,
+html.dark .admin-surface .bg-slate-900,
+html.dark .admin-surface .bg-slate-950,
+html.dark .admin-surface .bg-\[\#0B1120\],
+html.dark .admin-surface .bg-\[\#070b14\],
+html.dark .admin-surface .bg-\[\#060913\] {
+  background-color: var(--ds-glass-bg);
+}
+html:not(.dark) .admin-surface .text-white,
+html:not(.dark) .admin-surface .text-slate-100,
+html:not(.dark) .admin-surface .text-slate-200 {
+  color: var(--ds-text);
+}
+html:not(.dark) .admin-surface .text-slate-300 {
+  color: #27272A;
+}
+html:not(.dark) .admin-surface .text-slate-400,
+html:not(.dark) .admin-surface .text-slate-500 {
+  color: var(--ds-text-muted);
 }
 html:not(.dark) .admin-surface .border-slate-800,
 html:not(.dark) .admin-surface .border-slate-800\/90,
@@ -333,111 +329,205 @@ html:not(.dark) .admin-surface .border-slate-800\/80,
 html:not(.dark) .admin-surface .border-slate-800\/70,
 html:not(.dark) .admin-surface .border-slate-700,
 html:not(.dark) .admin-surface .border-slate-700\/80,
-html:not(.dark) .admin-surface .border-slate-700\/70,
-html:not(.dark) .admin-surface .border-stone-200 {
+html:not(.dark) .admin-surface .border-slate-700\/70 {
   border-color: var(--ds-border);
 }
-html:not(.dark) .admin-surface .text-white:not([class*="bg-"]),
-html:not(.dark) .admin-surface .text-slate-100:not([class*="bg-"]),
-html:not(.dark) .admin-surface .text-slate-200:not([class*="bg-"]) {
-  color: var(--ds-text);
-}
-html:not(.dark) .admin-surface .text-slate-300:not([class*="bg-"]) {
-  color: var(--ds-text-secondary);
-}
-html:not(.dark) .admin-surface .text-slate-400,
-html:not(.dark) .admin-surface .text-slate-500 {
-  color: var(--ds-text-muted);
+html.dark .admin-surface .border-slate-800,
+html.dark .admin-surface .border-slate-700,
+html.dark .admin-surface .border-slate-200,
+html.dark .admin-surface .border-\[\#E5E7EB\] {
+  border-color: var(--ds-border);
 }
 html:not(.dark) .admin-surface .text-cyan-300,
 html:not(.dark) .admin-surface .text-cyan-200,
 html:not(.dark) .admin-surface .text-cyan-400 {
   color: var(--ds-accent-text);
 }
+html.dark .admin-surface .text-cyan-300,
+html.dark .admin-surface .text-cyan-200,
+html.dark .admin-surface .text-cyan-400 {
+  color: var(--ds-accent-text);
+}
 html:not(.dark) .admin-surface .bg-cyan-400,
-html:not(.dark) .admin-surface .bg-cyan-500 {
+html:not(.dark) .admin-surface .bg-cyan-500,
+html.dark .admin-surface .bg-cyan-400,
+html.dark .admin-surface .bg-cyan-500 {
   background-color: var(--ds-accent);
   color: var(--ds-accent-ink);
 }
-html:not(.dark) .admin-surface .bg-\[var\(--ds-primary\)\],
-html:not(.dark) .admin-surface .bg-slate-900.text-white,
-html:not(.dark) .admin-surface .bg-slate-800.text-white,
-html:not(.dark) .admin-surface .bg-stone-900,
-html:not(.dark) .admin-surface .bg-stone-950 {
-  background-color: #17212B;
+html:not(.dark) .admin-surface .bg-\[\#2563EB\],
+html:not(.dark) .admin-surface .bg-blue-600,
+html.dark .admin-surface .bg-\[\#2563EB\],
+html.dark .admin-surface .bg-blue-600 {
+  background-color: #2563EB;
   color: #FFFFFF;
 }
+html:not(.dark) .admin-surface .bg-\[\#2563EB\] *,
+html:not(.dark) .admin-surface .bg-blue-600 *,
+html.dark .admin-surface .bg-\[\#2563EB\] *,
+html.dark .admin-surface .bg-blue-600 * {
+  color: #FFFFFF;
+}
+html:not(.dark) .admin-surface .bg-emerald-400,
+html:not(.dark) .admin-surface .bg-emerald-500,
+html:not(.dark) .admin-surface .bg-emerald-600,
+html:not(.dark) .admin-surface .bg-\[\#059669\],
+html:not(.dark) .admin-surface .bg-\[\#16A34A\] {
+  background-color: var(--ds-success);
+  color: #FFFFFF;
+}
+html:not(.dark) .admin-surface .bg-amber-400,
+html:not(.dark) .admin-surface .bg-amber-500,
+html:not(.dark) .admin-surface .bg-\[\#D97706\] {
+  background-color: var(--ds-warning);
+  color: #FFFFFF;
+}
+html:not(.dark) .admin-surface .bg-rose-500,
+html:not(.dark) .admin-surface .bg-rose-600,
+html:not(.dark) .admin-surface .bg-red-600,
+html:not(.dark) .admin-surface .bg-red-700,
+html:not(.dark) .admin-surface .bg-\[\#DC2626\] {
+  background-color: var(--ds-danger);
+  color: #FFFFFF;
+}
+html:not(.dark) .admin-surface .dark-banner {
+  background-color: #0E0E10;
+  color: #FFFFFF;
+}
+html:not(.dark) .admin-surface .dark-banner .text-white {
+  color: #FFFFFF;
+}
+html:not(.dark) .admin-surface .dark-banner .text-slate-100,
+html:not(.dark) .admin-surface .dark-banner .text-slate-200,
+html:not(.dark) .admin-surface .dark-banner .text-slate-300 {
+  color: #E4E4E7;
+}
+/* Ensure active/solid dark, colored, and animated-pill buttons ALWAYS keep crisp white text in light mode */
+html:not(.dark) .admin-surface .bg-\[var\(--ds-text\)\],
+html:not(.dark) .admin-surface .bg-\[var\(--ds-primary\)\],
+html:not(.dark) .admin-surface .bg-stone-900,
+html:not(.dark) .admin-surface .bg-stone-950,
+html:not(.dark) .admin-surface .bg-neutral-900,
+html:not(.dark) .admin-surface .bg-black {
+  background-color: #0A0A0B;
+  color: #FFFFFF;
+}
+html:not(.dark) .admin-surface .bg-\[var\(--ds-text\)\] *,
 html:not(.dark) .admin-surface .bg-\[var\(--ds-primary\)\] *,
-html:not(.dark) .admin-surface .bg-slate-900.text-white *,
-html:not(.dark) .admin-surface .bg-slate-800.text-white *,
 html:not(.dark) .admin-surface .bg-stone-900 *,
 html:not(.dark) .admin-surface .bg-stone-950 *,
-html:not(.dark) .admin-surface .bg-emerald-600,
+html:not(.dark) .admin-surface .bg-black *,
+html:not(.dark) .admin-surface .bg-\[var\(--ds-accent\)\],
+html:not(.dark) .admin-surface .bg-\[var\(--ds-accent\)\] *,
+html:not(.dark) .admin-surface .bg-\[var\(--ds-danger\)\],
+html:not(.dark) .admin-surface .bg-\[var\(--ds-danger\)\] *,
+html:not(.dark) .admin-surface .bg-\[var\(--ds-success\)\],
+html:not(.dark) .admin-surface .bg-\[var\(--ds-success\)\] *,
+html:not(.dark) .admin-surface .bg-\[var\(--ds-warning\)\],
+html:not(.dark) .admin-surface .bg-\[var\(--ds-warning\)\] *,
+html:not(.dark) .admin-surface .bg-\[\#059669\],
+html:not(.dark) .admin-surface .bg-\[\#059669\] *,
+html:not(.dark) .admin-surface .bg-\[\#E64A19\],
+html:not(.dark) .admin-surface .bg-\[\#E64A19\] *,
+html:not(.dark) .admin-surface .bg-\[\#111827\],
+html:not(.dark) .admin-surface .bg-\[\#111827\] *,
 html:not(.dark) .admin-surface .bg-emerald-600 *,
-html:not(.dark) .admin-surface .bg-emerald-700,
 html:not(.dark) .admin-surface .bg-emerald-700 *,
-html:not(.dark) .admin-surface .bg-red-600,
 html:not(.dark) .admin-surface .bg-red-600 *,
-html:not(.dark) .admin-surface .bg-red-700,
 html:not(.dark) .admin-surface .bg-red-700 *,
-html:not(.dark) .admin-surface .bg-amber-600,
+html:not(.dark) .admin-surface .bg-rose-600 *,
+html:not(.dark) .admin-surface .bg-rose-700 *,
+html:not(.dark) .admin-surface .bg-orange-600 *,
+html:not(.dark) .admin-surface .bg-orange-700 *,
 html:not(.dark) .admin-surface .bg-amber-600 *,
-html:not(.dark) .admin-surface .bg-blue-600,
-html:not(.dark) .admin-surface .bg-blue-600 *,
+html:not(.dark) .admin-surface .bg-blue-700 *,
+html:not(.dark) .admin-surface .bg-indigo-600 *,
+html:not(.dark) .admin-surface .bg-indigo-700 *,
 html:not(.dark) .admin-surface .ds-glass-tile-icon,
 html:not(.dark) .admin-surface .ds-glass-tile-icon *,
 html:not(.dark) .admin-surface .ds-pill-active,
 html:not(.dark) .admin-surface .ds-pill-active *,
 html:not(.dark) .admin-surface [role="tab"][aria-selected="true"],
-html:not(.dark) .admin-surface [role="tab"][aria-selected="true"] * {
+html:not(.dark) .admin-surface [role="tab"][aria-selected="true"] *,
+html:not(.dark) .admin-surface :has(> .bg-\[\#E64A19\]),
+html:not(.dark) .admin-surface :has(> .bg-\[\#E64A19\]) *,
+html:not(.dark) .admin-surface :has(> .bg-\[var\(--ds-accent\)\]),
+html:not(.dark) .admin-surface :has(> .bg-\[var\(--ds-accent\)\]) *,
+html:not(.dark) .admin-surface :has(> .bg-\[var\(--ds-primary\)\]),
+html:not(.dark) .admin-surface :has(> .bg-\[var\(--ds-primary\)\]) * {
   color: #FFFFFF;
 }
-html:not(.dark) .admin-surface .dark-banner {
-  background-color: #111820;
-  color: #F1F5F9;
+html:not(.dark) .admin-surface .bg-\[var\(--ds-accent\)\].text-white,
+html:not(.dark) .admin-surface .bg-\[\#059669\].text-white,
+html:not(.dark) .admin-surface .bg-\[\#E64A19\].text-white,
+html:not(.dark) .admin-surface .bg-\[\#111827\].text-white,
+html:not(.dark) .admin-surface .bg-emerald-600.text-white,
+html:not(.dark) .admin-surface .bg-emerald-700.text-white,
+html:not(.dark) .admin-surface .bg-red-600.text-white,
+html:not(.dark) .admin-surface .bg-red-700.text-white,
+html:not(.dark) .admin-surface .bg-rose-600.text-white,
+html:not(.dark) .admin-surface .bg-orange-600.text-white,
+html:not(.dark) .admin-surface .bg-amber-600.text-white,
+html:not(.dark) .admin-surface .bg-indigo-600.text-white,
+html:not(.dark) .admin-surface .bg-slate-800.text-white,
+html:not(.dark) .admin-surface .bg-slate-900.text-white {
+  color: #FFFFFF;
 }
-html:not(.dark) .admin-surface .dark-banner .text-white,
-html:not(.dark) .admin-surface .dark-banner .text-slate-100,
-html:not(.dark) .admin-surface .dark-banner .text-slate-200 {
-  color: #F1F5F9;
+html:not(.dark) .admin-surface .bg-slate-900.text-white,
+html:not(.dark) .admin-surface .bg-slate-800.text-white,
+html:not(.dark) .admin-surface .bg-\[\#111827\].text-white {
+  background-color: #0F172A;
 }
 
-/* ============================================================================
- * Customer Storefront Palette Normalization (Dark-First + Light, Brand Gold)
- * Preserves brand identity, food imagery, prices, cart & checkout UX
- * ============================================================================ */
+/* Customer surface palette mapping — preserve classic B&W + muted gold storefront */
 .customer-surface {
+  --ds-bg: #F7F7F8;
+  --ds-surface: #FFFFFF;
+  --ds-surface-2: #EFEFF1;
+  --ds-surface-elevated: #EFEFF1;
+  --ds-border: #E5E5E7;
+  --ds-text: #0A0A0B;
+  --ds-text-muted: #5C5C63;
+  --ds-primary: #0A0A0B;
+  --ds-primary-text: #FFFFFF;
+  --ds-accent: #C9A24B;
+  --ds-accent-ink: #0A0A0B;
+  --ds-accent-soft: rgba(201, 162, 75, 0.14);
+  --ds-accent-text: #8A6B21;
   background-color: var(--ds-bg);
-  background-image: none !important;
   color: var(--ds-text);
 }
-
+html.dark .customer-surface {
+  --ds-bg: #000000;
+  --ds-surface: #0E0E10;
+  --ds-surface-2: #16161A;
+  --ds-surface-elevated: #16161A;
+  --ds-border: #26262A;
+  --ds-text: #FFFFFF;
+  --ds-text-muted: #A1A1AA;
+  --ds-primary: #FFFFFF;
+  --ds-primary-text: #0A0A0B;
+  --ds-accent: #C9A24B;
+  --ds-accent-ink: #0A0A0B;
+  --ds-accent-soft: rgba(201, 162, 75, 0.16);
+  --ds-accent-text: #DFC072;
+}
 html.dark .customer-surface .bg-white,
 html.dark .customer-surface .bg-white\/95,
-html.dark .customer-surface .bg-white\/90,
-html.dark .customer-surface .bg-white\/85,
-html.dark .customer-surface .bg-white\/80 {
+html.dark .customer-surface .bg-white\/90 {
   background-color: var(--ds-surface);
-}
-html.dark .customer-surface header {
-  background-color: var(--ds-bg-secondary);
-  border-color: var(--ds-border);
 }
 html.dark .customer-surface .bg-stone-50,
 html.dark .customer-surface .bg-stone-50\/90,
 html.dark .customer-surface .bg-stone-100,
-html.dark .customer-surface .bg-stone-100\/80,
-html.dark .customer-surface .bg-\[\#FFF8F2\],
-html.dark .customer-surface .bg-\[\#FFFBF5\],
-html.dark .customer-surface .bg-amber-50\/60 {
+html.dark .customer-surface .bg-\[\#FFF8F2\] {
   background-color: var(--ds-surface-elevated);
 }
 html.dark .customer-surface .border-stone-200,
 html.dark .customer-surface .border-stone-200\/90,
 html.dark .customer-surface .border-stone-200\/80,
 html.dark .customer-surface .border-stone-200\/70,
-html.dark .customer-surface .border-stone-300,
-html.dark .customer-surface .border-stone-100 {
+html.dark .customer-surface .border-stone-300 {
   border-color: var(--ds-border);
 }
 html.dark .customer-surface .text-stone-950,
@@ -446,32 +536,42 @@ html.dark .customer-surface .text-stone-900 {
 }
 html.dark .customer-surface .text-stone-800,
 html.dark .customer-surface .text-stone-700 {
-  color: var(--ds-text-secondary);
+  color: #E4E4E7;
 }
 html.dark .customer-surface .text-stone-600,
-html.dark .customer-surface .text-stone-500,
-html.dark .customer-surface .text-stone-400 {
+html.dark .customer-surface .text-stone-500 {
   color: var(--ds-text-muted);
 }
 html.dark .customer-surface .bg-stone-950,
-html.dark .customer-surface .bg-stone-900 {
-  background-color: var(--ds-surface-elevated);
-  color: var(--ds-text);
+html.dark .customer-surface .bg-stone-900,
+html:not(.dark) .customer-surface .bg-orange-600,
+html.dark .customer-surface .bg-orange-600,
+html:not(.dark) .customer-surface .bg-red-600,
+html.dark .customer-surface .bg-red-600 {
+  background-color: var(--ds-accent);
+  color: var(--ds-accent-ink);
+}
+html.dark .customer-surface .bg-orange-600 .text-white,
+html:not(.dark) .customer-surface .bg-orange-600 .text-white {
+  color: var(--ds-accent-ink);
+}
+html.dark .customer-surface .from-\[\#FFE7D6\] {
+  background-image: linear-gradient(135deg, #16161A 0%, #0E0E10 100%);
+  border-color: var(--ds-border);
+}
+html:not(.dark) .customer-surface .from-\[\#FFE7D6\] {
+  background-image: linear-gradient(135deg, #FFFFFF 0%, #F7F7F8 100%);
+  border-color: var(--ds-border);
 }
 html.dark .customer-surface .bg-orange-50,
-html.dark .customer-surface .bg-amber-50,
-html.dark .customer-surface .bg-amber-100 {
+html.dark .customer-surface .bg-amber-50 {
   background-color: var(--ds-accent-soft);
 }
 html.dark .customer-surface .bg-emerald-50 {
   background-color: var(--ds-success-bg);
 }
-html.dark .customer-surface .bg-rose-50,
-html.dark .customer-surface .bg-red-50 {
+html.dark .customer-surface .bg-rose-50 {
   background-color: var(--ds-danger-bg);
-}
-html.dark .customer-surface .bg-blue-50 {
-  background-color: var(--ds-info-bg);
 }
 html.dark .customer-surface .text-emerald-900,
 html.dark .customer-surface .text-emerald-800,
@@ -481,89 +581,19 @@ html.dark .customer-surface .text-emerald-700 {
 html.dark .customer-surface .text-orange-900,
 html.dark .customer-surface .text-orange-800,
 html.dark .customer-surface .text-orange-700,
-html.dark .customer-surface .text-orange-600,
 html.dark .customer-surface .text-amber-900,
 html.dark .customer-surface .text-amber-800,
-html.dark .customer-surface .text-amber-700,
-html.dark .customer-surface .text-amber-600 {
+html.dark .customer-surface .text-amber-700 {
   color: var(--ds-accent-text);
 }
 html.dark .customer-surface .text-rose-700,
-html.dark .customer-surface .text-rose-800,
-html.dark .customer-surface .text-red-700,
-html.dark .customer-surface .text-red-800 {
+html.dark .customer-surface .text-rose-800 {
   color: var(--ds-danger);
 }
-html.dark .customer-surface .border-amber-200,
-html.dark .customer-surface .border-amber-300,
-html.dark .customer-surface .border-orange-200,
-html.dark .customer-surface .border-orange-300 {
-  border-color: rgba(201, 162, 75, 0.35);
-}
-html.dark .customer-surface .border-emerald-200,
-html.dark .customer-surface .border-emerald-300 {
-  border-color: rgba(34, 197, 94, 0.35);
-}
-html.dark .customer-surface .border-rose-200,
-html.dark .customer-surface .border-rose-300 {
-  border-color: rgba(239, 68, 68, 0.35);
-}
-html.dark .customer-surface input,
-html.dark .customer-surface select,
-html.dark .customer-surface textarea {
-  background-color: var(--ds-surface-elevated);
-  border-color: var(--ds-border);
-  color: var(--ds-text);
-}
-html.dark .customer-surface input::placeholder,
-html.dark .customer-surface textarea::placeholder {
-  color: var(--ds-text-muted);
-}
 
-/* Harmonize bright orange CTAs in Customer storefront to controlled brand gold */
-.customer-surface .bg-orange-600,
-.customer-surface .bg-orange-500,
-.customer-surface .bg-orange-700 {
-  background-color: var(--ds-accent);
-  color: var(--ds-accent-ink);
-}
-.customer-surface .bg-orange-600:hover,
-.customer-surface .bg-orange-500:hover {
-  filter: brightness(1.06);
-}
-.customer-surface .bg-orange-600 .text-white,
-.customer-surface .bg-orange-500 .text-white,
-.customer-surface .bg-orange-600.text-white,
-.customer-surface .bg-orange-500.text-white {
-  color: var(--ds-accent-ink);
-}
-.customer-surface .border-orange-600,
-.customer-surface .border-orange-500 {
-  border-color: var(--ds-accent);
-}
-.customer-surface .from-\[\#FFE7D6\],
-html.dark .customer-surface .from-\[\#FFE7D6\] {
-  background-image: linear-gradient(135deg, var(--ds-surface-elevated) 0%, var(--ds-surface) 100%);
-  border-color: var(--ds-border);
-}
-html:not(.dark) .customer-surface header {
-  background-color: var(--ds-bg-secondary);
-  border-color: var(--ds-border);
-}
-html:not(.dark) .customer-surface .bg-white\/95,
-html:not(.dark) .customer-surface .bg-white\/90 {
-  background-color: var(--ds-surface);
-}
-html:not(.dark) .customer-surface .border-stone-200,
-html:not(.dark) .customer-surface .border-stone-200\/70 {
-  border-color: var(--ds-border);
-}
-
-/* ============================================================================
- * Controls, Scrollbars & Utility Classes
- * ============================================================================ */
+/* Restraint buttons & scrollbars */
 .clay-button {
-  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), opacity 120ms ease;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), opacity 150ms ease;
 }
 .clay-button:active {
   transform: scale(0.98);
@@ -610,23 +640,51 @@ html:not(.dark) .customer-surface .border-stone-200\/70 {
   overflow: hidden;
 }
 
-/* Subtle GPU-only micro-interactions */
+/* Lightweight GPU-only premium micro-interaction utilities */
 @keyframes ds-shimmer {
-  0% { background-position: -200% 0; }
-  100% { background-position: 200% 0; }
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
 }
+
 @keyframes ds-fade-in-up {
-  from { opacity: 0; transform: translate3d(0, 6px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
 }
+
 @keyframes ds-scale-in {
-  from { opacity: 0; transform: scale(0.97); }
-  to { opacity: 1; transform: scale(1); }
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
+
 @keyframes ds-live-ring {
-  0% { transform: scale(0.95); opacity: 0.7; }
-  70% { transform: scale(1.7); opacity: 0; }
-  100% { transform: scale(1.7); opacity: 0; }
+  0% {
+    transform: scale(0.95);
+    opacity: 0.7;
+  }
+  70% {
+    transform: scale(1.7);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.7);
+    opacity: 0;
+  }
 }
 
 .ds-shimmer {
@@ -639,24 +697,35 @@ html:not(.dark) .customer-surface .border-stone-200\/70 {
   background-size: 200% 100%;
   animation: ds-shimmer 1.5s ease-in-out infinite;
 }
+
 .ds-fade-in-up {
-  animation: ds-fade-in-up 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: ds-fade-in-up 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
+
 .ds-scale-in {
-  animation: ds-scale-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: ds-scale-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
+
 .ds-card-hover {
-  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+  transition:
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 180ms ease;
+  will-change: transform;
 }
 .ds-card-hover:hover {
-  border-color: var(--ds-accent);
-  box-shadow: var(--ds-shadow-md);
+  transform: translate3d(0, -2px, 0);
+  box-shadow: 0 10px 24px -10px rgba(17, 24, 39, 0.14), 0 4px 10px -6px rgba(17, 24, 39, 0.08);
 }
+html.dark .ds-card-hover:hover {
+  box-shadow: 0 12px 28px -10px rgba(0, 0, 0, 0.55), 0 4px 12px -6px rgba(0, 0, 0, 0.35);
+}
+
 .ds-press {
-  transition: transform 110ms cubic-bezier(0.16, 1, 0.3, 1), opacity 110ms ease;
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), opacity 120ms ease;
 }
 .ds-press:active {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
 .ds-live-dot {

@@ -24,7 +24,6 @@ import {
   UserX,
   Users,
   UtensilsCrossed,
-  X,
 } from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
 import {isPrimaryOwnerEmail, PRIMARY_OWNER_EMAIL} from '../firebase';

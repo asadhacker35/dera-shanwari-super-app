@@ -14,9 +14,11 @@ import {
   type OnlineAutopilotConfig,
 } from '../lib/portalAiAgent';
 import {
+  computeAcceptanceCountdown,
   computePrepRemainingSeconds,
   deriveAutomationPipelineState,
   resolveOperationalMode,
+  type AutomationSettingsConfig,
 } from '../lib/onlineAutomation';
 import {apiUrl} from '../lib/apiClient';
 import {
@@ -36,11 +38,9 @@ import {
   Printer,
   RefreshCw,
   Search,
-  ShieldCheck,
   Sparkles,
   Tag,
   Trash2,
-  User,
   UtensilsCrossed,
   Volume2,
   X,
@@ -55,7 +55,6 @@ import {
 } from '../lib/fastAuthSession';
 import {PushSetupChecklist} from './staff-ui/PushSetupChecklist';
 import {Skeleton} from '../design';
-import {ThemeSegmentedControl, useThemeMode} from '../design/theme';
 import {
   compareDateDesc,
   formatPkr,
@@ -87,7 +86,6 @@ import {
 } from '../lib/orderStateMachine';
 import {resolveDishDisplayImage, resolveDishFallbackImage} from '../lib/dishAssets';
 import {generateIdempotentOrderId} from '../lib/offlineOutbox';
-import {normalizeOrderDoc} from '../lib/orderNormalizer';
 import {
   buildKitchenPrintTrackingPatch,
   buildMarkServedPatches,
@@ -95,7 +93,6 @@ import {
 import {
   checkRawBtAvailability,
   dispatchRawBtPrint,
-  dispatchRawBtTestPrint,
   formatThermalCustomerReceipt,
   formatThermalKitchenTicket,
   getPaperWidthSetting,
@@ -138,7 +135,6 @@ import {
   subscribeForegroundFcmMessages,
   syncPortalPushRegistration,
 } from '../lib/pushNotifications';
-import {recordOpsError} from '../lib/opsDiagnostics';
 import {
   isOrderSlipPrinted,
   markSlipPrintedOnce,
@@ -152,10 +148,11 @@ import {StaffLoginShell} from './staff-ui/StaffLoginShell';
 import {PortalExitButton} from './PortalExitButton';
 import {PrinterSetupPanel} from './PrinterSetupPanel';
 
+type ThemeMode = 'dark' | 'light';
 type PrintMode = 'rawbt' | 'wifi_lan_tcp' | 'browser';
 type PipelineTab = CounterPipelineStage | 'item_counts';
-type BusyPaymentMethod = 'Cash' | 'EasyPaisa' | 'JazzCash';
 
+const THEME_STORAGE_KEY = 'dera_theme_mode_v1';
 const PRINT_MODE_STORAGE_KEY = 'dera_print_mode_v1';
 const CASHIER_STORAGE_KEY = 'dera_active_cashier_v1';
 
@@ -169,6 +166,16 @@ const PIPELINE_TABS: readonly {id: PipelineTab; label: string}[] = [
 ];
 
 const GUEST_PRESETS = [1, 2, 4, 6] as const;
+
+function readInitialTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'light';
+}
 
 function readInitialPrintMode(): PrintMode {
   try {
@@ -196,12 +203,6 @@ function orderTypeToLabel(type: OrderType): 'Dine-In' | 'Takeaway' | 'Delivery' 
   return 'Delivery';
 }
 
-function getZoneLabel(floorName?: string, floorId?: string): string {
-  if (floorName && floorName.trim()) return floorName.trim();
-  if (floorId === 'second_floor') return '2nd Floor';
-  return 'Hall';
-}
-
 function sortTablesNumerically(tables: readonly DiningTable[]): DiningTable[] {
   return [...tables].sort((a, b) => {
     const na = Number.parseInt(String(a.number), 10);
@@ -221,8 +222,7 @@ export const CounterApp: React.FC<{
   onBackToAdmin?: () => void;
   onOpenCustomerMenu?: () => void;
   onSwitchPortal?: (portal: PortalKey | 'kitchen') => void;
-  onExploreDemo?: () => void;
-}> = ({onOpenCustomerMenu, onSwitchPortal, onExploreDemo}) => {
+}> = ({onOpenCustomerMenu, onSwitchPortal}) => {
   const {
     authReady,
     user,
@@ -268,8 +268,8 @@ export const CounterApp: React.FC<{
     enableSystemNotifications,
   } = useAdminData();
 
-  // Unified Theme & Printer preferences
-  const {theme: themeMode, isDark} = useThemeMode('dark');
+  // Theme & Printer preferences
+  const [themeMode, setThemeMode] = useState<ThemeMode>(readInitialTheme);
   const [printMode, setPrintMode] = useState<PrintMode>(readInitialPrintMode);
   const [paperWidth, setPaperWidth] = useState<'58mm' | '80mm'>(() => getPaperWidthSetting());
   const [rawbtTransport, setRawbtTransport] = useState<RawBtTransportMode>(() => getRawBtTransportSetting());
@@ -333,7 +333,7 @@ export const CounterApp: React.FC<{
   const [posPayStatus, setPosPayStatus] = useState<'unpaid' | 'paid'>('unpaid');
   const [cart, setCart] = useState<OrderLineItem[]>([]);
   const [submittingOrder, setSubmittingOrder] = useState<boolean>(false);
-  const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [busyOrderId] = useState<string | null>(null);
 
   // Modals State
   const [ordersModalOpen, setOrdersModalOpen] = useState<boolean>(false);
@@ -398,7 +398,14 @@ export const CounterApp: React.FC<{
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [mobileHeaderMenuOpen]);
 
-  // Theme sync & browser chrome metadata are handled by unified useThemeMode('dark') hook
+  // Sync theme attribute on documentElement for consistent browser chrome
+  useEffect(() => {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, themeMode);
+    } catch {
+      // ignore
+    }
+  }, [themeMode]);
 
   // Keep operator display name updated from adminProfile once logged in
   useEffect(() => {
@@ -501,38 +508,33 @@ export const CounterApp: React.FC<{
     return () => window.clearInterval(interval);
   }, [isCounterAuthorized, pendingSyncCount, reportDeviceSyncHeartbeat]);
 
-  // Unified Enterprise POS Theme Helper Class Map
+  // Unified Glassmorphism POS Theme Helper Class Map
+  const isDark = themeMode === 'dark';
   const ui = useMemo(
     () => ({
-      canvas: 'staff-portal-root bg-[var(--ds-bg)] text-[var(--ds-text)]',
+      canvas: 'staff-portal-root ds-glass-canvas text-[var(--ds-text)]',
       surface: 'ds-glass-card text-[var(--ds-text)]',
-      elevated: 'bg-[var(--ds-surface-elevated)] text-[var(--ds-text)]',
+      elevated: 'bg-[var(--ds-surface-2)] backdrop-blur-md text-[var(--ds-text)]',
       glass: 'ds-glass-header',
       border: 'border-[var(--ds-border)]',
       muted: 'text-[var(--ds-text-muted)]',
       shadow3d: isDark
-        ? 'shadow-[0_2px_8px_rgba(0,0,0,0.45)]'
-        : 'shadow-[0_2px_8px_rgba(23,33,43,0.08)]',
+        ? 'shadow-[0_12px_28px_-14px_rgba(0,0,0,0.55)]'
+        : 'shadow-[0_10px_26px_-14px_rgba(15,23,42,0.14)]',
       input:
-        'bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] border-[var(--ds-border)] placeholder:text-[var(--ds-text-muted)] focus:border-[var(--ds-accent)]',
+        'bg-[var(--ds-surface-elevated)] backdrop-blur-md text-[var(--ds-text)] border-[var(--ds-border)] placeholder:text-[var(--ds-text-muted)] focus:border-[var(--ds-accent)]',
       neutralBtn:
         'ds-glass-btn text-[var(--ds-text)]',
-      modalBg: 'bg-[var(--ds-surface)] text-[var(--ds-text)]',
+      modalBg: 'ds-glass-canvas text-[var(--ds-text)]',
       paneCard: 'ds-glass-card',
       orderCard: 'ds-glass-card',
-      backdrop: isDark ? 'bg-black/70' : 'bg-black/50',
+      backdrop: isDark ? 'bg-slate-950/75 backdrop-blur-sm' : 'bg-slate-900/35 backdrop-blur-sm',
     }),
     [isDark],
   );
 
   // Derived data (STRICT TABLE-ORDER ISOLATION)
   const sortedTables = useMemo(() => sortTablesNumerically(tables), [tables]);
-
-  const floorNameMap = useMemo(() => {
-    const map = new Map<string, string>();
-    floors.forEach((f) => map.set(f.id, f.name));
-    return map;
-  }, [floors]);
 
   const effectiveOrders = useMemo(
     () => mergeOptimisticCounterOrders(orders, optimisticOrderPatches, optimisticNewOrders),
@@ -839,26 +841,36 @@ export const CounterApp: React.FC<{
       return true;
     }
 
-    markSlipPrintedOnce(printTarget);
+    const isConfirmedPrinted = result.ok && result.honestStatus === 'printed';
+    const isSentToRawBt = result.ok && result.honestStatus === 'sent_to_rawbt';
+    lastHonestPrintResultRef.current.set(orderDocId, isConfirmedPrinted ? 'printed' : isSentToRawBt ? 'sent_to_rawbt' : 'failed');
+
     const rawBtRevisionPatch =
       jobType === 'kitchen_ticket'
-        ? {
-            kitchenPrintCount: (order.kitchenPrintCount || 0) + 1,
-            kitchenPrintedRevision: currentRev,
-            kitchenPrintedAt: nowIso,
-            ...kitchenPromotion.orderPatch,
-          }
-        : {
-            customerPrintCount: (order.customerPrintCount || 0) + 1,
-            customerPrintedRevision: currentRev,
-          };
+        ? isConfirmedPrinted
+          ? {
+              kitchenPrintCount: (order.kitchenPrintCount || 0) + 1,
+              kitchenPrintedRevision: currentRev,
+              kitchenPrintedAt: nowIso,
+              printStatus: 'printed' as const,
+              ...kitchenPromotion.orderPatch,
+            }
+          : {
+              printStatus: (isSentToRawBt ? 'sent_to_rawbt' : 'failed') as 'sent_to_rawbt' | 'failed',
+            }
+        : isConfirmedPrinted
+          ? {
+              customerPrintCount: (order.customerPrintCount || 0) + 1,
+              customerPrintedRevision: currentRev,
+            }
+          : {};
     setOptimisticOrderPatches((prev) => ({
       ...prev,
       [orderDocId]: {
         ...(prev[orderDocId] || {}),
         lastPrintJobId: result.job.id,
         lastPrintStatus: result.honestStatus,
-        lastPrintedAt: nowIso,
+        ...(isConfirmedPrinted ? {lastPrintedAt: nowIso} : {}),
         ...rawBtRevisionPatch,
         updatedAt: nowIso,
       },
@@ -868,34 +880,40 @@ export const CounterApp: React.FC<{
     void safeUpdateDoc('orders', orderDocId, {
       lastPrintJobId: result.job.id,
       lastPrintStatus: result.honestStatus,
-      lastPrintedAt: nowIso,
+      ...(isConfirmedPrinted ? {lastPrintedAt: nowIso} : {}),
       ...rawBtRevisionPatch,
       updatedAt: nowIso,
     }).catch(() => {});
 
-    if (kitchenPromotion.shouldPromote && kitchenPromotion.trackingPatch) {
+    if (isConfirmedPrinted && kitchenPromotion.shouldPromote && kitchenPromotion.trackingPatch) {
       void safeSetDoc('publicOrderTracking', orderDocId, kitchenPromotion.trackingPatch).catch(() => {});
       void safeSetDoc(`orders/${orderDocId}/events`, `evt_kot_prep_${Date.now()}`, {
         action: 'kitchen_kot_preparing',
-        note: `Kitchen Parchi printed by ${actor} — status auto-updated to PREPARING`,
+        note: `Kitchen Parchi confirmed printed by ${actor} — status auto-updated to PREPARING`,
         actorEmail: actor,
         createdAt: nowIso,
       }).catch(() => {});
     }
 
-    if (result.ok) {
+    if (isConfirmedPrinted) {
       markSlipPrintedOnce(printTarget);
       pushToast(
         'success',
         kitchenPromotion.shouldPromote
-          ? `${result.honestStatus === 'sent_to_rawbt' ? 'Sent to RawBT' : 'Printed'}: #${order.orderNumber} (Kitchen Parchi · Preparing).`
-          : `${result.honestStatus === 'sent_to_rawbt' ? 'Sent to RawBT' : 'Printed'}: #${order.orderNumber} (${slipType === 'kitchen' ? 'Kitchen Parchi' : 'Bill'}).`,
+          ? `Printed & confirmed: #${order.orderNumber} (Kitchen Parchi · Preparing).`
+          : `Printed: #${order.orderNumber} (${slipType === 'kitchen' ? 'Kitchen Parchi' : 'Bill'}).`,
       );
       return true;
-    } else {
-      pushToast('error', result.message || 'RawBT print failed — check printer connection.');
-      return false;
     }
+    if (isSentToRawBt) {
+      pushToast(
+        'info',
+        `Sent to RawBT for #${order.orderNumber}. Tap "Confirm Printed" once the receipt finishes printing.`,
+      );
+      return true;
+    }
+    pushToast('error', result.message || 'RawBT print failed — kept in print queue for retry.');
+    return false;
   };
 
   // Submit Counter Order (new Dine-In / append to busy Table / Takeaway / Delivery)
@@ -1314,14 +1332,12 @@ export const CounterApp: React.FC<{
             lowerMsg.includes('permission denied') ||
             lowerMsg.includes('forbidden') ||
             lowerMsg.includes('unauthorized');
-          if (isAuthError) {
-            setOptimisticOrderPatches((prev) => {
-              const next = {...prev};
-              if (prevPatch) next[docId] = prevPatch;
-              else delete next[docId];
-              return next;
-            });
-          }
+          setOptimisticOrderPatches((prev) => {
+            const next = {...prev};
+            if (prevPatch) next[docId] = prevPatch;
+            else delete next[docId];
+            return next;
+          });
           pushToast(
             isAuthError ? 'error' : res.notFound || res.alreadyHandled ? 'warning' : 'error',
             res.message,
@@ -1329,12 +1345,33 @@ export const CounterApp: React.FC<{
         }
       })
       .catch((err) => {
+        setOptimisticOrderPatches((prev) => {
+          const next = {...prev};
+          if (prevPatch) next[docId] = prevPatch;
+          else delete next[docId];
+          return next;
+        });
         pushToast('error', err instanceof Error ? err.message : 'Order sync queued.');
       });
   };
 
   const handleMarkOrderDelivered = (order: OrderRecord) => {
     const docId = resolveOrderDocId(order);
+    const curStatus = String(order.status || '').toLowerCase();
+    if (order.orderType === 'delivery' && !order.riderId && curStatus !== 'dispatched' && curStatus !== 'delivered') {
+      pushToast(
+        'warning',
+        `Assign a rider to #${order.orderNumber} before marking it delivered.`,
+      );
+      return;
+    }
+    if (order.orderType === 'delivery' && ['new', 'pending', 'accepted', 'preparing', 'ready'].includes(curStatus)) {
+      pushToast(
+        'warning',
+        `Order #${order.orderNumber} must be dispatched with rider before marking delivered.`,
+      );
+      return;
+    }
     const isPaid = order.paymentStatus === 'paid';
     const nowIso = new Date().toISOString();
     const actor = user?.email || adminProfile?.email || 'counter';
@@ -1389,8 +1426,20 @@ export const CounterApp: React.FC<{
   const [autopilotLogs, setAutopilotLogs] = useState<
     Array<{id: string; text: string; time: string}>
   >([]);
+  const [backendAutomationSettings, setBackendAutomationSettings] =
+    useState<AutomationSettingsConfig | null>(null);
+  const [countdownNowMs, setCountdownNowMs] = useState<number>(() => Date.now());
+  const lastHonestPrintResultRef = useRef<Map<string, 'printed' | 'sent_to_rawbt' | 'failed'>>(new Map());
   const processedBackendPrintJobIdsRef = useRef<Set<string>>(new Set());
   const autopilotRunningRef = useRef(false);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      setCountdownNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const pushAutopilotLog = useCallback((text: string) => {
     const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
@@ -1406,6 +1455,8 @@ export const CounterApp: React.FC<{
     async (
       orderId: string,
       action:
+        | 'accept_manual'
+        | 'toggle_hold'
         | 'mark_ready_early'
         | 'extend_prep'
         | 'mark_delayed'
@@ -1478,8 +1529,12 @@ export const CounterApp: React.FC<{
             });
             const data = (await resp.json().catch(() => ({}))) as {
               ok?: boolean;
+              settings?: AutomationSettingsConfig;
               recentLogs?: Array<{id?: string; message?: string; createdAt?: string; orderNumber?: string}>;
             };
+            if (resp.ok && data.ok && data.settings) {
+              setBackendAutomationSettings(data.settings);
+            }
             if (resp.ok && data.ok && Array.isArray(data.recentLogs)) {
               setAutopilotLogs(
                 data.recentLogs.slice(0, 25).map((l, idx) => ({
@@ -1511,17 +1566,25 @@ export const CounterApp: React.FC<{
             if (resolveOperationalMode(ord) !== 'ONLINE_AUTOMATED') continue;
 
             processedBackendPrintJobIdsRef.current.add(job.id);
+            const ordDocId = resolveOrderDocId(ord);
             const ok = await triggerSlipPrint(ord, 'kitchen', job.isReprint === true);
-            await callCounterAutomationOverride(resolveOrderDocId(ord), 'report_print_result', {
-              printStatus: ok ? 'printed' : 'failed',
-              note: ok
-                ? `Counter hardware printed ${job.id}`
-                : 'Counter printer offline / RawBT print failed',
+            const honestResult =
+              lastHonestPrintResultRef.current.get(ordDocId) || (ok ? 'sent_to_rawbt' : 'failed');
+            await callCounterAutomationOverride(ordDocId, 'report_print_result', {
+              printStatus: honestResult,
+              note:
+                honestResult === 'printed'
+                  ? `Counter hardware confirmed print ${job.id}`
+                  : honestResult === 'sent_to_rawbt'
+                    ? `Dispatched to RawBT (${job.id}) — awaiting print confirmation`
+                    : 'Counter printer offline / RawBT print failed',
             });
             pushAutopilotLog(
-              ok
-                ? `Hardware KOT printed for online #${ord.orderNumber}`
-                : `KITCHEN_PRINTER_OFFLINE flagged for #${ord.orderNumber}`,
+              honestResult === 'printed'
+                ? `Hardware KOT confirmed printed for online #${ord.orderNumber}`
+                : honestResult === 'sent_to_rawbt'
+                  ? `KOT sent to RawBT for #${ord.orderNumber} (awaiting confirm)`
+                  : `KITCHEN_PRINTER_OFFLINE flagged for #${ord.orderNumber}`,
             );
           }
         }
@@ -2110,8 +2173,6 @@ export const CounterApp: React.FC<{
         signInLabel="Sign in with Google"
         onSignIn={() => void signInWithGoogle()}
         onRedirectSignIn={() => void signInWithGoogleRedirect()}
-        onExploreDemo={onExploreDemo}
-        demoLabel="Try demo"
         onBackToCustomer={onOpenCustomerMenu}
         extraAlerts={counterAlerts}
       />
@@ -2135,10 +2196,22 @@ export const CounterApp: React.FC<{
       isAutomatedOnline && (order.status === 'preparing' || order.status === 'accepted')
         ? computePrepRemainingSeconds({
             prepStartedAt: order.prepStartedAt || order.preparationStartedAt,
+            prepDueAt: order.prepDueAt,
             prepTargetMinutes: order.prepTargetMinutes ?? order.preparationTargetMinutes,
             prepExtendedMinutes: order.prepExtendedMinutes,
+            nowMs: countdownNowMs,
           })
         : null;
+    const acceptCountdown =
+      isAutomatedOnline && order.status === 'new'
+        ? computeAcceptanceCountdown({
+            createdAt: order.createdAt,
+            acceptanceDueAt: order.acceptanceDueAt,
+            nowMs: countdownNowMs,
+            config: backendAutomationSettings || undefined,
+          })
+        : null;
+    const effectivePrintStatus = order.printStatus || order.lastPrintStatus || (order.kitchenPrintedAt ? 'printed' : 'pending');
 
     return (
       <div
@@ -2162,6 +2235,48 @@ export const CounterApp: React.FC<{
               >
                 {isAutomatedOnline ? 'ONLINE AI' : 'LOCAL POS'}
               </span>
+              {acceptCountdown && (
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tabular-nums ${
+                    acceptCountdown.mode === 'manual'
+                      ? 'bg-stone-500/15 text-stone-700 dark:text-stone-300 border border-stone-500/30'
+                      : 'bg-amber-500/15 text-amber-800 dark:text-amber-200 border border-amber-500/35'
+                  }`}
+                >
+                  {acceptCountdown.mode === 'manual'
+                    ? 'MANUAL ACCEPT'
+                    : `AUTO-ACCEPT ${acceptCountdown.remainingSeconds}s`}
+                </span>
+              )}
+              {isAutomatedOnline && order.kitchenHold && (
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-rose-600/20 text-rose-700 dark:text-rose-200 border border-rose-500/40">
+                  HOLD
+                </span>
+              )}
+              {isAutomatedOnline && (order.status === 'accepted' || order.status === 'preparing') && (
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase ${
+                    effectivePrintStatus === 'printed'
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                      : effectivePrintStatus === 'failed'
+                        ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/35'
+                        : 'bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30'
+                  }`}
+                >
+                  {effectivePrintStatus === 'printed'
+                    ? 'PRINTED'
+                    : effectivePrintStatus === 'sent_to_rawbt'
+                      ? 'RAWBT SENT'
+                      : effectivePrintStatus === 'failed'
+                        ? 'PRINT FAILED'
+                        : 'PRINT PENDING'}
+                </span>
+              )}
+              {isAutomatedOnline && order.orderType === 'delivery' && order.status === 'ready' && !order.riderId && (
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-amber-500/20 text-amber-900 dark:text-amber-200 border border-amber-500/40">
+                  AWAITING RIDER
+                </span>
+              )}
               {isAutomatedOnline && order.automationException && (
                 <span className="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30">
                   {order.automationException.replace(/_/g, ' ')}
@@ -2170,7 +2285,9 @@ export const CounterApp: React.FC<{
             </div>
             <div className={`text-[11px] font-semibold ${ui.muted}`}>
               {orderTypeToLabel(order.orderType)} · {formatTimeOnly(order.createdAt)}
-              {prepStats ? ` · Prep ~${Math.ceil(prepStats.remainingSeconds / 60)}m` : ''}
+              {prepStats
+                ? ` · Prep ${Math.floor(prepStats.remainingSeconds / 60)}:${String(prepStats.remainingSeconds % 60).padStart(2, '0')}`
+                : ''}
               {isAutomatedOnline ? ` · ${pipelineState.replace(/_/g, ' ')}` : ''}
             </div>
           </div>
@@ -2232,7 +2349,7 @@ export const CounterApp: React.FC<{
                 <button
                   type="button"
                   onClick={() => handlePipelineTransition(order, 'PREPARING', true)}
-                  className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-[var(--ds-accent)] hover:brightness-105 text-[var(--ds-accent-ink)] font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer"
+                  className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-[#E64A19] hover:bg-[#D84315] text-white font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer"
                 >
                   Start preparing
                 </button>
@@ -2331,7 +2448,7 @@ export const CounterApp: React.FC<{
             <>
               {order.orderType === 'delivery' ? (
                 order.riderId ? (
-                  <div className="col-span-2 rounded-lg border border-[var(--ds-accent)]/40 bg-[var(--ds-accent-soft)] px-3 py-2 text-xs font-semibold text-[var(--ds-accent-text)] flex items-center justify-between gap-2">
+                  <div className="col-span-2 rounded-xl border border-[#E64A19]/40 bg-[#E64A19]/10 px-3 py-2 text-xs font-bold text-[#C2410C] dark:text-[#FB923C] flex items-center justify-between gap-2">
                     <span className="truncate">
                       Assigned: {order.riderName || 'Rider'} · Waiting pickup
                     </span>
@@ -2347,7 +2464,7 @@ export const CounterApp: React.FC<{
                   <button
                     type="button"
                     onClick={() => setAssignRiderOrder(order)}
-                    className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-[var(--ds-accent)] hover:brightness-105 text-[var(--ds-accent-ink)] font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                    className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-[#E64A19] hover:bg-[#D84315] text-white font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer whitespace-nowrap"
                   >
                     Assign Rider
                   </button>
@@ -2477,6 +2594,46 @@ export const CounterApp: React.FC<{
         {/* Counter Quick Overrides for Backend-Automated Online Orders */}
         {isAutomatedOnline && !['delivered', 'completed', 'cancelled', 'served'].includes(String(order.status || '').toLowerCase()) && (
           <div className="mt-2 pt-2 border-t border-[var(--ds-border)] flex flex-wrap gap-1.5">
+            {order.status === 'new' && (
+              <button
+                type="button"
+                onClick={() => void callCounterAutomationOverride(docId, 'accept_manual')}
+                className="px-2.5 py-1.5 rounded-lg bg-[#E64A19] text-white text-[10px] font-extrabold cursor-pointer shadow-xs"
+              >
+                Accept Now
+              </button>
+            )}
+            {order.status === 'accepted' && effectivePrintStatus !== 'printed' && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await triggerSlipPrint(order, 'kitchen', effectivePrintStatus === 'failed');
+                  const honest = lastHonestPrintResultRef.current.get(docId) || (ok ? 'sent_to_rawbt' : 'failed');
+                  await callCounterAutomationOverride(docId, 'report_print_result', {
+                    printStatus: honest,
+                    note: 'Counter PRINT ORDER action',
+                  });
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-[#E64A19] hover:bg-[#D84315] text-white text-[10px] font-extrabold cursor-pointer shadow-xs"
+              >
+                PRINT ORDER
+              </button>
+            )}
+            {(order.status === 'accepted' || order.status === 'preparing') &&
+              effectivePrintStatus === 'sent_to_rawbt' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void callCounterAutomationOverride(docId, 'report_print_result', {
+                      printStatus: 'printed',
+                      note: 'Staff confirmed RawBT print completed',
+                    })
+                  }
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-[10px] font-extrabold cursor-pointer shadow-xs"
+                >
+                  Confirm Printed → Preparing
+                </button>
+              )}
             {(order.status === 'accepted' || order.status === 'preparing') && (
               <>
                 <button
@@ -2488,22 +2645,39 @@ export const CounterApp: React.FC<{
                 </button>
                 <button
                   type="button"
-                  onClick={() => void callCounterAutomationOverride(docId, 'extend_prep', {extraMinutes: 10})}
+                  onClick={() => void callCounterAutomationOverride(docId, 'extend_prep', {minutes: 10})}
                   className="px-2 py-1 rounded-lg bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 text-[10px] font-extrabold cursor-pointer"
                 >
                   +10m Prep
                 </button>
               </>
             )}
+            <button
+              type="button"
+              onClick={() =>
+                void callCounterAutomationOverride(docId, 'toggle_hold', {
+                  hold: !order.kitchenHold,
+                  note: order.kitchenHold ? 'Hold cleared from Counter' : 'Manual kitchen hold from Counter',
+                })
+              }
+              className={`px-2 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer border ${
+                order.kitchenHold
+                  ? 'bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                  : 'bg-stone-500/15 text-[var(--ds-text)] border-[var(--ds-border)]'
+              }`}
+            >
+              {order.kitchenHold ? 'Resume Auto' : 'Hold'}
+            </button>
             {(order.automationException === 'KITCHEN_PRINTER_OFFLINE' ||
               order.automationException === 'KITCHEN_TICKET_FAILED' ||
-              order.lastPrintStatus === 'failed') && (
+              effectivePrintStatus === 'failed') && (
               <button
                 type="button"
                 onClick={async () => {
                   const ok = await triggerSlipPrint(order, 'kitchen', true);
+                  const honest = lastHonestPrintResultRef.current.get(docId) || (ok ? 'sent_to_rawbt' : 'failed');
                   await callCounterAutomationOverride(docId, 'report_print_result', {
-                    printStatus: ok ? 'printed' : 'failed',
+                    printStatus: honest,
                     note: 'Manual retry from Counter',
                   });
                 }}
@@ -4174,10 +4348,33 @@ export const CounterApp: React.FC<{
 
               {/* Appearance Theme */}
               <div>
-                <div className={`text-[11px] font-semibold mb-1.5 ${ui.muted}`}>
+                <div className={`text-[11px] font-bold mb-1.5 ${ui.muted}`}>
                   Appearance Theme
                 </div>
-                <ThemeSegmentedControl className="w-full" />
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-[var(--ds-radius-control)] border bg-[var(--ds-surface-elevated)] border-[var(--ds-border)]">
+                  <button
+                    type="button"
+                    onClick={() => setThemeMode('dark')}
+                    className={`py-2 rounded-md text-xs font-semibold cursor-pointer ${
+                      themeMode === 'dark'
+                        ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)]'
+                        : `${ui.muted} hover:text-[var(--ds-text)]`
+                    }`}
+                  >
+                    Dark
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setThemeMode('light')}
+                    className={`py-2 rounded-md text-xs font-semibold cursor-pointer ${
+                      themeMode === 'light'
+                        ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)]'
+                        : `${ui.muted} hover:text-[var(--ds-text)]`
+                    }`}
+                  >
+                    Light
+                  </button>
+                </div>
               </div>
 
               {/* Actions */}

@@ -891,10 +891,17 @@ export interface OrderRecord {
   orderSource?: string;
   automationState?: string;
   autoAcceptedAt?: string;
+  acceptanceMode?: 'auto' | 'manual';
+  acceptanceDueAt?: string;
   kitchenPrintedAt?: string;
+  printStatus?: 'pending' | 'queued' | 'printing' | 'sent_to_rawbt' | 'printed' | 'failed';
+  kitchenHold?: boolean;
+  kitchenHoldReason?: string;
   prepStartedAt?: string;
+  prepDueAt?: string;
   prepTargetMinutes?: number;
   prepExtendedMinutes?: number;
+  menuPrepBreakdown?: Record<string, unknown>;
   automationException?: string;
   riderDispatchAttempts?: number;
   paymentState?: PaymentLifecycleState;
@@ -955,6 +962,7 @@ export interface OrderRecord {
   deletedAt?: string;
   deletedBy?: string;
   deleteReason?: string;
+  supabaseId?: string;
   revision?: number;
   createdBy?: string;
   createdAt: string;
@@ -1178,6 +1186,7 @@ export interface RiderAssignment {
   orderId: string;
   orderNumber: string;
   riderId: string;
+  riderDocId?: string;
   riderName: string;
   riderPhone: string;
   customerName?: string;
