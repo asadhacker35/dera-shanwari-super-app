@@ -59,7 +59,11 @@ export const BackendHealthView: React.FC = () => {
   }, []);
 
   const handleRepair = async () => {
-    if (orphanPlan.tablesToFree.length === 0 && orphanPlan.tablesToRelink.length === 0) {
+    if (
+      orphanPlan.tablesToFree.length === 0 &&
+      orphanPlan.tablesToRelink.length === 0 &&
+      orphanPlan.tablesToSyncGuests.length === 0
+    ) {
       pushToast('success', 'All dining tables are already cleanly synchronized.');
       return;
     }
@@ -86,9 +90,16 @@ export const BackendHealthView: React.FC = () => {
           updatedAt: nowIso,
         });
       }
+      for (const g of orphanPlan.tablesToSyncGuests) {
+        await safeUpdateDoc('tables', g.table.id, {
+          guestCount: g.expectedGuests,
+          updatedBy: actor,
+          updatedAt: nowIso,
+        });
+      }
       pushToast(
         'success',
-        `Table repair complete: ${orphanPlan.tablesToFree.length} orphan(s) freed, ${orphanPlan.tablesToRelink.length} table(s) relinked.`,
+        `Table repair complete: ${orphanPlan.tablesToFree.length} freed, ${orphanPlan.tablesToRelink.length} relinked, ${orphanPlan.tablesToSyncGuests.length} guest count synced.`,
       );
       await runProbe();
     } catch (err) {

@@ -40,6 +40,14 @@ export default defineConfig(({mode}) => {
             fs.copyFileSync(distIndex, path.resolve(distDir, '404.html'));
             fs.writeFileSync(path.resolve(distDir, '.nojekyll'), '');
           }
+          const distDownloads = path.resolve(distDir, 'downloads');
+          if (fs.existsSync(distDownloads)) {
+            for (const entry of fs.readdirSync(distDownloads)) {
+              if (entry.toLowerCase().endsWith('.zip')) {
+                fs.rmSync(path.resolve(distDownloads, entry), {force: true});
+              }
+            }
+          }
         },
       },
     ],

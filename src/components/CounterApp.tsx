@@ -3533,7 +3533,7 @@ export const CounterApp: React.FC<{
               lowerMsg.includes('no document to update') ||
               lowerMsg.includes('not-found')
             ) {
-              void safeUpdateDoc('tables', tbl.id, clearedPatch).catch(() => {});
+              await safeUpdateDoc('tables', tbl.id, clearedPatch).catch(() => {});
               pushToast('info', `${tbl.label || `Table T${tbl.number}`} cleared — linked order was already closed.`);
               return;
             }
@@ -3541,7 +3541,7 @@ export const CounterApp: React.FC<{
             throw new Error(res.message || 'Could not settle table bill.');
           }
           // Guarantee backend table doc is cleared to free even if payment endpoint returned early
-          void safeUpdateDoc('tables', tbl.id, clearedPatch).catch(() => {});
+          await safeUpdateDoc('tables', tbl.id, clearedPatch).catch(() => {});
           if (res.offlineQueued) {
             pushToast('info', `${tbl.label || `Table T${tbl.number}`} saved offline — will sync automatically.`);
           }

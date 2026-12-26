@@ -3349,14 +3349,51 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           }
         }
 
-        if (order.tableId) {
-          const linkedTable = tables.find((t) => t.id === order.tableId);
-          if (linkedTable && (linkedTable.activeOrderId === orderDocId || linkedTable.activeOrderId === order.id)) {
+        const orderTableId = String(order.tableId || '').trim();
+        const orderTableNumMatch = String(order.tableLabel || '').match(/\d+/);
+        const orderTableNum = orderTableNumMatch ? orderTableNumMatch[0] : '';
+        const linkedTable = tables.find(
+          (t) =>
+            (orderTableId && (t.id === orderTableId || String(t.number) === orderTableId)) ||
+            (orderTableNum && String(t.number) === orderTableNum),
+        );
+        if (linkedTable) {
+          const orderKeys = new Set(extractOrderIdentityKeys(order).concat(orderDocId));
+          const tableOrderRef = String(linkedTable.activeOrderId || '').trim();
+          const shouldFreeTable =
+            !tableOrderRef ||
+            orderKeys.has(tableOrderRef) ||
+            linkedTable.status === 'occupied';
+          if (shouldFreeTable && !orders.some((other) => {
+            const otherId = resolveOrderDocId(other);
+            if (!otherId || orderKeys.has(otherId)) return false;
+            const otherTableRef = String(other.tableId || '').trim();
+            const otherTableNumMatch = String(other.tableLabel || '').match(/\d+/);
+            const otherTableNum = otherTableNumMatch ? otherTableNumMatch[0] : '';
+            const sameTable =
+              otherTableRef === linkedTable.id ||
+              (otherTableRef && otherTableRef === String(linkedTable.number)) ||
+              (otherTableNum && otherTableNum === String(linkedTable.number));
+            const s = String(other.status || '').toLowerCase();
+            const terminal = s === 'completed' || s === 'cancelled' || s === 'delivered' || other.bumpedIncomplete;
+            return sameTable && !terminal;
+          })) {
+            const guardUntil = Date.now() + 45_000;
+            freedTableGuardsRef.current.set(linkedTable.id, {orderIds: orderKeys, expiresAt: guardUntil});
+            applyOptimisticMutation('tables', linkedTable.id, 'update', {
+              status: 'free',
+              guestCount: 0,
+              activeOrderId: '',
+              occupiedSince: '',
+              serverName: '',
+              updatedAt: nowIso,
+            });
             cleanupTasks.push(
-              safeUpdateDoc('tables', order.tableId, {
+              safeUpdateDoc('tables', linkedTable.id, {
                 status: 'free',
                 guestCount: 0,
                 activeOrderId: '',
+                occupiedSince: '',
                 serverName: '',
                 updatedAt: nowIso,
               }).catch(() => {}),
@@ -7082,6 +7119,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           status: 'free',
           guestCount: 0,
           activeOrderId: '',
+          occupiedSince: '',
           serverName: '',
           updatedAt: nowIso,
         }).catch(() => {});

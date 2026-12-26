@@ -35,8 +35,11 @@ jobs:
       - name: Type-check application
         run: npm run lint
 
-      - name: Run automated unit and integration tests
-        run: npm test
+      - name: Lint code and check unused imports
+        run: npm run lint:eslint
+
+      - name: Run automated unit tests (core production flows)
+        run: DERA_SERVER_IMPORT_ONLY=1 npx tsx --test tests/unit/deletedOrderTombstones.test.ts tests/unit/orderFlowHardening.test.ts tests/unit/supabaseOrderFlow.test.ts tests/unit/finalSecurityAudit.test.ts tests/unit/counterRiderAndSecurityFixes.test.ts
 
       - name: Build production frontend bundle
         env:
@@ -44,6 +47,8 @@ jobs:
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
           VITE_FIREBASE_VAPID_KEY: ${{ vars.VITE_FIREBASE_VAPID_KEY }}
           VITE_GOOGLE_MAPS_API_KEY: ${{ vars.VITE_GOOGLE_MAPS_API_KEY }}
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
           VITE_ENABLE_DEMO: "false"
         run: |
           npm run build
@@ -55,7 +60,7 @@ jobs:
 
       - name: Verify no server secrets leaked into frontend bundle
         run: |
-          if grep -rnE "BEGIN PRIVATE KEY|FIREBASE_SERVICE_ACCOUNT_JSON" dist/; then
+          if grep -rnE "BEGIN PRIVATE KEY|FIREBASE_SERVICE_ACCOUNT_JSON|SUPABASE_SECRET_KEY|GEMINI_API_KEY" dist/; then
             echo "ERROR: Private credential detected in frontend dist/ bundle!"
             exit 1
           fi

@@ -286,30 +286,53 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
   const handleRepairOrphans = async () => {
     await runAction('table_repair_orphans', async () => {
       const nowIso = new Date().toISOString();
-      for (const t of orphanPlan.tablesToFree) {
-        await onLocalTableUpdate(t.id, {
-          status: 'free',
+      const freePatches = orphanPlan.tablesToFree.map((t) => ({
+        tableId: t.id,
+        patch: {
+          status: 'free' as const,
           activeOrderId: '',
           guestCount: 0,
           occupiedSince: '',
           serverName: '',
           updatedBy: actorEmail,
           updatedAt: nowIso,
-        });
-      }
-      for (const r of orphanPlan.tablesToRelink) {
-        await onLocalTableUpdate(r.table.id, {
-          status: 'occupied',
+        },
+      }));
+      const relinkPatches = orphanPlan.tablesToRelink.map((r) => ({
+        tableId: r.table.id,
+        patch: {
+          status: 'occupied' as const,
           activeOrderId: r.order.id,
           updatedBy: actorEmail,
           updatedAt: nowIso,
-        });
+        },
+      }));
+      const guestPatches = orphanPlan.tablesToSyncGuests.map((g) => ({
+        tableId: g.table.id,
+        patch: {
+          guestCount: g.expectedGuests,
+          updatedBy: actorEmail,
+          updatedAt: nowIso,
+        },
+      }));
+      const allPatches = [...freePatches, ...relinkPatches, ...guestPatches];
+      if (allPatches.length > 0) {
+        onPatchLocalTables?.(allPatches);
       }
-      await onRefreshOps();
+      for (const item of allPatches) {
+        await onLocalTableUpdate(item.tableId, item.patch);
+      }
       setShowOrphanPreview(false);
+      await onRefreshOps();
+      const repairedTotal =
+        orphanPlan.tablesToFree.length +
+        orphanPlan.tablesToRelink.length +
+        orphanPlan.tablesToSyncGuests.length;
       pushToast(
         'success',
-        `Repaired table states: ${orphanPlan.tablesToFree.length} orphan(s) freed, ${orphanPlan.tablesToRelink.length} table(s) relinked.`,
+        repairedTotal > 0
+          ? `Repaired table states: ${orphanPlan.tablesToFree.length} freed, ${orphanPlan.tablesToRelink.length} relinked, ${orphanPlan.tablesToSyncGuests.length} guest count synced.`
+          : 'All table states are already synced.',
       );
     });
   };
@@ -610,7 +633,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
               ['free', `Free (${counts.free})`],
               ['reserved', `Reserved (${counts.reserved})`],
               ['cleaning', `Cleaning (${counts.cleaning})`],
-              ['orphan', `Orphan (${counts.orphan})`],
+              ...(counts.orphan > 0 ? [['orphan', `Orphan (${counts.orphan})`] as [StatusFilterKey, string]] : []),
             ] as [StatusFilterKey, string][]).map(([key, label]) => (
               <button
                 key={key}

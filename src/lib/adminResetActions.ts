@@ -151,6 +151,28 @@ export async function deleteAllOrdersAndHistoryInFirestore(): Promise<ResetOpera
   const t = await deleteCollectionDocuments('publicOrderTracking');
   const k = await deleteCollectionDocuments('khataTransactions');
   const h = await deleteCollectionDocuments('heldSales');
+  const tablesSnap = await getDocs(collection(db, 'tables')).catch(() => null);
+  if (tablesSnap && !tablesSnap.empty) {
+    const nowIso = new Date().toISOString();
+    const occupiedTables = tablesSnap.docs.filter((d) => {
+      const data = d.data() as Record<string, unknown>;
+      return data.status === 'occupied' || Boolean(data.activeOrderId);
+    });
+    for (const chunk of chunkItems(occupiedTables, 400)) {
+      const batch = writeBatch(db);
+      for (const tblDoc of chunk) {
+        batch.update(doc(db, 'tables', tblDoc.id), {
+          status: 'free',
+          activeOrderId: '',
+          guestCount: 0,
+          occupiedSince: '',
+          serverName: '',
+          updatedAt: nowIso,
+        });
+      }
+      await batch.commit().catch(() => {});
+    }
+  }
   await clearAdminOrderCache().catch(() => {});
   return {
     deletedCount: o.deleted + t.deleted + k.deleted + h.deleted,
@@ -162,6 +184,7 @@ export async function deleteAllOrdersAndHistoryInFirestore(): Promise<ResetOpera
 export async function deleteOrdersByIds(orderDocIds: readonly string[]): Promise<number> {
   if (orderDocIds.length === 0) return 0;
   recordDeletedOrderTombstones(orderDocIds);
+  const deletedSet = new Set(orderDocIds.map((id) => String(id || '').trim()).filter(Boolean));
   let deleted = 0;
   for (const chunk of chunkItems(orderDocIds, 200)) {
     const batch = writeBatch(db);
@@ -172,6 +195,29 @@ export async function deleteOrdersByIds(orderDocIds: readonly string[]): Promise
     await batch.commit();
     await Promise.allSettled(chunk.map((id) => sqlDeleteOrder(id)));
     deleted += chunk.length;
+  }
+  const tablesSnap = await getDocs(collection(db, 'tables')).catch(() => null);
+  if (tablesSnap && !tablesSnap.empty) {
+    const nowIso = new Date().toISOString();
+    const staleTables = tablesSnap.docs.filter((d) => {
+      const data = d.data() as Record<string, unknown>;
+      const activeId = String(data.activeOrderId || '').trim();
+      return Boolean(activeId && deletedSet.has(activeId));
+    });
+    for (const chunk of chunkItems(staleTables, 400)) {
+      const batch = writeBatch(db);
+      for (const tblDoc of chunk) {
+        batch.update(doc(db, 'tables', tblDoc.id), {
+          status: 'free',
+          activeOrderId: '',
+          guestCount: 0,
+          occupiedSince: '',
+          serverName: '',
+          updatedAt: nowIso,
+        });
+      }
+      await batch.commit().catch(() => {});
+    }
   }
   return deleted;
 }

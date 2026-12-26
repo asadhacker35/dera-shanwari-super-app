@@ -373,7 +373,7 @@ export async function fetchPortalPushStatus(params: {
     } else if (!data.fcmPushConfigured) {
       reason =
         data.fcmConfigReason ||
-        'Push notification server credentials (FIREBASE_SERVICE_ACCOUNT_JSON) are not configured on the running backend server.';
+        'Push notification server credentials are not configured on the running backend server.';
     }
 
     return {

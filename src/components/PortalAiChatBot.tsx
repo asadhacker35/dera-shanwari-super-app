@@ -33,6 +33,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { auth } from '../firebase';
+import { safeApiJsonFetch } from '../lib/apiClient';
 import { DS_EASE, DS_SPRING_SNAPPY } from './ui';
 import { resolveDishDisplayImage, resolveDishFallbackImage } from '../lib/dishAssets';
 import { formatPkr } from '../lib/format';
@@ -491,9 +492,15 @@ export const PortalAiChatBot: React.FC<PortalAiChatBotProps> = ({
         const headers = await getOptionalAuthHeaders();
         const controller = new AbortController();
         const clientTimer = window.setTimeout(() => controller.abort(), 20000);
-        let resp: Response;
+        let apiRes;
         try {
-          resp = await fetch('/api/ai/portal-chat', {
+          apiRes = await safeApiJsonFetch<{
+            reply?: string;
+            actions?: unknown[];
+            recommendedDishNames?: unknown[];
+            showCheckoutSummary?: boolean;
+            error?: string;
+          }>('/api/ai/portal-chat', {
             method: 'POST',
             headers,
             signal: controller.signal,
@@ -510,16 +517,9 @@ export const PortalAiChatBot: React.FC<PortalAiChatBotProps> = ({
           window.clearTimeout(clientTimer);
         }
 
-        const data = (await resp.json().catch(() => ({}))) as {
-          reply?: string;
-          actions?: unknown[];
-          recommendedDishNames?: unknown[];
-          showCheckoutSummary?: boolean;
-          error?: string;
-        };
-
-        if (!resp.ok || !data.reply) {
-          throw new Error(data.error || `Request failed (${resp.status}).`);
+        const data = apiRes.data || {};
+        if (!apiRes.ok || !data.reply) {
+          throw new Error(apiRes.error || data.error || 'Unable to reach AI assistant.');
         }
 
         const safeActions = filterAllowedAgentActions(portal, data.actions);
@@ -636,19 +636,22 @@ export const PortalAiChatBot: React.FC<PortalAiChatBotProps> = ({
           try {
             const audioBase64 = await blobToBase64(blob);
             const headers = await getOptionalAuthHeaders();
-            const resp = await fetch('/api/ai/portal-transcribe', {
-              method: 'POST',
-              headers,
-              body: JSON.stringify({
-                audioBase64,
-                mimeType: blob.type || 'audio/webm',
-                languageHint: language,
-                portal,
-              }),
-            });
-            const data = (await resp.json().catch(() => ({}))) as { text?: string; error?: string };
-            if (!resp.ok || !data.text) {
-              throw new Error(data.error || 'Could not transcribe audio.');
+            const apiRes = await safeApiJsonFetch<{ text?: string; error?: string }>(
+              '/api/ai/portal-transcribe',
+              {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                  audioBase64,
+                  mimeType: blob.type || 'audio/webm',
+                  languageHint: language,
+                  portal,
+                }),
+              },
+            );
+            const data = apiRes.data || {};
+            if (!apiRes.ok || !data.text) {
+              throw new Error(apiRes.error || data.error || 'Could not transcribe audio.');
             }
             await sendMessage(data.text);
           } catch (err) {
@@ -724,18 +727,18 @@ export const PortalAiChatBot: React.FC<PortalAiChatBotProps> = ({
     setWatchdogErrors(latestErrors);
     try {
       const headers = await getOptionalAuthHeaders();
-      const resp = await fetch('/api/ai/watchdog-diagnose', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ errors: latestErrors, language }),
-      });
-      const data = (await resp.json().catch(() => ({}))) as {
+      const apiRes = await safeApiJsonFetch<{
         healthStatus?: string;
         diagnosis?: string;
         serverChecks?: Record<string, unknown>;
         error?: string;
-      };
-      if (!resp.ok) throw new Error(data.error || 'Watchdog check failed.');
+      }>('/api/ai/watchdog-diagnose', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ errors: latestErrors, language }),
+      });
+      const data = apiRes.data || {};
+      if (!apiRes.ok) throw new Error(apiRes.error || data.error || 'Watchdog check failed.');
       setWatchdogResult({
         healthStatus: data.healthStatus || 'healthy',
         diagnosis: data.diagnosis || 'System healthy.',

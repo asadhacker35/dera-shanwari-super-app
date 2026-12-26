@@ -142,6 +142,9 @@ export function isAllowedCorsOrigin(origin?: string): boolean {
 }
 
 app.use((req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=(self)');
   const origin = req.headers.origin;
   if (origin && isAllowedCorsOrigin(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
@@ -4033,6 +4036,17 @@ app.post('/api/ai/portal-transcribe', async (req: Request, res: Response) => {
       portal?: string;
     };
 
+    const normalizedPortal = String(portal || 'customer').toLowerCase().trim();
+    if (normalizedPortal !== 'customer') {
+      await new Promise<void>((resolve, reject) => {
+        verifyFirebaseIdToken(req, res, (err?: unknown) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+      if (res.headersSent) return;
+    }
+
     if (!audioBase64 || typeof audioBase64 !== 'string' || audioBase64.length < 32) {
       res.status(400).json({error: 'Audio recording data is required.'});
       return;
@@ -4260,8 +4274,8 @@ app.post('/api/ai/portal-chat', async (req: Request, res: Response) => {
       return;
     }
 
-    // Require verified Firebase Auth for Admin Intelligence portal
-    if (portal === 'admin') {
+    // Require verified Firebase Auth for all staff portals (admin, counter, waiter, rider)
+    if (portal !== 'customer') {
       await new Promise<void>((resolve, reject) => {
         verifyFirebaseIdToken(req, res, (err?: unknown) => {
           if (err) reject(err);
