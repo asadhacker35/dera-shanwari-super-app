@@ -218,8 +218,8 @@ test('Unified portals preserve strict security invariants and avoid competing SW
   // Counter POS Command Desk theme & Busy Table actions (unified in CounterTablesPanel)
   const tablesPanelSrc = readProjectFile('src/components/CounterTablesPanel.tsx');
   const counterCombined = `${counterSrc}\n${tablesPanelSrc}`;
-  assert.match(counterSrc, /Dark(?: Glass)?/);
-  assert.match(counterSrc, /Light(?: Glass)?/);
+  assert.match(counterSrc, /Dark(?: Glass)?|ThemeSegmentedControl/);
+  assert.match(counterSrc, /Light(?: Glass)?|ThemeSegmentedControl/);
   assert.match(counterCombined, /\+ Add Items|Add Items/);
   assert.match(counterCombined, /Kitchen Print|Kitchen KOT/);
   assert.match(counterCombined, /Print Bill/);

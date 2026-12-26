@@ -1894,7 +1894,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         <div className="w-full max-w-md mx-auto flex items-center justify-between gap-3 pt-1">
           <PortalExitButton onClick={onBackToCustomer || onOpenCustomerMenu} compact />
           <ThemeToggleButton
-            defaultMode="light"
+            defaultMode="dark"
             className="ds-glass-btn inline-flex items-center justify-center w-9 h-9 rounded-xl text-[var(--ds-text)] cursor-pointer shrink-0"
           />
         </div>
@@ -2289,7 +2289,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <ThemeToggleButton
-              defaultMode="light"
+              defaultMode="dark"
               className="ds-glass-btn inline-flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-xl text-[var(--ds-text)] cursor-pointer shrink-0"
             />
             <button
@@ -2652,7 +2652,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 className={`flex-1 sm:flex-initial min-h-[42px] px-4 rounded-xl text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer border transition disabled:opacity-60 ${
                   isLiveSharing
                     ? 'bg-[#059669] text-white border-[#10B981]'
-                    : 'bg-[#E64A19] text-white border-[#F97316] hover:bg-[#D84315]'
+                    : 'bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] border-[var(--ds-accent)] hover:brightness-105'
                 }`}
               >
                 <Navigation className="w-4 h-4" />
@@ -2883,7 +2883,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                       onClick={() =>
                         void handleTransitionStatus(selectedAssignment, 'picked_up')
                       }
-                      className="w-full min-h-[54px] rounded-xl bg-[#E64A19] hover:bg-[#D84315] text-white font-black text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 active:scale-[0.98]"
+                      className="w-full min-h-[52px] rounded-[var(--ds-radius-control)] bg-[var(--ds-accent)] hover:brightness-105 text-[var(--ds-accent-ink)] font-bold text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 active:scale-[0.99]"
                     >
                       <Truck className="w-5 h-5" />
                       <span>Accept &amp; Pick Up (On The Way)</span>

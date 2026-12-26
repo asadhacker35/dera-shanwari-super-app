@@ -974,7 +974,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 animate={{opacity: 1}}
                 exit={{opacity: 0}}
                 transition={{duration: 0.18}}
-                className="fixed inset-0 bg-slate-950/60 backdrop-blur-[2px]"
+                className="fixed inset-0 bg-black/65"
                 onClick={() => setMobileNavOpen(false)}
               />
               <motion.aside
@@ -1112,8 +1112,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               )}
 
               <ThemeToggleButton
-                defaultMode="light"
-                className="ds-glass-btn inline-flex items-center justify-center w-8 h-8 rounded-lg transition cursor-pointer shrink-0 text-[var(--ds-text)] dark:text-amber-300"
+                defaultMode="dark"
+                className="ds-glass-btn inline-flex items-center justify-center w-8 h-8 rounded-lg transition cursor-pointer shrink-0 text-[var(--ds-text)]"
               />
 
               <button
@@ -1441,7 +1441,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                   <motion.span
                     layoutId="admin-mobile-nav-active"
                     transition={DS_SPRING_SNAPPY}
-                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[#E64A19] dark:bg-[#F97316]"
+                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[var(--ds-accent)]"
                   />
                 )}
                 <span className="relative">
@@ -1478,7 +1478,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               <motion.span
                 layoutId="admin-mobile-nav-active"
                 transition={DS_SPRING_SNAPPY}
-                className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[#E64A19] dark:bg-[#F97316]"
+                className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[var(--ds-accent)]"
               />
             )}
             <Sparkles className="w-5 h-5" />
@@ -1505,7 +1505,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                   <motion.span
                     layoutId="admin-mobile-nav-active"
                     transition={DS_SPRING_SNAPPY}
-                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[#E64A19] dark:bg-[#F97316]"
+                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[var(--ds-accent)]"
                   />
                 )}
                 <span className="relative">

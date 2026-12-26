@@ -2951,10 +2951,10 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
 
       {/* Cart Line Items */}
       {cartLines.length === 0 ? (
-        <div className="rounded-2xl bg-gradient-to-br from-orange-50/70 to-amber-50/50 border border-orange-100 p-5 text-center space-y-1.5">
-          <ShoppingBag className="w-7 h-7 text-orange-400 mx-auto" />
-          <div className="text-sm font-semibold text-stone-800">Your cart is empty</div>
-          <p className="text-xs text-stone-500">Add Karahi, BBQ, Biryani, Fast Food, or Daily Offers to start ordering.</p>
+        <div className="rounded-xl bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] p-5 text-center space-y-1.5">
+          <ShoppingBag className="w-7 h-7 text-[var(--ds-accent-text)] mx-auto" />
+          <div className="text-sm font-semibold text-[var(--ds-text)]">Your cart is empty</div>
+          <p className="text-xs text-[var(--ds-text-muted)]">Add Karahi, BBQ, Biryani, Fast Food, or Daily Offers to start ordering.</p>
         </div>
       ) : (
         <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
@@ -3584,7 +3584,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
           type="button"
           onClick={() => void handlePlaceOrder()}
           disabled={submitting || cartLines.length === 0}
-          className="w-full min-h-[50px] px-5 py-3 rounded-2xl bg-gradient-to-r from-[#EA580C] to-[#DC2626] hover:from-[#DC4D07] hover:to-[#B91C1C] disabled:opacity-50 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-orange-600/20 active:scale-[0.99] transition cursor-pointer"
+          className="w-full min-h-[50px] px-5 py-3 rounded-[var(--ds-radius-control)] bg-[var(--ds-accent)] hover:brightness-105 disabled:opacity-50 text-[var(--ds-accent-ink)] font-bold text-sm flex items-center justify-center gap-2 active:scale-[0.99] transition cursor-pointer"
         >
           {submitting ? (
             <>
@@ -3624,10 +3624,10 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
   );
 
   return (
-    <div className="customer-surface min-h-screen bg-[radial-gradient(circle_at_top_left,#FFF0E5_0%,#FFFDFB_48%,#EEFBF5_100%)] text-stone-900 pb-28 lg:pb-12 overflow-x-clip transition-colors duration-200">
+    <div className="customer-surface min-h-screen bg-[var(--ds-bg)] text-[var(--ds-text)] pb-28 lg:pb-12 overflow-x-clip transition-colors duration-150">
       {/* Clean Minimal Restaurant Header */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-stone-200/70">
-        <div className="max-w-7xl mx-auto px-3.5 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-3">
+      <header className="sticky top-0 z-30 bg-[var(--ds-bg-secondary)] border-b border-[var(--ds-border)]">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-3">
           {/* Zone 1: Brand Logo & Full Restaurant Name */}
           <div className="min-w-0 flex items-center gap-2.5">
             <button
@@ -3646,16 +3646,16 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                     target.src = './branding/customer/customer-logo-original.png';
                   }
                 }}
-                className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg object-cover border border-stone-200 bg-stone-950 shrink-0"
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg object-cover border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] shrink-0"
               />
-              <span className="text-base sm:text-lg font-extrabold tracking-tight text-stone-950 truncate font-display">
+              <span className="text-sm sm:text-lg font-bold tracking-tight text-[var(--ds-text)] truncate font-display">
                 {settings.name || 'Dera Shanwari'}
               </span>
             </button>
             {!isOnline && (
               <span
                 data-testid="customer-connectivity-badge"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-50 border-amber-300 text-amber-800 shrink-0"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-[var(--ds-warning-bg)] border-[var(--ds-warning)]/40 text-[var(--ds-warning)] shrink-0"
                 title="Offline · Using saved menu"
               >
                 <WifiOff className="w-3 h-3" />
@@ -3665,14 +3665,14 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
           </div>
 
           {/* Zone 2: Desktop Navigation (Public Customer Tabs Only — No Staff Links) */}
-          <nav className="hidden lg:flex items-center gap-6 text-sm font-semibold text-stone-600">
+          <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-[var(--ds-text-secondary)]">
             <button
               type="button"
               onClick={() => setView('home')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer ${
                 view === 'home'
-                  ? 'text-stone-950 border-orange-600'
-                  : 'border-transparent hover:text-stone-950'
+                  ? 'text-[var(--ds-text)] border-[var(--ds-accent)] font-semibold'
+                  : 'border-transparent hover:text-[var(--ds-text)]'
               }`}
             >
               Menu
@@ -3683,11 +3683,11 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               onClick={() => setView('ai_chat')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer inline-flex items-center gap-1.5 ${
                 view === 'ai_chat'
-                  ? 'text-amber-700 border-amber-500 font-bold'
-                  : 'border-transparent hover:text-stone-950'
+                  ? 'text-[var(--ds-accent-text)] border-[var(--ds-accent)] font-semibold'
+                  : 'border-transparent hover:text-[var(--ds-text)]'
               }`}
             >
-              <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+              <Sparkles className="w-3.5 h-3.5 text-[var(--ds-accent-text)]" />
               <span>AI Chat</span>
             </button>
             <button
@@ -3695,13 +3695,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               onClick={() => setView('offers')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer inline-flex items-center gap-1.5 ${
                 view === 'offers'
-                  ? 'text-stone-950 border-orange-600'
-                  : 'border-transparent hover:text-stone-950'
+                  ? 'text-[var(--ds-text)] border-[var(--ds-accent)] font-semibold'
+                  : 'border-transparent hover:text-[var(--ds-text)]'
               }`}
             >
               <span>Offers</span>
               {activeValidOffers.length > 0 && (
-                <span className="px-1.5 py-0.5 rounded-full bg-orange-600 text-white text-[10px] font-bold leading-none">
+                <span className="px-1.5 py-0.5 rounded-full bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] text-[10px] font-bold leading-none tabular-nums">
                   {activeValidOffers.length}
                 </span>
               )}
@@ -3711,8 +3711,8 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               onClick={() => setView('favorites')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer ${
                 view === 'favorites'
-                  ? 'text-stone-950 border-orange-600'
-                  : 'border-transparent hover:text-stone-950'
+                  ? 'text-[var(--ds-text)] border-[var(--ds-accent)] font-semibold'
+                  : 'border-transparent hover:text-[var(--ds-text)]'
               }`}
             >
               Favorites{favorites.length > 0 ? ` (${favorites.length})` : ''}
@@ -3722,8 +3722,8 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               onClick={() => setView('track')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer ${
                 view === 'track'
-                  ? 'text-stone-950 border-orange-600'
-                  : 'border-transparent hover:text-stone-950'
+                  ? 'text-[var(--ds-text)] border-[var(--ds-accent)] font-semibold'
+                  : 'border-transparent hover:text-[var(--ds-text)]'
               }`}
             >
               Orders
@@ -3733,8 +3733,8 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               onClick={() => setView('settings')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer ${
                 view === 'settings'
-                  ? 'text-stone-950 border-orange-600'
-                  : 'border-transparent hover:text-stone-950'
+                  ? 'text-[var(--ds-text)] border-[var(--ds-accent)] font-semibold'
+                  : 'border-transparent hover:text-[var(--ds-text)]'
               }`}
             >
               Settings
@@ -3753,10 +3753,10 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                     : 'Enable Order & Offer alerts'
                 }
                 aria-label="Enable order and offer notifications"
-                className={`p-2 rounded-xl border cursor-pointer transition shrink-0 ${
+                className={`p-2 rounded-lg border cursor-pointer transition shrink-0 ${
                   customerNotifPerm === 'granted'
-                    ? 'bg-emerald-50 border-emerald-300 text-emerald-700 hover:bg-emerald-100'
-                    : 'bg-amber-50 border-amber-300 text-amber-700 hover:bg-amber-100'
+                    ? 'bg-[var(--ds-success-bg)] border-[var(--ds-success)]/35 text-[var(--ds-success)]'
+                    : 'bg-[var(--ds-surface-elevated)] border-[var(--ds-border)] text-[var(--ds-text-muted)] hover:text-[var(--ds-text)]'
                 }`}
               >
                 {customerNotifPerm === 'granted' ? (
@@ -3766,13 +3766,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                 )}
               </button>
             )}
-            <ThemeToggleButton defaultMode="light" />
+            <ThemeToggleButton defaultMode="dark" />
             <motion.button
               type="button"
-              whileTap={{scale: 0.94}}
+              whileTap={{scale: 0.96}}
               transition={DS_SPRING_SNAPPY}
               onClick={() => setView('cart')}
-              className="px-3 sm:px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-xs cursor-pointer tabular-nums transition"
+              className="px-3 sm:px-4 py-2 rounded-lg bg-[var(--ds-accent)] hover:brightness-105 text-[var(--ds-accent-ink)] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer tabular-nums transition"
             >
               <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
               <motion.span
@@ -4264,7 +4264,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                           <button
                             type="button"
                             onClick={() => handleAddOfferToCart(offer, 1)}
-                            className="w-full min-h-[46px] px-4 rounded-2xl bg-gradient-to-r from-[#EA580C] to-[#DC2626] hover:from-[#DC4D07] hover:to-[#B91C1C] text-white text-xs sm:text-sm font-extrabold shadow-md shadow-orange-600/20 flex items-center justify-center gap-2 cursor-pointer transition active:scale-[0.99]"
+                            className="w-full min-h-[46px] px-4 rounded-2xl bg-[var(--ds-accent)] hover:brightness-105 text-[var(--ds-accent-ink)] text-xs sm:text-sm font-extrabold shadow-md shadow-orange-600/20 flex items-center justify-center gap-2 cursor-pointer transition active:scale-[0.99]"
                           >
                             <ShoppingBag className="w-4 h-4" />
                             <span>Add Offer to Cart · {formatPkr(offer.discountedPricePkr)}</span>
@@ -4746,7 +4746,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
 
                   {/* Delivered Order Review System (Item + Rider + WhatsApp Review) */}
                   {(trackedStatus === 'delivered' || trackedStatus === 'completed') && (
-                    <div className="rounded-3xl bg-gradient-to-br from-amber-50 via-orange-50/70 to-emerald-50/70 border border-amber-200 p-5 space-y-4">
+                    <div className="rounded-xl bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] p-5 space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <div className="text-xs font-extrabold uppercase tracking-wider text-orange-700">
@@ -5357,10 +5357,10 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                         <article
                           key={item.id}
                           onClick={() => openDishModal(item)}
-                          className="rounded-2xl sm:rounded-3xl bg-white/95 border border-stone-200/80 overflow-hidden shadow-[0_10px_28px_-16px_rgba(24,24,27,0.14)] hover:-translate-y-0.5 hover:border-orange-300/70 transition flex flex-col justify-between cursor-pointer group"
+                          className="rounded-2xl bg-[var(--ds-surface)] border border-[var(--ds-border)] overflow-hidden shadow-[var(--ds-shadow)] hover:border-[var(--ds-accent)]/60 transition flex flex-col justify-between cursor-pointer group"
                         >
                           <div>
-                            <div className="aspect-[16/10] sm:aspect-[4/3] bg-gradient-to-br from-orange-50 to-amber-50 relative overflow-hidden">
+                            <div className="aspect-[16/10] sm:aspect-[4/3] bg-[var(--ds-surface-elevated)] relative overflow-hidden">
                               <img
                                 src={imgUrl}
                                 alt={item.name}
@@ -5434,7 +5434,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                               <button
                                 type="button"
                                 onClick={() => openDishModal(item)}
-                                className="min-h-[38px] px-3.5 rounded-full bg-gradient-to-r from-[#EA580C] to-[#DC2626] hover:from-[#DC4D07] hover:to-[#B91C1C] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                                className="min-h-[38px] px-3.5 rounded-full bg-[var(--ds-accent)] hover:brightness-105 text-[var(--ds-accent-ink)] text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
                               >
                                 <span>
                                   {totalDishQty > 0
@@ -5470,7 +5470,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                               <button
                                 type="button"
                                 onClick={() => adjustCart(item.id, 1)}
-                                className="min-h-[38px] px-4 rounded-full bg-gradient-to-r from-[#EA580C] to-[#DC2626] hover:from-[#DC4D07] hover:to-[#B91C1C] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                                className="min-h-[38px] px-4 rounded-full bg-[var(--ds-accent)] hover:brightness-105 text-[var(--ds-accent-ink)] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <Plus className="w-3.5 h-3.5" />
                                 <span>Add</span>
@@ -5601,7 +5601,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                 }`}
               >
                 {tab.activeMatch && (
-                  <span className="absolute top-0 inset-x-5 h-0.5 rounded-full bg-gradient-to-r from-amber-400 to-orange-500" />
+                  <span className="absolute top-0 inset-x-5 h-0.5 rounded-full bg-[var(--ds-accent)]" />
                 )}
                 <span className="relative inline-flex items-center justify-center">
                   <Icon className="w-5 h-5" />
@@ -5679,7 +5679,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-white overflow-hidden shadow-2xl max-h-[90vh] flex flex-col"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="relative aspect-[16/10] bg-gradient-to-br from-orange-50 to-amber-50 shrink-0">
+              <div className="relative aspect-[16/10] bg-[var(--ds-surface-elevated)] shrink-0">
                 <img
                   src={dishImg}
                   alt={selectedDishModal.name}
@@ -5902,7 +5902,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                       addDishSelectionToCart(selectedDishModal, activeVariant, modalQty, chosenExtras);
                       setSelectedDishModal(null);
                     }}
-                    className="flex-1 min-h-[48px] px-4 rounded-2xl bg-gradient-to-r from-[#EA580C] to-[#DC2626] hover:from-[#DC4D07] hover:to-[#B91C1C] text-white text-sm font-extrabold shadow-lg shadow-orange-600/20 flex items-center justify-between gap-2 cursor-pointer tabular-nums"
+                    className="flex-1 min-h-[48px] px-4 rounded-2xl bg-[var(--ds-accent)] hover:brightness-105 text-[var(--ds-accent-ink)] text-sm font-extrabold shadow-lg shadow-orange-600/20 flex items-center justify-between gap-2 cursor-pointer tabular-nums"
                   >
                     <span>Add to Cart</span>
                     <span>{formatPkr(unitPrice * modalQty)}</span>
@@ -6113,7 +6113,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               <button
                 type="submit"
                 disabled={loginSubmitting || deletingProfile}
-                className="flex-1 min-h-[46px] rounded-2xl bg-gradient-to-r from-[#EA580C] to-[#DC2626] text-white font-bold text-sm cursor-pointer disabled:opacity-60"
+                className="flex-1 min-h-[46px] rounded-[var(--ds-radius-control)] bg-[var(--ds-accent)] hover:brightness-105 text-[var(--ds-accent-ink)] font-bold text-sm cursor-pointer disabled:opacity-60"
               >
                 {loginSubmitting ? 'Saving...' : 'Save Profile'}
               </button>

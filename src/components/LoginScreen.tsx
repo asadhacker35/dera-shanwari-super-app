@@ -31,7 +31,7 @@ export const LoginScreen: React.FC<{
     logout,
     settings,
   } = useAdminData();
-  const logoSrc = safeExternalUrl(settings.logoUrl) || './branding/admin/admin-icon-192.png';
+  const logoSrc = './branding/admin/admin-logo.svg';
 
   const envInfo = useMemo(() => {
     if (typeof window === 'undefined') {

@@ -1563,14 +1563,15 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               type="button"
               data-testid="waiter-bell-sound-btn"
               onClick={() => setSoundPickerOpen(true)}
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-400/50 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/25 flex items-center justify-center shrink-0 cursor-pointer"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-[var(--ds-accent-text)] hover:border-[var(--ds-accent)] flex items-center justify-center shrink-0 cursor-pointer"
               title="Custom Order Notification Sound (10 Bells)"
+              aria-label="Notification sound settings"
             >
               <Bell className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
             <ThemeToggleButton
-              defaultMode="light"
-              className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0 transition-colors"
+              defaultMode="dark"
+              className="inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] hover:border-[var(--ds-accent)] cursor-pointer shrink-0 transition-colors"
             />
             {!isInstalled && (isInstallable || isIOS) && (
               <button
@@ -1582,18 +1583,19 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                     setShowIOSInstall(true);
                   }
                 }}
-                className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl bg-[var(--ds-accent-soft)] border border-[var(--ds-accent)]/40 text-[var(--ds-accent-text)] text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                className="hidden sm:flex h-8 sm:h-9 px-2.5 rounded-lg bg-[var(--ds-accent-soft)] border border-[var(--ds-accent)]/40 text-[var(--ds-accent-text)] text-[11px] font-semibold items-center gap-1 cursor-pointer shrink-0"
                 title="Install Waiter App for instant offline launch"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Install</span>
+                <span>Install</span>
               </button>
             )}
             <button
               type="button"
               onClick={() => void openPrinterModal()}
-              className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-[var(--ds-accent)] text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+              className="hidden min-[400px]:flex h-8 sm:h-9 px-2 sm:px-2.5 rounded-lg bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-[var(--ds-text)] hover:border-[var(--ds-accent)] text-[11px] font-semibold items-center gap-1 cursor-pointer shrink-0"
               title="RawBT Printer Settings & Test Print"
+              aria-label="Printer settings"
             >
               <Settings2 className="w-3.5 h-3.5 text-[var(--ds-accent-text)]" />
               <span className="hidden sm:inline">{paperWidth}</span>
@@ -1602,8 +1604,9 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               type="button"
               data-testid="waiter-sync-history-btn"
               onClick={() => setSyncHistoryOpen(true)}
-              className={`h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl border flex items-center justify-center gap-1 shrink-0 text-[11px] font-bold cursor-pointer ${waiterSyncBadge.cls}`}
+              className={`hidden sm:flex h-8 sm:h-9 px-2 sm:px-2.5 rounded-lg border items-center justify-center gap-1 shrink-0 text-[11px] font-semibold cursor-pointer ${waiterSyncBadge.cls}`}
               title={lastSyncError || `${waiterSyncBadge.label} — View Waiter Sync & Print History`}
+              aria-label="Sync and print history"
             >
               {isSyncing ? (
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -1612,7 +1615,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               ) : (
                 <WifiOff className="w-3.5 h-3.5" />
               )}
-              <span className="hidden sm:inline">
+              <span className="hidden md:inline">
                 {pendingSyncCount + pendingBumpCount > 0
                   ? `${waiterSyncBadge.label}`
                   : 'Sync History'}
@@ -1623,7 +1626,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                 type="button"
                 data-testid="waiter-switch-app-btn"
                 onClick={() => setPortalSwitcherOpen(true)}
-                className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-[var(--ds-accent)] flex items-center justify-center shrink-0 cursor-pointer"
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-[var(--ds-text)] hover:border-[var(--ds-accent)] flex items-center justify-center shrink-0 cursor-pointer"
                 title="Customer Menu & Switch App"
                 aria-label="Customer Menu & Switch App"
               >
@@ -1636,8 +1639,9 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                 setConfirmDeleteAccount(false);
                 setProfileModalOpen(true);
               }}
-              className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:border-[var(--ds-accent)] text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+              className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-lg bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-[var(--ds-text)] hover:border-[var(--ds-accent)] text-[11px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
               title="Waiter Profile & Account"
+              aria-label="Waiter Profile and Account"
             >
               <User className="w-3.5 h-3.5 text-[var(--ds-accent-text)]" />
               <span className="hidden sm:inline">Profile</span>
@@ -1645,8 +1649,9 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             <button
               type="button"
               onClick={() => void logout()}
-              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-300 flex items-center justify-center shrink-0 cursor-pointer"
+              className="hidden min-[360px]:flex w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-[var(--ds-text-muted)] hover:text-[var(--ds-danger)] items-center justify-center shrink-0 cursor-pointer"
               title="Sign Out"
+              aria-label="Sign out"
             >
               <LogOut className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
@@ -1674,7 +1679,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             onClick={() => setActiveView('menu')}
             className={`min-h-[44px] px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap active:scale-[0.98] ${
               activeView === 'menu'
-                ? 'bg-[#E64A19] text-white shadow-xs'
+                ? 'bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] shadow-xs'
                 : 'text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
             }`}
           >
@@ -1689,7 +1694,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             onClick={() => setActiveView('tables')}
             className={`min-h-[44px] px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap active:scale-[0.98] ${
               activeView === 'tables'
-                ? 'bg-[#E64A19] text-white shadow-xs'
+                ? 'bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] shadow-xs'
                 : 'text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
             }`}
           >
@@ -1706,7 +1711,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             onClick={() => setActiveView('orders')}
             className={`min-h-[44px] px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap active:scale-[0.98] ${
               activeView === 'orders'
-                ? 'bg-[#E64A19] text-white shadow-xs'
+                ? 'bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] shadow-xs'
                 : 'text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
             }`}
           >
@@ -1732,7 +1737,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             onClick={() => setActiveView('ai_chat')}
             className={`min-h-[44px] px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap active:scale-[0.98] ${
               activeView === 'ai_chat'
-                ? 'bg-[#E64A19] text-white shadow-xs'
+                ? 'bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] shadow-xs'
                 : 'text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
             }`}
           >

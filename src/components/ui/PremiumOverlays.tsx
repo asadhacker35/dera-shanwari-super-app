@@ -54,7 +54,7 @@ export const Modal: React.FC<ModalProps> = ({
             animate="visible"
             exit="exit"
             onClick={onClose}
-            className="absolute inset-0 bg-black/55 backdrop-blur-[2px]"
+            className="absolute inset-0 bg-black/65"
           />
           <motion.div
             variants={modalPanel}
@@ -143,7 +143,7 @@ export const Drawer: React.FC<DrawerProps> = ({
             animate="visible"
             exit="exit"
             onClick={onClose}
-            className="absolute inset-0 bg-black/55 backdrop-blur-[2px]"
+            className="absolute inset-0 bg-black/65"
           />
           <motion.div
             variants={variants}

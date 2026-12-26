@@ -55,6 +55,7 @@ import {
 } from '../lib/fastAuthSession';
 import {PushSetupChecklist} from './staff-ui/PushSetupChecklist';
 import {Skeleton} from '../design';
+import {ThemeSegmentedControl, useThemeMode} from '../design/theme';
 import {
   compareDateDesc,
   formatPkr,
@@ -151,12 +152,10 @@ import {StaffLoginShell} from './staff-ui/StaffLoginShell';
 import {PortalExitButton} from './PortalExitButton';
 import {PrinterSetupPanel} from './PrinterSetupPanel';
 
-type ThemeMode = 'dark' | 'light';
 type PrintMode = 'rawbt' | 'wifi_lan_tcp' | 'browser';
 type PipelineTab = CounterPipelineStage | 'item_counts';
 type BusyPaymentMethod = 'Cash' | 'EasyPaisa' | 'JazzCash';
 
-const THEME_STORAGE_KEY = 'dera_theme_mode_v1';
 const PRINT_MODE_STORAGE_KEY = 'dera_print_mode_v1';
 const CASHIER_STORAGE_KEY = 'dera_active_cashier_v1';
 
@@ -170,16 +169,6 @@ const PIPELINE_TABS: readonly {id: PipelineTab; label: string}[] = [
 ];
 
 const GUEST_PRESETS = [1, 2, 4, 6] as const;
-
-function readInitialTheme(): ThemeMode {
-  try {
-    const saved = localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === 'light' || saved === 'dark') return saved;
-  } catch {
-    // ignore storage errors
-  }
-  return 'light';
-}
 
 function readInitialPrintMode(): PrintMode {
   try {
@@ -279,8 +268,8 @@ export const CounterApp: React.FC<{
     enableSystemNotifications,
   } = useAdminData();
 
-  // Theme & Printer preferences
-  const [themeMode, setThemeMode] = useState<ThemeMode>(readInitialTheme);
+  // Unified Theme & Printer preferences
+  const {theme: themeMode, isDark} = useThemeMode('dark');
   const [printMode, setPrintMode] = useState<PrintMode>(readInitialPrintMode);
   const [paperWidth, setPaperWidth] = useState<'58mm' | '80mm'>(() => getPaperWidthSetting());
   const [rawbtTransport, setRawbtTransport] = useState<RawBtTransportMode>(() => getRawBtTransportSetting());
@@ -409,14 +398,7 @@ export const CounterApp: React.FC<{
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [mobileHeaderMenuOpen]);
 
-  // Sync theme attribute on documentElement for consistent browser chrome
-  useEffect(() => {
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, themeMode);
-    } catch {
-      // ignore
-    }
-  }, [themeMode]);
+  // Theme sync & browser chrome metadata are handled by unified useThemeMode('dark') hook
 
   // Keep operator display name updated from adminProfile once logged in
   useEffect(() => {
@@ -519,27 +501,26 @@ export const CounterApp: React.FC<{
     return () => window.clearInterval(interval);
   }, [isCounterAuthorized, pendingSyncCount, reportDeviceSyncHeartbeat]);
 
-  // Unified Glassmorphism POS Theme Helper Class Map
-  const isDark = themeMode === 'dark';
+  // Unified Enterprise POS Theme Helper Class Map
   const ui = useMemo(
     () => ({
-      canvas: 'staff-portal-root ds-glass-canvas text-[var(--ds-text)]',
+      canvas: 'staff-portal-root bg-[var(--ds-bg)] text-[var(--ds-text)]',
       surface: 'ds-glass-card text-[var(--ds-text)]',
-      elevated: 'bg-[var(--ds-surface-2)] backdrop-blur-md text-[var(--ds-text)]',
+      elevated: 'bg-[var(--ds-surface-elevated)] text-[var(--ds-text)]',
       glass: 'ds-glass-header',
       border: 'border-[var(--ds-border)]',
       muted: 'text-[var(--ds-text-muted)]',
       shadow3d: isDark
-        ? 'shadow-[0_12px_28px_-14px_rgba(0,0,0,0.55)]'
-        : 'shadow-[0_10px_26px_-14px_rgba(15,23,42,0.14)]',
+        ? 'shadow-[0_2px_8px_rgba(0,0,0,0.45)]'
+        : 'shadow-[0_2px_8px_rgba(23,33,43,0.08)]',
       input:
-        'bg-[var(--ds-surface-elevated)] backdrop-blur-md text-[var(--ds-text)] border-[var(--ds-border)] placeholder:text-[var(--ds-text-muted)] focus:border-[var(--ds-accent)]',
+        'bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] border-[var(--ds-border)] placeholder:text-[var(--ds-text-muted)] focus:border-[var(--ds-accent)]',
       neutralBtn:
         'ds-glass-btn text-[var(--ds-text)]',
-      modalBg: 'ds-glass-canvas text-[var(--ds-text)]',
+      modalBg: 'bg-[var(--ds-surface)] text-[var(--ds-text)]',
       paneCard: 'ds-glass-card',
       orderCard: 'ds-glass-card',
-      backdrop: isDark ? 'bg-slate-950/75 backdrop-blur-sm' : 'bg-slate-900/35 backdrop-blur-sm',
+      backdrop: isDark ? 'bg-black/70' : 'bg-black/50',
     }),
     [isDark],
   );
@@ -2251,7 +2232,7 @@ export const CounterApp: React.FC<{
                 <button
                   type="button"
                   onClick={() => handlePipelineTransition(order, 'PREPARING', true)}
-                  className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-[#E64A19] hover:bg-[#D84315] text-white font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer"
+                  className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-[var(--ds-accent)] hover:brightness-105 text-[var(--ds-accent-ink)] font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer"
                 >
                   Start preparing
                 </button>
@@ -2350,7 +2331,7 @@ export const CounterApp: React.FC<{
             <>
               {order.orderType === 'delivery' ? (
                 order.riderId ? (
-                  <div className="col-span-2 rounded-xl border border-[#E64A19]/40 bg-[#E64A19]/10 px-3 py-2 text-xs font-bold text-[#C2410C] dark:text-[#FB923C] flex items-center justify-between gap-2">
+                  <div className="col-span-2 rounded-lg border border-[var(--ds-accent)]/40 bg-[var(--ds-accent-soft)] px-3 py-2 text-xs font-semibold text-[var(--ds-accent-text)] flex items-center justify-between gap-2">
                     <span className="truncate">
                       Assigned: {order.riderName || 'Rider'} · Waiting pickup
                     </span>
@@ -2366,7 +2347,7 @@ export const CounterApp: React.FC<{
                   <button
                     type="button"
                     onClick={() => setAssignRiderOrder(order)}
-                    className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-[#E64A19] hover:bg-[#D84315] text-white font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                    className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-[var(--ds-accent)] hover:brightness-105 text-[var(--ds-accent-ink)] font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer whitespace-nowrap"
                   >
                     Assign Rider
                   </button>
@@ -4193,33 +4174,10 @@ export const CounterApp: React.FC<{
 
               {/* Appearance Theme */}
               <div>
-                <div className={`text-[11px] font-bold mb-1.5 ${ui.muted}`}>
+                <div className={`text-[11px] font-semibold mb-1.5 ${ui.muted}`}>
                   Appearance Theme
                 </div>
-                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-[var(--ds-radius-control)] border bg-[var(--ds-surface-elevated)] border-[var(--ds-border)]">
-                  <button
-                    type="button"
-                    onClick={() => setThemeMode('dark')}
-                    className={`py-2 rounded-md text-xs font-semibold cursor-pointer ${
-                      themeMode === 'dark'
-                        ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)]'
-                        : `${ui.muted} hover:text-[var(--ds-text)]`
-                    }`}
-                  >
-                    Dark
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setThemeMode('light')}
-                    className={`py-2 rounded-md text-xs font-semibold cursor-pointer ${
-                      themeMode === 'light'
-                        ? 'bg-[var(--ds-primary)] text-[var(--ds-primary-text)]'
-                        : `${ui.muted} hover:text-[var(--ds-text)]`
-                    }`}
-                  >
-                    Light
-                  </button>
-                </div>
+                <ThemeSegmentedControl className="w-full" />
               </div>
 
               {/* Actions */}

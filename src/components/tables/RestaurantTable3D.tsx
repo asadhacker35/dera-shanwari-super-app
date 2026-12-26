@@ -221,10 +221,10 @@ export const RestaurantTable3D: React.FC<RestaurantTable3DProps> = ({
       data-seats={seatCount}
       data-shape={table.shape}
       onClick={() => onSelect(state)}
-      className={`t3d-interactive group text-left w-full h-full min-h-[196px] rounded-2xl border transition-all duration-150 cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E64A19] flex flex-col justify-between shadow-xs ${
+      className={`t3d-interactive group text-left w-full h-full min-h-[196px] rounded-2xl border transition-all duration-150 cursor-pointer active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ds-accent)] flex flex-col justify-between shadow-xs ${
         size === 'compact' ? 'p-2.5 gap-1.5' : 'p-3 gap-2'
       } ${meta.cardAccentCls} ${
-        selected ? 'ring-2 ring-[#E64A19] border-[#E64A19]' : ''
+        selected ? 'ring-2 ring-[var(--ds-accent)] border-[var(--ds-accent)]' : ''
       }`}
     >
       {/* Top Row: Bold Table Number + Status Badge */}

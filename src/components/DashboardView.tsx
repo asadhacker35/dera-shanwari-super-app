@@ -459,68 +459,68 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
               type="button"
               initial={{opacity: 0, y: 10}}
               animate={{opacity: 1, y: 0}}
-              transition={{duration: 0.24, delay: 0.02, ease: DS_EASE}}
-              whileTap={{scale: 0.96}}
+              transition={{duration: 0.22, delay: 0.02, ease: DS_EASE}}
+              whileTap={{scale: 0.98}}
               onClick={() => setMobileSection('money')}
-              className="ds-glass-tile ds-glass-tile-emerald min-h-[112px] p-3.5 rounded-2xl text-left flex flex-col justify-between cursor-pointer"
+              className="ds-glass-tile ds-glass-tile-emerald min-h-[108px] p-3.5 rounded-xl text-left flex flex-col justify-between cursor-pointer"
             >
-              <span className="ds-glass-tile-icon w-9 h-9 rounded-xl bg-emerald-600 text-white inline-flex items-center justify-center shadow-xs">
+              <span className="w-9 h-9 rounded-lg bg-[var(--ds-success-bg)] text-[var(--ds-success)] inline-flex items-center justify-center">
                 <Wallet className="w-5 h-5" />
               </span>
               <div>
-                <div className="text-sm font-black tracking-tight">Money &amp; Sales</div>
-                <div className="text-[11px] font-bold opacity-80 tabular-nums">{formatPkr(metrics.cashInDrawerPkr)} drawer</div>
+                <div className="text-sm font-semibold tracking-tight text-[var(--ds-text)]">Money &amp; Sales</div>
+                <div className="text-[11px] font-medium text-[var(--ds-text-muted)] tabular-nums">{formatPkr(metrics.cashInDrawerPkr)} drawer</div>
               </div>
             </motion.button>
             <motion.button
               type="button"
               initial={{opacity: 0, y: 10}}
               animate={{opacity: 1, y: 0}}
-              transition={{duration: 0.24, delay: 0.06, ease: DS_EASE}}
-              whileTap={{scale: 0.96}}
+              transition={{duration: 0.22, delay: 0.05, ease: DS_EASE}}
+              whileTap={{scale: 0.98}}
               onClick={() => setMobileSection('tables')}
-              className="ds-glass-tile ds-glass-tile-slate min-h-[112px] p-3.5 rounded-2xl text-left flex flex-col justify-between cursor-pointer"
+              className="ds-glass-tile ds-glass-tile-slate min-h-[108px] p-3.5 rounded-xl text-left flex flex-col justify-between cursor-pointer"
             >
-              <span className="ds-glass-tile-icon w-9 h-9 rounded-xl bg-slate-800 dark:bg-slate-600 text-white inline-flex items-center justify-center shadow-xs">
+              <span className="w-9 h-9 rounded-lg bg-[var(--ds-accent-soft)] text-[var(--ds-accent-text)] inline-flex items-center justify-center">
                 <UtensilsCrossed className="w-5 h-5" />
               </span>
               <div>
-                <div className="text-sm font-black tracking-tight">Tables Grid</div>
-                <div className="text-[11px] font-bold opacity-80 tabular-nums">{tableStats.occupied} occupied · {tableStats.free} free</div>
+                <div className="text-sm font-semibold tracking-tight text-[var(--ds-text)]">Tables Grid</div>
+                <div className="text-[11px] font-medium text-[var(--ds-text-muted)] tabular-nums">{tableStats.occupied} occupied · {tableStats.free} free</div>
               </div>
             </motion.button>
             <motion.button
               type="button"
               initial={{opacity: 0, y: 10}}
               animate={{opacity: 1, y: 0}}
-              transition={{duration: 0.24, delay: 0.1, ease: DS_EASE}}
-              whileTap={{scale: 0.96}}
+              transition={{duration: 0.22, delay: 0.08, ease: DS_EASE}}
+              whileTap={{scale: 0.98}}
               onClick={() => setMobileSection('orders')}
-              className="ds-glass-tile ds-glass-tile-terracotta min-h-[112px] p-3.5 rounded-2xl text-left flex flex-col justify-between cursor-pointer"
+              className="ds-glass-tile ds-glass-tile-terracotta min-h-[108px] p-3.5 rounded-xl text-left flex flex-col justify-between cursor-pointer"
             >
-              <span className="ds-glass-tile-icon w-9 h-9 rounded-xl bg-[#D9480F] text-white inline-flex items-center justify-center shadow-xs">
+              <span className="w-9 h-9 rounded-lg bg-[var(--ds-warning-bg)] text-[var(--ds-warning)] inline-flex items-center justify-center">
                 <ChefHat className="w-5 h-5" />
               </span>
               <div>
-                <div className="text-sm font-black tracking-tight">Orders</div>
-                <div className="text-[11px] font-bold opacity-80 tabular-nums">{metrics.totalCount} today · {metrics.stages.ready} ready</div>
+                <div className="text-sm font-semibold tracking-tight text-[var(--ds-text)]">Orders</div>
+                <div className="text-[11px] font-medium text-[var(--ds-text-muted)] tabular-nums">{metrics.totalCount} today · {metrics.stages.ready} ready</div>
               </div>
             </motion.button>
             <motion.button
               type="button"
               initial={{opacity: 0, y: 10}}
               animate={{opacity: 1, y: 0}}
-              transition={{duration: 0.24, delay: 0.14, ease: DS_EASE}}
-              whileTap={{scale: 0.96}}
+              transition={{duration: 0.22, delay: 0.11, ease: DS_EASE}}
+              whileTap={{scale: 0.98}}
               onClick={() => setMobileSection('staff')}
-              className="ds-glass-tile ds-glass-tile-cobalt min-h-[112px] p-3.5 rounded-2xl text-left flex flex-col justify-between cursor-pointer"
+              className="ds-glass-tile ds-glass-tile-cobalt min-h-[108px] p-3.5 rounded-xl text-left flex flex-col justify-between cursor-pointer"
             >
-              <span className="ds-glass-tile-icon w-9 h-9 rounded-xl bg-[#2563EB] text-white inline-flex items-center justify-center shadow-xs">
+              <span className="w-9 h-9 rounded-lg bg-[var(--ds-info-bg)] text-[var(--ds-info)] inline-flex items-center justify-center">
                 <Users className="w-5 h-5" />
               </span>
               <div>
-                <div className="text-sm font-black tracking-tight">Staff &amp; Riders</div>
-                <div className="text-[11px] font-bold opacity-80 tabular-nums">{metrics.onlineRiders} riders live</div>
+                <div className="text-sm font-semibold tracking-tight text-[var(--ds-text)]">Staff &amp; Riders</div>
+                <div className="text-[11px] font-medium text-[var(--ds-text-muted)] tabular-nums">{metrics.onlineRiders} riders live</div>
               </div>
             </motion.button>
           </div>
@@ -709,34 +709,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
         <button
           type="button"
           onClick={() => onNavigate('offers')}
-          className="col-span-2 lg:col-span-1 text-left bg-gradient-to-br from-amber-50 to-white dark:from-amber-500/15 dark:to-[var(--ds-surface)] border border-amber-200 dark:border-amber-500/35 hover:border-amber-400 rounded-xl p-4 shadow-xs transition cursor-pointer"
+          className="col-span-2 lg:col-span-1 text-left bg-[var(--ds-surface)] border border-[var(--ds-border)] border-l-[3px] border-l-[var(--ds-accent)] hover:border-[var(--ds-accent)] rounded-xl p-4 shadow-[var(--ds-shadow)] transition cursor-pointer"
         >
-          <div className="flex items-center justify-between text-xs text-amber-800 dark:text-amber-300 font-semibold">
+          <div className="flex items-center justify-between text-xs text-[var(--ds-accent-text)] font-semibold">
             <span>Active Daily Offers</span>
-            <Tag className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+            <Tag className="w-4 h-4 text-[var(--ds-accent-text)]" />
           </div>
-          <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-1">
+          <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-[var(--ds-text)] mt-1">
             {metrics.activeOffersCount}
-            <span className="text-xs font-sans font-medium text-slate-500 dark:text-slate-400 ml-1.5">
+            <span className="text-xs font-sans font-medium text-[var(--ds-text-muted)] ml-1.5">
               live
             </span>
           </div>
-          <div className="text-[11px] text-amber-800/80 dark:text-amber-200/80 mt-1">
+          <div className="text-[11px] text-[var(--ds-text-muted)] mt-1">
             {metrics.scheduledOffersCount} scheduled · {dailyOffers.length} total
           </div>
         </button>
       </div>
 
       {/* Complete Order Pipeline KPIs: Total | New | Preparing | Ready | Dispatched | Completed | Cancelled */}
-      <div className={`${mobileSection === 'orders' ? 'block' : 'hidden lg:block'} bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-xl p-4 shadow-xs space-y-3`}>
+      <div className={`${mobileSection === 'orders' ? 'block' : 'hidden lg:block'} bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-4 shadow-[var(--ds-shadow)] space-y-3`}>
         <div className="flex items-center justify-between flex-wrap gap-2">
-          <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-            <ChefHat className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+          <h3 className="text-sm font-semibold text-[var(--ds-text)] flex items-center gap-1.5">
+            <ChefHat className="w-4 h-4 text-[var(--ds-accent-text)]" />
             <span>Live Order Pipeline Breakdown (Today)</span>
           </h3>
           <div className="flex items-center gap-3 text-xs">
             {(metrics.bumpedCount > 0 || metrics.failedPrints > 0) && (
-              <span className="inline-flex items-center gap-1 text-red-600 dark:text-rose-400 font-semibold">
+              <span className="inline-flex items-center gap-1 text-[var(--ds-danger)] font-semibold">
                 <AlertTriangle className="w-3.5 h-3.5" />
                 {metrics.bumpedCount} Bumped · {metrics.failedPrints} Print Errors
               </span>
@@ -744,7 +744,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
             <button
               type="button"
               onClick={() => onNavigate('orders')}
-              className="font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+              className="font-semibold text-[var(--ds-accent-text)] hover:underline cursor-pointer"
             >
               Inspect All Orders →
             </button>
@@ -756,57 +756,56 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
               key: 'total',
               label: 'TOTAL ORDERS',
               count: metrics.totalCount,
-              cls: 'bg-slate-900 text-white border-slate-800 dark:bg-amber-500 dark:text-slate-950 dark:border-amber-400',
+              cls: 'bg-[var(--ds-surface-elevated)] border-[var(--ds-border)] border-l-[3px] border-l-[var(--ds-accent)] text-[var(--ds-text)]',
             },
             {
               key: 'new',
               label: 'NEW',
               count: metrics.stages.new,
-              cls: 'bg-amber-50 border-amber-200 text-amber-900 dark:bg-amber-500/15 dark:border-amber-500/35 dark:text-amber-200',
+              cls: 'bg-[var(--ds-warning-bg)] border-[var(--ds-warning)]/30 text-[var(--ds-warning)]',
             },
             {
               key: 'preparing',
               label: 'PREPARING',
               count: metrics.stages.preparing,
-              cls: 'bg-blue-50 border-blue-200 text-blue-900 dark:bg-blue-500/15 dark:border-blue-500/35 dark:text-blue-200',
+              cls: 'bg-[var(--ds-info-bg)] border-[var(--ds-info)]/30 text-[var(--ds-info)]',
             },
             {
               key: 'ready',
               label: 'READY',
               count: metrics.stages.ready,
-              cls: 'bg-emerald-50 border-emerald-200 text-emerald-900 dark:bg-emerald-500/15 dark:border-emerald-500/35 dark:text-emerald-200',
+              cls: 'bg-[var(--ds-success-bg)] border-[var(--ds-success)]/30 text-[var(--ds-success)]',
             },
             {
               key: 'dispatched',
               label: 'DISPATCHED',
               count: metrics.dispatchedCount,
-              cls: 'bg-indigo-50 border-indigo-200 text-indigo-900 dark:bg-indigo-500/15 dark:border-indigo-500/35 dark:text-indigo-200',
+              cls: 'bg-[var(--ds-accent-soft)] border-[var(--ds-accent)]/30 text-[var(--ds-accent-text)]',
             },
             {
               key: 'completed',
               label: 'COMPLETED',
               count: metrics.stages.completed,
-              cls: 'bg-stone-50 border-stone-200 text-slate-900 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-100',
+              cls: 'bg-[var(--ds-surface-elevated)] border-[var(--ds-border)] text-[var(--ds-text)]',
             },
             {
               key: 'cancelled',
               label: 'CANCELLED',
               count: metrics.cancelledCount,
-              cls: 'bg-red-50 border-red-200 text-red-900 dark:bg-rose-500/15 dark:border-rose-500/35 dark:text-rose-200',
+              cls: 'bg-[var(--ds-danger-bg)] border-[var(--ds-danger)]/30 text-[var(--ds-danger)]',
             },
           ].map((st, idx) => (
             <motion.button
               key={st.key}
               type="button"
-              initial={{opacity: 0, y: 8}}
+              initial={{opacity: 0, y: 6}}
               animate={{opacity: 1, y: 0}}
-              transition={{duration: 0.22, delay: idx * 0.03, ease: DS_EASE}}
-              whileHover={{y: -2}}
-              whileTap={{scale: 0.97}}
+              transition={{duration: 0.2, delay: idx * 0.025, ease: DS_EASE}}
+              whileTap={{scale: 0.98}}
               onClick={() => onNavigate('orders')}
-              className={`rounded-xl border p-3 text-left transition-shadow hover:shadow-md cursor-pointer ${st.cls}`}
+              className={`rounded-lg border p-3 text-left transition-colors hover:border-[var(--ds-accent)] cursor-pointer ${st.cls}`}
             >
-              <div className="text-[10px] font-bold uppercase tracking-wider opacity-80">{st.label}</div>
+              <div className="text-[10px] font-semibold uppercase tracking-wider opacity-85">{st.label}</div>
               <div className="text-2xl font-bold tabular-nums mt-1">
                 {ordersSyncFailedEmpty ? '—' : st.count}
               </div>

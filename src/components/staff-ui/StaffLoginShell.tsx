@@ -78,7 +78,7 @@ export const StaffLoginShell: React.FC<StaffLoginShellProps> = ({
       </div>
 
       <main className="w-full max-w-sm mx-auto my-auto py-8">
-        <div className="ds-glass-card rounded-[20px] p-6 sm:p-7 space-y-6 text-center">
+        <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-6 sm:p-7 space-y-6 text-center shadow-[var(--ds-shadow-md)]">
           <div className="flex flex-col items-center gap-3">
             <img
               src={logoSrc}
@@ -91,11 +91,14 @@ export const StaffLoginShell: React.FC<StaffLoginShellProps> = ({
                   target.src = logoFallbackSrc;
                 }
               }}
-              className="w-16 h-16 rounded-[var(--ds-radius-card)] object-cover border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)]"
+              className="w-16 h-16 rounded-xl object-cover border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)]"
             />
-            <h1 className="text-xl font-semibold tracking-tight text-[var(--ds-text)]">
-              {title}
-            </h1>
+            <div className="space-y-1">
+              <h1 className="text-xl font-semibold tracking-tight text-[var(--ds-text)]">
+                {title}
+              </h1>
+              <p className="text-xs text-[var(--ds-text-muted)]">Authorized staff access</p>
+            </div>
           </div>
 
           {extraAlerts && <div className="text-left space-y-2">{extraAlerts}</div>}
