@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   applyPortalUiEditAction,
+  buildLocalFallbackPortalReply,
   computeAdminOrderInsights,
   computeTrainedStockAnalysis,
   DEFAULT_PORTAL_UI_OVERRIDES,
@@ -30,7 +31,7 @@ test('server exposes voice, vision payment verify, structured portal-chat, and w
   assert.match(server, /model:\s*'gemini-3\.5-transcribe'/);
   assert.match(server, /buildFallbackPortalChatResponse/);
   assert.match(server, /store:\s*false/);
-  assert.match(server, /if \(portal === 'admin'\)[\s\S]{0,200}verifyFirebaseIdToken/);
+  assert.match(server, /if \(portal !== 'customer'\)[\s\S]{0,200}verifyFirebaseIdToken/);
   assert.match(server, /RIDER_FORBIDDEN_KEY_RE/);
   assert.match(server, /NEVER calculate, ask about, mention, or speculate about any order total/i);
 });
@@ -39,8 +40,8 @@ test('PortalAiChatBot never imports @google/genai or exposes keys on the client'
   const bot = readProjectFile('src/components/PortalAiChatBot.tsx');
   assert.doesNotMatch(bot, /@google\/genai/);
   assert.doesNotMatch(bot, /GEMINI_API_KEY/);
-  assert.match(bot, /fetch\('\/api\/ai\/portal-chat'/);
-  assert.match(bot, /fetch\('\/api\/ai\/portal-transcribe'/);
+  assert.match(bot, /safeApiJsonFetch[\s\S]{0,240}'\/api\/ai\/portal-chat'/);
+  assert.match(bot, /safeApiJsonFetch[\s\S]{0,120}'\/api\/ai\/portal-transcribe'/);
   assert.match(bot, /mode\?:\s*'board'\s*\|\s*'floating'/);
 });
 
@@ -499,4 +500,29 @@ test('Counter AI board, Table Modal, Kitchen ticket, and Rider header follow scr
   );
   assert.match(waiterTicket, /Staff:\s+Bilal/);
 });
+
+test('Counter AI local fallback parses Urdu spoken table number, price hint, dish, and occupy intent', () => {
+  const res = buildLocalFallbackPortalReply(
+    'counter',
+    'ٹیبل نمبر فائو ہے اس پر ایک ساڑھے تین سو والا زنگر برگر لگاؤ اس کو اکوپائیڈ کرو',
+    {
+      menuCatalog: [
+        { name: 'Zinger Burger', pkr: 350 },
+        { name: 'Tower Zinger Burger', pkr: 550 },
+      ],
+    },
+    'ur',
+  );
+  assert.ok(res);
+  assert.equal(res.actions.length, 3);
+  assert.equal(res.actions[0].type, 'set_order_details');
+  assert.equal(res.actions[0].orderType, 'dine_in');
+  assert.equal(res.actions[0].tableNumber, '5');
+  assert.equal(res.actions[1].type, 'add_to_cart');
+  assert.equal(res.actions[1].itemName, 'Zinger Burger');
+  assert.equal(res.actions[1].quantity, 1);
+  assert.equal(res.actions[2].type, 'place_order');
+  assert.equal(res.actions[2].slipType, 'kitchen');
+});
+
 

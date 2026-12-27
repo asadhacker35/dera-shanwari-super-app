@@ -20,13 +20,34 @@ export interface SqlClientErrorInfo {
   needsFirestoreFallback?: boolean;
 }
 
+const SQL_FETCH_TIMEOUT_MS = 6500;
+const SQL_AUTH_READY_TIMEOUT_MS = 2500;
+const DIRECT_SB_TIMEOUT_MS = 4500;
+
+async function raceWithTimeout<T>(promise: PromiseLike<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      Promise.resolve(promise),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function getBearerHeaders(): Promise<Record<string, string>> {
-  await auth.authStateReady().catch(() => {});
-  const user = auth.currentUser;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  let user = auth.currentUser;
+  if (!user) {
+    await raceWithTimeout(auth.authStateReady(), SQL_AUTH_READY_TIMEOUT_MS, 'Auth ready').catch(() => {});
+    user = auth.currentUser;
+  }
   if (user) {
     try {
-      const token = await user.getIdToken();
+      const token = await raceWithTimeout(user.getIdToken(), SQL_AUTH_READY_TIMEOUT_MS, 'ID token');
       if (token) headers.Authorization = `Bearer ${token}`;
     } catch {
       // Caller will receive 401 if token retrieval fails
@@ -55,11 +76,20 @@ function shouldAttemptDirectSupabaseFallback(err: SqlClientErrorInfo | null): bo
   return err.status === 404 || err.status === 408 || err.status >= 500;
 }
 
-async function fetchJson<T>(path: string, init?: RequestInit): Promise<T | null> {
+async function fetchJson<T>(
+  path: string,
+  init?: RequestInit,
+  timeoutMs = SQL_FETCH_TIMEOUT_MS,
+): Promise<T | null> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
-    const resp = await fetch(apiUrl(path), {
-      credentials: 'same-origin',
+    const resolvedUrl = apiUrl(path);
+    const isSameOrigin = resolvedUrl.startsWith('/');
+    const resp = await fetch(resolvedUrl, {
+      ...(isSameOrigin ? { credentials: 'same-origin' as const } : {}),
       ...init,
+      signal: init?.signal ?? controller?.signal,
     });
     const contentType = (resp.headers.get('content-type') || '').toLowerCase();
     if (isHtmlOrProxyInterstitialResponse(contentType, resp.url)) {
@@ -85,39 +115,55 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<T | null>
     lastSqlClientError = null;
     return parsed;
   } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
     lastSqlClientError = {
-      message: err instanceof Error ? err.message : 'Network error',
+      status: isAbort ? 408 : undefined,
+      message: isAbort
+        ? `SQL request timed out after ${timeoutMs}ms`
+        : err instanceof Error
+          ? err.message
+          : 'Network error',
       isTransient: true,
       needsFirestoreFallback: true,
     };
     return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
 async function findDirectSupabaseOrderRow(cleanId: string): Promise<Record<string, unknown> | null> {
-  const sb = await ensureSupabaseClient();
+  const sb = await raceWithTimeout(ensureSupabaseClient(), DIRECT_SB_TIMEOUT_MS, 'Supabase init').catch(
+    () => null,
+  );
   if (!sb || !cleanId) return null;
-  if (isValidUuidString(cleanId)) {
-    const { data, error } = await sb
-      .from('orders')
-      .select('*, order_items(*)')
-      .eq('id', cleanId)
-      .maybeSingle();
-    if (!error && data) return data as unknown as Record<string, unknown>;
+  const safeOrId = /^[a-zA-Z0-9_.:-]{1,120}$/.test(cleanId) ? cleanId : '';
+  if (safeOrId) {
+    try {
+      const clauses = isValidUuidString(safeOrId)
+        ? `id.eq.${safeOrId},external_id.eq.${safeOrId},idempotency_key.eq.${safeOrId}`
+        : `external_id.eq.${safeOrId},idempotency_key.eq.${safeOrId}`;
+      const { data, error } = await raceWithTimeout(
+        sb.from('orders').select('*, order_items(*)').or(clauses).limit(1).maybeSingle(),
+        DIRECT_SB_TIMEOUT_MS,
+        'Supabase order lookup',
+      );
+      if (!error && data) return data as unknown as Record<string, unknown>;
+      if (!error) return null;
+    } catch {
+      return null;
+    }
   }
-  const { data: byExt, error: extErr } = await sb
-    .from('orders')
-    .select('*, order_items(*)')
-    .eq('external_id', cleanId)
-    .maybeSingle();
-  if (!extErr && byExt) return byExt as unknown as Record<string, unknown>;
-
-  const { data: byIdem, error: idemErr } = await sb
-    .from('orders')
-    .select('*, order_items(*)')
-    .eq('idempotency_key', cleanId)
-    .maybeSingle();
-  if (!idemErr && byIdem) return byIdem as unknown as Record<string, unknown>;
+  try {
+    const { data: byExt, error: extErr } = await raceWithTimeout(
+      sb.from('orders').select('*, order_items(*)').eq('external_id', cleanId).maybeSingle(),
+      DIRECT_SB_TIMEOUT_MS,
+      'Supabase external_id lookup',
+    );
+    if (!extErr && byExt) return byExt as unknown as Record<string, unknown>;
+  } catch {
+    return null;
+  }
   return null;
 }
 
@@ -222,12 +268,17 @@ export async function sqlMergeCustomerTableItems(payload: {
   error?: string;
 }> {
   const headers = await getBearerHeaders();
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 9000) : null;
   try {
-    const resp = await fetch(apiUrl('/api/orders/merge-table-items'), {
+    const resolvedUrl = apiUrl('/api/orders/merge-table-items');
+    const isSameOrigin = resolvedUrl.startsWith('/');
+    const resp = await fetch(resolvedUrl, {
       method: 'POST',
-      credentials: 'same-origin',
+      ...(isSameOrigin ? { credentials: 'same-origin' as const } : {}),
       headers,
       body: JSON.stringify(payload),
+      signal: controller?.signal,
     });
     const ct = (resp.headers.get('content-type') || '').toLowerCase();
     if (isHtmlOrProxyInterstitialResponse(ct, resp.url)) {
@@ -254,8 +305,11 @@ export async function sqlMergeCustomerTableItems(payload: {
   } catch (err) {
     return {
       ok: false,
+      fallbackAllowed: true,
       error: err instanceof Error ? err.message : 'Network error updating table order.',
     };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -716,9 +770,15 @@ export async function sqlUpsertPrintJob(
           'kitchen_ticket',
           'kitchen_addon',
           'customer_bill',
+          'customer_receipt',
+          'duplicate_receipt',
           'table_bill',
           'takeaway_receipt',
           'delivery_receipt',
+          'counter_pos_receipt',
+          'waiter_table_order',
+          'rider_delivery_slip',
+          'kitchen_addon_ticket',
         ].includes(rawType)
           ? rawType
           : rawType.includes('bill') || rawType.includes('customer')
@@ -735,6 +795,9 @@ export async function sqlUpsertPrintJob(
               order_number: payload.orderNumber ? String(payload.orderNumber).slice(0, 40) : (orderRow?.order_number ?? null),
               job_type: jobType,
               printer_channel: 'rawbt',
+              printer_target: String(payload.printerTarget || (jobType.includes('kitchen') ? 'kitchen' : 'counter')).slice(0, 40),
+              paper_width: String(payload.paperWidth || '80mm').slice(0, 16),
+              payload_text: String(payload.receiptText || payload.payloadText || ''),
               status: ['queued', 'printing', 'printed', 'failed'].includes(String(payload.status || ''))
                 ? String(payload.status)
                 : String(payload.status || '') === 'sent_to_rawbt'

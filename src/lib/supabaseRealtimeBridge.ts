@@ -7,6 +7,7 @@ export interface SupabaseRealtimeCallbacks {
   onRiderAssignmentChange?: () => void;
   onDeliveryRecordChange?: () => void;
   onPrintJobChange?: () => void;
+  onNotificationChange?: () => void;
   onStatusChange?: (status: string) => void;
   debounceMs?: number;
 }
@@ -110,6 +111,14 @@ export function subscribeSupabaseOperationalChanges(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'print_jobs' },
         (payload) => scheduleDeduplicated('print_jobs', payload as Record<string, unknown>, callbacks.onPrintJobChange),
+      );
+    }
+    if (callbacks.onNotificationChange) {
+      channel.on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'notifications' },
+        (payload) =>
+          scheduleDeduplicated('notifications', payload as Record<string, unknown>, callbacks.onNotificationChange),
       );
     }
 

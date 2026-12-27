@@ -237,31 +237,48 @@ export async function updateAutomationSettings(
   }
 
   let migReady = current.migration0005Ready;
+  const base0005Settings = {
+    id: 'default',
+    customer_ai_enabled: next.customerAiEnabled,
+    counter_ai_enabled: next.counterAiEnabled,
+    auto_accept_enabled: next.autoAcceptEnabled,
+    max_accept_minutes: next.maxAcceptMinutes,
+    auto_kitchen_print_enabled: next.autoKitchenPrintEnabled,
+    require_cod_verification: next.requireCodVerification,
+    prep_min_minutes: next.prepMinMinutes,
+    prep_default_minutes: next.prepDefaultMinutes,
+    prep_max_minutes: next.prepMaxMinutes,
+    auto_ready_enabled: next.autoReadyEnabled,
+    rider_ai_enabled: next.riderAiEnabled,
+    auto_rider_assign_enabled: next.autoRiderAssignEnabled,
+    rider_retry_interval_seconds: next.riderRetryIntervalSeconds,
+    rider_max_active_orders: next.riderMaxActiveOrders,
+    emergency_stop_automation: next.emergencyStopAutomation,
+    restaurant_lat: next.restaurantLat ?? 31.5204,
+    restaurant_lng: next.restaurantLng ?? 74.3587,
+    updated_by_uid: actorUid,
+  };
+  const extended0007Settings = {
+    ...base0005Settings,
+    auto_accept_seconds: next.autoAcceptSeconds,
+    auto_accept_mode: next.autoAcceptMode,
+    silent_print_enabled: next.silentPrintEnabled,
+    prep_schedule_strategy: next.prepScheduleStrategy,
+    kitchen_stations_config: {},
+    menu_item_prep_times: next.menuItemPrepTimes || {},
+    rider_distance_weight: next.riderDistanceWeight,
+    automation_paused: next.automationPaused,
+  };
   try {
-    const { error } = await sb.from('automation_settings').upsert(
-      {
-        id: 'default',
-        customer_ai_enabled: next.customerAiEnabled,
-        counter_ai_enabled: next.counterAiEnabled,
-        auto_accept_enabled: next.autoAcceptEnabled,
-        max_accept_minutes: next.maxAcceptMinutes,
-        auto_kitchen_print_enabled: next.autoKitchenPrintEnabled,
-        require_cod_verification: next.requireCodVerification,
-        prep_min_minutes: next.prepMinMinutes,
-        prep_default_minutes: next.prepDefaultMinutes,
-        prep_max_minutes: next.prepMaxMinutes,
-        auto_ready_enabled: next.autoReadyEnabled,
-        rider_ai_enabled: next.riderAiEnabled,
-        auto_rider_assign_enabled: next.autoRiderAssignEnabled,
-        rider_retry_interval_seconds: next.riderRetryIntervalSeconds,
-        rider_max_active_orders: next.riderMaxActiveOrders,
-        emergency_stop_automation: next.emergencyStopAutomation,
-        restaurant_lat: next.restaurantLat ?? 31.5204,
-        restaurant_lng: next.restaurantLng ?? 74.3587,
-        updated_by_uid: actorUid,
-      },
-      { onConflict: 'id' },
-    );
+    let { error } = await sb
+      .from('automation_settings')
+      .upsert(extended0007Settings, { onConflict: 'id' });
+    if (error && isMissingRelationError(error)) {
+      const retry0005 = await sb
+        .from('automation_settings')
+        .upsert(base0005Settings, { onConflict: 'id' });
+      error = retry0005.error;
+    }
     if (!error) {
       migReady = true;
     } else if (!isMissingRelationError(error)) {
@@ -515,8 +532,10 @@ async function emitSupabaseNotification(params: {
       target_portal: safePortal,
       target_firebase_uid: params.targetUid || null,
       order_id: orderUuid,
+      type: eventType.slice(0, 80),
       event_type: eventType.slice(0, 80),
       title: params.title.slice(0, 140),
+      message: params.body.slice(0, 300),
       body: params.body.slice(0, 300),
       is_read: false,
       metadata: {
@@ -799,7 +818,7 @@ export async function runOnlineAutomationCycle(options?: {
                 const { data: condRows } = await sb
                   .from('orders')
                   .update({
-                    status: 'ACCEPTED',
+                    status: 'accepted',
                     auto_accepted_at: nowIso,
                     accepted_at: nowIso,
                     automation_state: 'AUTO_ACCEPTED',
@@ -808,7 +827,7 @@ export async function runOnlineAutomationCycle(options?: {
                     updated_at: nowIso,
                   })
                   .eq('id', orderUuid)
-                  .eq('status', 'NEW')
+                  .in('status', ['pending', 'new', 'NEW'])
                   .select('id');
                 acceptConfirmed = Array.isArray(condRows) && condRows.length > 0;
               }

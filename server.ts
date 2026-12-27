@@ -4335,7 +4335,7 @@ app.post('/api/ai/portal-chat', async (req: Request, res: Response) => {
     let usedFallback = false;
 
     if (process.env.GEMINI_API_KEY) {
-      const fastAi = getFastAiClient(10000);
+      const fastAi = getFastAiClient(7500);
       try {
         const interaction = await withTimeout(
           fastAi.interactions.create({
@@ -4349,7 +4349,7 @@ app.post('/api/ai/portal-chat', async (req: Request, res: Response) => {
             },
             store: false,
           }),
-          9500,
+          6500,
           `Portal AI chat flash-lite (${portal})`,
         );
         rawOut = (interaction.output_text ?? '').trim();
@@ -4368,7 +4368,7 @@ app.post('/api/ai/portal-chat', async (req: Request, res: Response) => {
               generation_config: {thinking_level: 'low'},
               store: false,
             }),
-            7000,
+            4500,
             `Portal AI chat helium (${portal})`,
           );
           rawOut = (fallbackInteraction.output_text ?? '').trim();
@@ -5914,6 +5914,7 @@ export async function startServer() {
 
   // Explicit allowlisted download route for the 5 standalone GitHub-ready portal ZIP bundles
   const ALLOWED_PORTAL_ZIPS = new Set([
+    'DERA_SHANWARI_FINAL_GITHUB_ROOT_READY.zip',
     'dera-shanwari-super-app-updated.zip',
     'dera-shanwari-customer-github.zip',
     'dera-shanwari-counter-github.zip',

@@ -12,7 +12,16 @@ export function getApiBaseUrl(): string {
     typeof import.meta !== 'undefined' && import.meta.env
       ? String((import.meta.env as Record<string, unknown>).VITE_API_BASE_URL || '')
       : '';
-  return raw.trim().replace(/\/+$/, '');
+  const trimmed = raw.trim().replace(/^['"]+|['"]+$/g, '').trim().replace(/\/+$/, '');
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return '';
+  }
 }
 
 export function apiUrl(path: string): string {
@@ -50,7 +59,9 @@ export async function safeApiJsonFetch<T>(
   options?: RequestInit,
 ): Promise<SafeApiResult<T>> {
   const staticHost = isStaticHostEnvironment();
-  const maxAttempts = staticHost ? 1 : 2;
+  const maxAttempts = staticHost ? 1 : 3;
+  const resolvedUrl = apiUrl(url);
+  const isSameOrigin = resolvedUrl.startsWith('/');
   let lastResult: SafeApiResult<T> = {
     ok: false,
     serverUnavailable: true,
@@ -59,7 +70,10 @@ export async function safeApiJsonFetch<T>(
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const resp = await fetch(apiUrl(url), options);
+      const resp = await fetch(resolvedUrl, {
+        ...(isSameOrigin ? {credentials: 'same-origin' as const} : {}),
+        ...options,
+      });
       const contentType = (resp.headers.get('content-type') || '').toLowerCase();
 
       if (!contentType.includes('application/json')) {
@@ -84,7 +98,7 @@ export async function safeApiJsonFetch<T>(
               : `Unexpected non-JSON response from AI server (HTTP ${resp.status}). Please refresh or retry.`,
         };
         if (attempt < maxAttempts) {
-          await sleepMs(900);
+          await sleepMs(attempt === 1 ? 700 : 1600);
           continue;
         }
         return lastResult;
@@ -102,7 +116,7 @@ export async function safeApiJsonFetch<T>(
           attempt < maxAttempts &&
           (resp.status === 502 || resp.status === 503 || resp.status === 504)
         ) {
-          await sleepMs(900);
+          await sleepMs(attempt === 1 ? 700 : 1600);
           continue;
         }
         return lastResult;
@@ -110,13 +124,14 @@ export async function safeApiJsonFetch<T>(
 
       return {ok: true, data: parsed, statusCode: resp.status};
     } catch (err) {
+      const isAbort = err instanceof Error && err.name === 'AbortError';
       lastResult = {
         ok: false,
         serverUnavailable: true,
         error: err instanceof Error ? err.message : 'Network error',
       };
-      if (attempt < maxAttempts) {
-        await sleepMs(900);
+      if (!isAbort && attempt < maxAttempts) {
+        await sleepMs(attempt === 1 ? 700 : 1600);
         continue;
       }
       return lastResult;

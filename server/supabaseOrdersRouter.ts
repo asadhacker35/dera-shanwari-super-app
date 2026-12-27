@@ -242,17 +242,25 @@ supabaseOrdersRouter.post('/orders', requireAuth, async (req: AuthRequest, res: 
       return;
     }
 
-    const sanitizedItems = rawItems.slice(0, 100).map((item) => {
+    const sanitizedItems = rawItems.slice(0, 100).map((item, idx) => {
       const qty = Math.max(1, Math.min(99, Math.floor(Number(item.quantity) || 1)));
-      const unitPrice = Math.max(0, Number(item.unitPricePkr ?? item.pricePkr ?? 0) || 0);
+      const unitPrice = Math.max(0, Math.round(Number(item.unitPricePkr ?? item.pricePkr ?? 0) || 0));
+      const rawItemId = item.menuItemId
+        ? String(item.menuItemId).trim().slice(0, 120)
+        : item.itemId
+          ? String(item.itemId).trim().slice(0, 120)
+          : '';
+      const lineId = String(item.lineId || `${idempotencyKey}_line_${idx + 1}`).slice(0, 120);
       return {
-        menu_item_id: item.menuItemId ? String(item.menuItemId).slice(0, 120) : item.itemId ? String(item.itemId).slice(0, 120) : null,
+        line_id: lineId,
+        item_external_id: rawItemId || lineId,
+        menu_item_id: isValidUuid(rawItemId) ? rawItemId : null,
         name: String(item.name || 'Menu Item').trim().slice(0, 160),
         variant_label: item.variantLabel ? String(item.variantLabel).trim().slice(0, 80) : null,
         modifiers: Array.isArray(item.modifiers) ? item.modifiers : [],
         unit_price_pkr: unitPrice,
         quantity: qty,
-        line_total_pkr: Number((unitPrice * qty).toFixed(2)),
+        line_total_pkr: Math.round(unitPrice * qty),
         added_by_uid: access.uid,
         notes: item.notes ? String(item.notes).trim().slice(0, 240) : null,
       };
@@ -304,20 +312,19 @@ supabaseOrdersRouter.post('/orders', requireAuth, async (req: AuthRequest, res: 
         location_map_url: body.locationMapUrl ? String(body.locationMapUrl).trim().slice(0, 500) : null,
         order_source: orderSource,
         order_type: orderType,
-        status: 'NEW',
+        status: 'pending',
         table_id: resolvedTableId,
         table_code: body.tableCode ? String(body.tableCode).trim().slice(0, 40) : null,
         table_label: body.tableLabel ? String(body.tableLabel).trim().slice(0, 80) : null,
         guest_count: typeof body.guestCount === 'number' ? Math.max(0, Math.floor(body.guestCount)) : null,
-        subtotal_pkr: subtotalPkr,
-        discount_pkr: discountPkr,
-        tax_pkr: taxPkr,
-        delivery_fee_pkr: deliveryFeePkr,
-        extra_charges_pkr: extraChargesPkr,
-        total_pkr: totalPkr,
+        subtotal_pkr: Math.round(subtotalPkr),
+        discount_pkr: Math.round(discountPkr),
+        tax_pkr: Math.round(taxPkr),
+        delivery_fee_pkr: Math.round(deliveryFeePkr),
+        extra_charges_pkr: Math.round(extraChargesPkr),
+        total_pkr: Math.round(totalPkr),
         payment_method: String(body.paymentMethod || 'Cash').trim().slice(0, 40),
         notes: body.notes ? String(body.notes).trim().slice(0, 400) : null,
-        created_by_uid: access.uid,
         updated_by_uid: access.uid,
       })
       .select('*')
@@ -333,7 +340,7 @@ supabaseOrdersRouter.post('/orders', requireAuth, async (req: AuthRequest, res: 
     await sb.from('order_status_history').insert({
       order_id: created.id,
       previous_status: null,
-      new_status: 'NEW',
+      new_status: 'pending',
       actor_firebase_uid: access.uid,
       actor_role: access.isSuperAdmin ? 'super_admin' : access.roles[0] || 'customer',
       actor_name: req.user?.name || access.email || 'User',
@@ -920,7 +927,7 @@ supabaseOrdersRouter.get('/reports/summary', requireAuth, async (req: AuthReques
     const { data, error } = await sb
       .from('payments')
       .select('amount_pkr, payment_method, status, created_at')
-      .eq('status', 'captured')
+      .in('status', ['captured', 'received'])
       .order('created_at', { ascending: false })
       .limit(500);
     if (error) throw error;

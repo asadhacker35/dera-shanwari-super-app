@@ -54,15 +54,41 @@ function openDb(): Promise<IDBDatabase> {
 
 export async function enqueueOfflineOp(op: Omit<OfflineQueuedOp, 'attempts'>): Promise<void> {
   const fullOp: OfflineQueuedOp = {...op, attempts: 0};
+  const isCoalesceable = fullOp.action === 'set' || fullOp.action === 'update';
+  const prevLs = readLsFallback();
+  const supersededIds: string[] = [];
+  const nextLs = prevLs.filter((item) => {
+    if (item.id === fullOp.id) return false;
+    if (
+      isCoalesceable &&
+      (item.action === 'set' || item.action === 'update') &&
+      item.collectionName === fullOp.collectionName &&
+      item.docId === fullOp.docId
+    ) {
+      // Keep 'set' action if an earlier 'set' is being patched by an 'update'
+      if (item.action === 'set' && fullOp.action === 'update') {
+        fullOp.action = 'set';
+        fullOp.payload = {...(item.payload || {}), ...(fullOp.payload || {})};
+      } else if (fullOp.action === 'update' && item.action === 'update') {
+        fullOp.payload = {...(item.payload || {}), ...(fullOp.payload || {})};
+      }
+      supersededIds.push(item.id);
+      return false;
+    }
+    return true;
+  });
   // Always mirror to localStorage so queued waiter orders/prints survive restricted mobile browsers
-  const existingLs = readLsFallback().filter((item) => item.id !== fullOp.id);
-  writeLsFallback([...existingLs, fullOp]);
+  writeLsFallback([...nextLs, fullOp]);
 
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(fullOp);
+      const store = tx.objectStore(STORE_NAME);
+      for (const oldId of supersededIds) {
+        store.delete(oldId);
+      }
+      store.put(fullOp);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -76,7 +102,7 @@ export async function updateOfflineOpRetry(id: string, errMsg: string): Promise<
   const existing = all.find((item) => item.id === id);
   if (!existing) return;
   const nextAttempts = (existing.attempts || 0) + 1;
-  const backoffMs = Math.min(60_000, 2000 * Math.pow(2, Math.min(nextAttempts, 5)));
+  const backoffMs = Math.min(120_000, 3000 * Math.pow(2, Math.min(nextAttempts, 6)));
   const updated: OfflineQueuedOp = {
     ...existing,
     attempts: nextAttempts,

@@ -1204,3 +1204,207 @@ export function installGlobalRuntimeWatchdog(portalName: string): void {
     });
   });
 }
+
+// ============================================================================
+// DETERMINISTIC LOCAL FALLBACK PARSER (URDU / ROMAN URDU / ENGLISH)
+// Runs cleanly on client when /api/ai/portal-chat is restarting or unreachable
+// ============================================================================
+
+const URDU_NUMBER_WORDS: Array<[RegExp, number]> = [
+  [/\b(?:ten|das)\b|دس|ٹین/i, 10],
+  [/\b(?:eleven|gyarah)\b|گیارہ/i, 11],
+  [/\b(?:twelve|barah)\b|بارہ/i, 12],
+  [/\b(?:one|ek|aik)\b|ایک|ون/i, 1],
+  [/\b(?:two|do)\b|دو|ٹو/i, 2],
+  [/\b(?:three|teen)\b|تین|تھری/i, 3],
+  [/\b(?:four|char|chaar)\b|چار|فور/i, 4],
+  [/\b(?:five|paanch|panch)\b|پانچ|فائو|فائیو/i, 5],
+  [/\b(?:six|chay|chhe)\b|چھ|سکس/i, 6],
+  [/\b(?:seven|saat)\b|سات|سیون/i, 7],
+  [/\b(?:eight|aath)\b|آٹھ|ایٹ/i, 8],
+  [/\b(?:nine|nau)\b|نو|نائن/i, 9],
+];
+
+function extractSpokenNumberNearKeyword(text: string, keywordRegex: RegExp): string | undefined {
+  const m = text.match(keywordRegex);
+  if (!m) return undefined;
+  const tail = m[1] || '';
+  const digitMatch = tail.match(/\d{1,3}/);
+  if (digitMatch) return digitMatch[0];
+  for (const [re, val] of URDU_NUMBER_WORDS) {
+    if (re.test(tail)) return String(val);
+  }
+  return undefined;
+}
+
+function extractLocalQuantity(text: string): number {
+  const clean = text
+    .replace(/(?:table|ٹیبل)\s*(?:number|no\.?|نمبر)?\s*(?:\d{1,3}|[a-zA-Z\u0600-\u06FF]+)/gi, ' ')
+    .replace(/\b(?:350|250|450|500|150|200|300|400|600|700|800|900|1000|1200|1500)\b/g, ' ');
+  const digitMatch = clean.match(/\b([1-9]|1[0-9]|20)\s*(?:x|pcs|piece|plate|عدد)?\b/i);
+  if (digitMatch) return Math.min(20, Math.max(1, Number(digitMatch[1])));
+  if (/ایک|\b(?:ek|aik|one|a)\b/i.test(clean)) return 1;
+  if (/\b(?:do|two)\b|(?:\s|^)دو(?:\s|$)/i.test(clean)) return 2;
+  if (/\b(?:teen|three)\b|تین/i.test(clean)) return 3;
+  if (/\b(?:char|four)\b|چار/i.test(clean)) return 4;
+  return 1;
+}
+
+function extractHintPricePkr(text: string): number | undefined {
+  if (/ساڑھے\s*تین\s*سو|saarh?e\s*teen\s*so|sadhe\s*teen\s*sau/i.test(text)) return 350;
+  if (/ساڑھے\s*دو\s*سو|saarh?e\s*do\s*so/i.test(text)) return 250;
+  if (/ساڑھے\s*چار\s*سو|saarh?e\s*char\s*so/i.test(text)) return 450;
+  if (/پانچ\s*سو|panch\s*sau/i.test(text)) return 500;
+  if (/تین\s*سو|teen\s*sau/i.test(text)) return 300;
+  if (/دو\s*سو|do\s*sau/i.test(text)) return 200;
+  const priceMatch = text.match(/\b([1-9]\d{2,3})\s*(?:wala|wali|rs|pkr|rupee|والا|والی|روپے)?\b/i);
+  if (priceMatch) return Number(priceMatch[1]);
+  return undefined;
+}
+
+export function buildLocalFallbackPortalReply(
+  portal: AgentPortalRole,
+  message: string,
+  context: Record<string, unknown> | undefined,
+  languageHint = 'en',
+): { reply: string; actions: AgentActionPayload[] } | null {
+  const text = String(message || '').trim();
+  if (!text) return null;
+  const isUr = languageHint === 'ur' || /[\u0600-\u06FF]/.test(text);
+  const q = text.toLowerCase();
+
+  if (portal === 'counter' || portal === 'waiter' || portal === 'customer') {
+    const rawCatalog = Array.isArray(context?.menuCatalog)
+      ? (context?.menuCatalog as Array<{ name?: string; cat?: string; pkr?: number }>)
+      : [];
+
+    if (/clear cart|empty cart|کارٹ خالی|سب ہٹا/i.test(q)) {
+      return {
+        reply: isUr ? 'کارٹ خالی کر دیا گیا ہے۔' : 'Cart has been cleared.',
+        actions: [{ type: 'clear_cart' }],
+      };
+    }
+
+    if (
+      (portal === 'counter' || portal === 'waiter') &&
+      /(kitchen\s*(print|slip)|print\s*(kitchen|kot|slip)|\bkot\b|پرنٹ|کچن پرنٹ)/i.test(q) &&
+      !/(table|ٹیبل)/i.test(q)
+    ) {
+      return {
+        reply: isUr
+          ? 'آخری آرڈر کا کچن پرنٹ بھیجا جا رہا ہے۔'
+          : 'Printing kitchen KOT for the latest order.',
+        actions: [{ type: 'kitchen_print', orderRef: 'latest', slipType: 'kitchen' }],
+      };
+    }
+
+    if (portal === 'counter' && /\bready\b|ریڈی/i.test(q) && !/(burger|karahi|pizza|برگر|کڑاہی|پیزا)/i.test(q)) {
+      return {
+        reply: isUr ? 'آخری آرڈر ریڈی مارک کیا جا رہا ہے۔' : 'Marking the latest order as Ready.',
+        actions: [{ type: 'update_order_status', orderRef: 'latest', status: 'ready' }],
+      };
+    }
+
+    const tableNum = extractSpokenNumberNearKeyword(
+      text,
+      /(?:table|ٹیبل)\s*(?:number|no\.?|نمبر)?\s*([^\s,،]{1,18})/i,
+    );
+
+    const catalogItems = rawCatalog
+      .filter((m) => Boolean(m?.name))
+      .map((m, idx) => ({
+        id: `local_${idx}`,
+        name: String(m.name || ''),
+        categoryId: String(m.cat || ''),
+        pricePkr: Number(m.pkr || 0),
+        available: true,
+      })) as unknown as MenuItem[];
+
+    const priceHint = extractHintPricePkr(text);
+    const norm = normalizeFoodQuery(text);
+    const candidateMatches = catalogItems.filter((item) => {
+      const itemNorm = normalizeFoodQuery(`${item.name} ${item.categoryId || ''}`);
+      if (/zinger|زنگر/i.test(norm) && /zinger/i.test(itemNorm)) return true;
+      if (/burger|برگر/i.test(norm) && /burger/i.test(itemNorm)) return true;
+      if (/karahi|کڑاہی/i.test(norm) && /karahi/i.test(itemNorm)) return true;
+      if (/pizza|پیزا/i.test(norm) && /pizza/i.test(itemNorm)) return true;
+      if (/biryani|بریانی/i.test(norm) && /biryani/i.test(itemNorm)) return true;
+      if (/shawarma|شوارما/i.test(norm) && /shawarma/i.test(itemNorm)) return true;
+      if (/tikka|تکہ/i.test(norm) && /tikka/i.test(itemNorm)) return true;
+      if (/kabab|کباب/i.test(norm) && /kabab|kebab/i.test(itemNorm)) return true;
+      if (/naan|roti|نان|روٹی/i.test(norm) && /naan|roti/i.test(itemNorm)) return true;
+      return false;
+    });
+
+    let matchedItem: MenuItem | null = null;
+    if (candidateMatches.length > 0) {
+      if (priceHint !== undefined) {
+        matchedItem = candidateMatches.reduce((best, cur) =>
+          Math.abs((cur.pricePkr || 0) - priceHint) < Math.abs((best.pricePkr || 0) - priceHint)
+            ? cur
+            : best,
+        );
+      } else {
+        matchedItem = candidateMatches[0];
+      }
+    } else if (catalogItems.length > 0) {
+      matchedItem = findBestMenuItemMatch(text, catalogItems);
+    }
+
+    const wantsOccupyOrPlace =
+      /اکوپائی|اکیوپائی|occup|place|confirm|send|lagao|laga\s*do|bhejo|لگاؤ|لگا دو|آرڈر|بھیجو/i.test(
+        text,
+      );
+
+    const actions: AgentActionPayload[] = [];
+    if (tableNum) {
+      actions.push({
+        type: 'set_order_details',
+        orderType: 'dine_in',
+        tableNumber: tableNum,
+      });
+    }
+    if (matchedItem) {
+      const qty = extractLocalQuantity(text);
+      actions.push({
+        type: 'add_to_cart',
+        itemName: matchedItem.name,
+        quantity: qty,
+      });
+      if (wantsOccupyOrPlace && (portal === 'counter' || portal === 'waiter')) {
+        actions.push({
+          type: 'place_order',
+          slipType: 'kitchen',
+        });
+      }
+      const reply = isUr
+        ? `لوکل موڈ میں کمانڈ پروسیس کر دی گئی: ${tableNum ? `ٹیبل ${tableNum}، ` : ''}${qty}× ${matchedItem.name}${matchedItem.pricePkr ? ` (Rs. ${matchedItem.pricePkr})` : ''}${wantsOccupyOrPlace && tableNum ? ' لگا کر اکوپائی کیا جا رہا ہے۔' : ' کارٹ میں شامل کر دیا گیا۔'}`
+        : `Executed locally: ${tableNum ? `Table ${tableNum}, ` : ''}${qty}× ${matchedItem.name}${matchedItem.pricePkr ? ` (Rs. ${matchedItem.pricePkr})` : ''}${wantsOccupyOrPlace && tableNum ? ' — placing order & occupying table.' : ' added to cart.'}`;
+      return { reply, actions: filterAllowedAgentActions(portal, actions) };
+    }
+
+    if (tableNum && (portal === 'counter' || portal === 'waiter')) {
+      return {
+        reply: isUr
+          ? `ٹیبل ${tableNum} منتخب کر دیا گیا ہے۔ ڈش کا نام بتائیں تاکہ آرڈر لگایا جا سکے۔`
+          : `Selected Table ${tableNum}. Tell me which dish to add.`,
+        actions: filterAllowedAgentActions(portal, actions),
+      };
+    }
+
+    if (/tables?|ٹیبلز?/i.test(q) && (portal === 'counter' || portal === 'waiter')) {
+      return {
+        reply: isUr ? 'ٹیبلز ویو کھولا جا رہا ہے۔' : 'Opening Tables view.',
+        actions: [{ type: 'navigate', target: 'tables' }],
+      };
+    }
+    if (/orders?|آرڈرز?/i.test(q) && portal === 'counter') {
+      return {
+        reply: isUr ? 'لائیو آرڈرز کھولے جا رہے ہیں۔' : 'Opening Live Orders.',
+        actions: [{ type: 'navigate', target: 'orders' }],
+      };
+    }
+  }
+
+  return null;
+}

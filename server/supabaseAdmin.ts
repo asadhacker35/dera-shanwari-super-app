@@ -10,41 +10,43 @@ const SUPER_ADMIN_EMAIL = 'derashanwariresturantfastfood@gmail.com';
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type CanonicalOrderStatus =
-  | 'NEW'
-  | 'ACCEPTED'
-  | 'PREPARING'
-  | 'READY'
-  | 'ON_THE_WAY'
-  | 'COMPLETED'
-  | 'CANCELLED'
-  | 'REJECTED';
+  | 'pending'
+  | 'accepted'
+  | 'preparing'
+  | 'ready'
+  | 'dispatched'
+  | 'delivered'
+  | 'completed'
+  | 'cancelled';
 
 const LEGACY_TO_CANONICAL_STATUS: Record<string, CanonicalOrderStatus> = {
-  new: 'NEW',
-  pending: 'NEW',
-  accepted: 'ACCEPTED',
-  preparing: 'PREPARING',
-  in_kitchen: 'PREPARING',
-  ready: 'READY',
-  served: 'READY',
-  dispatched: 'ON_THE_WAY',
-  on_the_way: 'ON_THE_WAY',
-  out_for_delivery: 'ON_THE_WAY',
-  delivered: 'COMPLETED',
-  completed: 'COMPLETED',
-  cancelled: 'CANCELLED',
-  rejected: 'REJECTED',
+  new: 'pending',
+  pending: 'pending',
+  accepted: 'accepted',
+  confirmed: 'accepted',
+  preparing: 'preparing',
+  in_kitchen: 'preparing',
+  ready: 'ready',
+  served: 'ready',
+  dispatched: 'dispatched',
+  on_the_way: 'dispatched',
+  out_for_delivery: 'dispatched',
+  delivered: 'delivered',
+  completed: 'completed',
+  cancelled: 'cancelled',
+  canceled: 'cancelled',
+  rejected: 'cancelled',
 };
 
 const CANONICAL_TO_UI_STATUS: Record<CanonicalOrderStatus, string> = {
-  NEW: 'new',
-  ACCEPTED: 'accepted',
-  PREPARING: 'preparing',
-  READY: 'ready',
-  ON_THE_WAY: 'dispatched',
-  COMPLETED: 'completed',
-  CANCELLED: 'cancelled',
-  REJECTED: 'cancelled',
+  pending: 'new',
+  accepted: 'accepted',
+  preparing: 'preparing',
+  ready: 'ready',
+  dispatched: 'dispatched',
+  delivered: 'delivered',
+  completed: 'completed',
+  cancelled: 'cancelled',
 };
 
 const EXPECTED_SUPABASE_TABLES = [
@@ -71,17 +73,18 @@ export function isValidUuid(value?: unknown): value is string {
 }
 
 export function toCanonicalOrderStatus(raw?: unknown): CanonicalOrderStatus {
-  const key = String(raw || 'new').trim().toLowerCase();
-  return LEGACY_TO_CANONICAL_STATUS[key] || 'NEW';
+  const key = String(raw || 'pending').trim().toLowerCase();
+  return LEGACY_TO_CANONICAL_STATUS[key] || 'pending';
 }
 
 export function isValidCanonicalTransition(from: CanonicalOrderStatus, to: CanonicalOrderStatus): boolean {
   if (from === to) return true;
-  if (from === 'NEW') return ['ACCEPTED', 'PREPARING', 'READY', 'CANCELLED', 'REJECTED'].includes(to);
-  if (from === 'ACCEPTED') return ['PREPARING', 'READY', 'CANCELLED'].includes(to);
-  if (from === 'PREPARING') return ['READY', 'COMPLETED', 'CANCELLED'].includes(to);
-  if (from === 'READY') return ['ON_THE_WAY', 'COMPLETED', 'CANCELLED'].includes(to);
-  if (from === 'ON_THE_WAY') return ['COMPLETED', 'CANCELLED'].includes(to);
+  if (from === 'pending') return ['accepted', 'preparing', 'ready', 'cancelled'].includes(to);
+  if (from === 'accepted') return ['preparing', 'ready', 'cancelled'].includes(to);
+  if (from === 'preparing') return ['ready', 'dispatched', 'completed', 'cancelled'].includes(to);
+  if (from === 'ready') return ['dispatched', 'delivered', 'completed', 'cancelled'].includes(to);
+  if (from === 'dispatched') return ['delivered', 'completed', 'cancelled'].includes(to);
+  if (from === 'delivered') return to === 'completed';
   return false;
 }
 
@@ -221,11 +224,10 @@ export async function ensureSupabaseProfile(
   if (!uid) return;
   const payload: Record<string, unknown> = {
     firebase_uid: uid,
+    email: profile.email && String(profile.email).trim() ? String(profile.email).trim().toLowerCase() : '',
+    metadata: {},
     is_active: true,
   };
-  if (profile.email && String(profile.email).trim()) {
-    payload.email = String(profile.email).trim().toLowerCase();
-  }
   if (profile.displayName && String(profile.displayName).trim()) {
     payload.display_name = String(profile.displayName).trim().slice(0, 120);
   }
@@ -570,16 +572,27 @@ export async function getSupabaseRestaurantSettings(): Promise<{
   };
 }
 
+let remoteUsesLegacyOrderSchema = false;
+
 export async function findSupabaseOrderRow(orderIdOrExternalId: string): Promise<Record<string, unknown> | null> {
   const sb = getSupabaseAdmin();
   if (!sb) return null;
   const clean = String(orderIdOrExternalId || '').trim();
   if (!clean) return null;
 
-  if (isValidUuid(clean)) {
-    const { data } = await sb.from('orders').select('*, order_items(*)').eq('id', clean).maybeSingle();
-    if (data) return data as unknown as Record<string, unknown>;
+  if (/^[a-zA-Z0-9_.:-]{1,120}$/.test(clean)) {
+    const clauses = isValidUuid(clean)
+      ? `id.eq.${clean},external_id.eq.${clean},idempotency_key.eq.${clean}`
+      : `external_id.eq.${clean},idempotency_key.eq.${clean}`;
+    const { data, error } = await sb
+      .from('orders')
+      .select('*, order_items(*)')
+      .or(clauses)
+      .limit(1)
+      .maybeSingle();
+    if (!error) return data ? (data as unknown as Record<string, unknown>) : null;
   }
+
   const { data: byExt } = await sb
     .from('orders')
     .select('*, order_items(*)')
@@ -835,30 +848,40 @@ export async function upsertSupabaseOrderFromUiRecord(
       .single();
   };
 
+  const buildLegacyOrderPayload = (): Record<string, unknown> => {
+    const legacyPayload: Record<string, unknown> = {
+      ...rowPayload,
+      order_source: normalizeOrderSourceForLegacyDb(orderSource),
+    };
+    delete legacyPayload.operational_mode;
+    delete legacyPayload.automation_state;
+    delete legacyPayload.auto_accepted_at;
+    delete legacyPayload.kitchen_printed_at;
+    delete legacyPayload.prep_target_minutes;
+    delete legacyPayload.prep_started_at;
+    delete legacyPayload.prep_ready_at;
+    delete legacyPayload.prep_extended_minutes;
+    delete legacyPayload.automation_exception;
+    delete legacyPayload.rider_dispatch_attempts;
+    delete legacyPayload.last_rider_dispatch_at;
+    return legacyPayload;
+  };
+
   let savedRow: Record<string, unknown>;
-  const firstAttempt = await executeOrderWrite(rowPayload);
+  const firstAttempt = await executeOrderWrite(
+    remoteUsesLegacyOrderSchema ? buildLegacyOrderPayload() : rowPayload,
+  );
   if (!firstAttempt.error && firstAttempt.data) {
     savedRow = firstAttempt.data as unknown as Record<string, unknown>;
   } else {
     const errText = `${firstAttempt.error?.code || ''} ${firstAttempt.error?.message || ''}`;
     // Safe fallback if remote Supabase SQL Editor has not executed migration 0005 yet
-    if (/23514|42703|PGRST204|order_source|operational_mode|automation_state/i.test(errText)) {
-      const legacyPayload: Record<string, unknown> = {
-        ...rowPayload,
-        order_source: normalizeOrderSourceForLegacyDb(orderSource),
-      };
-      delete legacyPayload.operational_mode;
-      delete legacyPayload.automation_state;
-      delete legacyPayload.auto_accepted_at;
-      delete legacyPayload.kitchen_printed_at;
-      delete legacyPayload.prep_target_minutes;
-      delete legacyPayload.prep_started_at;
-      delete legacyPayload.prep_ready_at;
-      delete legacyPayload.prep_extended_minutes;
-      delete legacyPayload.automation_exception;
-      delete legacyPayload.rider_dispatch_attempts;
-      delete legacyPayload.last_rider_dispatch_at;
-      const retryAttempt = await executeOrderWrite(legacyPayload);
+    if (
+      !remoteUsesLegacyOrderSchema &&
+      /23514|42703|PGRST204|order_source|operational_mode|automation_state/i.test(errText)
+    ) {
+      remoteUsesLegacyOrderSchema = true;
+      const retryAttempt = await executeOrderWrite(buildLegacyOrderPayload());
       if (retryAttempt.error || !retryAttempt.data) {
         throw retryAttempt.error || firstAttempt.error || new Error('Failed to persist Supabase order');
       }
@@ -879,19 +902,23 @@ export async function upsertSupabaseOrderFromUiRecord(
       existingItemCount === 0 ||
       existingItemCount !== itemsList.length);
   if (shouldSyncOrderItems && savedRow.id) {
-    const normalizedItems = itemsList.slice(0, 100).map((it) => {
+    const normalizedItems = itemsList.slice(0, 100).map((it, idx) => {
       const qty = Math.max(1, Math.floor(Number(it.quantity) || 1));
-      const unitPrice = Math.max(0, Number(it.unitPricePkr ?? it.pricePkr ?? 0) || 0);
-      const lineTotal = Math.max(0, Number(it.lineTotalPkr ?? unitPrice * qty) || 0);
+      const unitPrice = Math.max(0, Math.round(Number(it.unitPricePkr ?? it.pricePkr ?? 0) || 0));
+      const lineTotal = Math.max(0, Math.round(Number(it.lineTotalPkr ?? unitPrice * qty) || 0));
+      const rawItemId = it.itemId ? String(it.itemId).trim().slice(0, 120) : '';
+      const lineId = String(it.lineId || `${String(savedRow.external_id || savedRow.id)}_line_${idx + 1}`).slice(0, 120);
       return {
         order_id: savedRow.id,
-        menu_item_id: it.itemId ? String(it.itemId).slice(0, 120) : null,
+        line_id: lineId,
+        item_external_id: rawItemId || lineId,
+        menu_item_id: isValidUuid(rawItemId) ? rawItemId : null,
         name: String(it.name || 'Menu Item').trim().slice(0, 160),
         variant_label: it.variantLabel ? String(it.variantLabel).trim().slice(0, 80) : null,
         modifiers: Array.isArray(it.modifiers) ? it.modifiers : [],
         unit_price_pkr: unitPrice,
         quantity: qty,
-        line_total_pkr: Number(lineTotal.toFixed(2)),
+        line_total_pkr: lineTotal,
         notes: it.notes ? String(it.notes).trim().slice(0, 240) : null,
       };
     });
@@ -1125,45 +1152,74 @@ export async function upsertSupabasePrintJobFromUi(
   const sb = getSupabaseAdmin();
   if (!sb) throw new Error('Supabase admin client is not configured.');
   const rawType = String(payload.jobType || payload.type || 'kitchen_ticket').trim().toLowerCase();
-  const jobType = [
+  const allowedJobTypes = [
+    'kitchen_ticket',
+    'kitchen_addon',
+    'kitchen_addon_ticket',
+    'customer_bill',
+    'customer_receipt',
+    'duplicate_receipt',
+    'table_bill',
+    'takeaway_receipt',
+    'delivery_receipt',
+    'counter_pos_receipt',
+    'waiter_table_order',
+    'rider_delivery_slip',
+  ];
+  const jobType = allowedJobTypes.includes(rawType)
+    ? rawType
+    : rawType.includes('bill') || rawType.includes('customer')
+      ? 'customer_bill'
+      : 'kitchen_ticket';
+  const legacyJobType = [
     'kitchen_ticket',
     'kitchen_addon',
     'customer_bill',
     'table_bill',
     'takeaway_receipt',
     'delivery_receipt',
-  ].includes(rawType)
-    ? rawType
-    : rawType.includes('bill') || rawType.includes('customer')
-      ? 'customer_bill'
-      : 'kitchen_ticket';
+  ].includes(jobType)
+    ? jobType
+    : jobType.includes('kitchen') || jobType.includes('waiter')
+      ? 'kitchen_ticket'
+      : 'customer_bill';
   const rawOrderId = String(payload.orderId || '').trim();
   const orderRow = rawOrderId ? await findSupabaseOrderRow(rawOrderId) : null;
   const normalizedStatus = ['queued', 'printing', 'sent_to_rawbt', 'printed', 'failed'].includes(String(payload.status || ''))
     ? String(payload.status)
     : 'queued';
   const dbStatus = normalizedStatus === 'sent_to_rawbt' ? 'printing' : normalizedStatus;
-  const { data, error } = await sb
+  const baseRow = {
+    idempotency_key: String(jobId || `pj_${Date.now()}`).slice(0, 120),
+    order_id: orderRow?.id ?? null,
+    order_number: payload.orderNumber ? String(payload.orderNumber).slice(0, 40) : (orderRow?.order_number ?? null),
+    job_type: jobType,
+    printer_channel: 'rawbt',
+    printer_target: String(payload.printerTarget || (jobType.includes('kitchen') ? 'kitchen' : 'counter')).slice(0, 40),
+    paper_width: String(payload.paperWidth || '80mm').slice(0, 16),
+    payload_text: String(payload.receiptText || payload.payloadText || ''),
+    status: dbStatus,
+    requested_by_uid: payload.actorUid ? String(payload.actorUid).slice(0, 120) : null,
+    requested_by_name: payload.actorName ? String(payload.actorName).slice(0, 120) : null,
+    payload,
+    error_message: payload.lastError ? String(payload.lastError).slice(0, 300) : null,
+    // NEVER falsely stamp printed_at until printer actually confirms 'printed'
+    printed_at: normalizedStatus === 'printed' ? new Date().toISOString() : null,
+  };
+  let { data, error } = await sb
     .from('print_jobs')
-    .upsert(
-      {
-        idempotency_key: String(jobId || `pj_${Date.now()}`).slice(0, 120),
-        order_id: orderRow?.id ?? null,
-        order_number: payload.orderNumber ? String(payload.orderNumber).slice(0, 40) : (orderRow?.order_number ?? null),
-        job_type: jobType,
-        printer_channel: 'rawbt',
-        status: dbStatus,
-        requested_by_uid: payload.actorUid ? String(payload.actorUid).slice(0, 120) : null,
-        requested_by_name: payload.actorName ? String(payload.actorName).slice(0, 120) : null,
-        payload,
-        error_message: payload.lastError ? String(payload.lastError).slice(0, 300) : null,
-        // NEVER falsely stamp printed_at until printer actually confirms 'printed'
-        printed_at: normalizedStatus === 'printed' ? new Date().toISOString() : null,
-      },
-      { onConflict: 'idempotency_key' },
-    )
+    .upsert(baseRow, { onConflict: 'idempotency_key' })
     .select('*')
     .single();
+  if (error && /23514|print_jobs_job_type_check/i.test(`${error.code || ''} ${error.message || ''}`) && legacyJobType !== jobType) {
+    const retry = await sb
+      .from('print_jobs')
+      .upsert({ ...baseRow, job_type: legacyJobType }, { onConflict: 'idempotency_key' })
+      .select('*')
+      .single();
+    data = retry.data;
+    error = retry.error;
+  }
   if (error) throw error;
   return { id: jobId, ...(data as Record<string, unknown>) };
 }

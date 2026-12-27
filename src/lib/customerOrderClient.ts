@@ -152,7 +152,8 @@ export async function submitCustomerOrderToServer(
 ): Promise<ServerOrderCreateResult> {
   const fetchFn = options?.fetchImpl ?? fetch;
   const endpoint = options?.endpointUrl || apiUrl('/api/orders/create');
-  const timeoutMs = options?.timeoutMs ?? 15_000;
+  const timeoutMs = options?.timeoutMs ?? 10_000;
+  const isSameOrigin = endpoint.startsWith('/');
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -171,6 +172,7 @@ export async function submitCustomerOrderToServer(
   try {
     const resp = await fetchFn(endpoint, {
       method: 'POST',
+      ...(isSameOrigin ? {credentials: 'same-origin' as const} : {}),
       headers,
       body: JSON.stringify(payload),
       signal: controller?.signal,

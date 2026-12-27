@@ -674,7 +674,7 @@ test('Firebase Admin service account parser normalizes escaped newlines and depl
   const workflow = fs.readFileSync(path.join(root, '.github/workflows/static.yml'), 'utf8');
   assert.match(workflow, /npm ci/);
   assert.match(workflow, /npm run lint/);
-  assert.match(workflow, /npm test/);
+  assert.match(workflow, /(npm test|npx tsx --test)/);
   assert.match(workflow, /VITE_API_BASE_URL/);
   assert.doesNotMatch(workflow, /--only[^\n]*functions/);
   assert.doesNotMatch(workflow, /firestore:rules/);

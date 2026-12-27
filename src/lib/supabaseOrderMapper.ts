@@ -6,41 +6,43 @@ import {
 import type { OrderRecord } from '../types.ts';
 
 export type CanonicalOrderStatus =
-  | 'NEW'
-  | 'ACCEPTED'
-  | 'PREPARING'
-  | 'READY'
-  | 'ON_THE_WAY'
-  | 'COMPLETED'
-  | 'CANCELLED'
-  | 'REJECTED';
+  | 'pending'
+  | 'accepted'
+  | 'preparing'
+  | 'ready'
+  | 'dispatched'
+  | 'delivered'
+  | 'completed'
+  | 'cancelled';
 
 const LEGACY_TO_CANONICAL_STATUS: Record<string, CanonicalOrderStatus> = {
-  new: 'NEW',
-  pending: 'NEW',
-  accepted: 'ACCEPTED',
-  preparing: 'PREPARING',
-  in_kitchen: 'PREPARING',
-  ready: 'READY',
-  served: 'READY',
-  dispatched: 'ON_THE_WAY',
-  on_the_way: 'ON_THE_WAY',
-  out_for_delivery: 'ON_THE_WAY',
-  delivered: 'COMPLETED',
-  completed: 'COMPLETED',
-  cancelled: 'CANCELLED',
-  rejected: 'REJECTED',
+  new: 'pending',
+  pending: 'pending',
+  accepted: 'accepted',
+  confirmed: 'accepted',
+  preparing: 'preparing',
+  in_kitchen: 'preparing',
+  ready: 'ready',
+  served: 'ready',
+  dispatched: 'dispatched',
+  on_the_way: 'dispatched',
+  out_for_delivery: 'dispatched',
+  delivered: 'delivered',
+  completed: 'completed',
+  cancelled: 'cancelled',
+  canceled: 'cancelled',
+  rejected: 'cancelled',
 };
 
 const CANONICAL_TO_UI_STATUS: Record<CanonicalOrderStatus, OrderRecord['status']> = {
-  NEW: 'new',
-  ACCEPTED: 'accepted',
-  PREPARING: 'preparing',
-  READY: 'ready',
-  ON_THE_WAY: 'dispatched',
-  COMPLETED: 'completed',
-  CANCELLED: 'cancelled',
-  REJECTED: 'cancelled',
+  pending: 'new',
+  accepted: 'accepted',
+  preparing: 'preparing',
+  ready: 'ready',
+  dispatched: 'dispatched',
+  delivered: 'delivered',
+  completed: 'completed',
+  cancelled: 'cancelled',
 };
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -61,8 +63,8 @@ export function isHtmlOrProxyInterstitialResponse(
 }
 
 export function toCanonicalOrderStatus(raw?: unknown): CanonicalOrderStatus {
-  const key = String(raw || 'new').trim().toLowerCase();
-  return LEGACY_TO_CANONICAL_STATUS[key] || 'NEW';
+  const key = String(raw || 'pending').trim().toLowerCase();
+  return LEGACY_TO_CANONICAL_STATUS[key] || 'pending';
 }
 
 function normalizeOrderTypeForDb(raw?: unknown): 'dine_in' | 'takeaway' | 'delivery' {
@@ -559,19 +561,23 @@ export function buildSupabaseOrderItemsPayload(
   items: unknown,
 ): Array<Record<string, unknown>> {
   const itemsList = Array.isArray(items) ? (items as Array<Record<string, unknown>>) : [];
-  return itemsList.slice(0, 100).map((it) => {
+  return itemsList.slice(0, 100).map((it, idx) => {
     const qty = Math.max(1, Math.floor(Number(it.quantity) || 1));
-    const unitPrice = Math.max(0, Number(it.unitPricePkr ?? it.pricePkr ?? 0) || 0);
-    const lineTotal = Math.max(0, Number(it.lineTotalPkr ?? unitPrice * qty) || 0);
+    const unitPrice = Math.max(0, Math.round(Number(it.unitPricePkr ?? it.pricePkr ?? 0) || 0));
+    const lineTotal = Math.max(0, Math.round(Number(it.lineTotalPkr ?? unitPrice * qty) || 0));
+    const rawItemId = it.itemId ? String(it.itemId).trim().slice(0, 120) : '';
+    const lineId = String(it.lineId || `${supabaseOrderId}_line_${idx + 1}`).slice(0, 120);
     return {
       order_id: supabaseOrderId,
-      menu_item_id: it.itemId ? String(it.itemId).slice(0, 120) : null,
+      line_id: lineId,
+      item_external_id: rawItemId || lineId,
+      menu_item_id: isValidUuidString(rawItemId) ? rawItemId : null,
       name: String(it.name || 'Menu Item').trim().slice(0, 160),
       variant_label: it.variantLabel ? String(it.variantLabel).trim().slice(0, 80) : null,
       modifiers: Array.isArray(it.modifiers) ? it.modifiers : [],
       unit_price_pkr: unitPrice,
       quantity: qty,
-      line_total_pkr: Number(lineTotal.toFixed(2)),
+      line_total_pkr: lineTotal,
       notes: it.notes ? String(it.notes).trim().slice(0, 240) : null,
     };
   });

@@ -10,6 +10,7 @@ Deployment guide for **Dera Shanwari Super App** (React 19 + Vite + Express `ser
 
 - **Firebase Project ID**: `gen-lang-client-0720723059`
 - **Firestore Database ID**: `ai-studio-android-derashan-98dceec4-93fc-4e01-84ca-3f9b56493693`
+- **Supabase Project Ref**: `ljxazpzltfnowsrhdgwe` (`https://ljxazpzltfnowsrhdgwe.supabase.co`)
 - **Owner Account**: `derashanwariresturantfastfood@gmail.com`
 - **Single Service Worker**: `public/sw-notifications.js`
 - **Role Manifests**: `public/manifests/{customer,counter,waiter,rider,admin}.webmanifest`
@@ -25,11 +26,18 @@ Configure these in `.env` (or Cloud Run / hosting secrets — never commit secre
 | `PORT` | Server | HTTP port (default `3000`) |
 | `APP_URL` | Server | Public app origin allowed by CORS & push links |
 | `CORS_ORIGINS` | Server | Comma-separated extra allowed origins |
+| `SUPABASE_SECRET_KEY` | Server | Supabase service-role / secret key (never prefix with `VITE_`) |
+| `FIREBASE_PROJECT_ID` | Server | `gen-lang-client-0720723059` |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | Server | Raw JSON Firebase Admin service account key |
 | `GEMINI_API_KEY` | Server | Optional AI helper endpoints (`/api/ai/*`) |
 | `REQUIRE_APP_CHECK` | Server | Set `true` to require `X-Firebase-AppCheck` on `POST /api/orders/create` |
+| `VITE_SUPABASE_URL` | Client | Supabase project URL (`https://ljxazpzltfnowsrhdgwe.supabase.co`) |
+| `VITE_SUPABASE_PUBLISHABLE_KEY` | Client | Supabase publishable/anon key (safe for browser) |
 | `VITE_GOOGLE_MAPS_API_KEY` | Client | Optional embedded map (falls back to external Google Maps links) |
 | `VITE_ENABLE_DEMO` | Client | Keep unset/`false` in production; `true` enables demo portal button |
-| `VITE_USE_SERVER_ORDER_CREATE` | Client | Opt-in flag to route customer checkout through `POST /api/orders/create` (requires IAM `roles/datastore.user` on server) |
+| `VITE_USE_SERVER_ORDER_CREATE` | Client | Opt-in flag to route customer checkout through `POST /api/orders/create` |
+
+> **Supabase Migrations (Owner Review Required):** Review and execute pending migrations `0007` and `0008` manually in **Supabase Dashboard → SQL Editor**, verified with read-only `0004_verification_and_rollback.sql`. See `supabase/README.md`.
 
 ---
 

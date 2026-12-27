@@ -46,6 +46,7 @@ import {
 } from '../types';
 import {
   applyPortalUiEditAction,
+  buildLocalFallbackPortalReply,
   clearRuntimeErrors,
   filterAllowedAgentActions,
   findBestMenuItemMatch,
@@ -283,15 +284,15 @@ function speakReplyText(text: string): void {
   }
 }
 
-async function getOptionalAuthHeaders(): Promise<Record<string, string>> {
+async function getOptionalAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   const currentUser = auth.currentUser;
   if (currentUser) {
     try {
-      const idToken = await currentUser.getIdToken();
+      const idToken = await currentUser.getIdToken(forceRefresh);
       if (idToken) headers.Authorization = `Bearer ${idToken}`;
     } catch {
-      // Proceed cleanly; server enforces auth on admin portal
+      // Proceed cleanly; server enforces auth on staff portals
     }
   }
   return headers;
@@ -489,37 +490,52 @@ export const PortalAiChatBot: React.FC<PortalAiChatBotProps> = ({
       setBusy(true);
 
       try {
-        const headers = await getOptionalAuthHeaders();
-        const controller = new AbortController();
-        const clientTimer = window.setTimeout(() => controller.abort(), 20000);
-        let apiRes;
-        try {
-          apiRes = await safeApiJsonFetch<{
-            reply?: string;
-            actions?: unknown[];
-            recommendedDishNames?: unknown[];
-            showCheckoutSummary?: boolean;
-            error?: string;
-          }>('/api/ai/portal-chat', {
-            method: 'POST',
-            headers,
-            signal: controller.signal,
-            body: JSON.stringify({
-              portal,
-              message: text,
-              language,
-              imageDataUrl: canAttachScreenshot ? imgData || undefined : undefined,
-              history: historySnapshot,
-              context: context || {},
-            }),
-          });
-        } finally {
-          window.clearTimeout(clientTimer);
+        const doChatRequest = async (forceRefreshToken: boolean) => {
+          const headers = await getOptionalAuthHeaders(forceRefreshToken);
+          const controller = new AbortController();
+          const clientTimer = window.setTimeout(() => controller.abort(), 18000);
+          try {
+            return await safeApiJsonFetch<{
+              reply?: string;
+              actions?: unknown[];
+              recommendedDishNames?: unknown[];
+              showCheckoutSummary?: boolean;
+              error?: string;
+            }>('/api/ai/portal-chat', {
+              method: 'POST',
+              headers,
+              signal: controller.signal,
+              body: JSON.stringify({
+                portal,
+                message: text,
+                language,
+                imageDataUrl: canAttachScreenshot ? imgData || undefined : undefined,
+                history: historySnapshot,
+                context: context || {},
+              }),
+            });
+          } finally {
+            window.clearTimeout(clientTimer);
+          }
+        };
+
+        let apiRes = await doChatRequest(false);
+        if (!apiRes.ok && apiRes.statusCode === 401 && portal !== 'customer' && auth.currentUser) {
+          apiRes = await doChatRequest(true);
         }
 
-        const data = apiRes.data || {};
+        let data = apiRes.data || {};
         if (!apiRes.ok || !data.reply) {
-          throw new Error(apiRes.error || data.error || 'Unable to reach AI assistant.');
+          if (apiRes.serverUnavailable && text) {
+            const localFb = buildLocalFallbackPortalReply(portal, text, context, language);
+            if (localFb) {
+              data = { reply: localFb.reply, actions: localFb.actions };
+            } else {
+              throw new Error(apiRes.error || data.error || 'Unable to reach AI assistant.');
+            }
+          } else {
+            throw new Error(apiRes.error || data.error || 'Unable to reach AI assistant.');
+          }
         }
 
         const safeActions = filterAllowedAgentActions(portal, data.actions);

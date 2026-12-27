@@ -1988,7 +1988,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       let syncedCount = 0;
       let droppedCount = 0;
       let firstRetryError: string | null = null;
+      let consecutiveSqlFailures = 0;
       const nowMs = Date.now();
+      const tombstones = getDeletedOrderTombstoneIds();
 
       for (const op of ops) {
         if (!forceRetry && op.nextRetryAt) {
@@ -1996,6 +1998,21 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           if (Number.isFinite(retryAtMs) && retryAtMs > nowMs) {
             continue;
           }
+        }
+        // Instantly drop queued writes for orders that were already deleted locally/remotely
+        if (op.collectionName === 'orders' && op.action !== 'delete' && tombstones.has(op.docId)) {
+          await removeOfflineOp(op.id);
+          queuedDocKeysRef.current.delete(`${op.collectionName}:${op.docId}`);
+          droppedCount++;
+          continue;
+        }
+        // Stop hammering SQL during the same flush cycle if it already failed transiently twice in a row
+        if (
+          !forceRetry &&
+          consecutiveSqlFailures >= 2 &&
+          (op.collectionName === 'orders' || op.action === 'payment_collect')
+        ) {
+          continue;
         }
         const ref = doc(db, op.collectionName, op.docId);
         try {
@@ -2303,23 +2320,31 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             const cleanPayload = stripUndefined(op.payload);
             let effectiveOrderPayload: Record<string, unknown> | null = cleanPayload;
             if (op.collectionName === 'orders') {
-              const live = await sqlGetOrder(op.docId);
-              if (live) {
-                effectiveOrderPayload = guardAgainstStaleOrderSyncPatch(live, cleanPayload);
+              const localLive = ordersRef.current.find(
+                (o) => o.id === op.docId || o.firestoreDocId === op.docId,
+              );
+              if (localLive) {
+                effectiveOrderPayload = guardAgainstStaleOrderSyncPatch(localLive, cleanPayload);
               }
               if (effectiveOrderPayload) {
                 const sqlOk = await sqlUpsertOrder(op.docId, effectiveOrderPayload);
                 if (!sqlOk) {
                   const sqlErr = getLastSqlClientError();
+                  if (isSqlClientTransientFailure(sqlErr)) {
+                    consecutiveSqlFailures++;
+                    // Mirror to Firestore right away so Admin/Counter stay in sync while SQL recovers
+                    void mirrorOrderAndTrackingToFirestore(op.docId, effectiveOrderPayload, 'set');
+                  }
                   throw Object.assign(
                     new Error(sqlErr?.message || 'Failed to sync order to Supabase.'),
                     {code: sqlErr?.status === 403 ? 'permission-denied' : 'unavailable'},
                   );
                 }
+                consecutiveSqlFailures = 0;
                 void setDoc(ref, effectiveOrderPayload, {merge: true}).catch(() => {});
               }
             } else {
-              await setDoc(ref, cleanPayload, {merge: true});
+              await withNetworkTimeout(setDoc(ref, cleanPayload, {merge: true}), 8000);
             }
             if (op.collectionName === 'orders' && effectiveOrderPayload && (effectiveOrderPayload.status || cleanPayload.orderNumber)) {
               const trackDoc = stripUndefined({
@@ -2352,7 +2377,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             const cleanPayload = stripUndefined(op.payload);
             let effectiveOrderPatch: Record<string, unknown> | null = cleanPayload;
             if (op.collectionName === 'orders') {
-              const live = await sqlGetOrder(op.docId);
+              const localLive = ordersRef.current.find(
+                (o) => o.id === op.docId || o.firestoreDocId === op.docId,
+              );
+              const live = localLive || (await sqlGetOrder(op.docId));
               if (live) {
                 effectiveOrderPatch = guardAgainstStaleOrderSyncPatch(live, cleanPayload);
               }
@@ -2389,6 +2417,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                 }
                 if (!sqlOk) {
                   const sqlErr = getLastSqlClientError();
+                  if (isSqlClientTransientFailure(sqlErr)) {
+                    consecutiveSqlFailures++;
+                    void mirrorOrderAndTrackingToFirestore(op.docId, effectiveOrderPatch, 'update');
+                  }
                   const isMissingAnywhere =
                     sqlErr?.status === 404 && !effectiveOrderPatch.orderNumber && !live;
                   throw Object.assign(
@@ -2403,6 +2435,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                     },
                   );
                 }
+                consecutiveSqlFailures = 0;
                 void updateDoc(ref, effectiveOrderPatch).catch(() => {});
               }
             } else {
@@ -2598,10 +2631,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     if (pendingSyncCount <= 0 || !isOnline || !canSyncCloud) return;
     const immediateTimer = setTimeout(() => {
       void flushSyncQueue();
-    }, 1200);
+    }, 2500);
     const retryId = setInterval(() => {
       void flushSyncQueue();
-    }, 4_000);
+    }, 12_000);
     return () => {
       clearTimeout(immediateTimer);
       clearInterval(retryId);
@@ -2891,7 +2924,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       }
 
       if (collectionName === 'orders' && isOnline && user) {
-        const sqlWrite = sqlUpsertOrder(docId, clean)
+        // Always mirror to Firestore immediately in parallel so Counter/Admin/Kitchen never wait on SQL cold-starts
+        const fastMirrorPromise = mirrorOrderAndTrackingToFirestore(docId, clean, 'set').catch(() => {});
+        const sqlWrite = withNetworkTimeout(sqlUpsertOrder(docId, clean), 7500)
           .then(async (ok) => {
             if (ok) {
               applyOptimisticMutation('orders', docId, 'update', {
@@ -2899,13 +2934,11 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                 pendingSync: false,
               });
               setLastSyncedAt(new Date().toISOString());
-              void mirrorOrderAndTrackingToFirestore(docId, clean, 'set');
               return;
             }
             const sqlErr = getLastSqlClientError();
             if (isSqlClientTransientFailure(sqlErr)) {
-              // Mirror to Firestore live orders + publicOrderTracking immediately so Admin & Counter see it even when /api/* hits preview proxy HTML
-              await mirrorOrderAndTrackingToFirestore(docId, clean, 'set');
+              await fastMirrorPromise;
               queuedDocKeysRef.current.add(`orders:${docId}`);
               void enqueueOfflineOp({
                 id: makeQueueOpId('orders', docId),
@@ -2927,6 +2960,19 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             if (options?.awaitCloud) {
               throw new Error(errMsg);
             }
+          })
+          .catch(async () => {
+            await fastMirrorPromise;
+            queuedDocKeysRef.current.add(`orders:${docId}`);
+            void enqueueOfflineOp({
+              id: makeQueueOpId('orders', docId),
+              idempotencyKey: `orders:${docId}:${Date.now()}`,
+              collectionName: 'orders',
+              docId,
+              action: 'set',
+              payload: clean,
+              createdAt: new Date().toISOString(),
+            }).then(() => refreshPendingCount());
           });
         inFlightOrderWritesRef.current.set(docId, sqlWrite);
         void sqlWrite.finally(() => {
@@ -3081,11 +3127,11 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         return;
       }
 
-      // If an order creation write for this docId is currently in flight, wait for it so updateDoc never races ahead of setDoc
+      // If an order creation write for this docId is currently in flight, wait briefly (max 4s) so updateDoc never races ahead of setDoc
       if (collectionName === 'orders') {
         const pendingCreate = inFlightOrderWritesRef.current.get(docId);
         if (pendingCreate) {
-          await pendingCreate.catch(() => {});
+          await withNetworkTimeout(pendingCreate, 4000).catch(() => {});
         }
       }
 
@@ -3094,16 +3140,40 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           (o) => o.id === docId || o.firestoreDocId === docId,
         );
         const mergedTrackingPayload = {...(matchedForMirror || {}), ...clean};
-        void sqlPatchOrder(docId, clean).then(async (ok) => {
-          if (ok) {
-            applyOptimisticMutation('orders', docId, 'update', {pendingSync: false});
-            setLastSyncedAt(new Date().toISOString());
-            void mirrorOrderAndTrackingToFirestore(docId, mergedTrackingPayload, 'update');
-            return;
-          }
-          const sqlErr = getLastSqlClientError();
-          if (isSqlClientTransientFailure(sqlErr)) {
-            await mirrorOrderAndTrackingToFirestore(docId, mergedTrackingPayload, 'update');
+        const fastMirrorPromise = mirrorOrderAndTrackingToFirestore(
+          docId,
+          mergedTrackingPayload,
+          'update',
+        ).catch(() => {});
+        void withNetworkTimeout(sqlPatchOrder(docId, clean), 7500)
+          .then(async (ok) => {
+            if (ok) {
+              applyOptimisticMutation('orders', docId, 'update', {pendingSync: false});
+              setLastSyncedAt(new Date().toISOString());
+              return;
+            }
+            const sqlErr = getLastSqlClientError();
+            if (isSqlClientTransientFailure(sqlErr)) {
+              await fastMirrorPromise;
+              queuedDocKeysRef.current.add(`orders:${docId}`);
+              void enqueueOfflineOp({
+                id: makeQueueOpId('orders', docId),
+                idempotencyKey: `orders:${docId}:${Date.now()}`,
+                collectionName: 'orders',
+                docId,
+                action: 'update',
+                payload: clean,
+                createdAt: new Date().toISOString(),
+              }).then(() => refreshPendingCount());
+              applyOptimisticMutation('orders', docId, 'update', {
+                pendingSync: !firestoreOrdersActiveRef.current,
+              });
+              return;
+            }
+            pushToast('error', sqlErr?.message || 'Supabase failed to update order.');
+          })
+          .catch(async () => {
+            await fastMirrorPromise;
             queuedDocKeysRef.current.add(`orders:${docId}`);
             void enqueueOfflineOp({
               id: makeQueueOpId('orders', docId),
@@ -3114,13 +3184,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               payload: clean,
               createdAt: new Date().toISOString(),
             }).then(() => refreshPendingCount());
-            applyOptimisticMutation('orders', docId, 'update', {
-              pendingSync: !firestoreOrdersActiveRef.current,
-            });
-            return;
-          }
-          pushToast('error', sqlErr?.message || 'Supabase failed to update order.');
-        });
+          });
         return;
       }
 

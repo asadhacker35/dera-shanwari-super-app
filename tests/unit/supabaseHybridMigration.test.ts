@@ -53,24 +53,29 @@ const REQUIRED_OPERATIONAL_TABLES = [
   'activity_logs',
 ];
 
-test('Canonical order status transitions enforce strict forward workflow', () => {
-  assert.equal(toCanonicalOrderStatus('new'), 'NEW');
-  assert.equal(toCanonicalOrderStatus('preparing'), 'PREPARING');
-  assert.equal(toCanonicalOrderStatus('dispatched'), 'ON_THE_WAY');
-  assert.equal(toCanonicalOrderStatus('completed'), 'COMPLETED');
+test('Canonical order status transitions enforce strict forward workflow (lowercase canonical statuses)', () => {
+  assert.equal(toCanonicalOrderStatus('new'), 'pending');
+  assert.equal(toCanonicalOrderStatus('NEW'), 'pending');
+  assert.equal(toCanonicalOrderStatus('pending'), 'pending');
+  assert.equal(toCanonicalOrderStatus('preparing'), 'preparing');
+  assert.equal(toCanonicalOrderStatus('ON_THE_WAY'), 'dispatched');
+  assert.equal(toCanonicalOrderStatus('dispatched'), 'dispatched');
+  assert.equal(toCanonicalOrderStatus('completed'), 'completed');
+  assert.equal(toCanonicalOrderStatus('REJECTED'), 'cancelled');
 
-  assert.equal(isValidCanonicalTransition('NEW', 'ACCEPTED'), true);
-  assert.equal(isValidCanonicalTransition('ACCEPTED', 'PREPARING'), true);
-  assert.equal(isValidCanonicalTransition('PREPARING', 'READY'), true);
-  assert.equal(isValidCanonicalTransition('READY', 'ON_THE_WAY'), true);
-  assert.equal(isValidCanonicalTransition('ON_THE_WAY', 'COMPLETED'), true);
-  assert.equal(isValidCanonicalTransition('NEW', 'CANCELLED'), true);
-  assert.equal(isValidCanonicalTransition('NEW', 'REJECTED'), true);
+  assert.equal(isValidCanonicalTransition('pending', 'accepted'), true);
+  assert.equal(isValidCanonicalTransition('accepted', 'preparing'), true);
+  assert.equal(isValidCanonicalTransition('preparing', 'ready'), true);
+  assert.equal(isValidCanonicalTransition('ready', 'dispatched'), true);
+  assert.equal(isValidCanonicalTransition('dispatched', 'delivered'), true);
+  assert.equal(isValidCanonicalTransition('delivered', 'completed'), true);
+  assert.equal(isValidCanonicalTransition('dispatched', 'completed'), true);
+  assert.equal(isValidCanonicalTransition('pending', 'cancelled'), true);
 
   // Disallow reversing completed or cancelled orders
-  assert.equal(isValidCanonicalTransition('COMPLETED', 'NEW'), false);
-  assert.equal(isValidCanonicalTransition('CANCELLED', 'PREPARING'), false);
-  assert.equal(isValidCanonicalTransition('REJECTED', 'READY'), false);
+  assert.equal(isValidCanonicalTransition('completed', 'pending'), false);
+  assert.equal(isValidCanonicalTransition('cancelled', 'preparing'), false);
+  assert.equal(isValidCanonicalTransition('cancelled', 'ready'), false);
 });
 
 test('UUID validator strictly accepts RFC 4122 UUIDs and rejects Firestore IDs / filter strings', () => {

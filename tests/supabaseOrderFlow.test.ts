@@ -76,18 +76,19 @@ test('mapSupabaseOrderToUiRecord normalizes CUSTOMER_WEBSITE and CUSTOMER_AI_CHA
   assert.equal(mapped.id, 'ord_web_1');
   assert.equal(mapped.channel, 'customer_web');
   assert.equal(mapped.status, 'new');
-  assert.equal(mapped.canonicalStatus, 'NEW');
+  assert.equal(mapped.canonicalStatus, 'pending');
   assert.equal(mapped.totalPkr, 1350);
   assert.equal(Array.isArray(mapped.items), true);
   assert.equal((mapped.items as Array<{name: string}>)[0]?.name, 'Chicken Karahi Half');
 });
 
 test('Canonical order status mapping and transition rules stay aligned across portals', () => {
-  assert.equal(toCanonicalOrderStatus('pending'), 'NEW');
-  assert.equal(toCanonicalOrderStatus('preparing'), 'PREPARING');
-  assert.equal(isValidCanonicalTransition('NEW', 'PREPARING'), true);
-  assert.equal(isValidCanonicalTransition('READY', 'COMPLETED'), true);
-  assert.equal(isValidCanonicalTransition('COMPLETED', 'NEW'), false);
+  assert.equal(toCanonicalOrderStatus('pending'), 'pending');
+  assert.equal(toCanonicalOrderStatus('NEW'), 'pending');
+  assert.equal(toCanonicalOrderStatus('preparing'), 'preparing');
+  assert.equal(isValidCanonicalTransition('pending', 'preparing'), true);
+  assert.equal(isValidCanonicalTransition('ready', 'completed'), true);
+  assert.equal(isValidCanonicalTransition('completed', 'pending'), false);
 
   const sampleOrder = {
     id: 'ord_stage_1',
@@ -371,7 +372,7 @@ test('buildSupabaseOrderUpsertPayload -> mapSupabaseRowToUiOrder round-trips Cus
 
   const {rowPayload, legacyPayload} = buildSupabaseOrderUpsertPayload(tableOrder.id, tableOrder);
   assert.equal(rowPayload.order_type, 'dine_in');
-  assert.equal(rowPayload.status, 'PREPARING');
+  assert.equal(rowPayload.status, 'preparing');
   assert.equal(legacyPayload.order_source, 'qr_dine_in');
 
   const ui = mapSupabaseRowToUiOrder({
