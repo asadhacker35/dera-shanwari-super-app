@@ -1,0 +1,5 @@
+-keep class com.derashanwari.waiter.data.local.** { *; }
+-keep class com.derashanwari.waiter.utils.** { *; }
+-keepattributes *Annotation*
+-dontwarn okhttp3.**
+-dontwarn okio.**

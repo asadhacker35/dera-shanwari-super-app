@@ -1,0 +1,145 @@
+package com.shanwari.admin.fragments;
+
+import android.os.Bundle;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
+import androidx.fragment.app.Fragment;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
+
+import com.google.android.material.switchmaterial.SwitchMaterial;
+import com.shanwari.admin.R;
+import com.shanwari.admin.activities.MainActivity;
+import com.shanwari.admin.adapters.GenericRowAdapter;
+import com.shanwari.admin.auth.AuthSessionManager;
+import com.shanwari.admin.models.StaffMember;
+import com.shanwari.admin.repositories.StaffRepository;
+import com.shanwari.admin.services.RolePermissionHelper;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+public class StaffFragment extends Fragment implements MainActivity.RefreshableFragment {
+    private final StaffRepository staffRepo = new StaffRepository();
+    private GenericRowAdapter adapter;
+    private SwipeRefreshLayout swipe;
+    private TextView txtEmpty;
+
+    @Nullable
+    @Override
+    public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
+        View v = inflater.inflate(R.layout.fragment_list_screen, container, false);
+        swipe = v.findViewById(R.id.swipeList);
+        txtEmpty = v.findViewById(R.id.txtEmptyState);
+        TextView banner = v.findViewById(R.id.txtListBanner);
+        if (!AuthSessionManager.isVerifiedOwner()) {
+            banner.setVisibility(View.VISIBLE);
+            banner.setText("View-only mode: only the Super Admin / Owner can modify staff permissions.");
+        }
+        RecyclerView rv = v.findViewById(R.id.recyclerList);
+        adapter = new GenericRowAdapter(row -> {
+            if (row.payload instanceof StaffMember) {
+                openPermissionDialog((StaffMember) row.payload);
+            }
+        });
+        rv.setLayoutManager(new LinearLayoutManager(requireContext()));
+        rv.setAdapter(adapter);
+        swipe.setOnRefreshListener(this::loadStaff);
+        loadStaff();
+        return v;
+    }
+
+    @Override
+    public void onRefreshRequested() { loadStaff(); }
+
+    private void loadStaff() {
+        if (!isAdded()) return;
+        swipe.setRefreshing(true);
+        staffRepo.fetchAllStaff(new StaffRepository.StaffListCallback() {
+            @Override
+            public void onSuccess(List<StaffMember> members) {
+                if (!isAdded()) return;
+                swipe.setRefreshing(false);
+                List<GenericRowAdapter.Row> rows = new ArrayList<>();
+                for (StaffMember m : members) {
+                    rows.add(new GenericRowAdapter.Row(
+                            m.name,
+                            m.role.toUpperCase() + (m.phone.isEmpty() ? "" : " · " + m.phone) + (m.email.isEmpty() ? "" : "\n" + m.email),
+                            m.active ? "ACTIVE" : "INACTIVE",
+                            m.active ? R.color.status_success_bg : R.color.status_danger_bg,
+                            m.active ? R.color.status_success : R.color.status_danger,
+                            m
+                    ));
+                }
+                adapter.submitList(rows);
+                txtEmpty.setVisibility(rows.isEmpty() ? View.VISIBLE : View.GONE);
+            }
+            @Override
+            public void onError(String message) {
+                if (!isAdded()) return;
+                swipe.setRefreshing(false);
+                Toast.makeText(getContext(), message, Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private void openPermissionDialog(StaffMember member) {
+        if (!RolePermissionHelper.canEditStaffPermissions(AuthSessionManager.isVerifiedOwner())) {
+            Toast.makeText(getContext(), "Owner / Super Admin access required to edit permissions.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ScrollView sv = new ScrollView(requireContext());
+        LinearLayout box = new LinearLayout(requireContext());
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(48, 24, 48, 12);
+        sv.addView(box);
+
+        SwitchMaterial swActive = new SwitchMaterial(requireContext());
+        swActive.setText("Account Active");
+        swActive.setChecked(member.active);
+        box.addView(swActive);
+
+        Map<String, SwitchMaterial> permSwitches = new LinkedHashMap<>();
+        for (String key : RolePermissionHelper.ALL_PERMISSION_KEYS) {
+            SwitchMaterial sw = new SwitchMaterial(requireContext());
+            sw.setText(RolePermissionHelper.getPermissionLabel(key));
+            sw.setChecked(Boolean.TRUE.equals(member.permissions.get(key)));
+            permSwitches.put(key, sw);
+            box.addView(sw);
+        }
+
+        new AlertDialog.Builder(requireContext())
+                .setTitle("Permissions: " + member.name)
+                .setView(sv)
+                .setPositiveButton("Save", (d, w) -> {
+                    Map<String, Boolean> updated = new LinkedHashMap<>();
+                    for (Map.Entry<String, SwitchMaterial> e : permSwitches.entrySet()) {
+                        updated.put(e.getKey(), e.getValue().isChecked());
+                    }
+                    staffRepo.updateStaffPermissions(requireContext(), member, updated, swActive.isChecked(),
+                            new StaffRepository.ActionCallback() {
+                                @Override public void onSuccess(String message) {
+                                    Toast.makeText(getContext(), message, Toast.LENGTH_SHORT).show();
+                                    loadStaff();
+                                }
+                                @Override public void onError(String message) {
+                                    Toast.makeText(getContext(), message, Toast.LENGTH_LONG).show();
+                                }
+                            });
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+}

@@ -301,8 +301,18 @@ service cloud.firestore {
           isWaiter()
           && (
             canReleaseTables()
-            || resource.data.status != 'occupied'
-            || request.resource.data.status != 'free'
+            || (
+              !(request.resource.data.status in ['free', 'available', 'cleaning'])
+              && (
+                resource.data.status != 'occupied'
+                || (
+                  request.resource.data.status == 'occupied'
+                  && 'activeOrderId' in request.resource.data
+                  && request.resource.data.activeOrderId is string
+                  && request.resource.data.activeOrderId.size() > 0
+                )
+              )
+            )
           )
         );
       allow delete: if isAdmin();
@@ -320,15 +330,25 @@ service cloud.firestore {
         || isWaiter()
         || (isRider() && resource.data.riderId == request.auth.uid)
         || isOwningCustomer(resource.data);
-      allow create: if ((isAdmin() || isCounter() || isWaiter())
+      allow create: if ((isAdmin() || isCounter())
           && request.resource.data.totalPkr is number
           && request.resource.data.totalPkr >= 0)
+        || (isWaiter()
+          && (request.resource.data.orderType in ['dine_in', 'dine-in'] || request.resource.data.channel == 'waiter_app')
+          && request.resource.data.totalPkr is number
+          && request.resource.data.totalPkr >= 0
+          && (!('paidPkr' in request.resource.data) || request.resource.data.paidPkr == 0)
+          && (!('paymentStatus' in request.resource.data) || request.resource.data.paymentStatus in ['unpaid', 'pending']))
         || isValidNewCustomerOrder(request.resource.data);
       allow update: if isCounter()
         || (
           isWaiter()
+          && (resource.data.orderType in ['dine_in', 'dine-in']
+            || resource.data.channel == 'waiter_app'
+            || ('tableId' in resource.data && resource.data.tableId is string && resource.data.tableId.size() > 0))
+          && !(resource.data.status in ['completed', 'cancelled'])
           && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['items', 'subtotalPkr', 'totalPkr', 'guestCount', 'notes', 'lastAddOnId', 'lastAddOnItems', 'lastAddOnAt', 'tableId', 'tableLabel', 'orderRevision', 'updatedBy', 'updatedAt'])
+            .hasOnly(['items', 'subtotalPkr', 'totalPkr', 'guestCount', 'notes', 'lastAddOnId', 'lastAddOnItems', 'lastAddOnAt', 'tableId', 'tableLabel', 'orderRevision', 'isServed', 'servedAt', 'servedBy', 'updatedBy', 'updatedAt'])
         )
         || (
           isRider()

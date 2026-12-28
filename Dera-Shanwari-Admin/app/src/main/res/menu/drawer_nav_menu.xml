@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <group android:checkableBehavior="single">
+        <item android:id="@+id/drawer_dashboard" android:icon="@drawable/ic_home" android:title="@string/nav_dashboard" />
+        <item android:id="@+id/drawer_orders" android:icon="@drawable/ic_orders" android:title="@string/nav_orders" />
+        <item android:id="@+id/drawer_tables" android:icon="@drawable/ic_tables" android:title="@string/nav_tables" />
+        <item android:id="@+id/drawer_menu" android:icon="@drawable/ic_menu_food" android:title="@string/nav_menu" />
+        <item android:id="@+id/drawer_offers" android:icon="@drawable/ic_offers" android:title="@string/nav_offers" />
+        <item android:id="@+id/drawer_inventory" android:icon="@drawable/ic_inventory" android:title="@string/nav_inventory" />
+        <item android:id="@+id/drawer_staff" android:icon="@drawable/ic_staff" android:title="@string/nav_staff" />
+        <item android:id="@+id/drawer_customers" android:icon="@drawable/ic_customers" android:title="@string/nav_customers" />
+        <item android:id="@+id/drawer_finance" android:icon="@drawable/ic_wallet" android:title="@string/nav_finance" />
+        <item android:id="@+id/drawer_notifications" android:icon="@drawable/ic_notifications" android:title="@string/nav_notifications" />
+        <item android:id="@+id/drawer_settings" android:icon="@drawable/ic_settings" android:title="@string/nav_settings" />
+    </group>
+    <item android:title="Session">
+        <menu>
+            <item android:id="@+id/drawer_logout" android:icon="@drawable/ic_logout" android:title="@string/sign_out" />
+        </menu>
+    </item>
+</menu>

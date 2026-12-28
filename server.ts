@@ -5741,7 +5741,15 @@ app.put('/api/sql/rider-assignments/:id', requireAuth, async (req: AuthRequest, 
       : await upsertSqlRiderAssignment(assignmentId, payload);
     res.json({ok: true, assignment: saved});
   } catch (error) {
-    console.error('SQL rider assignment save failed:', error);
+    const errObj = error && typeof error === 'object' ? (error as { code?: unknown; message?: unknown; details?: unknown; hint?: unknown }) : null;
+    console.error(
+      'SQL rider assignment save failed:',
+      errObj && !(error instanceof Error)
+        ? JSON.stringify({ code: errObj.code, message: errObj.message, details: errObj.details, hint: errObj.hint })
+        : error instanceof Error
+          ? error.message
+          : String(error),
+    );
     res.status(500).json({ok: false, error: 'Failed to save rider assignment.'});
   }
 });
@@ -5789,7 +5797,15 @@ app.patch('/api/sql/rider-assignments/:id', requireAuth, async (req: AuthRequest
     }
     res.json({ok: true, assignment: saved});
   } catch (error) {
-    console.error('SQL rider assignment update failed:', error);
+    const errObj = error && typeof error === 'object' ? (error as { code?: unknown; message?: unknown; details?: unknown; hint?: unknown }) : null;
+    console.error(
+      'SQL rider assignment update failed:',
+      errObj && !(error instanceof Error)
+        ? JSON.stringify({ code: errObj.code, message: errObj.message, details: errObj.details, hint: errObj.hint })
+        : error instanceof Error
+          ? error.message
+          : String(error),
+    );
     res.status(500).json({ok: false, error: 'Failed to update rider assignment.'});
   }
 });

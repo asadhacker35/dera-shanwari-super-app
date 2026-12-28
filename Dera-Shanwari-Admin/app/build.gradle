@@ -1,0 +1,98 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Apply Google Services automatically when the real google-services.json is placed in app/
+def hasGoogleServices = file('google-services.json').exists()
+if (hasGoogleServices) {
+    apply plugin: 'com.google.gms.google-services'
+} else {
+    logger.warn("Dera Shanwari Admin: app/google-services.json not found. Place your Firebase-downloaded google-services.json in app/ before release builds.")
+}
+
+android {
+    namespace 'com.shanwari.admin'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.shanwari.admin"
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName "1.0.0"
+
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+
+        // Public non-secret runtime identifiers copied from existing production web config.
+        // ZERO service-account private keys or Supabase service_role keys are placed in this APK.
+        buildConfigField "String", "FIREBASE_PROJECT_ID", "\"gen-lang-client-0720723059\""
+        buildConfigField "String", "FIREBASE_WEB_CLIENT_ID", "\"1062585678016-avs4bdtvu58q64rqnbor32jhaa3f8p3e.apps.googleusercontent.com\""
+        buildConfigField "String", "FIRESTORE_DATABASE_ID", "\"ai-studio-android-derashan-98dceec4-93fc-4e01-84ca-3f9b56493693\""
+        buildConfigField "String", "OWNER_EMAIL", "\"derashanwariresturantfastfood@gmail.com\""
+        buildConfigField "String", "DEFAULT_API_BASE_URL", "\"https://ais-pre-rji3ftwmsp6rzor77h4rti-932750413110.asia-northeast1.run.app\""
+        buildConfigField "String", "SUPABASE_URL", "\"https://ljxazpzltfnowsrhdgwe.supabase.co\""
+        buildConfigField "String", "SUPABASE_PUBLISHABLE_KEY", "\"sb_publishable_fqYQ1p3cPR1zsGEVd2JtLg_SmGOEPsb\""
+    }
+
+    buildFeatures {
+        buildConfig true
+        viewBinding true
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        resources {
+            excludes += '/META-INF/{AL2.0,LGPL2.1}'
+        }
+    }
+}
+
+dependencies {
+    // Core AndroidX + Material Design (Pure Java + XML)
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'com.google.android.material:material:1.12.0'
+    implementation 'androidx.constraintlayout:constraintlayout:2.2.0'
+    implementation 'androidx.recyclerview:recyclerview:1.3.2'
+    implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
+    implementation 'androidx.cardview:cardview:1.0.0'
+    implementation 'androidx.drawerlayout:drawerlayout:1.2.0'
+    implementation 'androidx.coordinatorlayout:coordinatorlayout:1.2.0'
+    implementation 'androidx.fragment:fragment:1.8.5'
+    implementation 'androidx.activity:activity:1.9.3'
+    implementation 'androidx.core:core:1.15.0'
+    implementation 'androidx.lifecycle:lifecycle-runtime:2.8.7'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel:2.8.7'
+
+    // Networking (lightweight HTTP client for existing Express/Supabase backend APIs)
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+
+    // Firebase BoM (Auth, Named Firestore DB, Cloud Messaging)
+    implementation platform('com.google.firebase:firebase-bom:33.7.0')
+    implementation 'com.google.firebase:firebase-auth'
+    implementation 'com.google.firebase:firebase-firestore'
+    implementation 'com.google.firebase:firebase-messaging'
+
+    // Google Sign-In
+    implementation 'com.google.android.gms:play-services-auth:21.2.0'
+
+    // Testing
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    androidTestImplementation 'androidx.test.espresso:espresso-core:3.6.1'
+}

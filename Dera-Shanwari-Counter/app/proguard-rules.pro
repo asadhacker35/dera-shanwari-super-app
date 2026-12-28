@@ -1,0 +1,5 @@
+-keep class com.derashanwari.counter.data.local.** { *; }
+-keep class com.derashanwari.counter.utils.** { *; }
+-keepattributes *Annotation*
+-dontwarn okhttp3.**
+-dontwarn okio.**

@@ -1,0 +1,12 @@
+#!/bin/sh
+# Standard Gradle wrapper launcher (requires gradle-wrapper.jar or system gradle)
+APP_HOME=$(cd "$(dirname "$0")" && pwd)
+if [ -f "$APP_HOME/gradle/wrapper/gradle-wrapper.jar" ]; then
+  exec java -Xmx2048m -jar "$APP_HOME/gradle/wrapper/gradle-wrapper.jar" "$@"
+elif command -v gradle >/dev/null 2>&1; then
+  exec gradle -p "$APP_HOME" "$@"
+else
+  echo "ERROR: Neither gradle/wrapper/gradle-wrapper.jar nor system 'gradle' was found." >&2
+  echo "Open this folder in Android Studio to generate the wrapper JAR automatically, or install Gradle 8.9+." >&2
+  exit 1
+fi

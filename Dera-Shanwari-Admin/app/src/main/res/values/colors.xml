@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dera Shanwari Executive Brand Palette -->
+    <color name="brand_primary">#0F2F28</color>
+    <color name="brand_primary_dark">#081E19</color>
+    <color name="brand_primary_container">#17463B</color>
+    <color name="brand_gold">#D4A039</color>
+    <color name="brand_gold_dark">#A97B21</color>
+    <color name="brand_gold_soft">#26D4A039</color>
+    <color name="brand_gold_ink">#1B1406</color>
+
+    <!-- Light Theme Surfaces -->
+    <color name="ds_bg">#F5F4F0</color>
+    <color name="ds_surface">#FFFFFF</color>
+    <color name="ds_surface_alt">#EFECE5</color>
+    <color name="ds_border">#E1DDD3</color>
+    <color name="ds_text">#141C1A</color>
+    <color name="ds_text_muted">#5C6864</color>
+
+    <!-- Status Semantics -->
+    <color name="status_success">#15803D</color>
+    <color name="status_success_bg">#DCFCE7</color>
+    <color name="status_warning">#B45309</color>
+    <color name="status_warning_bg">#FEF3C7</color>
+    <color name="status_danger">#B91C1C</color>
+    <color name="status_danger_bg">#FEE2E2</color>
+    <color name="status_info">#1D4ED8</color>
+    <color name="status_info_bg">#DBEAFE</color>
+    <color name="status_neutral">#475569</color>
+    <color name="status_neutral_bg">#E2E8F0</color>
+
+    <color name="white">#FFFFFF</color>
+    <color name="black">#000000</color>
+</resources>

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand_primary">#166534</color>
+    <color name="brand_primary_dark">#0B2917</color>
+    <color name="brand_accent">#F59E0B</color>
+    <color name="brand_on_primary">#FFFFFF</color>
+
+    <color name="bg_surface">#0B120E</color>
+    <color name="bg_card">#142019</color>
+    <color name="bg_card_subtle">#1B2B22</color>
+    <color name="border_subtle">#273D31</color>
+
+    <color name="text_primary">#F1F5F9</color>
+    <color name="text_secondary">#CBD5E1</color>
+    <color name="text_muted">#94A3B8</color>
+
+    <color name="status_online">#22C55E</color>
+    <color name="status_offline">#F87171</color>
+    <color name="status_pending">#FBBF24</color>
+    <color name="status_info">#38BDF8</color>
+    <color name="status_conflict">#C084FC</color>
+
+    <color name="table_available_bg">#133822</color>
+    <color name="table_available_text">#86EFAC</color>
+    <color name="table_occupied_bg">#3F2B0D</color>
+    <color name="table_occupied_text">#FDE68A</color>
+    <color name="table_conflict_bg">#3B1557</color>
+    <color name="table_conflict_text">#E9D5FF</color>
+</resources>

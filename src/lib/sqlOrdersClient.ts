@@ -574,37 +574,87 @@ async function directUpsertOrPatchRiderAssignment(
     let assignOk = false;
 
     if (orderRow?.id && riderUid) {
-      const { error } = await sb
-        .from('rider_assignments')
-        .upsert(
-          {
-            order_id: orderRow.id,
-            order_number: String(payload.orderNumber || orderRow.order_number || ''),
-            rider_firebase_uid: riderUid,
-            rider_name: payload.riderName ? String(payload.riderName).slice(0, 120) : null,
-            rider_phone: payload.riderPhone ? String(payload.riderPhone).slice(0, 40) : null,
-            customer_name: payload.customerName
-              ? String(payload.customerName).slice(0, 120)
-              : (orderRow.customer_name ?? null),
-            customer_phone: payload.customerPhone
-              ? String(payload.customerPhone).slice(0, 40)
-              : (orderRow.customer_phone ?? null),
-            delivery_address: payload.deliveryAddress
-              ? String(payload.deliveryAddress).slice(0, 300)
-              : (orderRow.delivery_address ?? null),
-            delivery_instructions: payload.deliveryInstructions
-              ? String(payload.deliveryInstructions).slice(0, 240)
-              : (orderRow.delivery_instructions ?? null),
-            status: normalizeRiderAssignmentStatusForDb(payload.status),
-            failure_reason: payload.failureReason ? String(payload.failureReason).slice(0, 240) : null,
-            decline_reason: payload.declineReason ? String(payload.declineReason).slice(0, 240) : null,
-            ...(payload.acceptedAt ? { accepted_at: String(payload.acceptedAt) } : {}),
-            ...(payload.pickedUpAt ? { picked_up_at: String(payload.pickedUpAt) } : {}),
-            ...(payload.deliveredAt ? { delivered_at: String(payload.deliveredAt) } : {}),
-          },
-          { onConflict: 'order_id,rider_firebase_uid' },
-        );
-      if (!error) assignOk = true;
+      const writeRow: Record<string, unknown> = {
+        order_id: orderRow.id,
+        order_number: String(payload.orderNumber || orderRow.order_number || '').slice(0, 60),
+        rider_firebase_uid: riderUid,
+        rider_name: payload.riderName ? String(payload.riderName).slice(0, 120) : '',
+        rider_phone: payload.riderPhone ? String(payload.riderPhone).slice(0, 40) : '',
+        customer_name: payload.customerName
+          ? String(payload.customerName).slice(0, 120)
+          : String(orderRow.customer_name || ''),
+        customer_phone: payload.customerPhone
+          ? String(payload.customerPhone).slice(0, 40)
+          : String(orderRow.customer_phone || ''),
+        delivery_address: payload.deliveryAddress
+          ? String(payload.deliveryAddress).slice(0, 300)
+          : String(orderRow.delivery_address || ''),
+        status: normalizeRiderAssignmentStatusForDb(payload.status),
+        updated_at: new Date().toISOString(),
+      };
+      const instructions = payload.deliveryInstructions
+        ? String(payload.deliveryInstructions).slice(0, 240)
+        : orderRow.delivery_instructions
+          ? String(orderRow.delivery_instructions).slice(0, 240)
+          : '';
+      if (instructions) writeRow.delivery_instructions = instructions;
+      if (payload.failureReason) writeRow.failure_reason = String(payload.failureReason).slice(0, 240);
+      if (payload.declineReason) writeRow.decline_reason = String(payload.declineReason).slice(0, 240);
+      if (payload.acceptedAt) writeRow.accepted_at = String(payload.acceptedAt);
+      if (payload.pickedUpAt) writeRow.picked_up_at = String(payload.pickedUpAt);
+      if (payload.deliveredAt) writeRow.delivered_at = String(payload.deliveredAt);
+
+      const findExisting = async (byOrderOnly = false): Promise<string | null> => {
+        let q = sb.from('rider_assignments').select('id').eq('order_id', String(orderRow.id));
+        if (!byOrderOnly) q = q.eq('rider_firebase_uid', riderUid);
+        const { data: rows } = await q.limit(1);
+        const first = Array.isArray(rows) ? (rows[0] as { id?: string } | undefined) : undefined;
+        return first?.id ? String(first.id) : null;
+      };
+
+      const attemptWrite = async (mode: 'insert' | 'update', matchId?: string) => {
+        const working = { ...writeRow };
+        for (let i = 0; i < 8; i += 1) {
+          const res =
+            mode === 'update' && matchId
+              ? await sb.from('rider_assignments').update(working).eq('id', matchId)
+              : await sb.from('rider_assignments').insert(working);
+          if (!res.error) return null;
+          const errText = `${res.error.code || ''} ${res.error.message || ''} ${res.error.details || ''}`;
+          const colMatch =
+            errText.match(/Could not find the '([a-zA-Z0-9_]+)' column/i) ||
+            errText.match(/column "([a-zA-Z0-9_]+)" of relation/i) ||
+            errText.match(/column [a-zA-Z0-9_]+\.([a-zA-Z0-9_]+) does not exist/i);
+          if (colMatch?.[1] && colMatch[1] in working && colMatch[1] !== 'order_id' && colMatch[1] !== 'rider_firebase_uid' && colMatch[1] !== 'status') {
+            delete working[colMatch[1]];
+            continue;
+          }
+          if (String(res.error.code || '') === '23502' && /null value in column "total_pkr"/i.test(errText) && working.total_pkr === undefined) {
+            working.total_pkr = 0;
+            continue;
+          }
+          return res.error;
+        }
+        return null;
+      };
+
+      let existingId = await findExisting(false);
+      if (!existingId && isValidUuidString(assignmentId)) existingId = assignmentId;
+      if (existingId) {
+        const err = await attemptWrite('update', existingId);
+        if (!err) assignOk = true;
+      } else {
+        const err = await attemptWrite('insert');
+        if (!err) {
+          assignOk = true;
+        } else if (String(err.code || '') === '23505') {
+          const conflictId = (await findExisting(false)) || (await findExisting(true));
+          if (conflictId) {
+            const updErr = await attemptWrite('update', conflictId);
+            if (!updErr) assignOk = true;
+          }
+        }
+      }
     } else if (isValidUuidString(assignmentId) || orderRow?.id) {
       const patchFields: Record<string, unknown> = {
         ...(payload.status !== undefined ? { status: normalizeRiderAssignmentStatusForDb(payload.status) } : {}),

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dera Shanwari Counter</string>
+    <string name="app_tagline">Offline-First Counter POS, Tables &amp; RawBT Printing</string>
+    <string name="nav_dashboard">Home</string>
+    <string name="nav_pos">POS Menu</string>
+    <string name="nav_orders">Orders</string>
+    <string name="nav_tables">Tables</string>
+    <string name="nav_whatsapp">WhatsApp</string>
+    <string name="nav_print_queue">Print Queue</string>
+    <string name="nav_sync">Sync &amp; Log</string>
+    <string name="nav_settings">Settings</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="sync_now">Sync Now</string>
+    <string name="offline_mode_banner">Offline Mode — POS, Tables &amp; RawBT Printing Active</string>
+</resources>

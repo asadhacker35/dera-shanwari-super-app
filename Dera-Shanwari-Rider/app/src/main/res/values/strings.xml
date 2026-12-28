@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dera Shanwari Rider</string>
+    <string name="app_tagline">Official Delivery Operations Portal</string>
+    <string name="brand_subtitle">Dera Shanwari Restaurant &amp; Fast Food</string>
+
+    <!-- Notification Channels -->
+    <string name="notif_channel_deliveries_id">dera_rider_deliveries</string>
+    <string name="notif_channel_deliveries_name">Delivery Assignments</string>
+    <string name="notif_channel_deliveries_desc">New assigned deliveries, dispatch updates, and cancellation alerts</string>
+    <string name="notif_channel_gps_name">Live Delivery GPS Sharing</string>
+    <string name="notif_channel_gps_desc">Ongoing indicator while sharing your live delivery route</string>
+
+    <!-- Foreground GPS Notification -->
+    <string name="gps_notif_title">Live Delivery Location Active</string>
+    <string name="gps_notif_body">Sharing live GPS location with Dera Shanwari dispatch &amp; customer</string>
+    <string name="action_stop_gps">Stop Sharing</string>
+
+    <!-- Navigation -->
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_deliveries">Deliveries</string>
+    <string name="nav_history">History</string>
+    <string name="nav_alerts">Alerts</string>
+    <string name="nav_profile">Profile</string>
+    <string name="nav_settings">Settings &amp; Sync</string>
+    <string name="nav_new_assigned">New Assigned</string>
+    <string name="nav_active_deliveries">Active Deliveries</string>
+    <string name="nav_sign_out">Sign Out</string>
+
+    <!-- Login & Approval -->
+    <string name="login_heading">Rider Portal Sign In</string>
+    <string name="login_subtitle">Sign in with your approved Google account or request Counter phone access.</string>
+    <string name="btn_google_sign_in">Continue with Google</string>
+    <string name="btn_phone_request">Request Counter Phone Access</string>
+    <string name="btn_submit_registration">Submit Rider Registration</string>
+    <string name="btn_check_approval">Refresh Approval Status</string>
+    <string name="waiting_approval_title">Waiting for Admin / Counter Approval</string>
+    <string name="waiting_approval_desc">Your Rider profile has been submitted. Once Admin or Counter approves your account, tap Refresh to enter the delivery dashboard.</string>
+    <string name="suspended_title">Rider Access Suspended</string>
+    <string name="suspended_desc">Your Rider account is currently suspended. Contact Dera Shanwari Admin or Counter for assistance.</string>
+
+    <!-- Delivery Privacy & Policy -->
+    <string name="delivery_only_notice">Delivery-only view: payment totals, bills, and financial details are handled by Counter &amp; Admin.</string>
+    <string name="customer_privacy_locked">Customer phone, full address, and navigation unlock immediately after you Accept this delivery.</string>
+
+    <!-- Actions -->
+    <string name="action_accept">Accept Delivery</string>
+    <string name="action_decline">Decline</string>
+    <string name="action_arrived_restaurant">Arrived at Restaurant</string>
+    <string name="action_picked_up">Picked Up — On The Way</string>
+    <string name="action_arrived_customer">Arrived at Customer</string>
+    <string name="action_mark_delivered">Mark as Delivered</string>
+    <string name="action_report_issue">Report Delivery Issue</string>
+    <string name="action_call_customer">Call Customer</string>
+    <string name="action_whatsapp_customer">WhatsApp</string>
+    <string name="action_open_maps">Navigate in Maps</string>
+    <string name="action_sync_now">Sync Now</string>
+    <string name="action_retry_pending">Retry Pending Sync</string>
+    <string name="action_save_profile">Save Profile</string>
+    <string name="action_mark_all_read">Mark All Read</string>
+
+    <!-- States -->
+    <string name="status_online">ONLINE</string>
+    <string name="status_offline">OFFLINE</string>
+    <string name="status_pending_sync">Pending Sync</string>
+    <string name="empty_deliveries">No assigned deliveries right now. Stay Online to receive orders from Counter.</string>
+    <string name="empty_history">No completed or past deliveries yet.</string>
+    <string name="empty_notifications">No delivery alerts yet.</string>
+    <string name="empty_sync_queue">All changes are synced with Dera Shanwari backend.</string>
+</resources>

@@ -1247,18 +1247,170 @@ export async function listSupabaseRiderAssignmentsForUi(riderId?: string): Promi
   return (data || []).map((row) => sanitizeRiderAssignmentRecord(row as Record<string, unknown>));
 }
 
+export function extractMissingSchemaColumn(err: unknown): string | null {
+  if (!err || typeof err !== 'object') return null;
+  const e = err as { code?: unknown; message?: unknown; details?: unknown };
+  const code = String(e.code || '');
+  const text = `${String(e.message || '')} ${String(e.details || '')}`;
+  if (code !== 'PGRST204' && code !== '42703' && !/schema cache|does not exist/i.test(text)) {
+    return null;
+  }
+  const patterns = [
+    /Could not find the '([a-zA-Z0-9_]+)' column/i,
+    /column "([a-zA-Z0-9_]+)" of relation/i,
+    /column [a-zA-Z0-9_]+\.([a-zA-Z0-9_]+) does not exist/i,
+    /column "([a-zA-Z0-9_]+)" does not exist/i,
+  ];
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (m?.[1]) return m[1];
+  }
+  return null;
+}
+
+export function extractNotNullSchemaColumn(err: unknown): string | null {
+  if (!err || typeof err !== 'object') return null;
+  const e = err as { code?: unknown; message?: unknown; details?: unknown };
+  const code = String(e.code || '');
+  const text = `${String(e.message || '')} ${String(e.details || '')}`;
+  if (code !== '23502' && !/null value in column/i.test(text)) return null;
+  const m = text.match(/null value in column "([a-zA-Z0-9_]+)"/i);
+  return m?.[1] || null;
+}
+
+function inferOrderIdFromAssignmentId(assignmentId: string, payload: Record<string, unknown>): string {
+  const direct = String(payload.orderId || payload.order_id || '').trim();
+  if (direct) return direct;
+  const clean = String(assignmentId || '').trim();
+  return clean.startsWith('assign_') ? clean.slice(7).trim() : '';
+}
+
+const OPTIONAL_RIDER_ASSIGNMENT_COLS = new Set([
+  'rider_name',
+  'rider_phone',
+  'customer_name',
+  'customer_phone',
+  'delivery_address',
+  'delivery_instructions',
+  'delivery_lat',
+  'delivery_lng',
+  'location_map_url',
+  'failure_reason',
+  'decline_reason',
+  'accepted_at',
+  'picked_up_at',
+  'delivered_at',
+  'assigned_by_uid',
+  'updated_at',
+]);
+
+async function executeRiderAssignmentWriteWithCompat(
+  sb: SupabaseClient,
+  mode: 'insert' | 'update',
+  initialPayload: Record<string, unknown>,
+  matchId?: string,
+  meta?: { riderUid?: string; riderPhone?: string; riderName?: string },
+): Promise<{ data: Record<string, unknown> | null; error: unknown }> {
+  const working: Record<string, unknown> = { ...initialPayload };
+  const triedStatuses = new Set<string>([String(working.status || '')]);
+
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    const query =
+      mode === 'update' && matchId
+        ? sb.from('rider_assignments').update(working).eq('id', matchId).select('*').maybeSingle()
+        : sb.from('rider_assignments').insert(working).select('*').single();
+    const { data, error } = await query;
+    if (!error) {
+      return { data: (data as Record<string, unknown> | null) || working, error: null };
+    }
+
+    const errCode = String((error as { code?: unknown }).code || '');
+    const errText = `${errCode} ${String((error as { message?: unknown }).message || '')} ${String((error as { details?: unknown }).details || '')}`;
+
+    // 1. Missing column in live schema cache / legacy table -> strip optional column and retry
+    const missingCol = extractMissingSchemaColumn(error);
+    if (missingCol && missingCol in working && OPTIONAL_RIDER_ASSIGNMENT_COLS.has(missingCol)) {
+      delete working[missingCol];
+      continue;
+    }
+
+    // 2. Legacy NOT NULL column violation -> apply non-financial safe default or lookup rider UUID
+    const notNullCol = extractNotNullSchemaColumn(error);
+    if (notNullCol) {
+      if (
+        ['rider_name', 'rider_phone', 'customer_name', 'customer_phone', 'delivery_address', 'order_number'].includes(notNullCol) &&
+        working[notNullCol] !== ''
+      ) {
+        working[notNullCol] = String(working[notNullCol] ?? '');
+        continue;
+      }
+      if (notNullCol === 'total_pkr' && working.total_pkr === undefined) {
+        working.total_pkr = 0;
+        continue;
+      }
+      if (notNullCol === 'rider_id' && working.rider_id === undefined) {
+        let resolvedRiderUuid: string | null = null;
+        if (meta?.riderUid && isValidUuid(meta.riderUid)) {
+          resolvedRiderUuid = meta.riderUid;
+        } else if (meta?.riderUid) {
+          const { data: rByUid } = await sb
+            .from('riders')
+            .select('id')
+            .eq('firebase_uid', meta.riderUid)
+            .limit(1)
+            .maybeSingle();
+          if (rByUid?.id) resolvedRiderUuid = String(rByUid.id);
+        }
+        if (!resolvedRiderUuid && meta?.riderPhone) {
+          const { data: rByPhone } = await sb
+            .from('riders')
+            .select('id')
+            .eq('phone', meta.riderPhone)
+            .limit(1)
+            .maybeSingle();
+          if (rByPhone?.id) resolvedRiderUuid = String(rByPhone.id);
+        }
+        if (resolvedRiderUuid) {
+          working.rider_id = resolvedRiderUuid;
+          continue;
+        }
+      }
+    }
+
+    // 3. Legacy status CHECK constraint mismatch -> fall back to broadly accepted value
+    if (errCode === '23514' || /status.*check/i.test(errText)) {
+      const curStatus = String(working.status || '');
+      const fallback =
+        curStatus === 'declined'
+          ? 'failed'
+          : curStatus === 'failed'
+            ? 'cancelled'
+            : null;
+      if (fallback && !triedStatuses.has(fallback)) {
+        triedStatuses.add(fallback);
+        working.status = fallback;
+        continue;
+      }
+    }
+
+    return { data: null, error };
+  }
+
+  return { data: null, error: new Error('Exceeded compatibility retries saving rider assignment.') };
+}
+
 export async function upsertSupabaseRiderAssignmentFromUi(
   assignmentId: string,
   payload: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   const sb = getSupabaseAdmin();
   if (!sb) throw new Error('Supabase admin client is not configured.');
-  const rawOrderId = String(payload.orderId || '').trim();
+  const rawOrderId = inferOrderIdFromAssignmentId(assignmentId, payload);
   const orderRow = rawOrderId ? await findSupabaseOrderRow(rawOrderId) : null;
   if (!orderRow?.id) {
     return sanitizeRiderAssignmentRecord({ id: assignmentId, ...payload });
   }
-  const riderUid = String(payload.riderId || payload.riderFirebaseUid || '').trim();
+  const riderUid = String(payload.riderId || payload.riderFirebaseUid || payload.rider_firebase_uid || '').trim();
   if (!riderUid) {
     return sanitizeRiderAssignmentRecord({ id: assignmentId, ...payload });
   }
@@ -1269,56 +1421,135 @@ export async function upsertSupabaseRiderAssignmentFromUi(
     ? rawStatus
     : rawStatus === 'delivery_failed'
       ? 'failed'
-      : 'assigned';
+      : rawStatus === 'arrived_restaurant'
+        ? 'accepted'
+        : rawStatus === 'arrived_customer' || rawStatus === 'on_way' || rawStatus === 'out_for_delivery'
+          ? 'picked_up'
+          : 'assigned';
 
-  const { data, error } = await sb
-    .from('rider_assignments')
-    .upsert(
-      {
-        order_id: orderRow.id,
-        order_number: String(payload.orderNumber || orderRow.order_number || ''),
-        rider_firebase_uid: riderUid,
-        rider_name: payload.riderName ? String(payload.riderName).slice(0, 120) : null,
-        rider_phone: payload.riderPhone ? String(payload.riderPhone).slice(0, 40) : null,
-        customer_name: payload.customerName ? String(payload.customerName).slice(0, 120) : (orderRow.customer_name ?? null),
-        customer_phone: payload.customerPhone ? String(payload.customerPhone).slice(0, 40) : (orderRow.customer_phone ?? null),
-        delivery_address:
-          payload.deliveryAddress ? String(payload.deliveryAddress).slice(0, 300) : (orderRow.delivery_address ?? null),
-        delivery_instructions:
-          payload.deliveryInstructions ? String(payload.deliveryInstructions).slice(0, 240) : (orderRow.delivery_instructions ?? null),
-        delivery_lat:
-          typeof payload.deliveryLat === 'number' && Number.isFinite(payload.deliveryLat)
-            ? payload.deliveryLat
-            : (orderRow.delivery_lat ?? null),
-        delivery_lng:
-          typeof payload.deliveryLng === 'number' && Number.isFinite(payload.deliveryLng)
-            ? payload.deliveryLng
-            : (orderRow.delivery_lng ?? null),
-        location_map_url:
-          payload.locationMapUrl ? String(payload.locationMapUrl).slice(0, 500) : (orderRow.location_map_url ?? null),
-        status: safeStatus,
-        failure_reason: payload.failureReason ? String(payload.failureReason).slice(0, 240) : null,
-        decline_reason: payload.declineReason ? String(payload.declineReason).slice(0, 240) : null,
-      },
-      { onConflict: 'order_id,rider_firebase_uid' },
-    )
-    .select('*')
-    .single();
-  if (error) throw error;
+  const riderName = payload.riderName ? String(payload.riderName).slice(0, 120) : '';
+  const riderPhone = payload.riderPhone ? String(payload.riderPhone).slice(0, 40) : '';
+  const customerName = payload.customerName
+    ? String(payload.customerName).slice(0, 120)
+    : String(orderRow.customer_name || '');
+  const customerPhone = payload.customerPhone
+    ? String(payload.customerPhone).slice(0, 40)
+    : String(orderRow.customer_phone || '');
+  const deliveryAddress = payload.deliveryAddress
+    ? String(payload.deliveryAddress).slice(0, 300)
+    : String(orderRow.delivery_address || '');
+
+  // Use empty string defaults for common legacy NOT NULL text columns so Postgres DEFAULT '' is never overridden with NULL.
+  const writeRow: Record<string, unknown> = {
+    order_id: orderRow.id,
+    order_number: String(payload.orderNumber || orderRow.order_number || '').slice(0, 60),
+    rider_firebase_uid: riderUid,
+    rider_name: riderName,
+    rider_phone: riderPhone,
+    customer_name: customerName,
+    customer_phone: customerPhone,
+    delivery_address: deliveryAddress,
+    status: safeStatus,
+    updated_at: new Date().toISOString(),
+  };
+
+  const instructions = payload.deliveryInstructions
+    ? String(payload.deliveryInstructions).slice(0, 240)
+    : orderRow.delivery_instructions
+      ? String(orderRow.delivery_instructions).slice(0, 240)
+      : '';
+  if (instructions) writeRow.delivery_instructions = instructions;
+
+  const lat =
+    typeof payload.deliveryLat === 'number' && Number.isFinite(payload.deliveryLat)
+      ? payload.deliveryLat
+      : typeof orderRow.delivery_lat === 'number' && Number.isFinite(orderRow.delivery_lat)
+        ? orderRow.delivery_lat
+        : undefined;
+  const lng =
+    typeof payload.deliveryLng === 'number' && Number.isFinite(payload.deliveryLng)
+      ? payload.deliveryLng
+      : typeof orderRow.delivery_lng === 'number' && Number.isFinite(orderRow.delivery_lng)
+        ? orderRow.delivery_lng
+        : undefined;
+  if (lat !== undefined) writeRow.delivery_lat = lat;
+  if (lng !== undefined) writeRow.delivery_lng = lng;
+
+  const mapUrl = payload.locationMapUrl
+    ? String(payload.locationMapUrl).slice(0, 500)
+    : orderRow.location_map_url
+      ? String(orderRow.location_map_url).slice(0, 500)
+      : '';
+  if (mapUrl) writeRow.location_map_url = mapUrl;
+
+  if (payload.failureReason) writeRow.failure_reason = String(payload.failureReason).slice(0, 240);
+  if (payload.declineReason) writeRow.decline_reason = String(payload.declineReason).slice(0, 240);
+  if (payload.acceptedAt) writeRow.accepted_at = String(payload.acceptedAt);
+  if (payload.pickedUpAt) writeRow.picked_up_at = String(payload.pickedUpAt);
+  if (payload.deliveredAt) writeRow.delivered_at = String(payload.deliveredAt);
+
+  // Select-then-update-or-insert avoids Postgres 42P10 when live schema has a partial unique index
+  // (e.g. WHERE rider_firebase_uid IS NOT NULL from migration 0008) instead of a full UNIQUE constraint.
+  const findExisting = async (byOrderOnly = false): Promise<{ id?: string } | null> => {
+    let q = sb.from('rider_assignments').select('id').eq('order_id', orderRow.id);
+    if (!byOrderOnly) {
+      q = q.eq('rider_firebase_uid', riderUid);
+    }
+    const { data: rows } = await q.limit(1);
+    const first = Array.isArray(rows) ? (rows[0] as { id?: string } | undefined) : undefined;
+    return first?.id ? first : null;
+  };
+
+  let existing = await findExisting(false);
+  if (!existing?.id && isValidUuid(assignmentId)) {
+    existing = { id: assignmentId };
+  }
+
+  const meta = { riderUid, riderPhone: riderPhone || undefined, riderName: riderName || undefined };
+  let savedRow: Record<string, unknown> | null = null;
+
+  if (existing?.id) {
+    const upd = await executeRiderAssignmentWriteWithCompat(sb, 'update', writeRow, existing.id, meta);
+    if (upd.error) throw upd.error;
+    savedRow = upd.data;
+  } else {
+    const ins = await executeRiderAssignmentWriteWithCompat(sb, 'insert', writeRow, undefined, meta);
+    if (!ins.error) {
+      savedRow = ins.data;
+    } else if (String((ins.error as { code?: unknown }).code || '') === '23505') {
+      // Unique conflict race or legacy UNIQUE(order_id) -> re-lookup and update existing row
+      const conflictRow = (await findExisting(false)) || (await findExisting(true));
+      if (!conflictRow?.id) throw ins.error;
+      const upd = await executeRiderAssignmentWriteWithCompat(sb, 'update', writeRow, conflictRow.id, meta);
+      if (upd.error) throw upd.error;
+      savedRow = upd.data;
+    } else {
+      throw ins.error;
+    }
+  }
 
   // Keep authoritative orders.assigned_rider_* synchronized for Rider & Counter portals
   if (safeStatus === 'assigned' || safeStatus === 'accepted' || safeStatus === 'picked_up') {
-    await sb
+    const { error: orderSyncErr } = await sb
       .from('orders')
       .update({
         assigned_rider_uid: riderUid,
-        assigned_rider_name: payload.riderName ? String(payload.riderName).slice(0, 120) : null,
-        assigned_rider_phone: payload.riderPhone ? String(payload.riderPhone).slice(0, 40) : null,
+        assigned_rider_name: riderName || null,
+        assigned_rider_phone: riderPhone || null,
         updated_at: new Date().toISOString(),
       })
       .eq('id', orderRow.id);
+    if (orderSyncErr) {
+      console.warn(
+        'Supabase order rider sync warning:',
+        JSON.stringify({
+          code: (orderSyncErr as { code?: unknown }).code,
+          message: (orderSyncErr as { message?: unknown }).message,
+        }),
+      );
+    }
   }
-  return sanitizeRiderAssignmentRecord((data || { id: assignmentId, ...payload }) as Record<string, unknown>);
+  return sanitizeRiderAssignmentRecord((savedRow || { id: assignmentId, ...payload }) as Record<string, unknown>);
 }
 
 export async function listSupabasePrintJobsForUi(limit = 60): Promise<Record<string, unknown>[]> {
