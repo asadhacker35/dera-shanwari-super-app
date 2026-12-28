@@ -830,9 +830,10 @@ test('buildLegacyOrderMigrationPlan is strictly idempotent and flags uncertain l
 // 14. Cross-App Role Isolation, Waiter Round Add-on Non-Regression, Rider Failed Escalation & Zero Printing Isolation
 test('Waiter, Rider, Customer, and Admin apps enforce strict operational invariants and zero printing leakage', () => {
   const waiterSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/WaiterApp.tsx'), 'utf8');
+  const printerPanelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/PrinterSetupPanel.tsx'), 'utf8');
   assert.match(waiterSrc, /isAddOn:\s*true/);
   assert.match(waiterSrc, /markDineInOrderServed/);
-  assert.match(waiterSrc, /dispatchRawBtTestPrint/);
+  assert.match(`${waiterSrc}\n${printerPanelSrc}`, /dispatchRawBtTestPrint/);
   assert.match(waiterSrc, /computeOrderPaymentSummary/);
   assert.doesNotMatch(waiterSrc, /deleteOrderWithCleanup/);
   assert.doesNotMatch(waiterSrc, /freeTable/);

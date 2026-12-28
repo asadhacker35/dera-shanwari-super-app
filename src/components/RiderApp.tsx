@@ -68,6 +68,7 @@ import {
   normalizePkPhone,
   toWhatsAppNumber,
 } from '../lib/format';
+import {apiUrl} from '../lib/apiClient';
 import {checkServerConnectivity} from '../lib/offlineSyncEngine';
 import {resolveEffectiveRoles} from '../lib/staffRoles';
 import {
@@ -97,6 +98,7 @@ import {playConfiguredAlertSound} from '../lib/alertSounds';
 import {buildRiderAssignmentNotification} from '../lib/lifecycleNotifications';
 import {
   sqlFetchRiderAssignments,
+  sqlPatchOrder,
   sqlPatchRiderAssignment,
 } from '../lib/sqlOrdersClient';
 import {subscribeSupabaseOperationalChanges} from '../lib/supabaseRealtimeBridge';
@@ -385,7 +387,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       const target = sessionOverride ?? phoneSession;
       if (!target || user) return;
       try {
-        const res = await fetch('/api/rider/phone/status', {
+        const res = await fetch(apiUrl('/api/rider/phone/status'), {
           headers: {Authorization: `Bearer ${target.token}`},
         });
         if (res.status === 401 || res.status === 404) {
@@ -498,16 +500,11 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                         ? 'dispatched'
                         : undefined;
                   if (mappedOrderStatus) {
-                    await updateDoc(doc(db, 'orders', orderId), {
+                    await sqlPatchOrder(orderId, {
                       status: mappedOrderStatus,
                       ...(mappedOrderStatus === 'delivered' ? {deliveredAt: nowIso} : {}),
                       updatedAt: nowIso,
                     }).catch(() => {});
-                    await setDoc(
-                      doc(db, 'publicOrderTracking', orderId),
-                      {status: mappedOrderStatus, updatedAt: nowIso},
-                      {merge: true},
-                    ).catch(() => {});
                   }
                 }
             }
@@ -1080,10 +1077,9 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           .filter(Boolean);
         const riderDisplayName = effectiveProfile?.name || user?.displayName || 'Rider';
         const riderPhoneVal = effectiveProfile?.phone || '';
-        const riderLocationMapUrl = buildGoogleMapsUrl(lat, lng);
 
         if (isPhoneMode && phoneSession) {
-          const gpsRes = await fetch('/api/rider/phone/online', {
+          const gpsRes = await fetch(apiUrl('/api/rider/phone/online'), {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -1115,29 +1111,10 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           },
           {merge: true},
         );
-        if (activeOrderIds.length > 0) {
-          await Promise.allSettled(
-            activeOrderIds.map((oid) =>
-              setDoc(
-                doc(db, 'publicOrderTracking', oid),
-                {
-                  riderId: targetId,
-                  riderName: riderDisplayName,
-                  ...(riderPhoneVal ? {riderPhone: riderPhoneVal} : {}),
-                  riderLat: lat,
-                  riderLng: lng,
-                  riderLocationUpdatedAt: nowIso,
-                  riderLocationMapUrl,
-                  updatedAt: nowIso,
-                },
-                {merge: true},
-              ),
-            ),
-          );
-        }
+        // Rider GPS is synced strictly to Supabase via /api/automation/riders/heartbeat (no Firestore publicOrderTracking writes)
         const idToken = await user.getIdToken().catch(() => null);
         if (idToken) {
-          void fetch('/api/automation/riders/heartbeat', {
+          void fetch(apiUrl('/api/automation/riders/heartbeat'), {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -1342,7 +1319,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     }
     setPhoneBusy(true);
     try {
-      const res = await fetch('/api/rider/phone/request', {
+      const res = await fetch(apiUrl('/api/rider/phone/request'), {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
@@ -1499,7 +1476,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       const next = !Boolean(effectiveProfile?.isOnline);
       const nowIso = new Date().toISOString();
       if (isPhoneMode && phoneSession) {
-        const res = await fetch('/api/rider/phone/online', {
+        const res = await fetch(apiUrl('/api/rider/phone/online'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1539,7 +1516,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         }
         const idToken = await user.getIdToken().catch(() => null);
         if (idToken) {
-          void fetch('/api/automation/riders/heartbeat', {
+          void fetch(apiUrl('/api/automation/riders/heartbeat'), {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -1582,7 +1559,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     setBusyAction(`${assignment.id}_${nextStatus}`);
     try {
       const payInfo = getRiderPaymentDisplay(assignment);
-      const res = await fetch(`/api/rider/phone/assignment/${encodeURIComponent(assignment.id)}`, {
+      const res = await fetch(apiUrl(`/api/rider/phone/assignment/${encodeURIComponent(assignment.id)}`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1702,7 +1679,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             acceptOrderPatch,
           ),
           setDoc(doc(db, 'riderAssignments', assignment.id), acceptPatch, {merge: true}).catch(() => {}),
-          setDoc(doc(db, 'orders', assignment.orderId), acceptOrderPatch, {merge: true}).catch(() => {}),
         ]);
         if (!sqlOk) {
           throw new Error('Queued for Supabase rider accept sync');
@@ -1776,7 +1752,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             declineOrderPatch,
           ),
           setDoc(doc(db, 'riderAssignments', assignment.id), declinePatch, {merge: true}).catch(() => {}),
-          setDoc(doc(db, 'orders', assignment.orderId), declineOrderPatch, {merge: true}).catch(() => {}),
         ]);
       } catch (err) {
         logFirestoreDiagnostic(OperationType.UPDATE, `riderAssignments/${assignment.id}`, err, {
@@ -1828,7 +1803,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     });
     const assignPatch = built.assignmentPatch;
     const orderPatch = assignment.orderId ? built.orderPatch : null;
-    const trackingPatch = assignment.orderId ? built.trackingPatch : null;
     const clearActiveOrderOnRider = built.clearActiveOrderOnRider;
 
     const notifTypeMap: Record<Exclude<typeof nextStatus, 'accepted'>, string> = {
@@ -1975,18 +1949,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           setDoc(doc(db, 'riderAssignments', assignment.id), assignPatch, {merge: true}).catch(() => {}),
           setDoc(doc(db, 'notifications', notifId), notifPayload, {merge: true}).catch(() => {}),
         ];
-        if (orderPatch && assignment.orderId) {
-          mirrorJobs.push(
-            setDoc(doc(db, 'orders', assignment.orderId), orderPatch, {merge: true}).catch(() => {}),
-          );
-        }
-        if (trackingPatch && assignment.orderId) {
-          mirrorJobs.push(
-            setDoc(doc(db, 'publicOrderTracking', assignment.orderId), trackingPatch, {
-              merge: true,
-            }).catch(() => {}),
-          );
-        }
+        // Order & public tracking updates go strictly to Supabase via sqlPatchRiderAssignment above
         if (clearActiveOrderOnRider) {
           mirrorJobs.push(
             updateDoc(doc(db, 'riders', user.uid), {activeOrderId: '', updatedAt: nowIso}).catch(() => {}),
@@ -2791,8 +2754,8 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 data-testid="rider-live-toggle-btn"
                 className={`flex-1 sm:flex-initial min-h-[42px] px-4 rounded-xl text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer border transition disabled:opacity-60 ${
                   isLiveSharing
-                    ? 'bg-[#059669] text-white border-[#10B981]'
-                    : 'bg-[#E64A19] text-white border-[#F97316] hover:bg-[#D84315]'
+                    ? 'bg-emerald-600 text-white border-emerald-500'
+                    : 'bg-orange-600 text-white border-orange-500 hover:bg-orange-700'
                 }`}
               >
                 <Navigation className="w-4 h-4" />
@@ -2888,7 +2851,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                     {selectedAssignment.customerPhone && (
                       <a
                         href={`tel:${normalizePkPhone(selectedAssignment.customerPhone)}`}
-                        className="min-h-[48px] px-3 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-extrabold text-xs flex items-center justify-center gap-1.5"
+                        className="min-h-[48px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5"
                       >
                         <Phone className="w-4 h-4" />
                         <span>Call Customer</span>
@@ -2901,7 +2864,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                         )}`}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="min-h-[48px] px-3 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white font-extrabold text-xs flex items-center justify-center gap-1.5"
+                        className="min-h-[48px] px-3 rounded-xl bg-green-600 hover:bg-green-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5"
                       >
                         <MessageCircle className="w-4 h-4" />
                         <span>WhatsApp</span>
@@ -2915,7 +2878,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                         )}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="col-span-2 sm:col-span-1 min-h-[48px] px-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-extrabold text-xs flex items-center justify-center gap-1.5"
+                        className="col-span-2 sm:col-span-1 min-h-[48px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5"
                       >
                         <Navigation className="w-4 h-4" />
                         <span>Open in Google Maps</span>
@@ -3011,7 +2974,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                       type="button"
                       disabled={Boolean(busyAction)}
                       onClick={() => setDeliveringTarget(selectedAssignment)}
-                      className="w-full min-h-[54px] rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-black text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 active:scale-[0.98]"
+                      className="w-full min-h-[54px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 active:scale-[0.98]"
                     >
                       <CheckCircle2 className="w-5 h-5" />
                       <span>Mark Delivered</span>
@@ -3023,7 +2986,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                       onClick={() =>
                         void handleTransitionStatus(selectedAssignment, 'picked_up')
                       }
-                      className="w-full min-h-[54px] rounded-xl bg-[#E64A19] hover:bg-[#D84315] text-white font-black text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 active:scale-[0.98]"
+                      className="w-full min-h-[54px] rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-black text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 active:scale-[0.98]"
                     >
                       <Truck className="w-5 h-5" />
                       <span>Accept &amp; Pick Up (On The Way)</span>
@@ -3213,12 +3176,12 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             }`}
           >
             {activeTab === 'orders' && (
-              <span className="absolute top-0 inset-x-6 h-0.5 rounded-full bg-[#10B981]" />
+              <span className="absolute top-0 inset-x-6 h-0.5 rounded-full bg-emerald-500" />
             )}
             <span className="relative">
               <Truck className="w-5 h-5" />
               {activeAssignments.length > 0 && (
-                <span className="absolute -top-1.5 -end-2.5 min-w-[17px] h-[17px] px-1 rounded-full bg-[#10B981] text-[#052e16] text-[10px] font-black flex items-center justify-center">
+                <span className="absolute -top-1.5 -end-2.5 min-w-[17px] h-[17px] px-1 rounded-full bg-emerald-500 text-emerald-950 text-[10px] font-black flex items-center justify-center">
                   {activeAssignments.length}
                 </span>
               )}

@@ -42,8 +42,7 @@ import {
   type ResolvedTableState,
   type TableVisualStatus,
 } from '../lib/tableOperations';
-import {doc, setDoc, updateDoc} from 'firebase/firestore';
-import {db} from '../firebase';
+import {sqlAddOrderEvent, sqlPatchOrder, sqlUpsertOrder} from '../lib/sqlOrdersClient';
 import {recordOpsError, formatActionableOpsError} from '../lib/opsDiagnostics';
 
 type BusyPaymentMethod = 'Cash' | 'EasyPaisa' | 'JazzCash';
@@ -393,7 +392,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
         if (ord) {
           const ordDocId = ord.firestoreDocId || ord.id;
           try {
-            await updateDoc(doc(db, 'orders', ordDocId), {
+            const patched = await sqlPatchOrder(ordDocId, {
               bumpedIncomplete: true,
               bumpReason: forceReason.trim(),
               bumpedAt: nowIso,
@@ -402,12 +401,16 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
               updatedBy: actorEmail,
               updatedAt: nowIso,
             });
-            await setDoc(doc(db, 'orders', ordDocId, 'events', `force_free_${Date.now()}`), {
-              action: 'table_force_free',
-              note: `Force-freed ${getTableDisplayLabel(tbl)}: ${forceReason.trim()} (unpaidAck=${Boolean(ackUnpaid)})`,
-              actorEmail,
-              createdAt: nowIso,
-            });
+            if (!patched) {
+              orderAlreadyMissing = true;
+            } else {
+              await sqlAddOrderEvent(ordDocId, `force_free_${Date.now()}`, {
+                action: 'table_force_free',
+                note: `Force-freed ${getTableDisplayLabel(tbl)}: ${forceReason.trim()} (unpaidAck=${Boolean(ackUnpaid)})`,
+                actorEmail,
+                createdAt: nowIso,
+              }).catch(() => {});
+            }
           } catch (orderErr) {
             if (!isMissingOrderError(orderErr)) throw orderErr;
             orderAlreadyMissing = true;
@@ -1321,15 +1324,16 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                               ((destOrd.taxPkr || 0) + (srcOrd.taxPkr || 0)) +
                               ((destOrd.extraChargesPkr || 0) + (srcOrd.extraChargesPkr || 0)),
                           );
-                          await updateDoc(doc(db, 'orders', destOrd.firestoreDocId || destOrd.id), {
+                          await sqlPatchOrder(destOrd.firestoreDocId || destOrd.id, {
                             items: mergedItems,
+                            syncOrderItems: true,
                             subtotalPkr: mergedSub,
                             totalPkr: mergedTotal,
                             guestCount: (destOrd.guestCount || 1) + (srcOrd.guestCount || 1),
                             updatedBy: actorEmail,
                             updatedAt: nowIso,
                           });
-                          await updateDoc(doc(db, 'orders', srcOrd.firestoreDocId || srcOrd.id), {
+                          await sqlPatchOrder(srcOrd.firestoreDocId || srcOrd.id, {
                             status: 'cancelled',
                             operationalState: 'CANCELLED',
                             cancelReason: `Merged into #${destOrd.orderNumber}`,
@@ -1400,14 +1404,15 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                           const nowIso = new Date().toISOString();
                           const splitId = `split_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
                           const splitNum = `${orig.orderNumber}-B`;
-                          await updateDoc(doc(db, 'orders', orig.firestoreDocId || orig.id), {
+                          await sqlPatchOrder(orig.firestoreDocId || orig.id, {
                             items: splitPreview.remainingItems,
+                            syncOrderItems: true,
                             subtotalPkr: splitPreview.remainingSubtotalPkr,
                             totalPkr: splitPreview.remainingSubtotalPkr,
                             updatedBy: actorEmail,
                             updatedAt: nowIso,
                           });
-                          await setDoc(doc(db, 'orders', splitId), {
+                          await sqlUpsertOrder(splitId, {
                             id: splitId,
                             firestoreDocId: splitId,
                             orderNumber: splitNum,
@@ -1485,15 +1490,17 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                           const nextDestItems = [...(destOrd.items || []), movedItem];
                           const srcSub = nextSrcItems.reduce((s, it) => s + (it.lineTotalPkr || 0), 0);
                           const destSub = nextDestItems.reduce((s, it) => s + (it.lineTotalPkr || 0), 0);
-                          await updateDoc(doc(db, 'orders', srcOrd.firestoreDocId || srcOrd.id), {
+                          await sqlPatchOrder(srcOrd.firestoreDocId || srcOrd.id, {
                             items: nextSrcItems,
+                            syncOrderItems: true,
                             subtotalPkr: srcSub,
                             totalPkr: Math.max(0, srcSub - (srcOrd.discountPkr || 0) + (srcOrd.taxPkr || 0)),
                             updatedBy: actorEmail,
                             updatedAt: nowIso,
                           });
-                          await updateDoc(doc(db, 'orders', destOrd.firestoreDocId || destOrd.id), {
+                          await sqlPatchOrder(destOrd.firestoreDocId || destOrd.id, {
                             items: nextDestItems,
+                            syncOrderItems: true,
                             subtotalPkr: destSub,
                             totalPkr: Math.max(0, destSub - (destOrd.discountPkr || 0) + (destOrd.taxPkr || 0)),
                             updatedBy: actorEmail,

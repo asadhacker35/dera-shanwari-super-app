@@ -48,6 +48,35 @@ export default defineConfig(({mode}) => {
               }
             }
           }
+          // Inject ALL built JS/CSS assets into dist/sw-notifications.js for full offline precaching
+          const distAssetsDir = path.resolve(distDir, 'assets');
+          const distSwPath = path.resolve(distDir, 'sw-notifications.js');
+          if (fs.existsSync(distAssetsDir) && fs.existsSync(distSwPath)) {
+            const collectAssets = (dir: string, acc: string[] = []): string[] => {
+              for (const dirent of fs.readdirSync(dir, {withFileTypes: true})) {
+                const full = path.join(dir, dirent.name);
+                if (dirent.isDirectory()) {
+                  collectAssets(full, acc);
+                } else if (/\.(js|css)$/i.test(dirent.name)) {
+                  const rel = path.relative(distDir, full).split(path.sep).join('/');
+                  acc.push(`./${rel}`);
+                }
+              }
+              return acc;
+            };
+            const builtAssets = collectAssets(distAssetsDir).sort();
+            const swSource = fs.readFileSync(distSwPath, 'utf8');
+            const updatedSw = swSource
+              .replace(
+                "const ASSET_CACHE_NAME = 'dera-hashed-assets-v2';",
+                `const ASSET_CACHE_NAME = 'dera-hashed-assets-${BUILD_VERSION}';`,
+              )
+              .replace(
+                'const PRECACHE_BUILD_ASSETS = []; /* __DERA_BUILD_ASSETS__ */',
+                `const PRECACHE_BUILD_ASSETS = ${JSON.stringify(builtAssets)};`,
+              );
+            fs.writeFileSync(distSwPath, updatedSw, 'utf8');
+          }
         },
       },
     ],

@@ -247,6 +247,8 @@ export const CounterApp: React.FC<{
     isOnline,
     isSyncing,
     pendingSyncCount,
+    failedOrderOpsCount,
+    retryFailedOrderSync,
     flushSyncQueue,
     settings,
     menuItems,
@@ -2471,7 +2473,7 @@ export const CounterApp: React.FC<{
                 <button
                   type="button"
                   onClick={() => handlePipelineTransition(order, 'PREPARING', true)}
-                  className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-[#E64A19] hover:bg-[#D84315] text-white font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer"
+                  className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer"
                 >
                   Start preparing
                 </button>
@@ -2520,7 +2522,7 @@ export const CounterApp: React.FC<{
                 <button
                   type="button"
                   onClick={() => handlePipelineTransition(order, 'READY')}
-                  className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer"
+                  className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer"
                 >
                   Ready
                 </button>
@@ -2570,7 +2572,7 @@ export const CounterApp: React.FC<{
             <>
               {order.orderType === 'delivery' ? (
                 order.riderId ? (
-                  <div className="col-span-2 rounded-xl border border-[#E64A19]/40 bg-[#E64A19]/10 px-3 py-2 text-xs font-bold text-[#C2410C] dark:text-[#FB923C] flex items-center justify-between gap-2">
+                  <div className="col-span-2 rounded-xl border border-orange-600/40 bg-orange-600/10 px-3 py-2 text-xs font-bold text-orange-700 dark:text-orange-400 flex items-center justify-between gap-2">
                     <span className="truncate">
                       Assigned: {order.riderName || 'Rider'} · Waiting pickup
                     </span>
@@ -2586,7 +2588,7 @@ export const CounterApp: React.FC<{
                   <button
                     type="button"
                     onClick={() => setAssignRiderOrder(order)}
-                    className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-[#E64A19] hover:bg-[#D84315] text-white font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                    className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer whitespace-nowrap"
                   >
                     Assign Rider
                   </button>
@@ -2595,7 +2597,7 @@ export const CounterApp: React.FC<{
                 <button
                   type="button"
                   onClick={() => handleCompleteTakeawayOrder(order)}
-                  className="col-span-2 min-h-[48px] py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-extrabold text-sm shadow-xs active:scale-[0.98] cursor-pointer"
+                  className="col-span-2 min-h-[48px] py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm shadow-xs active:scale-[0.98] cursor-pointer"
                 >
                   Handover &amp; Complete
                 </button>
@@ -2611,7 +2613,7 @@ export const CounterApp: React.FC<{
                   <button
                     type="button"
                     onClick={() => handleCompleteTakeawayOrder(order)}
-                    className="min-h-[48px] py-2 px-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-extrabold text-xs shadow-xs active:scale-[0.98] cursor-pointer"
+                    className="min-h-[48px] py-2 px-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shadow-xs active:scale-[0.98] cursor-pointer"
                   >
                     Paid &amp; Complete
                   </button>
@@ -2720,7 +2722,7 @@ export const CounterApp: React.FC<{
               <button
                 type="button"
                 onClick={() => void callCounterAutomationOverride(docId, 'accept_manual')}
-                className="px-2.5 py-1.5 rounded-lg bg-[#E64A19] text-white text-[10px] font-extrabold cursor-pointer shadow-xs"
+                className="px-2.5 py-1.5 rounded-lg bg-orange-600 text-white text-[10px] font-extrabold cursor-pointer shadow-xs"
               >
                 Accept Now
               </button>
@@ -2736,7 +2738,7 @@ export const CounterApp: React.FC<{
                     note: 'Counter PRINT ORDER action',
                   });
                 }}
-                className="px-2.5 py-1.5 rounded-lg bg-[#E64A19] hover:bg-[#D84315] text-white text-[10px] font-extrabold cursor-pointer shadow-xs"
+                className="px-2.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-[10px] font-extrabold cursor-pointer shadow-xs"
               >
                 PRINT ORDER
               </button>
@@ -2871,10 +2873,20 @@ export const CounterApp: React.FC<{
                   · T{selectedTableObj.number} ({activeGuestsValue}g)
                 </span>
               )}
-              {pendingSyncCount > 0 && (
-                <span className="text-amber-700 dark:text-amber-400 font-semibold">
-                  · {pendingSyncCount} Queued
-                </span>
+              {failedOrderOpsCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => void retryFailedOrderSync()}
+                  className="text-rose-700 dark:text-rose-400 font-bold underline cursor-pointer"
+                >
+                  · {failedOrderOpsCount} Failed · Retry
+                </button>
+              ) : (
+                pendingSyncCount > 0 && (
+                  <span className="text-amber-700 dark:text-amber-400 font-semibold">
+                    · {pendingSyncCount} Queued
+                  </span>
+                )
               )}
             </div>
           </div>

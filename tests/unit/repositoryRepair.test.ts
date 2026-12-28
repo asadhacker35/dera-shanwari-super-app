@@ -7,12 +7,14 @@ const ROOT = process.cwd();
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 describe('Repository Repair Verification (Findings A–H)', () => {
-  it('A/C: CustomerApp routes checkout and tracking through Firebase Firestore with zero Supabase references', () => {
+  it('A/C: CustomerApp routes checkout and tracking through server/Supabase with zero direct Firestore order writes', () => {
     const src = read('src/components/CustomerApp.tsx');
 
-    assert.doesNotMatch(src, /supabase/i);
-    assert.match(src, /await setDoc\(doc\(db, 'orders'/);
-    assert.match(src, /publicOrderTracking/);
+    assert.match(src, /enqueueCustomerOrderIdb/);
+    assert.match(src, /submitCustomerOrderToServer/);
+    assert.doesNotMatch(src, /await setDoc\(doc\(db, 'orders'/);
+    assert.doesNotMatch(src, /await updateDoc\(doc\(db, 'orders'/);
+    assert.doesNotMatch(src, /setDoc\(doc\(db, 'publicOrderTracking'/);
 
     // Event actorEmail never uses raw display name or literal customer_qr
     assert.doesNotMatch(src, /actorEmail:\s*effectiveName\s*\|\|\s*'customer_qr'/);
@@ -130,7 +132,7 @@ describe('Repository Repair Verification (Findings A–H)', () => {
     };
 
     assert.equal(firebaserc.projects?.default, 'gen-lang-client-0720723059');
-    assert.equal(firebaseJson.hosting?.site, 'gen-lang-client-0720723059-d0609');
+    assert.equal(firebaseJson.hosting?.site, 'dera-shanwari-super-app');
     assert.equal(firebaseJson.hosting?.public, 'dist');
     assert.equal(
       firebaseJson.firestore?.database,
@@ -156,18 +158,16 @@ describe('Repository Repair Verification (Findings A–H)', () => {
     assert.doesNotMatch(wf, /firestore:rules/);
   });
 
-  it('G: assignRiderToOrder enforces Counter/Super Admin role and rejects missing or unapproved riders without creating partial docs', () => {
+  it('G: assignRiderToOrder enforces Counter/Super Admin role and rejects unapproved riders without partial docs', () => {
     const ctx = read('src/context/AdminDataContext.tsx');
     const start = ctx.indexOf('const assignRiderToOrder = useCallback(');
     assert.ok(start > 0, 'assignRiderToOrder must exist');
     const body = ctx.slice(start, start + 9000);
 
     assert.match(body, /if \(!isCounterAuthorized && !isAuthorizedAdmin\)/);
-    assert.match(body, /if \(!riderSnap\.exists\(\)\)/);
-    assert.match(body, /does not exist in Firestore and cannot be assigned/);
-    assert.match(body, /if \(liveRider\.status !== 'approved'\)/);
+    assert.match(body, /if \(rider\.status !== 'approved'\)/);
+    assert.match(body, /sqlPatchOrder\(orderDocId, orderPatch\)/);
     assert.doesNotMatch(body, /tx\.set\(riderRef,\s*\{activeOrderId:\s*orderDocId,\s*updatedAt:\s*nowIso\},\s*\{merge:\s*true\}\)/);
-    assert.match(body, /tx\.update\(riderRef,\s*\{activeOrderId:\s*orderDocId,\s*updatedAt:\s*nowIso\}\)/);
   });
 
   it('H: storage.rules preserves 5 MB image restriction, default-deny, and dailyOffers upload path matches src/lib/offers.ts', () => {

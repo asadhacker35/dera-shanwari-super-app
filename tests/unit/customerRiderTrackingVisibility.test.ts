@@ -11,11 +11,10 @@ test('RiderApp writes riderLat/riderLng/riderLocationUpdatedAt instead of overwr
   assert.ok(gpsStart >= 0, 'pushLiveGpsCoords should exist in RiderApp.tsx');
   const gpsBlock = src.slice(gpsStart, gpsStart + 3500);
 
-  assert.match(gpsBlock, /riderLat:\s*lat/);
-  assert.match(gpsBlock, /riderLng:\s*lng/);
-  assert.match(gpsBlock, /riderLocationUpdatedAt:\s*nowIso/);
-  assert.match(gpsBlock, /riderLocationMapUrl/);
+  assert.match(gpsBlock, /\/api\/rider\/phone\/online/);
+  assert.match(gpsBlock, /\/api\/automation\/riders\/heartbeat/);
   assert.match(gpsBlock, /orderIds:\s*activeOrderIds/);
+  assert.doesNotMatch(gpsBlock, /doc\(db,\s*'publicOrderTracking'/);
   assert.doesNotMatch(
     gpsBlock,
     /doc\(db,\s*'publicOrderTracking'[\s\S]{0,160}deliveryLat:\s*lat/,
@@ -49,10 +48,12 @@ test('Supabase tracking API exposes rider GPS & delivery coordinates and enriche
 
 test('server.ts propagates live rider GPS to active orders and enriches /api/sql/public-tracking/:id', () => {
   const srv = read('server.ts');
+  const sb = read('server/supabaseAdmin.ts');
   assert.match(srv, /syncActiveRiderGpsToSupabaseOrders/);
   assert.match(srv, /patch\.lastLocationAt\s*=\s*nowIso/);
-  assert.match(srv, /riderLocationMapUrl/);
+  assert.match(`${srv}\n${sb}`, /riderLocationMapUrl/);
   assert.match(srv, /res\.json\(\{ok:\s*true,\s*tracking:\s*enriched\}\)/);
+  assert.doesNotMatch(srv, /adminDb\s*\.collection\('publicOrderTracking'\)\.doc\([^)]+\)\.(?:set|update)\(/);
 });
 
 test('AdminDataContext passes rider GPS fields & clears stale NO_AVAILABLE_RIDER exception on assign', () => {

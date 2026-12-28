@@ -186,6 +186,8 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     isOnline,
     isSyncing,
     pendingSyncCount,
+    failedOrderOpsCount,
+    retryFailedOrderSync,
     lastSyncError,
     syncHealthState,
     flushSyncQueue,
@@ -219,6 +221,12 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         cls: 'bg-amber-500/15 text-amber-300 border-amber-400/40',
       };
     }
+    if (failedOrderOpsCount > 0) {
+      return {
+        label: `Failed (${failedOrderOpsCount})`,
+        cls: 'bg-rose-500/20 text-rose-200 border-rose-500/50',
+      };
+    }
     if (lastSyncError || syncHealthState.state === 'sync_failed') {
       return {
         label: pendingSyncCount > 0 ? `Sync Failed (${pendingSyncCount})` : 'Sync Failed',
@@ -241,7 +249,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       label: 'Online',
       cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40',
     };
-  }, [isOnline, isSyncing, lastSyncError, pendingSyncCount, syncHealthState.state]);
+  }, [isOnline, isSyncing, failedOrderOpsCount, lastSyncError, pendingSyncCount, syncHealthState.state]);
 
   const [syncHistoryOpen, setSyncHistoryOpen] = useState(false);
   const [pendingBumpCount, setPendingBumpCount] = useState<number>(() => readWaiterBumpQueue().length);
@@ -1641,7 +1649,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             onClick={() => setActiveView('menu')}
             className={`min-h-[44px] px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap active:scale-[0.98] ${
               activeView === 'menu'
-                ? 'bg-[#E64A19] text-white shadow-xs'
+                ? 'bg-orange-600 text-white shadow-xs'
                 : 'text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
             }`}
           >
@@ -1656,7 +1664,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             onClick={() => setActiveView('tables')}
             className={`min-h-[44px] px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap active:scale-[0.98] ${
               activeView === 'tables'
-                ? 'bg-[#E64A19] text-white shadow-xs'
+                ? 'bg-orange-600 text-white shadow-xs'
                 : 'text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
             }`}
           >
@@ -1673,7 +1681,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             onClick={() => setActiveView('orders')}
             className={`min-h-[44px] px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap active:scale-[0.98] ${
               activeView === 'orders'
-                ? 'bg-[#E64A19] text-white shadow-xs'
+                ? 'bg-orange-600 text-white shadow-xs'
                 : 'text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
             }`}
           >
@@ -1699,7 +1707,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             onClick={() => setActiveView('ai_chat')}
             className={`min-h-[44px] px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap active:scale-[0.98] ${
               activeView === 'ai_chat'
-                ? 'bg-[#E64A19] text-white shadow-xs'
+                ? 'bg-orange-600 text-white shadow-xs'
                 : 'text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
             }`}
           >
@@ -1744,13 +1752,19 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                 )}
               </div>
             </div>
-            {isOnline && user && user.emailVerified && pendingSyncCount > 0 && (
+            {isOnline && user && user.emailVerified && (failedOrderOpsCount > 0 || pendingSyncCount > 0) && (
               <button
                 type="button"
-                onClick={() => void flushSyncQueue()}
-                className="h-8 px-3 rounded-xl bg-[var(--ds-accent)] text-[var(--ds-accent-ink)] text-[11px] font-extrabold shrink-0 cursor-pointer"
+                onClick={() =>
+                  void (failedOrderOpsCount > 0 ? retryFailedOrderSync() : flushSyncQueue())
+                }
+                className={`h-8 px-3 rounded-xl text-[11px] font-extrabold shrink-0 cursor-pointer ${
+                  failedOrderOpsCount > 0
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-[var(--ds-accent)] text-[var(--ds-accent-ink)]'
+                }`}
               >
-                Retry Sync
+                {failedOrderOpsCount > 0 ? `Retry Failed (${failedOrderOpsCount})` : 'Retry Sync'}
               </button>
             )}
             {isOnline && (!user || !user.emailVerified) && (

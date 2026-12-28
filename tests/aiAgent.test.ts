@@ -904,7 +904,7 @@ test('15. Existing Customer Website ordering, tracking, and Firebase project con
 
   assert.equal(fbConfig.projectId, 'gen-lang-client-0720723059');
   assert.equal(fbConfig.firestoreDatabaseId, 'ai-studio-android-derashan-98dceec4-93fc-4e01-84ca-3f9b56493693');
-  assert.match(customerApp, /publicOrderTracking/);
+  assert.match(customerApp, /sqlFetchPublicOrderTracking/);
   assert.match(customerApp, /channel:\s*'customer_web'/);
 });
 

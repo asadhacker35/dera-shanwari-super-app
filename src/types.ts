@@ -885,6 +885,8 @@ export interface OrderRecord {
   riderPhone?: string;
   whatsappNotifiedAt?: string;
   pendingSync?: boolean;
+  syncState?: 'pending' | 'syncing' | 'synced' | 'failed';
+  syncError?: string;
   // Additive unified operational contract fields (backward-compatible)
   operationalState?: OperationalOrderState;
   operationalMode?: 'ONLINE_AUTOMATED' | 'LOCAL_HUMAN';

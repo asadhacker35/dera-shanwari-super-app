@@ -36,6 +36,8 @@ export interface LocalCustomerOrderSummary {
   lastAddOnId?: string;
   createdAt: string;
   pendingSync?: boolean;
+  syncStatus?: 'pending' | 'syncing' | 'synced' | 'failed';
+  lastError?: string;
 }
 
 const ADDRESS_KEY = 'dera_customer_saved_address_v1';
@@ -110,7 +112,15 @@ export function saveCustomerOrderToHistory(order: LocalCustomerOrderSummary): Lo
 export function updateLocalOrderStatus(
   orderId: string,
   status: OrderRecord['status'] | 'served',
-  extra?: {riderId?: string; riderName?: string; riderPhone?: string; isServed?: boolean},
+  extra?: {
+    riderId?: string;
+    riderName?: string;
+    riderPhone?: string;
+    isServed?: boolean;
+    pendingSync?: boolean;
+    syncStatus?: 'pending' | 'syncing' | 'synced' | 'failed';
+    lastError?: string;
+  },
 ): LocalCustomerOrderSummary[] {
   const existing = readCustomerOrderHistory();
   const next = existing.map((o) =>
@@ -118,7 +128,9 @@ export function updateLocalOrderStatus(
       ? {
           ...o,
           status,
-          pendingSync: false,
+          pendingSync: extra?.pendingSync !== undefined ? extra.pendingSync : false,
+          ...(extra?.syncStatus !== undefined ? {syncStatus: extra.syncStatus} : {syncStatus: 'synced' as const}),
+          ...(extra?.lastError !== undefined ? {lastError: extra.lastError || undefined} : extra?.syncStatus === 'synced' ? {lastError: undefined} : {}),
           ...(extra?.isServed !== undefined ? {isServed: extra.isServed} : {}),
           ...(extra?.riderId ? {riderId: extra.riderId} : {}),
           ...(extra?.riderName ? {riderName: extra.riderName} : {}),
@@ -135,9 +147,39 @@ export function updateLocalOrderStatus(
 }
 
 export interface QueuedCustomerOrder {
+  orderId?: string;
   orderDoc: Record<string, unknown>;
   trackingDoc: Record<string, unknown>;
   serverPayload?: Record<string, unknown>;
+  syncStatus?: 'pending' | 'syncing' | 'failed';
+  attempts?: number;
+  lastError?: string;
+  queuedAt?: string;
+}
+
+const CUSTOMER_ORDERS_IDB_NAME = 'dera_customer_orders_idb_v1';
+const CUSTOMER_ORDERS_STORE = 'queued_orders';
+
+function resolveQueuedCustomerOrderId(entry: QueuedCustomerOrder): string {
+  return String(entry.orderId || entry.orderDoc?.id || '').trim();
+}
+
+function openCustomerOrdersDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = indexedDB.open(CUSTOMER_ORDERS_IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(CUSTOMER_ORDERS_STORE)) {
+        db.createObjectStore(CUSTOMER_ORDERS_STORE, {keyPath: 'orderId'});
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
 }
 
 export function readQueuedCustomerOrders(): QueuedCustomerOrder[] {
@@ -151,8 +193,18 @@ export function readQueuedCustomerOrders(): QueuedCustomerOrder[] {
 
 export function enqueueCustomerOrder(entry: QueuedCustomerOrder): void {
   try {
-    const prev = readQueuedCustomerOrders();
-    localStorage.setItem(OFFLINE_CUSTOMER_QUEUE_KEY, JSON.stringify([...prev, entry].slice(-20)));
+    const orderId = resolveQueuedCustomerOrderId(entry);
+    const normalized: QueuedCustomerOrder = {
+      ...entry,
+      ...(orderId ? {orderId} : {}),
+      syncStatus: entry.syncStatus || 'pending',
+      attempts: entry.attempts ?? 0,
+      queuedAt: entry.queuedAt || new Date().toISOString(),
+    };
+    const prev = readQueuedCustomerOrders().filter(
+      (x) => !orderId || resolveQueuedCustomerOrderId(x) !== orderId,
+    );
+    localStorage.setItem(OFFLINE_CUSTOMER_QUEUE_KEY, JSON.stringify([...prev, normalized].slice(-30)));
   } catch {
     // ignore
   }
@@ -167,6 +219,102 @@ export function clearQueuedCustomerOrders(remaining: QueuedCustomerOrder[]): voi
     }
   } catch {
     // ignore
+  }
+}
+
+export async function enqueueCustomerOrderIdb(entry: QueuedCustomerOrder): Promise<QueuedCustomerOrder> {
+  const orderId = resolveQueuedCustomerOrderId(entry);
+  const normalized: QueuedCustomerOrder = {
+    ...entry,
+    orderId,
+    syncStatus: entry.syncStatus || 'pending',
+    attempts: entry.attempts ?? 0,
+    queuedAt: entry.queuedAt || new Date().toISOString(),
+  };
+  enqueueCustomerOrder(normalized);
+  if (!orderId) return normalized;
+  try {
+    const db = await openCustomerOrdersDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(CUSTOMER_ORDERS_STORE, 'readwrite');
+      tx.objectStore(CUSTOMER_ORDERS_STORE).put(normalized);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // localStorage mirror keeps order safely
+  }
+  return normalized;
+}
+
+export async function listQueuedCustomerOrdersIdb(): Promise<QueuedCustomerOrder[]> {
+  const byId = new Map<string, QueuedCustomerOrder>();
+  for (const ls of readQueuedCustomerOrders()) {
+    const id = resolveQueuedCustomerOrderId(ls);
+    if (id) byId.set(id, {...ls, orderId: id});
+  }
+  try {
+    const db = await openCustomerOrdersDb();
+    const idbItems = await new Promise<QueuedCustomerOrder[]>((resolve, reject) => {
+      const tx = db.transaction(CUSTOMER_ORDERS_STORE, 'readonly');
+      const req = tx.objectStore(CUSTOMER_ORDERS_STORE).getAll();
+      req.onsuccess = () => resolve((req.result as QueuedCustomerOrder[]) || []);
+      req.onerror = () => reject(req.error);
+    });
+    for (const item of idbItems) {
+      const id = resolveQueuedCustomerOrderId(item);
+      if (id) byId.set(id, {...item, orderId: id});
+    }
+  } catch {
+    // fallback to localStorage mirror
+  }
+  return Array.from(byId.values());
+}
+
+export async function updateQueuedCustomerOrderStatusIdb(
+  orderId: string,
+  syncStatus: 'pending' | 'syncing' | 'failed',
+  lastError?: string,
+): Promise<QueuedCustomerOrder | null> {
+  const all = await listQueuedCustomerOrdersIdb();
+  const existing = all.find((x) => resolveQueuedCustomerOrderId(x) === orderId);
+  if (!existing) return null;
+  const updated: QueuedCustomerOrder = {
+    ...existing,
+    orderId,
+    syncStatus,
+    attempts: syncStatus === 'failed' ? (existing.attempts ?? 0) + 1 : (existing.attempts ?? 0),
+    lastError: syncStatus === 'failed' ? (lastError || existing.lastError || 'Order failed to sync').slice(0, 300) : undefined,
+  };
+  const nextLs = all.map((x) => (resolveQueuedCustomerOrderId(x) === orderId ? updated : x));
+  clearQueuedCustomerOrders(nextLs);
+  try {
+    const db = await openCustomerOrdersDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(CUSTOMER_ORDERS_STORE, 'readwrite');
+      tx.objectStore(CUSTOMER_ORDERS_STORE).put(updated);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // localStorage mirror already updated
+  }
+  return updated;
+}
+
+export async function removeQueuedCustomerOrderIdb(orderId: string): Promise<void> {
+  const remaining = readQueuedCustomerOrders().filter((x) => resolveQueuedCustomerOrderId(x) !== orderId);
+  clearQueuedCustomerOrders(remaining);
+  try {
+    const db = await openCustomerOrdersDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(CUSTOMER_ORDERS_STORE, 'readwrite');
+      tx.objectStore(CUSTOMER_ORDERS_STORE).delete(orderId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore idb removal errors
   }
 }
 

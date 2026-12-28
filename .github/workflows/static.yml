@@ -38,8 +38,15 @@ jobs:
       - name: Lint code and check unused imports
         run: npm run lint:eslint
 
-      - name: Run automated unit tests (core production flows)
-        run: DERA_SERVER_IMPORT_ONLY=1 npx tsx --test tests/unit/deletedOrderTombstones.test.ts tests/unit/orderFlowHardening.test.ts tests/supabaseOrderFlow.test.ts tests/unit/supabaseMigrationRepairAudit.test.ts tests/unit/aiOrderAutomationUpgrade.test.ts tests/unit/finalSecurityAudit.test.ts tests/unit/portalAiChatBot.test.ts tests/integration/productionRepair.test.ts tests/unit/counterRiderAndSecurityFixes.test.ts
+      - name: Run full automated test suite
+        env:
+          # Dummy values for tests only (not real credentials)
+          SUPABASE_URL: http://127.0.0.1:9
+          SUPABASE_SECRET_KEY: dummy-test-key
+        run: |
+          node scripts/buildPortalGithubZips.mjs
+          npm test
+          rm -rf public/downloads .tmp-portal-zips
 
       - name: Build production frontend bundle
         env:

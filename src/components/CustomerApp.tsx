@@ -51,18 +51,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-} from 'firebase/firestore';
+import {collection, doc, getDoc, getDocs, limit, onSnapshot, query, serverTimestamp, setDoc} from 'firebase/firestore';
 import {onAuthStateChanged} from 'firebase/auth';
 import {auth, db} from '../firebase';
 import {useOnlineStatus} from '../hooks/usePWA';
@@ -77,9 +66,9 @@ import {
 } from './CustomerSettingsPanel';
 import {
   clearAllCustomerLocalData,
-  clearQueuedCustomerOrders,
   compressPaymentProofImage,
-  enqueueCustomerOrder,
+  enqueueCustomerOrderIdb,
+  listQueuedCustomerOrdersIdb,
   readCustomerFavorites,
   readCustomerOrderHistory,
   readMySubmittedReviews,
@@ -87,10 +76,12 @@ import {
   readPublicReviewsCache,
   readQueuedCustomerOrders,
   readSavedCustomerAddress,
+  removeQueuedCustomerOrderIdb,
   reverseGeocodeCoordinates,
   saveCustomerOrderToHistory,
   saveMySubmittedReview,
   updateLocalOrderStatus,
+  updateQueuedCustomerOrderStatusIdb,
   writeCustomerFavorites,
   writePublicCatalogCache,
   writeSavedCustomerAddress,
@@ -102,6 +93,7 @@ import {
   deleteScopedCacheEntry,
   writeScopedCache,
 } from '../lib/persistentCache';
+import {apiUrl} from '../lib/apiClient';
 
 const CUSTOMER_CART_STORAGE_KEY = 'dera_customer_cart_v1';
 
@@ -215,11 +207,7 @@ import {
   showSystemNotification,
   type SystemNotificationPermission,
 } from '../lib/notifications';
-import {
-  subscribeForegroundFcmMessages,
-  syncPortalPushRegistration,
-  triggerNewOrderPushNotification,
-} from '../lib/pushNotifications';
+import {subscribeForegroundFcmMessages, syncPortalPushRegistration} from '../lib/pushNotifications';
 
 type CustomerPageView = 'home' | 'cart' | 'offers' | 'settings' | 'favorites' | 'track' | 'ai_chat';
 type PaymentChoice = CustomerPaymentPreference;
@@ -537,6 +525,10 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
   );
   const [liveTracking, setLiveTracking] = useState<PublicOrderTracking | null>(null);
   const [queuedCount, setQueuedCount] = useState<number>(() => readQueuedCustomerOrders().length);
+  const [failedQueuedCount, setFailedQueuedCount] = useState<number>(
+    () => readQueuedCustomerOrders().filter((q) => q.syncStatus === 'failed').length,
+  );
+  const [retryingOrderId, setRetryingOrderId] = useState<string | null>(null);
 
   // Customer Login Modal & Live Location Sync State
   const [loginModalOpen, setLoginModalOpen] = useState(false);
@@ -946,88 +938,181 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
     syncCustomerProfileToFirestore,
   ]);
 
-  // Flush queued customer offline orders automatically when reconnected
-  useEffect(() => {
-    if (!isOnline) return;
-    const queued = readQueuedCustomerOrders();
-    if (queued.length === 0) return;
+  // Helper to sync customer order queue counts from IndexedDB
+  const refreshCustomerQueueCounts = useCallback(async () => {
+    const all = await listQueuedCustomerOrdersIdb();
+    setQueuedCount(all.length);
+    setFailedQueuedCount(all.filter((q) => q.syncStatus === 'failed').length);
+    return all;
+  }, []);
 
-    let cancelled = false;
-    const flush = async () => {
-      // Verify real server reachability before flushing queued customer orders
-      const conn = await checkServerConnectivity();
-      if (!conn.online || cancelled) return;
-
-      const remaining = [...queued];
-      let syncedCount = 0;
-      while (remaining.length > 0 && !cancelled) {
-        const next = remaining[0];
-        const orderDoc = next.orderDoc as unknown as Partial<OrderRecord> & {items?: OrderLineItem[]};
-        const orderId = String(orderDoc.id || '');
-        if (!orderId) {
-          remaining.shift();
-          continue;
+  // Retry a single failed/pending queued customer order from IndexedDB (never deleted until server confirms!)
+  const handleRetryQueuedCustomerOrder = useCallback(
+    async (targetOrderId: string) => {
+      if (!isOnline) {
+        showToast('You are offline — order stays safely saved locally.');
+        return;
+      }
+      setRetryingOrderId(targetOrderId);
+      try {
+        const queued = await listQueuedCustomerOrdersIdb();
+        const entry = queued.find((q) => String(q.orderDoc?.id || '') === targetOrderId);
+        if (!entry || !entry.serverPayload) {
+          showToast('Saved order payload not found — please contact restaurant.');
+          return;
         }
-        try {
-          let syncedOrderId = orderId;
-          let syncedStatus: OrderRecord['status'] = 'pending';
-          let createdViaServer = false;
-
-          if (next.serverPayload) {
-            const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
-            const serverRes = await submitCustomerOrderToServer(
-              next.serverPayload as unknown as ServerOrderCreatePayload,
-              {idToken},
-            );
-            if (serverRes.ok) {
-              syncedOrderId = serverRes.orderId;
-              syncedStatus = serverRes.status;
-              createdViaServer = true;
-            } else if (serverRes.offline) {
-              throw new Error(serverRes.error || 'Server offline');
-            } else if (!serverRes.fallbackAllowed) {
-              throw new Error(serverRes.error || 'Server rejected queued order');
-            }
-          }
-
-          if (!createdViaServer) {
-            await setDoc(doc(db, 'orders', orderId), next.orderDoc, {merge: true});
-            if (next.trackingDoc) {
-              await setDoc(doc(db, 'publicOrderTracking', orderId), next.trackingDoc, {merge: true}).catch(() => {});
-            }
-            const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
-            void triggerNewOrderPushNotification({
-              orderId,
-              orderNumber: String(orderDoc.orderNumber || orderId),
-              orderSource: 'customer_web',
-              orderType: String(orderDoc.orderType || 'delivery'),
-              customerName: String(orderDoc.customerName || ''),
-              idToken,
-            });
-          }
-
-          setOrderHistory(updateLocalOrderStatus(syncedOrderId, syncedStatus));
-          void patchSyncHistoryEntry(orderId, {
-            serverRecordId: syncedOrderId,
+        await updateQueuedCustomerOrderStatusIdb(targetOrderId, 'syncing');
+        const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
+        const serverRes = await submitCustomerOrderToServer(
+          entry.serverPayload as unknown as ServerOrderCreatePayload,
+          {idToken},
+        );
+        if (serverRes.ok) {
+          await removeQueuedCustomerOrderIdb(targetOrderId);
+          setOrderHistory(
+            updateLocalOrderStatus(serverRes.orderId || targetOrderId, serverRes.status, {
+              pendingSync: false,
+              syncStatus: 'synced',
+              lastError: undefined,
+            }),
+          );
+          void patchSyncHistoryEntry(targetOrderId, {
+            serverRecordId: serverRes.orderId || targetOrderId,
             syncStatus: 'synced_to_admin',
             failureReason: undefined,
           });
-          remaining.shift();
-          syncedCount += 1;
+          showToast('Order confirmed with Dera Shanwari kitchen!');
+        } else if (serverRes.offline) {
+          await updateQueuedCustomerOrderStatusIdb(targetOrderId, 'pending', serverRes.error || 'Offline');
+          setOrderHistory(
+            updateLocalOrderStatus(targetOrderId, 'pending', {
+              pendingSync: true,
+              syncStatus: 'pending',
+              lastError: undefined,
+            }),
+          );
+          showToast('Server unreachable — order stays saved locally.');
+        } else {
+          const errMsg = serverRes.error || 'Server rejected order.';
+          await updateQueuedCustomerOrderStatusIdb(targetOrderId, 'failed', errMsg);
+          setOrderHistory(
+            updateLocalOrderStatus(targetOrderId, 'pending', {
+              pendingSync: true,
+              syncStatus: 'failed',
+              lastError: errMsg,
+            }),
+          );
+          void patchSyncHistoryEntry(targetOrderId, {
+            syncStatus: 'sync_failed',
+            failureReason: errMsg,
+          });
+          showToast(`Failed: ${errMsg} — Order kept safely; tap Retry after fixing.`);
+        }
+        await refreshCustomerQueueCounts();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Retry failed';
+        await updateQueuedCustomerOrderStatusIdb(targetOrderId, 'failed', msg);
+        setOrderHistory(
+          updateLocalOrderStatus(targetOrderId, 'pending', {
+            pendingSync: true,
+            syncStatus: 'failed',
+            lastError: msg,
+          }),
+        );
+        await refreshCustomerQueueCounts();
+        showToast(`Failed: ${msg}`);
+      } finally {
+        setRetryingOrderId(null);
+      }
+    },
+    [isOnline, showToast, refreshCustomerQueueCounts],
+  );
+
+  // Flush queued customer offline orders automatically when reconnected (skips 'failed' until manual Retry)
+  useEffect(() => {
+    if (!isOnline) return;
+    let cancelled = false;
+    const flush = async () => {
+      const queued = await listQueuedCustomerOrdersIdb();
+      setQueuedCount(queued.length);
+      setFailedQueuedCount(queued.filter((q) => q.syncStatus === 'failed').length);
+      const pendingOnly = queued.filter((q) => q.syncStatus !== 'failed');
+      if (pendingOnly.length === 0) return;
+
+      const conn = await checkServerConnectivity();
+      if (!conn.online || cancelled) return;
+
+      let syncedCount = 0;
+      for (const next of pendingOnly) {
+        if (cancelled) break;
+        const orderDoc = next.orderDoc as unknown as Partial<OrderRecord> & {items?: OrderLineItem[]};
+        const orderId = String(orderDoc.id || '');
+        if (!orderId) continue;
+        try {
+          if (!next.serverPayload) {
+            await updateQueuedCustomerOrderStatusIdb(orderId, 'failed', 'Missing server payload');
+            continue;
+          }
+          const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
+          const serverRes = await submitCustomerOrderToServer(
+            next.serverPayload as unknown as ServerOrderCreatePayload,
+            {idToken},
+          );
+          if (serverRes.ok) {
+            await removeQueuedCustomerOrderIdb(orderId);
+            setOrderHistory(
+              updateLocalOrderStatus(serverRes.orderId || orderId, serverRes.status, {
+                pendingSync: false,
+                syncStatus: 'synced',
+                lastError: undefined,
+              }),
+            );
+            void patchSyncHistoryEntry(orderId, {
+              serverRecordId: serverRes.orderId || orderId,
+              syncStatus: 'synced_to_admin',
+              failureReason: undefined,
+            });
+            syncedCount += 1;
+          } else if (serverRes.offline) {
+            await updateQueuedCustomerOrderStatusIdb(orderId, 'pending', serverRes.error || 'Server offline');
+            break;
+          } else {
+            // RULE 2: Server rejected — NEVER delete queued order; mark Failed for user Retry!
+            const errMsg = serverRes.error || 'Server rejected queued order';
+            await updateQueuedCustomerOrderStatusIdb(orderId, 'failed', errMsg);
+            setOrderHistory(
+              updateLocalOrderStatus(orderId, 'pending', {
+                pendingSync: true,
+                syncStatus: 'failed',
+                lastError: errMsg,
+              }),
+            );
+            void patchSyncHistoryEntry(orderId, {
+              syncStatus: 'sync_failed',
+              failureReason: errMsg,
+            });
+            showToast(`Order sync failed: ${errMsg} — kept locally with Retry.`);
+          }
         } catch (err) {
           recordOpsError('flush_customer_orders', err);
+          const msg = err instanceof Error ? err.message : 'Sync failed';
+          const isOff = isOfflineLikeCheckoutError(err);
+          await updateQueuedCustomerOrderStatusIdb(orderId, isOff ? 'pending' : 'failed', msg);
+          setOrderHistory(
+            updateLocalOrderStatus(orderId, 'pending', {
+              pendingSync: true,
+              syncStatus: isOff ? 'pending' : 'failed',
+              lastError: isOff ? undefined : msg,
+            }),
+          );
           void patchSyncHistoryEntry(orderId, {
-            syncStatus: isOfflineLikeCheckoutError(err) ? 'waiting_for_internet' : 'sync_failed',
-            failureReason: err instanceof Error ? err.message : 'Sync failed',
+            syncStatus: isOff ? 'waiting_for_internet' : 'sync_failed',
+            failureReason: msg,
           });
-          if (!isOfflineLikeCheckoutError(err)) {
-            showToast(`Could not sync queued order: ${err instanceof Error ? err.message : 'Sync failed'}`);
-          }
-          break;
+          if (isOff) break;
         }
       }
-      clearQueuedCustomerOrders(remaining);
-      setQueuedCount(remaining.length);
+      await refreshCustomerQueueCounts();
       if (syncedCount > 0) {
         showToast('Saved offline order confirmed with Dera Shanwari kitchen!');
       }
@@ -1036,7 +1121,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOnline, showToast, isOfflineLikeCheckoutError]);
+  }, [isOnline, showToast, isOfflineLikeCheckoutError, refreshCustomerQueueCounts]);
 
   // Subscribe to active tracked order non-PII status updates + fire live Customer notifications (status & rider info)
   useEffect(() => {
@@ -2044,20 +2129,35 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
     let finalStatus: OrderRecord['status'] = 'pending';
     let mergedIntoExistingBill = false;
     let savedOffline = !isOnline;
+    let syncStatus: 'pending' | 'syncing' | 'synced' | 'failed' = isOnline ? 'pending' : 'pending';
+    let syncErrorMsg: string | undefined;
+
+    const ownActiveTableOrder =
+      orderType === 'dine_in' &&
+      verifiedQrTable?.status === 'occupied' &&
+      verifiedQrTable.activeOrderId
+        ? orderHistory.find(
+            (o) =>
+              o.id === verifiedQrTable.activeOrderId &&
+              !['completed', 'cancelled'].includes(o.status),
+          )
+        : undefined;
+
+    // RULE 1: ALWAYS write order to IndexedDB queue FIRST BEFORE any network call!
+    if (!ownActiveTableOrder) {
+      await enqueueCustomerOrderIdb({
+        orderId,
+        orderDoc: cleanOrderDoc,
+        trackingDoc,
+        serverPayload: serverOrderPayload as unknown as Record<string, unknown>,
+        syncStatus: 'pending',
+        queuedAt: nowIso,
+      });
+      await refreshCustomerQueueCounts();
+    }
 
     if (isOnline) {
       try {
-        const ownActiveTableOrder =
-          orderType === 'dine_in' &&
-          verifiedQrTable?.status === 'occupied' &&
-          verifiedQrTable.activeOrderId
-            ? orderHistory.find(
-                (o) =>
-                  o.id === verifiedQrTable.activeOrderId &&
-                  !['completed', 'cancelled'].includes(o.status),
-              )
-            : undefined;
-
         if (ownActiveTableOrder) {
           console.info('[CustomerCheckout] merging QR table items into Supabase order', {
             orderId: ownActiveTableOrder.id,
@@ -2078,23 +2178,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
             finalTotalPkr = mergeRes.totalPkr ?? ownActiveTableOrder.totalPkr + grandTotalPkr;
             finalItems = (mergeRes.items as OrderLineItem[]) || [...ownActiveTableOrder.items, ...taggedItems];
             savedOffline = false;
-          } else if (mergeRes.fallbackAllowed) {
-            const mergedItems = [...ownActiveTableOrder.items, ...taggedItems];
-            const mergedTotal = ownActiveTableOrder.totalPkr + grandTotalPkr;
-            await updateDoc(doc(db, 'orders', ownActiveTableOrder.id), {
-              items: mergedItems,
-              totalPkr: mergedTotal,
-              subtotalPkr: mergedTotal,
-              guestCount: safeGuests,
-              ...(combinedNote ? {notes: combinedNote} : {}),
-              updatedAt: nowIso,
-            });
-            mergedIntoExistingBill = true;
-            finalOrderId = ownActiveTableOrder.id;
-            finalOrderNumber = ownActiveTableOrder.orderNumber;
-            finalTotalPkr = mergedTotal;
-            finalItems = mergedItems;
-            savedOffline = false;
+            syncStatus = 'synced';
           } else {
             submitLockRef.current = false;
             setSubmitting(false);
@@ -2112,6 +2196,9 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
           const serverRes = await submitCustomerOrderToServer(serverOrderPayload, {idToken});
 
           if (serverRes.ok) {
+            // RULE 1: Remove from IndexedDB queue ONLY after server confirms!
+            await removeQueuedCustomerOrderIdb(orderId);
+            await refreshCustomerQueueCounts();
             console.info('[CustomerCheckout] order confirmed by database', {
               orderId: serverRes.orderId,
               orderNumber: serverRes.orderNumber,
@@ -2125,46 +2212,43 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               finalItems = serverRes.items;
             }
             savedOffline = false;
+            syncStatus = 'synced';
           } else if (serverRes.offline) {
-            console.warn('[CustomerCheckout] offline during checkout, queueing locally', {orderId});
+            console.warn('[CustomerCheckout] offline during checkout, kept in IndexedDB queue', {orderId});
             savedOffline = true;
-          } else if (serverRes.fallbackAllowed) {
-            // Static host without server API only
-            await setDoc(doc(db, 'orders', orderId), cleanOrderDoc, {merge: true});
-            await setDoc(doc(db, 'publicOrderTracking', orderId), trackingDoc, {merge: true}).catch(() => {});
-            void triggerNewOrderPushNotification({
-              orderId,
-              orderNumber,
-              orderSource: 'customer_web',
-              orderType,
-              customerName: savedProfile.name,
-              idToken,
-            });
-            savedOffline = false;
+            syncStatus = 'pending';
           } else {
-            // Real server validation, pause, phone block, or rate-limit rejection: surface honestly
-            console.warn('[CustomerCheckout] order rejected by backend', {
+            // RULE 2: Server rejected — NEVER delete order from IndexedDB! Mark Failed & show Retry!
+            const errMsg = serverRes.error || 'Could not place order right now. Please check your details.';
+            console.warn('[CustomerCheckout] order rejected by backend — keeping in IndexedDB as failed', {
               orderId,
               statusCode: serverRes.statusCode,
-              error: serverRes.error,
+              error: errMsg,
             });
-            submitLockRef.current = false;
-            setSubmitting(false);
-            setCheckoutError(serverRes.error || 'Could not place order right now. Please check your details.');
-            return;
+            await updateQueuedCustomerOrderStatusIdb(orderId, 'failed', errMsg);
+            await refreshCustomerQueueCounts();
+            savedOffline = true;
+            syncStatus = 'failed';
+            syncErrorMsg = errMsg;
+            setCheckoutError(`${errMsg} — Order saved locally as Failed. You can Retry from Order Tracker.`);
           }
         }
       } catch (fbErr) {
         if (isOfflineLikeCheckoutError(fbErr)) {
           savedOffline = true;
+          syncStatus = 'pending';
         } else {
+          const errMsg =
+            fbErr instanceof Error ? fbErr.message : 'Could not place order right now. Please try again.';
           recordOpsError('customer_place_order', fbErr);
-          submitLockRef.current = false;
-          setSubmitting(false);
-          setCheckoutError(
-            fbErr instanceof Error ? fbErr.message : 'Could not place order right now. Please try again.',
-          );
-          return;
+          if (!ownActiveTableOrder) {
+            await updateQueuedCustomerOrderStatusIdb(orderId, 'failed', errMsg);
+            await refreshCustomerQueueCounts();
+          }
+          savedOffline = true;
+          syncStatus = 'failed';
+          syncErrorMsg = errMsg;
+          setCheckoutError(`${errMsg} — Order saved locally as Failed.`);
         }
       }
     }
@@ -2182,17 +2266,9 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
       deliveryAddress: orderType === 'delivery' ? savedProfile.address : undefined,
       createdAt: nowIso,
       pendingSync: savedOffline,
+      syncStatus,
+      lastError: syncErrorMsg,
     };
-
-    if (savedOffline) {
-      enqueueCustomerOrder({
-        orderDoc: cleanOrderDoc,
-        trackingDoc,
-        serverPayload: serverOrderPayload as unknown as Record<string, unknown>,
-      });
-      setQueuedCount(readQueuedCustomerOrders().length);
-      localSummary.pendingSync = true;
-    }
 
     void recordSyncHistoryEntry({
       eventId: finalOrderId,
@@ -2430,20 +2506,18 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
             addedAt: nowIso,
             source: 'customer_qr',
           };
-          const mergedItems = [...(activeOrd.items || []), newLine];
-          const mergedTotal = (Number(activeOrd.totalPkr) || 0) + newLine.lineTotalPkr;
-          const nextRevision = Math.max(1, Math.floor(Number(activeOrd.orderRevision || 1))) + 1;
-          await updateDoc(doc(db, 'orders', activeOrd.id), {
-            items: mergedItems,
-            totalPkr: mergedTotal,
-            subtotalPkr: mergedTotal,
-            orderRevision: nextRevision,
-            lastAddOnId: addOnId,
-            lastAddOnAt: nowIso,
-            lastAddOnItems: [newLine],
+          const mergeRes = await sqlMergeCustomerTableItems({
+            orderId: activeOrd.id,
+            tableId: String((activeOrd as unknown as {tableId?: string}).tableId || ''),
             notes: `${activeOrd.orderNumber} ADD-ON +${qty}x ${matched.name}`,
-            updatedAt: nowIso,
+            items: [newLine as unknown as Record<string, unknown>],
           });
+          if (!mergeRes.ok) {
+            throw new Error(mergeRes.error || 'Could not add item to active table order.');
+          }
+          const mergedItems = (mergeRes.items as OrderLineItem[]) || [...(activeOrd.items || []), newLine];
+          const mergedTotal = mergeRes.totalPkr ?? (Number(activeOrd.totalPkr) || 0) + newLine.lineTotalPkr;
+          const nextRevision = Math.max(1, Math.floor(Number(activeOrd.orderRevision || 1))) + 1;
           setOrderHistory((prev) =>
             prev.map((o) =>
               o.id === activeOrd.id
@@ -2482,14 +2556,23 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
     }
     setResubmittingProof(true);
     try {
-      const nowIso = new Date().toISOString();
-      await updateDoc(doc(db, 'orders', orderId), {
-        transactionId: resubmitTid.trim() || undefined,
-        paymentProofUrl: resubmitProofUrl || undefined,
-        paymentVerificationStatus: 'PENDING_VERIFICATION',
-        paymentStatus: 'verification_pending',
-        updatedAt: nowIso,
+      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
+      const resp = await fetch(apiUrl('/api/orders/customer-payment-proof'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(idToken ? {Authorization: `Bearer ${idToken}`} : {}),
+        },
+        body: JSON.stringify({
+          orderId,
+          transactionId: resubmitTid.trim() || undefined,
+          paymentProofUrl: resubmitProofUrl || undefined,
+        }),
       });
+      const json = (await resp.json().catch(() => ({}))) as {ok?: boolean; error?: string};
+      if (!resp.ok || !json.ok) {
+        throw new Error(json.error || 'Could not submit payment proof.');
+      }
       setResubmitTid('');
       setResubmitProofUrl('');
       showToast('New payment proof submitted — awaiting Admin verification.');
@@ -2504,7 +2587,6 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
   const handleCustomerCancelOrder = async (orderId: string) => {
     setCancellingOrder(true);
     try {
-      const nowIso = new Date().toISOString();
       const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => null) : null;
       const serverCancel = await cancelCustomerOrderOnServer({
         orderId,
@@ -2513,23 +2595,8 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
       });
 
       if (!serverCancel.ok) {
-        if (!serverCancel.fallbackAllowed) {
-          showToast(serverCancel.error || 'Unable to cancel order.');
-          return;
-        }
-        // Fallback when backend Admin SDK is unavailable: Firestore rules still enforce ownership + 5-min window
-        await updateDoc(doc(db, 'orders', orderId), {
-          status: 'cancelled',
-          operationalState: 'CANCELLED',
-          cancelReason: 'Cancelled by customer within 5-minute window',
-          cancelledAt: nowIso,
-          updatedAt: nowIso,
-        });
-        await setDoc(
-          doc(db, 'publicOrderTracking', orderId),
-          {status: 'cancelled', updatedAt: nowIso},
-          {merge: true},
-        ).catch(() => {});
+        showToast(serverCancel.error || 'Unable to cancel order.');
+        return;
       }
 
       setOrderHistory(updateLocalOrderStatus(orderId, 'cancelled'));
@@ -3907,7 +3974,9 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               <span>
                 {!isOnline
                   ? `Offline · Using saved menu — browse & add items freely; orders save locally and wait for internet to confirm with restaurant.${catalogSyncedAt ? ` (Menu saved ${formatKarachiTime(catalogSyncedAt)})` : ''}`
-                  : `Syncing ${queuedCount} locally saved order(s) to confirm with restaurant...`}
+                  : failedQueuedCount > 0
+                    ? `${failedQueuedCount} order(s) Failed to sync — kept safely on this device. Open Track Orders to Retry.`
+                    : `Syncing ${queuedCount} locally saved order(s) to confirm with restaurant...`}
               </span>
             </span>
           </div>
@@ -4559,6 +4628,29 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                     );
                   })()}
 
+                  {/* Failed / Pending Local Sync Banner with Retry (never drops rejected orders) */}
+                  {activeOrderSummary.syncStatus === 'failed' && (
+                    <div
+                      data-testid="customer-order-sync-failed"
+                      className="rounded-2xl bg-rose-50 border border-rose-300 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-rose-800">Sync Failed — Order kept safely on this device</div>
+                        {activeOrderSummary.lastError && (
+                          <div className="text-rose-700 text-[11px] truncate">{activeOrderSummary.lastError}</div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={retryingOrderId === activeOrderSummary.id || !isOnline}
+                        onClick={() => void handleRetryQueuedCustomerOrder(activeOrderSummary.id)}
+                        className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer disabled:opacity-60"
+                      >
+                        {retryingOrderId === activeOrderSummary.id ? 'Retrying...' : 'Retry Sync'}
+                      </button>
+                    </div>
+                  )}
+
                   {/* Step Progress Bar: 3-Step Dine-In vs 8-Stage Online Automation Tracker */}
                   {trackedStatus === 'cancelled' ? (
                     <div className="rounded-2xl bg-rose-50 border border-rose-200 p-4 text-sm font-semibold text-rose-700 space-y-1">
@@ -5177,13 +5269,28 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                               #{String(ord.orderNumber || '').replace(/^#+/, '')}
                             </div>
                             <div className="text-[11px] text-stone-500 truncate">
-                              {ord.items.length} dish(es) · {ord.status}
+                              {ord.items.length} dish(es) ·{' '}
+                              {ord.syncStatus === 'failed'
+                                ? 'Failed'
+                                : ord.pendingSync
+                                  ? 'Pending sync'
+                                  : ord.status}
                             </div>
                           </button>
                           <div className="flex items-center gap-1.5 flex-wrap justify-end">
                             <span className="text-xs font-bold text-stone-900 tabular-nums">
                               {formatPkr(ord.totalPkr)}
                             </span>
+                            {ord.syncStatus === 'failed' && (
+                              <button
+                                type="button"
+                                disabled={retryingOrderId === ord.id || !isOnline}
+                                onClick={() => void handleRetryQueuedCustomerOrder(ord.id)}
+                                className="px-2.5 py-1.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                              >
+                                {retryingOrderId === ord.id ? 'Retrying...' : 'Retry'}
+                              </button>
+                            )}
                             {canReview && (
                               <button
                                 type="button"

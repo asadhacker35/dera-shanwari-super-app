@@ -7,6 +7,7 @@ export interface OfflineQueuedOp {
   payload?: Record<string, unknown>;
   createdAt: string;
   attempts: number;
+  status?: 'pending' | 'syncing' | 'failed';
   lastError?: string;
   nextRetryAt?: string;
 }
@@ -53,7 +54,7 @@ function openDb(): Promise<IDBDatabase> {
 }
 
 export async function enqueueOfflineOp(op: Omit<OfflineQueuedOp, 'attempts'>): Promise<void> {
-  const fullOp: OfflineQueuedOp = {...op, attempts: 0};
+  const fullOp: OfflineQueuedOp = {...op, status: op.status || 'pending', attempts: 0};
   const isCoalesceable = fullOp.action === 'set' || fullOp.action === 'update';
   const prevLs = readLsFallback();
   const supersededIds: string[] = [];
@@ -97,7 +98,57 @@ export async function enqueueOfflineOp(op: Omit<OfflineQueuedOp, 'attempts'>): P
   }
 }
 
-export async function updateOfflineOpRetry(id: string, errMsg: string): Promise<void> {
+export async function setOfflineOpStatus(
+  id: string,
+  status: 'pending' | 'syncing' | 'failed',
+  lastError?: string,
+): Promise<OfflineQueuedOp | null> {
+  const all = await getOfflineOps();
+  const existing = all.find((item) => item.id === id);
+  if (!existing) return null;
+  const updated: OfflineQueuedOp = {
+    ...existing,
+    status,
+    ...(status === 'failed'
+      ? {
+          attempts: (existing.attempts || 0) + 1,
+          lastError: (lastError || existing.lastError || 'Server rejected order').slice(0, 300),
+          nextRetryAt: undefined,
+        }
+      : status === 'pending'
+        ? {lastError: undefined, nextRetryAt: undefined}
+        : {}),
+  };
+  writeLsFallback(readLsFallback().map((item) => (item.id === id ? updated : item)));
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(updated);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // localStorage mirror updated
+  }
+  return updated;
+}
+
+export async function resetOfflineOpForRetry(docIdOrOpId: string): Promise<number> {
+  const all = await getOfflineOps();
+  const targets = all.filter((item) => item.id === docIdOrOpId || item.docId === docIdOrOpId);
+  if (targets.length === 0) return 0;
+  for (const t of targets) {
+    await setOfflineOpStatus(t.id, 'pending');
+  }
+  return targets.length;
+}
+
+export async function updateOfflineOpRetry(
+  id: string,
+  errMsg: string,
+  permanentFailure = false,
+): Promise<void> {
   const all = await getOfflineOps();
   const existing = all.find((item) => item.id === id);
   if (!existing) return;
@@ -106,8 +157,9 @@ export async function updateOfflineOpRetry(id: string, errMsg: string): Promise<
   const updated: OfflineQueuedOp = {
     ...existing,
     attempts: nextAttempts,
-    lastError: errMsg.slice(0, 240),
-    nextRetryAt: new Date(Date.now() + backoffMs).toISOString(),
+    status: permanentFailure ? 'failed' : existing.status === 'failed' ? 'failed' : 'pending',
+    lastError: errMsg.slice(0, 300),
+    nextRetryAt: permanentFailure ? undefined : new Date(Date.now() + backoffMs).toISOString(),
   };
   writeLsFallback(readLsFallback().map((item) => (item.id === id ? updated : item)));
   try {

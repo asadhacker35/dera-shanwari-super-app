@@ -1,6 +1,6 @@
 /* Dera Shanwari Offline-First PWA & Background Notification Service Worker (SINGLE SW) */
-const APP_CACHE_NAME = 'dera-offline-app-v14';
-const ASSET_CACHE_NAME = 'dera-hashed-assets-v1';
+const APP_CACHE_NAME = 'dera-offline-app-v15';
+const ASSET_CACHE_NAME = 'dera-hashed-assets-v2';
 const MEDIA_CACHE_NAME = 'dera-media-cache-v6';
 const KEEP_CACHES = new Set([APP_CACHE_NAME, ASSET_CACHE_NAME, MEDIA_CACHE_NAME]);
 
@@ -19,6 +19,8 @@ const PRECACHE_PATHS = [
   './pwa-512x512.png',
   './apple-touch-icon.png',
 ];
+
+const PRECACHE_BUILD_ASSETS = []; /* __DERA_BUILD_ASSETS__ */
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -42,6 +44,24 @@ self.addEventListener('install', (event) => {
           }
         }),
       );
+      if (Array.isArray(PRECACHE_BUILD_ASSETS) && PRECACHE_BUILD_ASSETS.length > 0) {
+        const assetCache = await caches.open(ASSET_CACHE_NAME);
+        await Promise.all(
+          PRECACHE_BUILD_ASSETS.map(async (rel) => {
+            try {
+              const url = getScopeUrl(rel);
+              const existing = await assetCache.match(url);
+              if (existing && existing.ok) return;
+              const resp = await fetch(url, {cache: 'force-cache'});
+              if (resp && resp.ok) {
+                await assetCache.put(url, resp.clone());
+              }
+            } catch {
+              // Individual optional chunk failed — continue precaching remaining assets
+            }
+          }),
+        );
+      }
     })(),
   );
   self.skipWaiting();

@@ -272,8 +272,8 @@ test('Admin Portal chunk stability, Counter Paid & Clear authoritative resolutio
   assert.match(rules, /staffHasRole\('manager'\)/);
   assert.match(rules, /request\.resource\.data\.status != 'completed'[\s\S]*?resource\.data\.paymentStatus == 'paid'/);
 
-  // 6. AdminDataContext resolves authoritative order refs in collectOrderPayment and updates optimistic state in transitionOrderStage
+  // 6. AdminDataContext resolves authoritative orders via Supabase in collectOrderPayment and updates optimistic state in transitionOrderStage
   const ctxSrc = fs.readFileSync(path.join(ROOT, 'src/context/AdminDataContext.tsx'), 'utf8');
-  assert.match(ctxSrc, /const resolved = await resolveAuthoritativeOrderRef\(db, params\.order\);/);
+  assert.match(ctxSrc, /resolveOrderDocId\(params\.order\)/);
   assert.match(ctxSrc, /applyOptimisticMutation\('orders', verifiedDocId, 'update'/);
 });

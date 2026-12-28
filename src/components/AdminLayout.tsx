@@ -1419,7 +1419,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 }}
                 className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-bold cursor-pointer transition ${
                   isActive
-                    ? 'text-[#C2410C] dark:text-[#FB923C]'
+                    ? 'text-orange-700 dark:text-orange-400'
                     : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)]'
                 }`}
               >
@@ -1427,7 +1427,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                   <motion.span
                     layoutId="admin-mobile-nav-active"
                     transition={DS_SPRING_SNAPPY}
-                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[#E64A19] dark:bg-[#F97316]"
+                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-orange-600 dark:bg-orange-500"
                   />
                 )}
                 <span className="relative">
@@ -1456,7 +1456,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             onClick={() => setAiChatBoardOpen(true)}
             className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-bold cursor-pointer transition ${
               aiChatBoardOpen
-                ? 'text-[#C2410C] dark:text-[#FB923C]'
+                ? 'text-orange-700 dark:text-orange-400'
                 : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)]'
             }`}
           >
@@ -1464,7 +1464,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               <motion.span
                 layoutId="admin-mobile-nav-active"
                 transition={DS_SPRING_SNAPPY}
-                className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[#E64A19] dark:bg-[#F97316]"
+                className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-orange-600 dark:bg-orange-500"
               />
             )}
             <Sparkles className="w-5 h-5" />
@@ -1483,7 +1483,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 }}
                 className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-bold cursor-pointer transition ${
                   isActive
-                    ? 'text-[#C2410C] dark:text-[#FB923C]'
+                    ? 'text-orange-700 dark:text-orange-400'
                     : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)]'
                 }`}
               >
@@ -1491,7 +1491,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                   <motion.span
                     layoutId="admin-mobile-nav-active"
                     transition={DS_SPRING_SNAPPY}
-                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-[#E64A19] dark:bg-[#F97316]"
+                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-orange-600 dark:bg-orange-500"
                   />
                 )}
                 <span className="relative">

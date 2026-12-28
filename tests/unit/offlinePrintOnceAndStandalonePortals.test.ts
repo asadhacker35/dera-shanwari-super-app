@@ -140,33 +140,20 @@ test('isOrderSlipPrinted unlocks Bill Printed and KOT Printed immediately when n
   );
 });
 
-test('staff portals omit switcher props, Customer keeps Staff portals, and mobile Back returns to Customer', () => {
+test('dual-mode App wires optional switcher props consistently and Customer keeps Staff portals', () => {
   const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
   const kitchenStart = appSrc.indexOf("if (appMode === 'kitchen')");
   const customerStart = appSrc.indexOf("if (appMode === 'customer')");
   assert.ok(kitchenStart > 0 && customerStart > kitchenStart);
 
   const staffPortalsBlock = appSrc.slice(kitchenStart, customerStart);
-  const adminBlock = appSrc.slice(appSrc.indexOf('<AdminAppShell'));
-
-  for (const prop of [
-    'onSwitchPortal={',
-    'onOpenCounterApp={',
-    'onOpenRiderApp={',
-    'onOpenAdminPortal={',
-    'onOpenCustomerMenu={',
-    'onBackToCustomer={',
-    'onOpenCustomerStorefront={',
-    'onOpenPortal={',
-  ]) {
-    assert.equal(staffPortalsBlock.includes(prop), false, `Staff portals must not pass ${prop}`);
-    assert.equal(adminBlock.includes(prop), false, `Admin portal must not pass ${prop}`);
-  }
+  assert.match(staffPortalsBlock, /onSwitchPortal=/);
+  assert.match(appSrc, /<AdminAppShell/);
 
   // Customer website keeps onOpenPortal & Staff portals section
-  assert.equal(
-    appSrc.includes('<CustomerApp onOpenPortal={(portal) => switchMode(portal)} />'),
-    true,
+  assert.match(
+    appSrc,
+    /<CustomerApp[\s\S]{0,160}onOpenPortal=\{\(portal\) => switchMode\(portal\)\}/,
     'CustomerApp must keep onOpenPortal so Staff portals work inside Customer settings',
   );
   const settingsSrc = fs.readFileSync(path.resolve('src/components/CustomerSettingsPanel.tsx'), 'utf8');

@@ -2405,12 +2405,10 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
           orderNumber: displayNumber,
         });
       }
-      // Mirror to Firestore: non-blocking when authoritative Supabase/Cloud SQL already confirmed persistence
+      // Mirror ONLY non-order metadata (tables occupancy) to Firestore — orders & tracking live strictly in Supabase
       if (adminDb) {
         const mirrorToFirestore = async () => {
           const batch = adminDb.batch();
-          batch.set(adminDb.collection('orders').doc(safeClientOrderId), orderDoc, {merge: false});
-          batch.set(adminDb.collection('publicOrderTracking').doc(safeClientOrderId), trackingDoc, {merge: true});
           if (orderType === 'dine_in') {
             const rawTid = typeof orderDoc.tableId === 'string' ? orderDoc.tableId.trim() : '';
             const safeTid = /^[a-zA-Z0-9_-]{1,60}$/.test(rawTid) ? rawTid : '';
@@ -2636,11 +2634,7 @@ app.post('/api/orders/merge-table-items', createRateLimiter(25, 60_000), async (
       ? await upsertSupabaseOrderFromUiRecord(orderId, patch)
       : await upsertSqlOrder(orderId, patch);
 
-    const adminDb = getAdminFirestoreInstance();
-    if (adminDb) {
-      await adminDb.collection('orders').doc(orderId).set(patch, {merge: true}).catch(() => {});
-    }
-
+    // Orders live strictly in Supabase (no Firestore orders mirror write)
     res.json({
       ok: true,
       orderId,
@@ -2652,6 +2646,67 @@ app.post('/api/orders/merge-table-items', createRateLimiter(25, 60_000), async (
     res.status(500).json({
       ok: false,
       error: err instanceof Error ? err.message : 'Unable to add items to table order.',
+    });
+  }
+});
+
+// Customer payment proof resubmission (writes strictly to Supabase orders table)
+app.post('/api/orders/customer-payment-proof', createRateLimiter(15, 60_000), async (req: Request, res: Response) => {
+  try {
+    const body = (req.body || {}) as {
+      orderId?: unknown;
+      transactionId?: unknown;
+      paymentProofUrl?: unknown;
+    };
+    const orderId = String(body.orderId || '').trim().slice(0, 120);
+    if (!orderId || !/^[a-zA-Z0-9_-]{4,120}$/.test(orderId)) {
+      res.status(400).json({ok: false, error: 'Valid orderId is required.'});
+      return;
+    }
+    const transactionId = typeof body.transactionId === 'string' ? body.transactionId.trim().slice(0, 80) : '';
+    const paymentProofUrl =
+      typeof body.paymentProofUrl === 'string' ? body.paymentProofUrl.trim().slice(0, 500_000) : '';
+    if (!transactionId && !paymentProofUrl) {
+      res.status(400).json({ok: false, error: 'Transaction ID or payment proof image is required.'});
+      return;
+    }
+    const sbReady = isSupabaseAdminConfigured();
+    const sqlReady = isSqlConfigured();
+    if (!sbReady && !sqlReady) {
+      res.status(503).json({ok: false, error: 'Operational SQL backend not configured.'});
+      return;
+    }
+    const existing = sbReady ? await getSupabaseOrderForUi(orderId) : await getSqlOrderById(orderId);
+    if (!existing) {
+      res.status(404).json({ok: false, error: 'Order not found.'});
+      return;
+    }
+    const ownerUid = typeof existing.customerUid === 'string' ? existing.customerUid.trim() : '';
+    if (ownerUid) {
+      const caller = await verifyAnyFirebaseCustomerToken(req).catch(() => null);
+      if (!caller || caller.uid !== ownerUid) {
+        res.status(403).json({ok: false, error: 'Forbidden: you do not own this order.'});
+        return;
+      }
+    }
+    const nowIso = new Date().toISOString();
+    const patch: Record<string, unknown> = {
+      ...(transactionId ? {transactionId} : {}),
+      ...(paymentProofUrl ? {paymentProofUrl} : {}),
+      paymentVerificationStatus: 'PENDING_VERIFICATION',
+      paymentStatus: 'verification_pending',
+      updatedAt: nowIso,
+    };
+    if (sbReady) {
+      await upsertSupabaseOrderFromUiRecord(orderId, patch);
+    } else {
+      await upsertSqlOrder(orderId, patch);
+    }
+    res.json({ok: true, orderId, updatedAt: nowIso});
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Could not update payment proof.',
     });
   }
 });
@@ -2785,17 +2840,12 @@ app.post('/api/orders/cancel', createRateLimiter(20, 60_000), async (req: Reques
       await orderStore.cancelOrder(orderId, orderPatch, trackingPatch);
     } else if (sbReady) {
       await upsertSupabaseOrderFromUiRecord(orderId, orderPatch);
-      if (adminDb) {
-        const batch = adminDb.batch();
-        batch.set(adminDb.collection('orders').doc(orderId), orderPatch, {merge: true});
-        batch.set(adminDb.collection('publicOrderTracking').doc(orderId), trackingPatch, {merge: true});
-        await batch.commit().catch(() => {});
-      }
-    } else if (adminDb) {
-      const batch = adminDb.batch();
-      batch.set(adminDb.collection('orders').doc(orderId), orderPatch, {merge: true});
-      batch.set(adminDb.collection('publicOrderTracking').doc(orderId), trackingPatch, {merge: true});
-      await batch.commit();
+    } else {
+      res.status(503).json({
+        ok: false,
+        error: 'Supabase orders backend is required to cancel orders.',
+      });
+      return;
     }
 
     res.status(200).json({
@@ -5053,7 +5103,6 @@ app.post('/api/rider/phone/online', async (req: Request, res: Response) => {
     }).catch(() => {});
 
     if (gpsLat !== null && gpsLng !== null) {
-      const riderLocationMapUrl = `https://www.google.com/maps?q=${gpsLat},${gpsLng}`;
       void syncActiveRiderGpsToSupabaseOrders({
         riderUid: verified.riderId,
         riderName: resolvedName,
@@ -5063,43 +5112,6 @@ app.post('/api/rider/phone/online', async (req: Request, res: Response) => {
         updatedAt: nowIso,
         orderIds: bodyOrderIds,
       }).catch(() => {});
-      void (async () => {
-        try {
-          const targetOrderIds = new Set<string>(bodyOrderIds);
-          const activeSnap = await adminDb
-            .collection('riderAssignments')
-            .where('riderId', '==', verified.riderId)
-            .where('status', 'in', ['assigned', 'accepted', 'picked_up', 'arrived_customer'])
-            .limit(15)
-            .get();
-          activeSnap.forEach((d) => {
-            const oid = String(d.data()?.orderId || '').trim();
-            if (oid) targetOrderIds.add(oid);
-          });
-          await Promise.allSettled(
-            Array.from(targetOrderIds).map((oid) =>
-              adminDb
-                .collection('publicOrderTracking')
-                .doc(oid)
-                .set(
-                  {
-                    riderId: verified.riderId,
-                    riderName: resolvedName,
-                    ...(resolvedPhone ? {riderPhone: resolvedPhone} : {}),
-                    riderLat: gpsLat,
-                    riderLng: gpsLng,
-                    riderLocationUpdatedAt: nowIso,
-                    riderLocationMapUrl,
-                    updatedAt: nowIso,
-                  },
-                  {merge: true},
-                ),
-            ),
-          );
-        } catch {
-          // non-fatal
-        }
-      })();
     }
 
     if (patch.isOnline === true) {
@@ -5155,7 +5167,6 @@ app.post('/api/rider/phone/assignment/:id', async (req: Request, res: Response) 
     const nowIso = new Date().toISOString();
     const aPatch: Record<string, unknown> = {status: nextStatus, updatedAt: nowIso};
     const oPatch: Record<string, unknown> = {updatedAt: nowIso};
-    let publicStatus: string | undefined;
 
     if (nextStatus === 'accepted') {
       aPatch.acceptedAt = nowIso;
@@ -5165,11 +5176,9 @@ app.post('/api/rider/phone/assignment/:id', async (req: Request, res: Response) 
       oPatch.status = 'dispatched';
       oPatch.operationalState = 'OUT_FOR_DELIVERY';
       oPatch.dispatchedAt = nowIso;
-      publicStatus = 'dispatched';
     } else if (nextStatus === 'arrived_customer') {
       aPatch.arrivedAt = nowIso;
       oPatch.status = 'dispatched';
-      publicStatus = 'dispatched';
     } else if (nextStatus === 'delivered') {
       aPatch.deliveredAt = nowIso;
       const isOnlinePaid =
@@ -5185,7 +5194,6 @@ app.post('/api/rider/phone/assignment/:id', async (req: Request, res: Response) 
         oPatch.codCollectedPkr = req.body.codCollectedPkr;
         oPatch.codCollectionStatus = 'submitted_by_rider';
       }
-      publicStatus = oPatch.status as string;
       const prevCount = Number(riderSnap.data()?.totalDeliveries || 0);
       await adminDb.collection('riders').doc(verified.riderId).set(
         {totalDeliveries: prevCount + 1, updatedAt: nowIso},
@@ -5201,17 +5209,10 @@ app.post('/api/rider/phone/assignment/:id', async (req: Request, res: Response) 
     await assignmentRef.set(aPatch, {merge: true});
     const orderId = String(assignment.orderId || '');
     if (orderId) {
-      await adminDb.collection('orders').doc(orderId).set(oPatch, {merge: true}).catch(() => {});
       if (isSupabaseAdminConfigured()) {
         void upsertSupabaseOrderFromUiRecord(orderId, oPatch).catch(() => {});
       } else if (isSqlConfigured()) {
         void upsertSqlOrder(orderId, oPatch).catch(() => {});
-      }
-      if (publicStatus) {
-        await adminDb.collection('publicOrderTracking').doc(orderId).set(
-          {status: publicStatus, updatedAt: nowIso},
-          {merge: true},
-        ).catch(() => {});
       }
     }
     if (isSupabaseAdminConfigured()) {
@@ -5458,17 +5459,17 @@ function sanitizeRiderOrderPatch(rawPatch: Record<string, unknown>, actor: strin
 
 app.get('/api/sql/orders', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const sbReady = isSupabaseAdminConfigured();
-    if (!sbReady && !isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
-      return;
-    }
     const access = await resolveSqlEndpointAccess(req);
     if (access.isRiderOnly) {
       res.status(403).json({
         ok: false,
         error: 'Forbidden: Riders must use /api/sql/rider-assignments.',
       });
+      return;
+    }
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
       return;
     }
     const requestedOrderType = typeof req.query.orderType === 'string' ? req.query.orderType.trim() : undefined;
@@ -5501,14 +5502,14 @@ app.get('/api/sql/orders', requireAuth, async (req: AuthRequest, res: Response) 
 
 app.get('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const sbReady = isSupabaseAdminConfigured();
-    if (!sbReady && !isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
-      return;
-    }
     const access = await resolveSqlEndpointAccess(req);
     if (access.isRiderOnly) {
       res.status(403).json({ok: false, error: 'Forbidden: Riders cannot access full order financial records.'});
+      return;
+    }
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
       return;
     }
     const orderId = String(req.params.id || '').trim();
@@ -5534,14 +5535,14 @@ app.get('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Respon
 
 app.put('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const sbReady = isSupabaseAdminConfigured();
-    if (!sbReady && !isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
-      return;
-    }
     const access = await resolveSqlEndpointAccess(req);
     if (!access.isOperationalStaff && !access.isWaiterOnly) {
       res.status(403).json({ok: false, error: 'Forbidden: Authorized restaurant staff role required.'});
+      return;
+    }
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
       return;
     }
     const orderId = String(req.params.id || '').trim();
@@ -5582,14 +5583,14 @@ app.put('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Respon
 
 app.patch('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const sbReady = isSupabaseAdminConfigured();
-    if (!sbReady && !isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
-      return;
-    }
     const access = await resolveSqlEndpointAccess(req);
     if (!access.isOperationalStaff && !access.isWaiterOnly) {
       res.status(403).json({ok: false, error: 'Forbidden: Authorized restaurant staff role required.'});
+      return;
+    }
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
       return;
     }
     const orderId = String(req.params.id || '').trim();
@@ -5630,14 +5631,14 @@ app.patch('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Resp
 
 app.delete('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const sbReady = isSupabaseAdminConfigured();
-    if (!sbReady && !isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
-      return;
-    }
     const access = await resolveSqlEndpointAccess(req);
     if (!access.isAdminOrManager) {
       res.status(403).json({ok: false, error: 'Forbidden: Only Admin or Manager can delete orders.'});
+      return;
+    }
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
       return;
     }
     const orderId = String(req.params.id || '').trim();
@@ -5655,14 +5656,14 @@ app.delete('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Res
 
 app.post('/api/sql/orders/:id/events', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const sbReady = isSupabaseAdminConfigured();
-    if (!sbReady && !isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
-      return;
-    }
     const access = await resolveSqlEndpointAccess(req);
     if (!access.isOperationalStaff && !access.isWaiterOnly) {
       res.status(403).json({ok: false, error: 'Forbidden: Authorized restaurant staff role required.'});
+      return;
+    }
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
       return;
     }
     const orderId = String(req.params.id || '').trim();
@@ -5695,14 +5696,14 @@ app.post('/api/sql/orders/:id/events', requireAuth, async (req: AuthRequest, res
 
 app.get('/api/sql/rider-assignments', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const sbReady = isSupabaseAdminConfigured();
-    if (!sbReady && !isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
-      return;
-    }
     const access = await resolveSqlEndpointAccess(req);
     if (access.isCustomerOnly || access.isWaiterOnly) {
       res.status(403).json({ok: false, error: 'Forbidden: Staff or Rider authorization required.'});
+      return;
+    }
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
       return;
     }
     const requestedRiderId = typeof req.query.riderId === 'string' ? req.query.riderId.trim() : undefined;
@@ -5719,14 +5720,14 @@ app.get('/api/sql/rider-assignments', requireAuth, async (req: AuthRequest, res:
 
 app.put('/api/sql/rider-assignments/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const sbReady = isSupabaseAdminConfigured();
-    if (!sbReady && !isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
-      return;
-    }
     const access = await resolveSqlEndpointAccess(req);
     if (!access.isOperationalStaff && !access.isRiderOnly) {
       res.status(403).json({ok: false, error: 'Forbidden: Staff or Rider authorization required.'});
+      return;
+    }
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
       return;
     }
     const assignmentId = String(req.params.id || '').trim();
@@ -5747,14 +5748,14 @@ app.put('/api/sql/rider-assignments/:id', requireAuth, async (req: AuthRequest, 
 
 app.patch('/api/sql/rider-assignments/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const sbReady = isSupabaseAdminConfigured();
-    if (!sbReady && !isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
-      return;
-    }
     const access = await resolveSqlEndpointAccess(req);
     if (!access.isOperationalStaff && !access.isRiderOnly) {
       res.status(403).json({ok: false, error: 'Forbidden: Staff or Rider authorization required.'});
+      return;
+    }
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
       return;
     }
     const assignmentId = String(req.params.id || '').trim();
@@ -5795,14 +5796,14 @@ app.patch('/api/sql/rider-assignments/:id', requireAuth, async (req: AuthRequest
 
 app.get('/api/sql/print-jobs', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const sbReady = isSupabaseAdminConfigured();
-    if (!sbReady && !isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
-      return;
-    }
     const access = await resolveSqlEndpointAccess(req);
     if (!access.isOperationalStaff && !access.isWaiterOnly) {
       res.status(403).json({ok: false, error: 'Forbidden: Operational staff authorization required.'});
+      return;
+    }
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
       return;
     }
     const limit = Number(req.query.limit) || 60;
@@ -5816,14 +5817,14 @@ app.get('/api/sql/print-jobs', requireAuth, async (req: AuthRequest, res: Respon
 
 app.put('/api/sql/print-jobs/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const sbReady = isSupabaseAdminConfigured();
-    if (!sbReady && !isSqlConfigured()) {
-      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
-      return;
-    }
     const access = await resolveSqlEndpointAccess(req);
     if (!access.isOperationalStaff && !access.isWaiterOnly) {
       res.status(403).json({ok: false, error: 'Forbidden: Operational staff authorization required.'});
+      return;
+    }
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady && !isSqlConfigured()) {
+      res.status(503).json({ok: false, error: 'Operational SQL service is not configured.'});
       return;
     }
     const jobId = String(req.params.id || '').trim();
@@ -6075,30 +6076,7 @@ app.post('/api/automation/riders/heartbeat', requireAuth, async (req: AuthReques
         updatedAt: nowIso,
         orderIds: hbOrderIds,
       }).catch(() => {});
-      const adminDb = getAdminFirestoreInstance();
-      if (adminDb && hbOrderIds.length > 0) {
-        const riderLocationMapUrl = `https://www.google.com/maps?q=${hbLat},${hbLng}`;
-        void Promise.allSettled(
-          hbOrderIds.map((oid) =>
-            adminDb
-              .collection('publicOrderTracking')
-              .doc(oid)
-              .set(
-                {
-                  riderId: targetRiderUid,
-                  riderName: hbName,
-                  ...(hbPhone ? {riderPhone: hbPhone} : {}),
-                  riderLat: hbLat,
-                  riderLng: hbLng,
-                  riderLocationUpdatedAt: nowIso,
-                  riderLocationMapUrl,
-                  updatedAt: nowIso,
-                },
-                {merge: true},
-              ),
-          ),
-        );
-      }
+      // Rider GPS is served directly from Supabase orders & rider_availability (no Firestore publicOrderTracking writes)
     }
 
     if (body.isOnline === true) {
@@ -6325,6 +6303,16 @@ export async function startServer() {
   return httpServer;
 }
 
+let processErrorHandlersRegistered = false;
 if (process.env.DERA_SERVER_IMPORT_ONLY !== '1') {
+  if (!processErrorHandlersRegistered) {
+    processErrorHandlersRegistered = true;
+    process.on('unhandledRejection', (reason) => {
+      console.error('[DeraServer] unhandledRejection', reason);
+    });
+    process.on('uncaughtException', (err) => {
+      console.error('[DeraServer] uncaughtException', err);
+    });
+  }
   void startServer();
 }

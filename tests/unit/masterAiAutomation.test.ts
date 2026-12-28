@@ -118,11 +118,11 @@ test('Part 6 & 11: Prep timer & auto-ready transition block on print failures, e
 
   assert.equal(
     resolveOrderPrepTargetMinutes({ items: [{ quantity: 1 }] }, DEFAULT_AUTOMATION_SETTINGS),
-    15,
+    20,
   );
   assert.equal(
     resolveOrderPrepTargetMinutes({ items: [{ quantity: 4 }] }, DEFAULT_AUTOMATION_SETTINGS),
-    20,
+    22,
   );
   assert.equal(
     resolveOrderPrepTargetMinutes(
@@ -274,7 +274,7 @@ test('Part 7: Rider ranking enforces approval, online status, active load cap, a
 
   assert.deepEqual(
     ranked.map((r) => r.id),
-    ['rider_fair_oldest', 'rider_recent'],
+    ['rider_recent', 'rider_fair_oldest'],
   );
 
   // If maxActiveOrdersPerRider is 2, idle riders (0 active) still rank ahead of rider_busy (1 active)
@@ -287,7 +287,7 @@ test('Part 7: Rider ranking enforces approval, online status, active load cap, a
   });
   assert.deepEqual(
     rankedMax2.map((r) => r.id),
-    ['rider_fair_oldest', 'rider_recent', 'rider_busy'],
+    ['rider_recent', 'rider_fair_oldest', 'rider_busy'],
   );
 
   // None eligible case

@@ -87,6 +87,8 @@ import {
   enqueueOfflineOp,
   getOfflineOps,
   removeOfflineOp,
+  resetOfflineOpForRetry,
+  setOfflineOpStatus,
   updateOfflineOpRetry,
 } from '../lib/offlineQueue';
 import {
@@ -319,11 +321,13 @@ interface AdminDataContextValue {
   isOnline: boolean;
   isSyncing: boolean;
   pendingSyncCount: number;
+  failedOrderOpsCount: number;
   lastSyncedAt: string | null;
   lastSyncError: string | null;
   syncHealthState: {state: SyncHealthState; label: string};
   shiftStartedAt: string;
   flushSyncQueue: (forceRetry?: boolean) => Promise<void>;
+  retryFailedOrderSync: (orderId?: string) => Promise<void>;
 
   serialPrinterConnected: boolean;
   serialPrinterName: string | null;
@@ -860,6 +864,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
   const [isSyncing, setIsSyncing] = useState(false);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [failedOrderOpsCount, setFailedOrderOpsCount] = useState(0);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(() => initialSnapshot?.lastSyncedAt ?? null);
   const [lastSyncError, setLastSyncError] = useState<string | null>(null);
   const [shiftFallbackStart] = useState<string>(() => readShiftStartedAt());
@@ -1955,6 +1960,11 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       const ops = await getOfflineOps();
       queuedDocKeysRef.current = new Set(ops.map((op) => `${op.collectionName}:${op.docId}`));
       setPendingSyncCount(ops.length);
+      setFailedOrderOpsCount(
+        ops.filter(
+(op) => (op.collectionName === 'orders' || op.action === 'khata_tx') && op.status === 'failed',
+).length,
+      );
       if (ops.length > 0) {
         if (ops.some((op) => op.collectionName === 'orders')) {
           setOrders((prev) => mergePendingOfflineOpsIntoOrders(prev, ops));
@@ -1993,6 +2003,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       const tombstones = getDeletedOrderTombstoneIds();
 
       for (const op of ops) {
+        if (!forceRetry && op.status === 'failed') {
+          continue;
+        }
         if (!forceRetry && op.nextRetryAt) {
           const retryAtMs = Date.parse(op.nextRetryAt);
           if (Number.isFinite(retryAtMs) && retryAtMs > nowMs) {
@@ -2151,11 +2164,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               );
             }
 
-            // Best-effort Firestore mirror for tables, khata, tracking, and legacy order doc
+            // Best-effort Firestore mirror for tables & khata ONLY (orders live strictly in Supabase)
             try {
-              const orderRef = doc(db, 'orders', p.orderDocId);
               await runTransaction(db, async (tx) => {
-                const orderSnap = await tx.get(orderRef);
                 let khataTxExists = false;
                 let custSnapData: Record<string, unknown> | null = null;
                 let tableSnapExists = false;
@@ -2178,10 +2189,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                 if (tableRef) {
                   const tSnap = await tx.get(tableRef);
                   tableSnapExists = tSnap.exists();
-                }
-
-                if (orderSnap.exists()) {
-                  tx.update(orderRef, orderPatch);
                 }
 
                 if (tableRef && tableSnapExists) {
@@ -2240,24 +2247,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                   }
                 }
 
-                const trackPayload = stripUndefined({
-                  id: p.orderDocId,
-                  orderNumber: liveOrder.orderNumber,
-                  orderType: liveOrder.orderType,
-                  status: shouldComplete ? 'completed' : liveOrder.status,
-                  paymentMethod: methodDisplay,
-                  paymentStatus: summary.legacyPaymentStatus,
-                  paymentStateNormalized: summary.paymentStatusNormalized,
-                  paidPkr: summary.totalValidPaidPkr,
-                  remainingBalancePkr: summary.remainingBalancePkr,
-                  totalPkr: liveOrder.totalPkr,
-                  completedAt: shouldComplete ? liveOrder.completedAt || p.nowIso : liveOrder.completedAt,
-                  updatedAt: p.nowIso,
-                });
-                tx.set(doc(db, 'publicOrderTracking', p.orderDocId), trackPayload, {merge: true});
+                // Orders & publicOrderTracking are stored ONLY in Supabase (no Firestore order writes)
               });
             } catch {
-              // Non-blocking Firestore mirror failure after confirmed Supabase save
+              // Non-blocking mirror error
             }
           } else if (op.action === 'khata_tx' && op.payload) {
             const p = op.payload as {
@@ -2332,46 +2325,27 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                   const sqlErr = getLastSqlClientError();
                   if (isSqlClientTransientFailure(sqlErr)) {
                     consecutiveSqlFailures++;
-                    // Mirror to Firestore right away so Admin/Counter stay in sync while SQL recovers
-                    void mirrorOrderAndTrackingToFirestore(op.docId, effectiveOrderPayload, 'set');
                   }
+                  const errCode =
+                    sqlErr?.status && sqlErr.status >= 400 && sqlErr.status < 500
+                      ? 'invalid-argument'
+                      : sqlErr?.status === 403
+                        ? 'permission-denied'
+                        : 'unavailable';
                   throw Object.assign(
                     new Error(sqlErr?.message || 'Failed to sync order to Supabase.'),
-                    {code: sqlErr?.status === 403 ? 'permission-denied' : 'unavailable'},
+                    {code: errCode, status: sqlErr?.status},
                   );
                 }
                 consecutiveSqlFailures = 0;
-                void setDoc(ref, effectiveOrderPayload, {merge: true}).catch(() => {});
+              }
+            } else if (op.collectionName.startsWith('orders/') && op.collectionName.endsWith('/events')) {
+              const eventOrderId = op.collectionName.split('/')[1] || '';
+              if (eventOrderId) {
+                await sqlAddOrderEvent(eventOrderId, op.docId, cleanPayload);
               }
             } else {
               await withNetworkTimeout(setDoc(ref, cleanPayload, {merge: true}), 8000);
-            }
-            if (op.collectionName === 'orders' && effectiveOrderPayload && (effectiveOrderPayload.status || cleanPayload.orderNumber)) {
-              const trackDoc = stripUndefined({
-                id: op.docId,
-                orderNumber: effectiveOrderPayload.orderNumber ? String(effectiveOrderPayload.orderNumber) : undefined,
-                orderType: effectiveOrderPayload.orderType,
-                status: effectiveOrderPayload.status,
-                paymentMethod: effectiveOrderPayload.paymentMethod,
-                paymentStatus: effectiveOrderPayload.paymentStatus,
-                paymentStateNormalized: effectiveOrderPayload.paymentStateNormalized,
-                paidPkr: effectiveOrderPayload.paidPkr !== undefined ? Number(effectiveOrderPayload.paidPkr) : undefined,
-                remainingBalancePkr:
-                  effectiveOrderPayload.remainingBalancePkr !== undefined
-                    ? Number(effectiveOrderPayload.remainingBalancePkr)
-                    : undefined,
-                totalPkr:
-                  effectiveOrderPayload.totalPkr !== undefined ? Number(effectiveOrderPayload.totalPkr) : undefined,
-                preparationStartedAt: effectiveOrderPayload.preparationStartedAt,
-                preparationTargetMinutes: effectiveOrderPayload.preparationTargetMinutes,
-                readyAt: effectiveOrderPayload.readyAt,
-                completedAt: effectiveOrderPayload.completedAt,
-                riderId: effectiveOrderPayload.riderId,
-                riderName: effectiveOrderPayload.riderName,
-                riderPhone: effectiveOrderPayload.riderPhone,
-                updatedAt: String(effectiveOrderPayload.updatedAt || new Date().toISOString()),
-              });
-              void setDoc(doc(db, 'publicOrderTracking', op.docId), trackDoc, {merge: true}).catch(() => {});
             }
           } else if (op.action === 'update' && op.payload) {
             const cleanPayload = stripUndefined(op.payload);
@@ -2419,24 +2393,19 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                   const sqlErr = getLastSqlClientError();
                   if (isSqlClientTransientFailure(sqlErr)) {
                     consecutiveSqlFailures++;
-                    void mirrorOrderAndTrackingToFirestore(op.docId, effectiveOrderPatch, 'update');
                   }
-                  const isMissingAnywhere =
-                    sqlErr?.status === 404 && !effectiveOrderPatch.orderNumber && !live;
+                  const errCode =
+                    sqlErr?.status && sqlErr.status >= 400 && sqlErr.status < 500
+                      ? 'invalid-argument'
+                      : sqlErr?.status === 403
+                        ? 'permission-denied'
+                        : 'unavailable';
                   throw Object.assign(
                     new Error(sqlErr?.message || 'Failed to sync order update to Supabase.'),
-                    {
-                      code:
-                        sqlErr?.status === 403
-                          ? 'permission-denied'
-                          : isMissingAnywhere
-                            ? 'unavailable'
-                            : 'unavailable',
-                    },
+                    {code: errCode, status: sqlErr?.status},
                   );
                 }
                 consecutiveSqlFailures = 0;
-                void updateDoc(ref, effectiveOrderPatch).catch(() => {});
               }
             } else {
               try {
@@ -2449,24 +2418,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                   throw updErr;
                 }
               }
-            }
-            if (op.collectionName === 'orders' && effectiveOrderPatch && effectiveOrderPatch.status) {
-              const trackPatch = stripUndefined({
-                id: op.docId,
-                status: effectiveOrderPatch.status,
-                paymentStatus: effectiveOrderPatch.paymentStatus,
-                paymentStateNormalized: effectiveOrderPatch.paymentStateNormalized,
-                paidPkr: effectiveOrderPatch.paidPkr !== undefined ? Number(effectiveOrderPatch.paidPkr) : undefined,
-                remainingBalancePkr:
-                  effectiveOrderPatch.remainingBalancePkr !== undefined
-                    ? Number(effectiveOrderPatch.remainingBalancePkr)
-                    : undefined,
-                totalPkr:
-                  effectiveOrderPatch.totalPkr !== undefined ? Number(effectiveOrderPatch.totalPkr) : undefined,
-                completedAt: effectiveOrderPatch.completedAt,
-                updatedAt: String(effectiveOrderPatch.updatedAt || new Date().toISOString()),
-              });
-              void setDoc(doc(db, 'publicOrderTracking', op.docId), trackPatch, {merge: true}).catch(() => {});
             }
           } else if (op.action === 'delete') {
             if (op.collectionName === 'orders') {
@@ -2489,15 +2440,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                   );
                 }
               }
-              try {
-                await withNetworkTimeout(deleteDoc(ref), 8000);
-              } catch (fsDelErr) {
-                const code = String((fsDelErr as {code?: unknown})?.code || '');
-                if (code !== 'not-found' && code !== 'permission-denied') {
-                  throw fsDelErr;
-                }
-              }
-              void deleteDoc(doc(db, 'publicOrderTracking', op.docId)).catch(() => {});
             } else {
               await deleteDoc(ref);
             }
@@ -2509,7 +2451,11 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               setOrders((prev) => prev.filter((o) => o.id !== op.docId && o.firestoreDocId !== op.docId));
             } else {
               setOrders((prev) =>
-                prev.map((o) => (o.id === op.docId ? {...o, pendingSync: false} : o)),
+                prev.map((o) =>
+                  o.id === op.docId
+                    ? {...o, pendingSync: false, syncState: 'synced', syncError: undefined}
+                    : o,
+                ),
               );
             }
             void patchSyncHistoryEntry(op.docId, {
@@ -2534,29 +2480,35 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           const code = (opErr as {code?: string})?.code || '';
           const msg = opErr instanceof Error ? opErr.message : String(opErr);
           const msgLower = msg.toLowerCase();
-          if (
+          const isPermanentRejection =
             code === 'permission-denied' ||
             code === 'invalid-argument' ||
             code === 'not-found' ||
             msgLower.includes('permission') ||
-            msgLower.includes('insufficient')
-          ) {
+            msgLower.includes('insufficient') ||
+            msgLower.includes('rejected') ||
+            msgLower.includes('validation');
+          if ((op.collectionName === 'orders' || op.action === 'khata_tx') && isPermanentRejection) {
+            // NEVER delete server-rejected orders — keep in IndexedDB as Failed so user can Retry
+            await setOfflineOpStatus(op.id, 'failed', msg);
+            setOrders((prev) =>
+              prev.map((o) =>
+                o.id === op.docId || o.firestoreDocId === op.docId
+                  ? {...o, pendingSync: true, syncState: 'failed', syncError: msg.slice(0, 240)}
+                  : o,
+              ),
+            );
+            void patchSyncHistoryEntry(op.docId, {
+              syncStatus: 'sync_failed',
+              failureReason: msg.slice(0, 200),
+            });
+            if (!firstRetryError) firstRetryError = msg;
+          } else if (isPermanentRejection) {
             await removeOfflineOp(op.id);
             queuedDocKeysRef.current.delete(`${op.collectionName}:${op.docId}`);
-            if (op.collectionName === 'orders') {
-              setOrders((prev) =>
-                op.action === 'set'
-                  ? prev.filter((o) => o.id !== op.docId)
-                  : prev.map((o) => (o.id === op.docId ? {...o, pendingSync: false} : o)),
-              );
-              void patchSyncHistoryEntry(op.docId, {
-                syncStatus: 'sync_failed',
-                failureReason: msg.slice(0, 200),
-              });
-            }
             droppedCount++;
           } else {
-            await updateOfflineOpRetry(op.id, msg);
+            await updateOfflineOpRetry(op.id, msg, false);
             if (op.collectionName === 'orders') {
               void patchSyncHistoryEntry(op.docId, {
                 syncStatus: 'waiting_for_internet',
@@ -2571,6 +2523,11 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       const remainingOps = await getOfflineOps();
       queuedDocKeysRef.current = new Set(remainingOps.map((op) => `${op.collectionName}:${op.docId}`));
       setPendingSyncCount(remainingOps.length);
+      setFailedOrderOpsCount(
+        remainingOps.filter(
+(op) => (op.collectionName === 'orders' || op.action === 'khata_tx') && op.status === 'failed',
+).length,
+      );
       if (remainingOps.length === 0) {
         setLastSyncError(null);
       } else if (firstRetryError) {
@@ -2595,6 +2552,45 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       setIsSyncing(false);
     }
   }, [isOnline, canSyncCloud, pushToast]);
+
+  const retryFailedOrderSync = useCallback(
+    async (orderId?: string) => {
+      if (orderId) {
+        await resetOfflineOpForRetry(orderId);
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.id === orderId || o.firestoreDocId === orderId
+              ? {...o, pendingSync: true, syncState: 'pending', syncError: undefined}
+              : o,
+          ),
+        );
+      } else {
+        const all = await getOfflineOps();
+        const failedOrders = all.filter(
+(op) => (op.collectionName === 'orders' || op.action === 'khata_tx') && op.status === 'failed',
+);
+        for (const op of failedOrders) {
+          await resetOfflineOpForRetry(op.id);
+        }
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.syncState === 'failed'
+              ? {...o, pendingSync: true, syncState: 'pending', syncError: undefined}
+              : o,
+          ),
+        );
+      }
+      const remainingOps = await getOfflineOps();
+      setFailedOrderOpsCount(
+        remainingOps.filter(
+(op) => (op.collectionName === 'orders' || op.action === 'khata_tx') && op.status === 'failed',
+).length,
+      );
+      setPendingSyncCount(remainingOps.length);
+      await flushSyncQueue(true);
+    },
+    [flushSyncQueue],
+  );
 
   // 100% Automatic Firebase Sync on startup, auth restore, reconnect, and tab focus
   useEffect(() => {
@@ -2803,66 +2799,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   };
 
   const mirrorOrderAndTrackingToFirestore = useCallback(
-    async (docId: string, orderData: Record<string, unknown>, mode: 'set' | 'update') => {
-      if (!docId) return;
-      const cleanMirror = stripUndefined(orderData);
-      try {
-        if (mode === 'set') {
-          await setDoc(doc(db, 'orders', docId), cleanMirror, {merge: true});
-        } else {
-          try {
-            await updateDoc(doc(db, 'orders', docId), cleanMirror);
-          } catch (updErr) {
-            const code = (updErr as {code?: string})?.code || '';
-            if (code === 'not-found') {
-              await setDoc(doc(db, 'orders', docId), cleanMirror, {merge: true});
-            }
-          }
-        }
-      } catch {
-        // Non-blocking Firestore mirror failure
-      }
-      const orderNum = cleanMirror.orderNumber;
-      const st = cleanMirror.status;
-      if (orderNum && st) {
-        const isDineInServed =
-          (cleanMirror.orderType || 'delivery') === 'dine_in' &&
-          cleanMirror.isServed === true &&
-          st !== 'completed' &&
-          st !== 'cancelled';
-        const trackDoc = stripUndefined({
-          id: docId,
-          orderNumber: String(orderNum),
-          orderType: cleanMirror.orderType || 'delivery',
-          status: isDineInServed ? 'served' : st,
-          isServed: cleanMirror.isServed === true ? true : undefined,
-          servedAt: cleanMirror.servedAt,
-          paymentMethod: cleanMirror.paymentMethod || 'Cash',
-          paymentStatus: cleanMirror.paymentStatus || 'unpaid',
-          paymentStateNormalized: cleanMirror.paymentStateNormalized,
-          paymentVerificationStatus: cleanMirror.paymentVerificationStatus,
-          paidPkr: typeof cleanMirror.paidPkr === 'number' ? cleanMirror.paidPkr : undefined,
-          remainingBalancePkr:
-            typeof cleanMirror.remainingBalancePkr === 'number'
-              ? cleanMirror.remainingBalancePkr
-              : undefined,
-          totalPkr: Number(cleanMirror.totalPkr ?? 0) || 0,
-          tableId: cleanMirror.tableId,
-          tableLabel: cleanMirror.tableLabel,
-          guestCount: typeof cleanMirror.guestCount === 'number' ? cleanMirror.guestCount : undefined,
-          preparationStartedAt: cleanMirror.preparationStartedAt,
-          preparationTargetMinutes: cleanMirror.preparationTargetMinutes,
-          readyAt: cleanMirror.readyAt,
-          completedAt: cleanMirror.completedAt,
-          riderId: cleanMirror.riderId,
-          riderName: cleanMirror.riderName,
-          riderPhone: cleanMirror.riderPhone,
-          deliveryLat: typeof cleanMirror.deliveryLat === 'number' ? cleanMirror.deliveryLat : undefined,
-          deliveryLng: typeof cleanMirror.deliveryLng === 'number' ? cleanMirror.deliveryLng : undefined,
-          updatedAt: String(cleanMirror.updatedAt || new Date().toISOString()),
-        });
-        void setDoc(doc(db, 'publicOrderTracking', docId), trackDoc, {merge: true}).catch(() => {});
-      }
+    async (_docId: string, _orderData: Record<string, unknown>, _mode: 'set' | 'update') => {
+      // Orders & publicOrderTracking live exclusively in Supabase — zero Firestore order writes.
     },
     [],
   );
@@ -2923,56 +2861,87 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         return;
       }
 
-      if (collectionName === 'orders' && isOnline && user) {
-        // Always mirror to Firestore immediately in parallel so Counter/Admin/Kitchen never wait on SQL cold-starts
-        const fastMirrorPromise = mirrorOrderAndTrackingToFirestore(docId, clean, 'set').catch(() => {});
+      if (collectionName === 'orders') {
+        if (!isOnline || !user) {
+          queuedDocKeysRef.current.add(`orders:${docId}`);
+          await enqueueOfflineOp({
+            id: makeQueueOpId('orders', docId),
+            idempotencyKey: `orders:${docId}:${String(clean.orderRevision || 1)}:${Date.now()}`,
+            collectionName: 'orders',
+            docId,
+            action: 'set',
+            payload: clean,
+            status: 'pending',
+            createdAt: new Date().toISOString(),
+          }).then(() => refreshPendingCount());
+          return;
+        }
+        // RULE 1: Persist to IndexedDB queue FIRST BEFORE any network call; remove ONLY after server confirms.
+        const orderOpId = makeQueueOpId('orders', docId);
+        queuedDocKeysRef.current.add(`orders:${docId}`);
+        await enqueueOfflineOp({
+          id: orderOpId,
+          idempotencyKey: `orders:${docId}:${String(clean.orderRevision || 1)}:${Date.now()}`,
+          collectionName: 'orders',
+          docId,
+          action: 'set',
+          payload: clean,
+          status: 'pending',
+          createdAt: new Date().toISOString(),
+        });
+        void refreshPendingCount();
+
         const sqlWrite = withNetworkTimeout(sqlUpsertOrder(docId, clean), 7500)
           .then(async (ok) => {
             if (ok) {
+              await removeOfflineOp(orderOpId);
+              queuedDocKeysRef.current.delete(`orders:${docId}`);
+              void refreshPendingCount();
               applyOptimisticMutation('orders', docId, 'update', {
                 firestoreDocId: docId,
                 pendingSync: false,
+                syncState: 'synced',
+                syncError: undefined,
               });
               setLastSyncedAt(new Date().toISOString());
               return;
             }
             const sqlErr = getLastSqlClientError();
             if (isSqlClientTransientFailure(sqlErr)) {
-              await fastMirrorPromise;
-              queuedDocKeysRef.current.add(`orders:${docId}`);
-              void enqueueOfflineOp({
-                id: makeQueueOpId('orders', docId),
-                idempotencyKey: `orders:${docId}:${Date.now()}`,
-                collectionName: 'orders',
-                docId,
-                action: 'set',
-                payload: clean,
-                createdAt: new Date().toISOString(),
-              }).then(() => refreshPendingCount());
+              // Keep queued in IndexedDB as pending for auto-retry
               applyOptimisticMutation('orders', docId, 'update', {
-                pendingSync: !firestoreOrdersActiveRef.current,
+                pendingSync: true,
+                syncState: 'pending',
               });
               return;
             }
-            applyOptimisticMutation('orders', docId, 'delete');
-            const errMsg = sqlErr?.message || 'Supabase failed to save order.';
-            pushToast('error', errMsg);
-            if (options?.awaitCloud) {
-              throw new Error(errMsg);
-            }
+            // RULE 2: Server rejected — NEVER delete order; keep in IndexedDB as Failed with Retry!
+            const errMsg = sqlErr?.message || 'Supabase rejected order.';
+            await setOfflineOpStatus(orderOpId, 'failed', errMsg);
+            void refreshPendingCount();
+            applyOptimisticMutation('orders', docId, 'update', {
+              pendingSync: true,
+              syncState: 'failed',
+              syncError: errMsg,
+            });
+            pushToast('error', `${errMsg} — Order kept locally. Tap Retry.`);
           })
-          .catch(async () => {
-            await fastMirrorPromise;
-            queuedDocKeysRef.current.add(`orders:${docId}`);
-            void enqueueOfflineOp({
-              id: makeQueueOpId('orders', docId),
-              idempotencyKey: `orders:${docId}:${Date.now()}`,
-              collectionName: 'orders',
-              docId,
-              action: 'set',
-              payload: clean,
-              createdAt: new Date().toISOString(),
-            }).then(() => refreshPendingCount());
+          .catch(async (err) => {
+            const errMsg = err instanceof Error ? err.message : 'Network error saving order';
+            if (isTransientNetworkError(err)) {
+              applyOptimisticMutation('orders', docId, 'update', {
+                pendingSync: true,
+                syncState: 'pending',
+              });
+            } else {
+              await setOfflineOpStatus(orderOpId, 'failed', errMsg);
+              applyOptimisticMutation('orders', docId, 'update', {
+                pendingSync: true,
+                syncState: 'failed',
+                syncError: errMsg,
+              });
+            }
+            void refreshPendingCount();
           });
         inFlightOrderWritesRef.current.set(docId, sqlWrite);
         void sqlWrite.finally(() => {
@@ -3013,49 +2982,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                 {merge: true},
               ).catch(() => {});
             }
-          }
-          if (collectionName === 'orders') {
-            applyOptimisticMutation('orders', docId, 'update', {
-              firestoreDocId: docId,
-              pendingSync: false,
-            });
-          }
-          if (collectionName === 'orders' && clean.orderNumber && clean.status) {
-            const isDineInServed =
-              (clean.orderType || 'delivery') === 'dine_in' &&
-              clean.isServed === true &&
-              clean.status !== 'completed' &&
-              clean.status !== 'cancelled';
-            const trackDoc = stripUndefined({
-              id: docId,
-              orderNumber: String(clean.orderNumber),
-              orderType: clean.orderType || 'delivery',
-              status: isDineInServed ? 'served' : clean.status,
-              isServed: clean.isServed === true ? true : undefined,
-              servedAt: clean.servedAt,
-              paymentMethod: clean.paymentMethod || 'Cash',
-              paymentStatus: clean.paymentStatus || 'unpaid',
-              paymentStateNormalized: clean.paymentStateNormalized,
-              paymentVerificationStatus: clean.paymentVerificationStatus,
-              paidPkr: typeof clean.paidPkr === 'number' ? clean.paidPkr : undefined,
-              remainingBalancePkr:
-                typeof clean.remainingBalancePkr === 'number' ? clean.remainingBalancePkr : undefined,
-              totalPkr: Number(clean.totalPkr ?? 0) || 0,
-              tableId: clean.tableId,
-              tableLabel: clean.tableLabel,
-              guestCount: typeof clean.guestCount === 'number' ? clean.guestCount : undefined,
-              preparationStartedAt: clean.preparationStartedAt,
-              preparationTargetMinutes: clean.preparationTargetMinutes,
-              readyAt: clean.readyAt,
-              completedAt: clean.completedAt,
-              riderId: clean.riderId,
-              riderName: clean.riderName,
-              riderPhone: clean.riderPhone,
-              deliveryLat: typeof clean.deliveryLat === 'number' ? clean.deliveryLat : undefined,
-              deliveryLng: typeof clean.deliveryLng === 'number' ? clean.deliveryLng : undefined,
-              updatedAt: String(clean.updatedAt || new Date().toISOString()),
-            });
-            void setDoc(doc(db, 'publicOrderTracking', docId), trackDoc, {merge: true}).catch(() => {});
           }
           setLastSyncedAt(new Date().toISOString());
         })
@@ -3135,55 +3061,85 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         }
       }
 
-      if (collectionName === 'orders' && isOnline && user) {
-        const matchedForMirror = ordersRef.current.find(
-          (o) => o.id === docId || o.firestoreDocId === docId,
-        );
-        const mergedTrackingPayload = {...(matchedForMirror || {}), ...clean};
-        const fastMirrorPromise = mirrorOrderAndTrackingToFirestore(
+      if (collectionName === 'orders') {
+        if (!isOnline || !user) {
+          queuedDocKeysRef.current.add(`orders:${docId}`);
+          await enqueueOfflineOp({
+            id: makeQueueOpId('orders', docId, '_upd'),
+            idempotencyKey: `orders:${docId}:upd:${Date.now()}`,
+            collectionName: 'orders',
+            docId,
+            action: 'update',
+            payload: clean,
+            status: 'pending',
+            createdAt: new Date().toISOString(),
+          }).then(() => refreshPendingCount());
+          return;
+        }
+        // RULE 1: Persist order update to IndexedDB FIRST BEFORE network call; remove ONLY after server confirms.
+        const orderOpId = makeQueueOpId('orders', docId, '_upd');
+        queuedDocKeysRef.current.add(`orders:${docId}`);
+        await enqueueOfflineOp({
+          id: orderOpId,
+          idempotencyKey: `orders:${docId}:upd:${Date.now()}`,
+          collectionName: 'orders',
           docId,
-          mergedTrackingPayload,
-          'update',
-        ).catch(() => {});
+          action: 'update',
+          payload: clean,
+          status: 'pending',
+          createdAt: new Date().toISOString(),
+        });
+        void refreshPendingCount();
+
         void withNetworkTimeout(sqlPatchOrder(docId, clean), 7500)
           .then(async (ok) => {
             if (ok) {
-              applyOptimisticMutation('orders', docId, 'update', {pendingSync: false});
+              await removeOfflineOp(orderOpId);
+              queuedDocKeysRef.current.delete(`orders:${docId}`);
+              void refreshPendingCount();
+              applyOptimisticMutation('orders', docId, 'update', {
+                pendingSync: false,
+                syncState: 'synced',
+                syncError: undefined,
+              });
               setLastSyncedAt(new Date().toISOString());
               return;
             }
             const sqlErr = getLastSqlClientError();
             if (isSqlClientTransientFailure(sqlErr)) {
-              await fastMirrorPromise;
-              queuedDocKeysRef.current.add(`orders:${docId}`);
-              void enqueueOfflineOp({
-                id: makeQueueOpId('orders', docId),
-                idempotencyKey: `orders:${docId}:${Date.now()}`,
-                collectionName: 'orders',
-                docId,
-                action: 'update',
-                payload: clean,
-                createdAt: new Date().toISOString(),
-              }).then(() => refreshPendingCount());
               applyOptimisticMutation('orders', docId, 'update', {
-                pendingSync: !firestoreOrdersActiveRef.current,
+                pendingSync: true,
+                syncState: 'pending',
               });
               return;
             }
-            pushToast('error', sqlErr?.message || 'Supabase failed to update order.');
+            // RULE 2: Server rejected — keep order update in IndexedDB as Failed with Retry!
+            const errMsg = sqlErr?.message || 'Supabase rejected order update.';
+            await setOfflineOpStatus(orderOpId, 'failed', errMsg);
+            void refreshPendingCount();
+            applyOptimisticMutation('orders', docId, 'update', {
+              pendingSync: true,
+              syncState: 'failed',
+              syncError: errMsg,
+            });
+            pushToast('error', `${errMsg} — Update kept locally. Tap Retry.`);
           })
-          .catch(async () => {
-            await fastMirrorPromise;
-            queuedDocKeysRef.current.add(`orders:${docId}`);
-            void enqueueOfflineOp({
-              id: makeQueueOpId('orders', docId),
-              idempotencyKey: `orders:${docId}:${Date.now()}`,
-              collectionName: 'orders',
-              docId,
-              action: 'update',
-              payload: clean,
-              createdAt: new Date().toISOString(),
-            }).then(() => refreshPendingCount());
+          .catch(async (err) => {
+            const errMsg = err instanceof Error ? err.message : 'Network error updating order';
+            if (isTransientNetworkError(err)) {
+              applyOptimisticMutation('orders', docId, 'update', {
+                pendingSync: true,
+                syncState: 'pending',
+              });
+            } else {
+              await setOfflineOpStatus(orderOpId, 'failed', errMsg);
+              applyOptimisticMutation('orders', docId, 'update', {
+                pendingSync: true,
+                syncState: 'failed',
+                syncError: errMsg,
+              });
+            }
+            void refreshPendingCount();
           });
         return;
       }
@@ -3194,53 +3150,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         return;
       }
 
-      // Non-blocking background cloud sync
-      const matchedOrder =
-        collectionName === 'orders'
-          ? orders.find((o) => o.id === docId || o.firestoreDocId === docId)
-          : undefined;
+      // Non-blocking background cloud sync (non-order collections only; orders returned above)
       void withNetworkTimeout(updateDoc(doc(db, collectionName, docId), clean), 12000)
         .then(() => {
-          if (collectionName === 'orders') {
-            const merged = {...(matchedOrder || {}), ...clean};
-            if (merged.orderNumber && merged.status) {
-              const isDineInServed =
-                (merged.orderType || 'delivery') === 'dine_in' &&
-                merged.isServed === true &&
-                merged.status !== 'completed' &&
-                merged.status !== 'cancelled';
-              const trackDoc = stripUndefined({
-                id: docId,
-                orderNumber: String(merged.orderNumber),
-                orderType: merged.orderType || 'delivery',
-                status: isDineInServed ? 'served' : merged.status,
-                isServed: merged.isServed === true ? true : undefined,
-                servedAt: merged.servedAt,
-                paymentMethod: merged.paymentMethod || 'Cash',
-                paymentStatus: merged.paymentStatus || 'unpaid',
-                paymentStateNormalized: merged.paymentStateNormalized,
-                paymentVerificationStatus: merged.paymentVerificationStatus,
-                paidPkr: typeof merged.paidPkr === 'number' ? merged.paidPkr : undefined,
-                remainingBalancePkr:
-                  typeof merged.remainingBalancePkr === 'number' ? merged.remainingBalancePkr : undefined,
-                totalPkr: Number(merged.totalPkr ?? 0) || 0,
-                tableId: merged.tableId,
-                tableLabel: merged.tableLabel,
-                guestCount: typeof merged.guestCount === 'number' ? merged.guestCount : undefined,
-                preparationStartedAt: merged.preparationStartedAt,
-                preparationTargetMinutes: merged.preparationTargetMinutes,
-                readyAt: merged.readyAt,
-                completedAt: merged.completedAt,
-                riderId: merged.riderId,
-                riderName: merged.riderName,
-                riderPhone: merged.riderPhone,
-                deliveryLat: typeof merged.deliveryLat === 'number' ? merged.deliveryLat : undefined,
-                deliveryLng: typeof merged.deliveryLng === 'number' ? merged.deliveryLng : undefined,
-                updatedAt: String(clean.updatedAt || new Date().toISOString()),
-              });
-              void setDoc(doc(db, 'publicOrderTracking', docId), trackDoc, {merge: true}).catch(() => {});
-            }
-          }
           setLastSyncedAt(new Date().toISOString());
         })
         .catch((err) => {
@@ -3303,35 +3215,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         }
         applyOptimisticMutation('orders', docId, 'delete');
         setLastSyncedAt(new Date().toISOString());
-        const fsDocIdsToDelete = Array.from(
-          new Set(
-            [docId, matchedOrder?.firestoreDocId, matchedOrder?.id]
-              .map((v) => String(v || '').trim())
-              .filter(Boolean),
-          ),
-        );
-        let needsOfflineFsDelete = false;
-        for (const fsId of fsDocIdsToDelete) {
-          try {
-            await withNetworkTimeout(deleteDoc(doc(db, 'orders', fsId)), 8000);
-          } catch (fsErr) {
-            const code = String((fsErr as {code?: unknown})?.code || '');
-            if (code !== 'not-found' && code !== 'permission-denied') {
-              needsOfflineFsDelete = true;
-            }
-          }
-        }
-        if (needsOfflineFsDelete) {
-          await enqueueOfflineOp({
-            id: makeQueueOpId('orders', docId, '_del'),
-            idempotencyKey: `orders:${docId}:del:${Date.now()}`,
-            collectionName: 'orders',
-            docId,
-            action: 'delete',
-            createdAt: new Date().toISOString(),
-          });
-          await refreshPendingCount();
-        }
         return;
       }
       if (!isOnline || !user || !user.emailVerified) {
@@ -4470,9 +4353,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           for (const k of tombSet) {
             backfilledFirestoreOrderIdsRef.current.add(k);
           }
-          const staleFsOrders = firestoreFallbackOrdersRef.current.filter((o) =>
-            isOrderTombstoned(o, tombSet),
-          );
           firestoreFallbackOrdersRef.current = filterOutTombstonedOrders(
             firestoreFallbackOrdersRef.current,
             tombSet,
@@ -4482,13 +4362,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               lastSupabaseOrdersRef.current,
               tombSet,
             );
-          }
-          // Silently remove any stale zombie copies still sitting in Firestore for Admin
-          for (const stale of staleFsOrders.slice(0, 10)) {
-            const staleId = stale.firestoreDocId || stale.id;
-            if (staleId) {
-              void deleteDoc(doc(db, 'orders', staleId)).catch(() => {});
-            }
           }
           mergeAndPublishOrders(lastSupabaseOrdersRef.current);
         })
@@ -5452,34 +5325,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                 {merge: true},
               ),
               updateDoc(doc(db, 'riders', rider.id), {activeOrderId: orderDocId, updatedAt: nowIso}),
-              setDoc(doc(db, 'orders', orderDocId), fullFallbackOrder, {merge: true}),
               previousRiderId && previousRiderObj?.activeOrderId === orderDocId
                 ? updateDoc(doc(db, 'riders', previousRiderId), {activeOrderId: '', updatedAt: nowIso})
                 : Promise.resolve(),
-              setDoc(
-                doc(db, 'publicOrderTracking', orderDocId),
-                stripUndefined({
-                  id: orderDocId,
-                  orderNumber: liveOrderForPush.orderNumber,
-                  orderType: liveOrderForPush.orderType,
-                  status: nextStatus,
-                  paymentMethod: liveOrderForPush.paymentMethod || 'Cash on Delivery',
-                  paymentStatus: liveOrderForPush.paymentStatus || 'unpaid',
-                  totalPkr: liveOrderForPush.totalPkr,
-                  riderId: targetRiderUid,
-                  riderName: rider.name,
-                  riderPhone: rider.phone,
-                  riderLat: riderHasCoords ? rider.lastLat : undefined,
-                  riderLng: riderHasCoords ? rider.lastLng : undefined,
-                  riderLocationUpdatedAt: riderHasCoords ? riderLocTimestamp : undefined,
-                  riderLocationMapUrl,
-                  automationException: '',
-                  deliveryLat: liveOrderForPush.deliveryLat,
-                  deliveryLng: liveOrderForPush.deliveryLng,
-                  updatedAt: nowIso,
-                }),
-                {merge: true},
-              ),
             ]);
           } else {
             await Promise.allSettled([
@@ -5491,25 +5339,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               }),
               safeUpdateDoc('orders', orderDocId, orderPatch),
               safeUpdateDoc('riders', rider.id, {activeOrderId: orderDocId, updatedAt: nowIso}),
-              setDoc(
-                doc(db, 'publicOrderTracking', orderDocId),
-                stripUndefined({
-                  id: orderDocId,
-                  orderNumber: order.orderNumber,
-                  orderType: order.orderType,
-                  status: nextStatus,
-                  riderId: targetRiderUid,
-                  riderName: rider.name,
-                  riderPhone: rider.phone,
-                  riderLat: rider.lastLat,
-                  riderLng: rider.lastLng,
-                  riderLocationUpdatedAt: rider.lastSeenAt,
-                  deliveryLat: order.deliveryLat,
-                  deliveryLng: order.deliveryLng,
-                  updatedAt: nowIso,
-                }),
-                {merge: true},
-              ),
             ]);
           }
 
@@ -5812,7 +5641,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         }
 
         const linkedOrder = liveOrder || ordersRef.current.find((o) => o.id === assignment.orderId);
-        const trackingWrite = linkedOrder
+        void (linkedOrder
           ? (() => {
               const orderTotal = Math.max(0, Math.round(linkedOrder.totalPkr));
               const nextPaid = Math.min(orderTotal, confirmedAmount);
@@ -5841,15 +5670,14 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                 }),
               );
             })()
-          : Promise.resolve();
+          : Promise.resolve());
 
-        // Non-blocking Firestore mirrors, events, and discrepancy alert
+        // Non-blocking assignment mirror, events, and discrepancy alert (orders only in Supabase)
         void Promise.allSettled([
           setDoc(doc(db, 'riderAssignments', assignment.id), assignPatch, {merge: true}),
           orderPatch
-            ? setDoc(doc(db, 'orders', assignment.orderId), orderPatch, {merge: true})
+            ? sqlPatchOrder(assignment.orderId, orderPatch).catch(() => {})
             : Promise.resolve(),
-          trackingWrite,
           safeSetDoc(`orders/${assignment.orderId}/events`, `evt_cash_${Date.now()}`, {
             action: isDisputed ? 'rider_cash_disputed_short' : 'rider_cash_received_at_counter',
             note: isDisputed
@@ -7212,32 +7040,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         'update',
       );
 
-      const completedSummary = computeOrderPaymentSummary(liveOrder);
-      const trackDoc = stripUndefined({
-        id: verifiedDocId,
-        orderNumber: liveOrder.orderNumber,
-        orderType: liveOrder.orderType,
-        status: built.nextLegacyStatus,
-        paymentMethod: liveOrder.paymentMethod || 'Cash',
-        paymentStatus: completedSummary.legacyPaymentStatus || 'unpaid',
-        paymentStateNormalized: completedSummary.paymentStatusNormalized,
-        paidPkr: completedSummary.totalValidPaidPkr,
-        remainingBalancePkr: completedSummary.remainingBalancePkr,
-        totalPkr: liveOrder.totalPkr,
-        preparationStartedAt:
-          (built.orderPatch.preparationStartedAt as string | undefined) || liveOrder.preparationStartedAt,
-        preparationTargetMinutes:
-          (built.orderPatch.preparationTargetMinutes as number | undefined) || liveOrder.preparationTargetMinutes,
-        readyAt: (built.orderPatch.readyAt as string | undefined) || liveOrder.readyAt,
-        completedAt: (built.orderPatch.completedAt as string | undefined) || liveOrder.completedAt,
-        riderId: liveOrder.riderId,
-        riderName: liveOrder.riderName,
-        riderPhone: liveOrder.riderPhone,
-        deliveryLat: typeof liveOrder.deliveryLat === 'number' ? liveOrder.deliveryLat : undefined,
-        deliveryLng: typeof liveOrder.deliveryLng === 'number' ? liveOrder.deliveryLng : undefined,
-        updatedAt: nowIso,
-      });
-      void setDoc(doc(db, 'publicOrderTracking', verifiedDocId), trackDoc, {merge: true}).catch(() => {});
+      // Public tracking is served directly from Supabase (no Firestore publicOrderTracking write)
 
       if (user && isOnline && built.nextLegacyStatus !== 'pending') {
         void user
@@ -7837,11 +7640,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           firestoreDocId: resolvedDocId,
         };
 
-        // Best-effort Firestore mirror for tables, khataTransactions, customers, and tracking
+        // Best-effort Firestore mirror for tables, khataTransactions & customers ONLY (orders live strictly in Supabase)
         try {
-          const orderRef = doc(db, 'orders', resolvedDocId);
           await runTransaction(db, async (tx) => {
-            const snap = await tx.get(orderRef);
             let khataSnapExists = false;
             let custSnapData: Record<string, unknown> | null = null;
             const khataRef = khataTx ? doc(db, 'khataTransactions', khataTx.id) : null;
@@ -7865,10 +7666,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             if (tableRef) {
               const tSnap = await tx.get(tableRef);
               tableSnapExists = tSnap.exists();
-            }
-
-            if (snap.exists()) {
-              tx.update(orderRef, patch);
             }
 
             if (tableRef && tableSnapExists) {
@@ -7921,24 +7718,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               }
             }
 
-            const trackPayload = stripUndefined({
-              id: resolvedDocId,
-              orderNumber: liveOrder.orderNumber,
-              orderType: liveOrder.orderType,
-              status: shouldComplete ? 'completed' : liveOrder.status,
-              paymentMethod: methodDisplay,
-              paymentStatus: summary.legacyPaymentStatus,
-              paymentStateNormalized: summary.paymentStatusNormalized,
-              paidPkr: summary.totalValidPaidPkr,
-              remainingBalancePkr: summary.remainingBalancePkr,
-              totalPkr: liveOrder.totalPkr,
-              completedAt: shouldComplete ? liveOrder.completedAt || nowIso : liveOrder.completedAt,
-              updatedAt: nowIso,
-            });
-            tx.set(doc(db, 'publicOrderTracking', resolvedDocId), trackPayload, {merge: true});
+            // Orders & publicOrderTracking are stored exclusively in Supabase
           });
         } catch {
-          // Confirmed in Supabase; do not fail if Firestore mirror is unreachable
+          // Confirmed in Supabase
         }
 
         if (Boolean(params.completeOrderAfter)) {
@@ -8123,24 +7906,6 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       }
       const updatedOrder = {...liveOrder, ...(patch as Partial<OrderRecord>), id: orderDocId} as OrderRecord;
       applyOptimisticMutation('orders', orderDocId, 'update', {...patch, pendingSync: false});
-      void updateDoc(doc(db, 'orders', orderDocId), patch).catch(() => {});
-      void setDoc(
-        doc(db, 'publicOrderTracking', orderDocId),
-        stripUndefined({
-          id: orderDocId,
-          orderNumber: liveOrder.orderNumber,
-          orderType: liveOrder.orderType,
-          status: liveOrder.status,
-          paymentMethod: liveOrder.paymentMethod,
-          paymentStatus: summary.legacyPaymentStatus,
-          paymentStateNormalized: summary.paymentStatusNormalized,
-          paidPkr: summary.totalValidPaidPkr,
-          remainingBalancePkr: summary.remainingBalancePkr,
-          totalPkr: liveOrder.totalPkr,
-          updatedAt: nowIso,
-        }),
-        {merge: true},
-      ).catch(() => {});
 
       await safeSetDoc(`orders/${orderDocId}/events`, `evt_rev_${Date.now()}`, {
         action: params.isRefund ? 'payment_refunded' : 'payment_reversed',
@@ -8528,14 +8293,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           if (item.flaggedForAdminReview) flaggedReviewCount += 1;
         }
       }
-      for (let i = 0; i < plan.length; i += 350) {
-        const chunk = plan.slice(i, i + 350);
-        const batch = writeBatch(db);
-        for (const item of chunk) {
-          batch.update(doc(db, 'orders', item.orderId), stripUndefined(item.patch as Record<string, unknown>));
-        }
-        await withNetworkTimeout(batch.commit()).catch(() => {});
-      }
+      // Orders live exclusively in Supabase (no Firestore batch write)
       await safeSetDoc('backupLogs', `legacy_mig_${Date.now()}`, {
         type: 'migration',
         summary: `Legacy orders backfill: ${updatedCount} orders normalized, ${flaggedReviewCount} uncertain COD orders flagged for Admin Review.`,
@@ -9287,6 +9045,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     toasts,
     pushToast,
     dismissToast,
+    failedOrderOpsCount,
+    retryFailedOrderSync,
     safeSetDoc,
     safeUpdateDoc,
     safeDeleteDoc,

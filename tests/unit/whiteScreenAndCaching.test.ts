@@ -122,7 +122,8 @@ test('4. Single authoritative sw-notifications.js uses cache v12+, hashed asset 
   assert.equal(fs.existsSync(path.resolve(ROOT, 'public/firebase-messaging-sw.js')), false);
   const swSrc = fs.readFileSync(path.resolve(ROOT, 'public/sw-notifications.js'), 'utf8');
   assert.match(swSrc, /dera-offline-app-v1[2-9]/);
-  assert.match(swSrc, /dera-hashed-assets-v1/);
+  assert.match(swSrc, /dera-hashed-assets-v[1-9]/);
+  assert.match(swSrc, /PRECACHE_BUILD_ASSETS/);
   assert.match(swSrc, /version\.json/);
   assert.match(swSrc, /addEventListener\('push'/);
   assert.match(swSrc, /addEventListener\('notificationclick'/);

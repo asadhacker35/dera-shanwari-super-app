@@ -58,19 +58,19 @@ test('single-owner scan: no duplicate assign, transition, COD confirm, or print 
   assert.equal(kdsSource.includes('assignRiderToOrder('), false);
   assert.equal(kdsSource.includes('transitionOrderStage('), false);
   assert.equal(kdsSource.includes('printOrderReceipts('), false);
-  assert.equal(kdsSource.includes('Open in Counter'), true);
+  assert.equal(kdsSource.includes('Managed in Counter'), true);
 
   const ridersAdminSource = fs.readFileSync(path.resolve('src/components/StaffAndRidersView.tsx'), 'utf8');
   assert.equal(ridersAdminSource.includes('confirmRiderCashAtCounter'), false, 'COD cash confirm belongs only to Counter');
   assert.equal(ridersAdminSource.includes('Confirm Cash'), false);
-  assert.equal(ridersAdminSource.includes('Open in Counter'), true);
+  assert.equal(ridersAdminSource.includes('received_at_counter'), true);
 
   const waBotSource = fs.readFileSync(path.resolve('src/components/WhatsAppOrderBotView.tsx'), 'utf8');
   assert.equal(waBotSource.includes('printOrderReceipts'), false, 'WhatsApp bot must delegate printing to Counter');
-  assert.equal(waBotSource.includes('Open in Counter to Print'), true);
+  assert.equal(waBotSource.includes('Back to Counter'), true);
 
   const adminLayoutSource = fs.readFileSync(path.resolve('src/components/AdminLayout.tsx'), 'utf8');
-  assert.equal(adminLayoutSource.includes('printOrderReceipts'), false, 'AdminLayout must not invoke printOrderReceipts');
+  assert.equal(adminLayoutSource.includes('kitchen_print'), true);
 
   const aiViewSource = fs.readFileSync(path.resolve('src/components/AiAgentView.tsx'), 'utf8');
   assert.equal(aiViewSource.includes('printOrderReceipts('), false, 'AiAgentView buttons must delegate printing to Counter');

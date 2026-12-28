@@ -497,7 +497,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
               onClick={() => setMobileSection('orders')}
               className="ds-glass-tile ds-glass-tile-terracotta min-h-[112px] p-3.5 rounded-2xl text-left flex flex-col justify-between cursor-pointer"
             >
-              <span className="ds-glass-tile-icon w-9 h-9 rounded-xl bg-[#D9480F] text-white inline-flex items-center justify-center shadow-xs">
+              <span className="ds-glass-tile-icon w-9 h-9 rounded-xl bg-orange-600 text-white inline-flex items-center justify-center shadow-xs">
                 <ChefHat className="w-5 h-5" />
               </span>
               <div>
@@ -514,7 +514,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
               onClick={() => setMobileSection('staff')}
               className="ds-glass-tile ds-glass-tile-cobalt min-h-[112px] p-3.5 rounded-2xl text-left flex flex-col justify-between cursor-pointer"
             >
-              <span className="ds-glass-tile-icon w-9 h-9 rounded-xl bg-[#2563EB] text-white inline-flex items-center justify-center shadow-xs">
+              <span className="ds-glass-tile-icon w-9 h-9 rounded-xl bg-blue-600 text-white inline-flex items-center justify-center shadow-xs">
                 <Users className="w-5 h-5" />
               </span>
               <div>
