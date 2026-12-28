@@ -42,3 +42,18 @@ Independent, offline-first Native Android Waiter application built strictly in *
 8. Tap **Mark Served** -> confirm table shows **Served • Awaiting Counter Bill** and remains occupied.
 9. Restart the phone while still in Airplane Mode -> reopen app -> verify pending order and print history remain intact.
 10. **Disable Airplane Mode** -> confirm WorkManager automatically syncs all pending dine-in orders to the backend without duplicates, and the pending badge drops to `0`.
+
+## Staff Portal UI Parity, Offline Sync & FCM Upgrade
+
+- **Design System:** Aligned light and dark color tokens (`res/values/colors.xml`, `res/values-night/colors.xml`), headers, monogram badges, and cards with the original Dera Shanwari Staff Portal (`--ds-*` tokens: `#EEF3FA` canvas, `#FFFFFF` surface, `#0F172A` primary, `#D9480F`/`#E64A19` accent, `#059669` success, `#B45309` warning, `#DC2626` danger, `#2563EB` info).
+- **Offline-First Storage & Sync:** Room Database + WorkManager (`guava:32.1.3-android` + `concurrent-futures`) with persistent local cache, `Idempotency-Key` headers, conflict detection, and cached session restore.
+- **FCM Notifications:** Channel `dera_waiter_orders_high`, `POST /api/push/register` payload using `fcmToken`, `deviceId`, `platform: "android_native"`, `permissionState`, and `enabled`, plus client-side `eventId` deduplication.
+- **Build & Test Commands:**
+  ```bash
+  # Place your Firebase-downloaded google-services.json into app/ (see app/google-services.json.example)
+  ./gradlew test
+  ./gradlew assembleDebug
+  ./gradlew assembleRelease
+  ./gradlew signingReport
+  ```
+- **Visual Verification:** Robolectric native graphics screenshot tests live in `PortalUiScreenshotAndParityTest.java` and output PNGs to `app/build/screenshots/`.

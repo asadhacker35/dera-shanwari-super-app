@@ -84,3 +84,18 @@ Enforced across **all 4 layers**:
    - Toggle **Online**, grant Location & Notification permissions, and confirm live GPS updates appear in Counter/Customer tracking.
    - Accept an assigned order -> verify Customer phone, address, Call, WhatsApp, and Google Maps navigation unlock immediately.
    - Enable **Airplane Mode**, mark **Picked Up** -> verify **"Pending Sync"** badge appears -> kill and reopen the app -> verify offline launch and queued state persist -> disable Airplane Mode -> verify automatic WorkManager sync updates Counter & Admin in real time.
+
+## Staff Portal UI Parity, Offline Sync & FCM Upgrade
+
+- **Design System:** Aligned light and dark color tokens (`res/values/colors.xml`, `res/values-night/colors.xml`), headers, monogram badges, and cards with the original Dera Shanwari Staff Portal (`--ds-*` tokens: `#EEF3FA` canvas, `#FFFFFF` surface, `#0F172A` primary, `#D9480F`/`#E64A19` accent, `#059669` success, `#B45309` warning, `#DC2626` danger, `#2563EB` info).
+- **Offline-First Storage & Sync:** Room Database + WorkManager (`guava:32.1.3-android` + `concurrent-futures`) with persistent local cache, `Idempotency-Key` headers, conflict detection, and cached session restore.
+- **FCM Notifications:** Channel `dera_rider_orders_high`, `POST /api/push/register` payload using `fcmToken`, `deviceId`, `platform: "android_native"`, `permissionState`, and `enabled`, plus client-side `eventId` deduplication.
+- **Build & Test Commands:**
+  ```bash
+  # Place your Firebase-downloaded google-services.json into app/ (see app/google-services.json.example)
+  ./gradlew test
+  ./gradlew assembleDebug
+  ./gradlew assembleRelease
+  ./gradlew signingReport
+  ```
+- **Visual Verification:** Robolectric native graphics screenshot tests live in `PortalUiScreenshotAndParityTest.java` and output PNGs to `app/build/screenshots/`.

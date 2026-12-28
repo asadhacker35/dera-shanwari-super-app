@@ -63,3 +63,18 @@ The included `app/google-services.json` already registers `com.derashanwari.coun
 4. **Offline RawBT Printing:** With Bluetooth enabled (in Airplane Mode) and **RawBT** (`ru.a402d.rawbtprinter`) paired to your 58mm/80mm Bluetooth thermal printer, verify the slip prints immediately and shows `Submitted to RawBT` in **Print Queue**.
 5. **Kill & Restart App:** Force-close the app and reboot the phone while still offline — reopen the app and verify pending orders and tables are still intact in **Sync & Log**.
 6. **Reconnect & Verify Admin Sync:** Turn off Airplane Mode. WorkManager uploads queued orders to `/api/sql/orders/:id` and tables to Firestore automatically — verify zero duplicate orders and zero duplicate prints appear in Admin Portal.
+
+## Staff Portal UI Parity, Offline Sync & FCM Upgrade
+
+- **Design System:** Aligned light and dark color tokens (`res/values/colors.xml`, `res/values-night/colors.xml`), headers, monogram badges, and cards with the original Dera Shanwari Staff Portal (`--ds-*` tokens: `#EEF3FA` canvas, `#FFFFFF` surface, `#0F172A` primary, `#D9480F`/`#E64A19` accent, `#059669` success, `#B45309` warning, `#DC2626` danger, `#2563EB` info).
+- **Offline-First Storage & Sync:** Room Database + WorkManager (`guava:32.1.3-android` + `concurrent-futures`) with persistent local cache, `Idempotency-Key` headers, conflict detection, and cached session restore.
+- **FCM Notifications:** Channel `dera_counter_orders_high`, `POST /api/push/register` payload using `fcmToken`, `deviceId`, `platform: "android_native"`, `permissionState`, and `enabled`, plus client-side `eventId` deduplication.
+- **Build & Test Commands:**
+  ```bash
+  # Place your Firebase-downloaded google-services.json into app/ (see app/google-services.json.example)
+  ./gradlew test
+  ./gradlew assembleDebug
+  ./gradlew assembleRelease
+  ./gradlew signingReport
+  ```
+- **Visual Verification:** Robolectric native graphics screenshot tests live in `PortalUiScreenshotAndParityTest.java` and output PNGs to `app/build/screenshots/`.

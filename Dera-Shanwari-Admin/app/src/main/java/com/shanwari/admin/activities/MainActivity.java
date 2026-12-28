@@ -7,6 +7,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.ImageButton;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.appcompat.app.AppCompatActivity;
@@ -18,6 +19,7 @@ import androidx.fragment.app.Fragment;
 
 import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.bottomnavigation.BottomNavigationView;
+import com.google.android.material.button.MaterialButton;
 import com.google.android.material.navigation.NavigationView;
 import com.google.firebase.messaging.FirebaseMessaging;
 import com.shanwari.admin.AdminApp;
@@ -31,10 +33,16 @@ import com.shanwari.admin.fragments.MenuFragment;
 import com.shanwari.admin.fragments.NotificationsFragment;
 import com.shanwari.admin.fragments.OffersFragment;
 import com.shanwari.admin.fragments.OrdersFragment;
+import com.shanwari.admin.fragments.ReportsFragment;
+import com.shanwari.admin.fragments.RidersFragment;
 import com.shanwari.admin.fragments.SettingsFragment;
 import com.shanwari.admin.fragments.StaffFragment;
+import com.shanwari.admin.fragments.SyncMonitoringFragment;
 import com.shanwari.admin.fragments.TablesFragment;
 import com.shanwari.admin.notifications.AdminMessagingService;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class MainActivity extends AppCompatActivity {
     public interface RefreshableFragment {
@@ -43,13 +51,17 @@ public class MainActivity extends AppCompatActivity {
 
     private DrawerLayout drawerLayout;
     private MaterialToolbar toolbar;
+    private TextView txtOnlineBadge;
     private BottomNavigationView bottomNav;
+    private LinearLayout layoutTopSectionTabs;
     private Fragment currentFragment;
+    private final List<MaterialButton> topTabButtons = new ArrayList<>();
+    private final List<String> topTabKeys = new ArrayList<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (AuthSessionManager.getCurrentUser() == null) {
+        if (AuthSessionManager.getCurrentUser() == null && AuthSessionManager.getVerifiedEmail().isEmpty()) {
             startActivity(new Intent(this, LoginActivity.class));
             finish();
             return;
@@ -58,16 +70,23 @@ public class MainActivity extends AppCompatActivity {
 
         drawerLayout = findViewById(R.id.drawerLayout);
         toolbar = findViewById(R.id.toolbar);
+        txtOnlineBadge = findViewById(R.id.txtOnlineBadge);
         bottomNav = findViewById(R.id.bottomNav);
+        layoutTopSectionTabs = findViewById(R.id.layoutTopSectionTabs);
         NavigationView navView = findViewById(R.id.navigationView);
         ImageButton btnRefresh = findViewById(R.id.btnHeaderRefresh);
+        ImageButton btnOpenDrawer = findViewById(R.id.btnOpenDrawer);
 
+        btnOpenDrawer.setOnClickListener(v -> drawerLayout.openDrawer(GravityCompat.START));
         toolbar.setNavigationOnClickListener(v -> drawerLayout.openDrawer(GravityCompat.START));
         btnRefresh.setOnClickListener(v -> {
             if (currentFragment instanceof RefreshableFragment) {
                 ((RefreshableFragment) currentFragment).onRefreshRequested();
             }
         });
+
+        observeConnectivity();
+        buildTopSectionTabs();
 
         View header = navView.getHeaderView(0);
         TextView txtEmail = header.findViewById(R.id.txtNavEmail);
@@ -80,51 +99,115 @@ public class MainActivity extends AppCompatActivity {
         navView.setNavigationItemSelectedListener(item -> {
             drawerLayout.closeDrawer(GravityCompat.START);
             int id = item.getItemId();
-            if (id == R.id.drawer_dashboard) showSection(new DashboardFragment(), "Home");
-            else if (id == R.id.drawer_orders) showSection(new OrdersFragment(), "Orders");
-            else if (id == R.id.drawer_tables) showSection(new TablesFragment(), "Tables");
-            else if (id == R.id.drawer_menu) showSection(new MenuFragment(), "Menu");
-            else if (id == R.id.drawer_offers) showSection(new OffersFragment(), "Offers");
-            else if (id == R.id.drawer_inventory) showSection(new InventoryFragment(), "Inventory");
-            else if (id == R.id.drawer_staff) showSection(new StaffFragment(), "Staff & Access");
-            else if (id == R.id.drawer_customers) showSection(new CustomersFragment(), "Customers");
-            else if (id == R.id.drawer_finance) showSection(new FinanceFragment(), "Finance");
-            else if (id == R.id.drawer_notifications) showSection(new NotificationsFragment(), "Notifications");
-            else if (id == R.id.drawer_settings) showSection(new SettingsFragment(), "Settings");
+            if (id == R.id.drawer_dashboard) showSection(new DashboardFragment(), "Dera Shanwari Admin", "overview");
+            else if (id == R.id.drawer_orders) showSection(new OrdersFragment(), "Orders", "orders");
+            else if (id == R.id.drawer_tables) showSection(new TablesFragment(), "Tables", "tables");
+            else if (id == R.id.drawer_menu) showSection(new MenuFragment(), "Menu", "menu");
+            else if (id == R.id.drawer_offers) showSection(new OffersFragment(), "Offers", "offers");
+            else if (id == R.id.drawer_inventory) showSection(new InventoryFragment(), "Inventory", "inventory");
+            else if (id == R.id.drawer_staff) showSection(new StaffFragment(), "Staff & Counters", "staff");
+            else if (id == R.id.drawer_customers) showSection(new CustomersFragment(), "Customers", "customers");
+            else if (id == R.id.drawer_finance) showSection(new FinanceFragment(), "Payments", "finance");
+            else if (id == R.id.drawer_notifications) showSection(new NotificationsFragment(), "Notifications", "notifications");
+            else if (id == R.id.drawer_settings) showSection(new SettingsFragment(), "Settings", "settings");
             else if (id == R.id.drawer_logout) performLogout();
             return true;
         });
 
         bottomNav.setOnItemSelectedListener(item -> {
             int id = item.getItemId();
-            if (id == R.id.nav_dashboard) { showSection(new DashboardFragment(), "Home"); return true; }
-            if (id == R.id.nav_orders) { showSection(new OrdersFragment(), "Orders"); return true; }
-            if (id == R.id.nav_menu) { showSection(new MenuFragment(), "Menu"); return true; }
-            if (id == R.id.nav_finance) { showSection(new FinanceFragment(), "Finance"); return true; }
+            if (id == R.id.nav_dashboard) { showSection(new DashboardFragment(), "Dera Shanwari Admin", "overview"); return true; }
+            if (id == R.id.nav_orders) { showSection(new OrdersFragment(), "Orders", "orders"); return true; }
+            if (id == R.id.nav_menu) { showSection(new MenuFragment(), "Menu", "menu"); return true; }
+            if (id == R.id.nav_finance) { showSection(new FinanceFragment(), "Payments", "finance"); return true; }
             if (id == R.id.nav_more) { drawerLayout.openDrawer(GravityCompat.START); return false; }
             return false;
         });
 
         if (savedInstanceState == null) {
-            showSection(new DashboardFragment(), "Home");
+            showSection(new DashboardFragment(), "Dera Shanwari Admin", "overview");
         }
 
         requestNotificationsAndRegisterFcm();
     }
 
-    public void navigateToModule(String module) {
-        switch (module) {
-            case "orders": showSection(new OrdersFragment(), "Orders"); break;
-            case "tables": showSection(new TablesFragment(), "Tables"); break;
-            case "menu": showSection(new MenuFragment(), "Menu"); break;
-            case "finance": showSection(new FinanceFragment(), "Finance"); break;
-            default: showSection(new DashboardFragment(), "Home"); break;
+    private void observeConnectivity() {
+        if (AdminApp.getInstance() != null && AdminApp.getInstance().getNetworkMonitor() != null) {
+            AdminApp.getInstance().getNetworkMonitor().observeOnline().observe(this, online -> {
+                boolean isOnline = Boolean.TRUE.equals(online);
+                txtOnlineBadge.setText(isOnline ? "● Online" : "● Offline");
+                txtOnlineBadge.setTextColor(ContextCompat.getColor(this, isOnline ? R.color.status_success : R.color.status_danger));
+                txtOnlineBadge.setBackgroundColor(ContextCompat.getColor(this, isOnline ? R.color.status_success_bg : R.color.status_danger_bg));
+            });
         }
     }
 
-    private void showSection(Fragment fragment, String title) {
+    private void buildTopSectionTabs() {
+        String[][] tabs = {
+                {"overview", "Overview"},
+                {"orders", "Orders"},
+                {"tables", "Tables"},
+                {"riders", "Riders & COD"},
+                {"finance", "Payments"},
+                {"staff", "Staff & Counters"},
+                {"reports", "Reports"},
+                {"menu", "Menu"},
+                {"sync", "Ops & Sync"}
+        };
+        float d = getResources().getDisplayMetrics().density;
+        for (String[] t : tabs) {
+            MaterialButton btn = new MaterialButton(this);
+            btn.setText(t[1]);
+            btn.setAllCaps(false);
+            btn.setTextSize(12);
+            btn.setCornerRadius((int) (10 * d));
+            btn.setInsetTop(0);
+            btn.setInsetBottom(0);
+            btn.setPadding((int) (12 * d), 0, (int) (12 * d), 0);
+            btn.setStrokeWidth((int) d);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, (int) (36 * d));
+            lp.setMarginEnd((int) (6 * d));
+            btn.setLayoutParams(lp);
+            final String key = t[0];
+            btn.setOnClickListener(v -> navigateToModule(key));
+            layoutTopSectionTabs.addView(btn);
+            topTabButtons.add(btn);
+            topTabKeys.add(key);
+        }
+        highlightTopTab("overview");
+    }
+
+    private void highlightTopTab(String activeKey) {
+        for (int i = 0; i < topTabButtons.size(); i++) {
+            MaterialButton b = topTabButtons.get(i);
+            boolean active = topTabKeys.get(i).equals(activeKey);
+            b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                    ContextCompat.getColor(this, active ? R.color.brand_primary : R.color.ds_surface)));
+            b.setTextColor(ContextCompat.getColor(this, active ? R.color.white : R.color.ds_text));
+            b.setStrokeColor(android.content.res.ColorStateList.valueOf(
+                    ContextCompat.getColor(this, active ? R.color.brand_primary : R.color.ds_border)));
+        }
+    }
+
+    public void navigateToModule(String module) {
+        switch (module) {
+            case "orders": showSection(new OrdersFragment(), "Orders", "orders"); break;
+            case "tables": showSection(new TablesFragment(), "Tables", "tables"); break;
+            case "riders": showSection(new RidersFragment(), "Riders & COD", "riders"); break;
+            case "menu": showSection(new MenuFragment(), "Menu", "menu"); break;
+            case "finance": showSection(new FinanceFragment(), "Payments", "finance"); break;
+            case "staff": showSection(new StaffFragment(), "Staff & Counters", "staff"); break;
+            case "reports": showSection(new ReportsFragment(), "Reports", "reports"); break;
+            case "sync": showSection(new SyncMonitoringFragment(), "Ops & Sync", "sync"); break;
+            default: showSection(new DashboardFragment(), "Dera Shanwari Admin", "overview"); break;
+        }
+    }
+
+    private void showSection(Fragment fragment, String title, String tabKey) {
         currentFragment = fragment;
         toolbar.setTitle(title);
+        highlightTopTab(tabKey);
         getSupportFragmentManager()
                 .beginTransaction()
                 .setCustomAnimations(R.anim.fade_in, R.anim.fade_out)

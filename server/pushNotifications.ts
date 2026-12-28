@@ -413,6 +413,53 @@ export function buildOfferPushPayload(params: {
   };
 }
 
+export function buildWaiterPushPayload(params: {
+  eventId: string;
+  orderId: string;
+  orderNumber: string;
+  tableId?: string | null;
+  tableLabel?: string | null;
+  statusLabel: string;
+  title?: string;
+  body?: string;
+}): {
+  title: string;
+  body: string;
+  targetUrl: string;
+  data: Record<string, string>;
+  androidChannelId: string;
+  tag: string;
+  icon: string;
+} {
+  const safeOrderId = String(params.orderId || '').trim().slice(0, 128);
+  const rawNum = String(params.orderNumber || safeOrderId).trim().slice(0, 40);
+  const orderNum = rawNum.startsWith('#') ? rawNum : `#${rawNum}`;
+  const tableId = String(params.tableId || '').trim().slice(0, 64);
+  const tableLabel = String(params.tableLabel || tableId || 'Table').trim().slice(0, 64);
+  const targetUrl = `/?mode=waiter&orderId=${encodeURIComponent(safeOrderId)}`;
+
+  return {
+    title: String(params.title || `${tableLabel}: ${params.statusLabel} (${orderNum})`).slice(0, 140),
+    body: String(params.body || `Order ${orderNum} for ${tableLabel} is now ${params.statusLabel}.`).slice(0, 260),
+    targetUrl,
+    data: {
+      eventId: String(params.eventId || '').slice(0, 128),
+      type: 'waiter_order_update',
+      mode: 'waiter',
+      orderId: safeOrderId,
+      orderNumber: orderNum.replace(/^#/, ''),
+      tableId,
+      tableLabel,
+      statusLabel: String(params.statusLabel || '').slice(0, 60),
+      targetUrl,
+      url: targetUrl,
+    },
+    androidChannelId: 'dera_waiter_orders_high',
+    tag: `waiter_order_${safeOrderId}`,
+    icon: './branding/waiter/waiter-icon-192.png',
+  };
+}
+
 export function buildFcmHttpV1Body(
   token: string,
   msg: {
@@ -425,6 +472,12 @@ export function buildFcmHttpV1Body(
     icon: string;
   },
 ): Record<string, unknown> {
+  const stringData: Record<string, string> = {};
+  for (const [k, v] of Object.entries(msg.data || {})) {
+    if (v !== undefined && v !== null) {
+      stringData[k] = String(v);
+    }
+  }
   return {
     message: {
       token,
@@ -432,7 +485,7 @@ export function buildFcmHttpV1Body(
         title: msg.title,
         body: msg.body,
       },
-      data: msg.data,
+      data: stringData,
       android: {
         priority: 'HIGH',
         notification: {
@@ -1032,59 +1085,50 @@ export async function sendNewOrderPushWithReminders(params: {
   }
 
   const counterEventId = `${baseEventId}_counter`;
-  const adminEventId = `${baseEventId}_admin`;
 
-  const [counter, admin] = await Promise.all([
-    dispatchPushNotification({
+  // Ordinary new customer orders notify Counter ONLY (Admin sees orders via shared backend sync;
+  // Admin receives push notifications ONLY for unaccepted critical escalations).
+  const counter = await dispatchPushNotification({
+    eventId: counterEventId,
+    portal: 'counter',
+    orderId: safeOrderId,
+    orderNumber: params.orderNumber,
+    orderSource: params.orderSource,
+    fcmPayload: buildCounterPushPayload({
       eventId: counterEventId,
-      portal: 'counter',
       orderId: safeOrderId,
       orderNumber: params.orderNumber,
       orderSource: params.orderSource,
-      fcmPayload: buildCounterPushPayload({
-        eventId: counterEventId,
-        orderId: safeOrderId,
-        orderNumber: params.orderNumber,
-        orderSource: params.orderSource,
-        orderType: params.orderType,
-        customerName: params.customerName,
-        itemCount: params.itemCount,
-        totalPkr: params.totalPkr,
-      }),
-      fcmPushConfigured: params.fcmPushConfigured,
-      sendTransport: params.sendTransport,
-      verifyUserStillAuthorized: params.verifyUserStillAuthorized,
+      orderType: params.orderType,
+      customerName: params.customerName,
+      itemCount: params.itemCount,
+      totalPkr: params.totalPkr,
     }),
-    dispatchPushNotification({
-      eventId: adminEventId,
-      portal: 'admin',
-      orderId: safeOrderId,
-      orderNumber: params.orderNumber,
-      orderSource: params.orderSource,
-      fcmPayload: buildAdminPushPayload({
-        eventId: adminEventId,
-        orderId: safeOrderId,
-        orderNumber: params.orderNumber,
-        orderSource: params.orderSource,
-        orderType: params.orderType,
-        customerName: params.customerName,
-        itemCount: params.itemCount,
-        totalPkr: params.totalPkr,
-        eventType: 'new_order',
-      }),
-      fcmPushConfigured: params.fcmPushConfigured,
-      sendTransport: params.sendTransport,
-      verifyUserStillAuthorized: params.verifyUserStillAuthorized,
-    }),
-  ]);
+    fcmPushConfigured: params.fcmPushConfigured,
+    sendTransport: params.sendTransport,
+    verifyUserStillAuthorized: params.verifyUserStillAuthorized,
+  });
 
-  // Schedule 60s and 180s reminders if not already scheduled or acknowledged
+  const admin: PushDeliverySummary = {
+    ok: true,
+    deduplicated: false,
+    delivered: false,
+    deliveryMode: 'no_tokens',
+    status: 'succeeded',
+    sentCount: 0,
+    tokenCount: 0,
+    prunedCount: 0,
+    reason: 'Ordinary new orders notify Counter only; Admin is alerted on unaccepted escalation.',
+  };
+
+  // Schedule 60s (Counter reminder) and 180s (Counter reminder + Admin critical escalation)
   const log = memoryOrderPushLogs.get(safeOrderId);
   if (log && !log.acknowledged && !activeReminderTimers.has(safeOrderId)) {
     const delays = params.reminderDelaysMs || [60_000, 180_000];
     const timers: ReturnType<typeof setTimeout>[] = [];
     delays.forEach((delayMs, idx) => {
       const remNum = idx + 1;
+      const isFinalEscalation = idx === delays.length - 1;
       const t = setTimeout(() => {
         void (async () => {
           const current = memoryOrderPushLogs.get(safeOrderId);
@@ -1098,7 +1142,7 @@ export async function sendNewOrderPushWithReminders(params: {
           }
           current.reminderCount = Math.max(current.reminderCount, remNum);
           const remEventBase = `push_rem${remNum}_${safeOrderId}`;
-          await Promise.all([
+          const dispatches: Promise<unknown>[] = [
             dispatchPushNotification({
               eventId: `${remEventBase}_counter`,
               portal: 'counter',
@@ -1120,28 +1164,35 @@ export async function sendNewOrderPushWithReminders(params: {
               sendTransport: params.sendTransport,
               verifyUserStillAuthorized: params.verifyUserStillAuthorized,
             }),
-            dispatchPushNotification({
-              eventId: `${remEventBase}_admin`,
-              portal: 'admin',
-              orderId: safeOrderId,
-              orderNumber: params.orderNumber,
-              orderSource: params.orderSource,
-              fcmPayload: buildAdminPushPayload({
-                eventId: `${remEventBase}_admin`,
+          ];
+          if (isFinalEscalation) {
+            dispatches.push(
+              dispatchPushNotification({
+                eventId: `${remEventBase}_admin_escalation`,
+                portal: 'admin',
                 orderId: safeOrderId,
                 orderNumber: params.orderNumber,
                 orderSource: params.orderSource,
-                orderType: params.orderType,
-                customerName: params.customerName,
-                itemCount: params.itemCount,
-                totalPkr: params.totalPkr,
-                eventType: 'order_reminder',
+                fcmPayload: buildAdminPushPayload({
+                  eventId: `${remEventBase}_admin_escalation`,
+                  orderId: safeOrderId,
+                  orderNumber: params.orderNumber,
+                  orderSource: params.orderSource,
+                  orderType: params.orderType,
+                  customerName: params.customerName,
+                  itemCount: params.itemCount,
+                  totalPkr: params.totalPkr,
+                  eventType: 'order_reminder',
+                  title: `Escalation: Unaccepted Order #${String(params.orderNumber || safeOrderId).replace(/^#/, '')}`,
+                  body: `Order is still unaccepted at Counter. Please review immediately.`,
+                }),
+                fcmPushConfigured: params.fcmPushConfigured,
+                sendTransport: params.sendTransport,
+                verifyUserStillAuthorized: params.verifyUserStillAuthorized,
               }),
-              fcmPushConfigured: params.fcmPushConfigured,
-              sendTransport: params.sendTransport,
-              verifyUserStillAuthorized: params.verifyUserStillAuthorized,
-            }),
-          ]);
+            );
+          }
+          await Promise.all(dispatches);
         })();
       }, delayMs);
       if (typeof (t as {unref?: () => void}).unref === 'function') {
@@ -1238,4 +1289,337 @@ export async function dispatchRiderAssignmentWithReassign(params: {
   }
 
   return {assigned, removedOld};
+}
+
+/**
+ * Authoritative lifecycle push dispatcher for status transitions, rider assignments,
+ * rider acceptance/progress, cancellations, and waiter table orders.
+ * Uses deterministic eventIds for server- and client-side deduplication.
+ */
+export async function dispatchOrderLifecycleNotifications(params: {
+  orderId: string;
+  orderNumber?: string | null;
+  orderType?: string | null;
+  orderSource?: string | null;
+  previousStatus?: string | null;
+  nextStatus?: string | null;
+  customerUid?: string | null;
+  customerEmail?: string | null;
+  customerName?: string | null;
+  deliveryAddress?: string | null;
+  tableId?: string | null;
+  tableLabel?: string | null;
+  itemCount?: number | null;
+  totalPkr?: number | null;
+  paymentLine?: string | null;
+  riderId?: string | null;
+  riderEmail?: string | null;
+  riderName?: string | null;
+  riderPhone?: string | null;
+  previousRiderId?: string | null;
+  previousRiderEmail?: string | null;
+  riderAccepted?: boolean;
+  isNewWaiterOrder?: boolean;
+  fcmPushConfigured: boolean;
+  sendTransport?: FcmSendTransport | null;
+  verifyUserStillAuthorized?: (email: string, portal: PushPortal) => Promise<boolean>;
+}): Promise<{
+  counter?: PushDeliverySummary;
+  customer?: PushDeliverySummary;
+  rider?: PushDeliverySummary;
+  removedOldRider?: PushDeliverySummary;
+}> {
+  const safeOrderId = String(params.orderId || '').trim().slice(0, 128);
+  const rawNum = String(params.orderNumber || safeOrderId).trim().slice(0, 40);
+  const orderNum = rawNum.startsWith('#') ? rawNum : `#${rawNum}`;
+  const cleanNum = orderNum.replace(/^#/, '');
+  const results: {
+    counter?: PushDeliverySummary;
+    customer?: PushDeliverySummary;
+    rider?: PushDeliverySummary;
+    removedOldRider?: PushDeliverySummary;
+  } = {};
+
+  if (!safeOrderId) return results;
+
+  const prevStatus = String(params.previousStatus || '').trim().toLowerCase();
+  const nextStatus = String(params.nextStatus || '').trim().toLowerCase();
+  const custUid = typeof params.customerUid === 'string' && params.customerUid.trim() ? params.customerUid.trim() : null;
+  const custEmail =
+    typeof params.customerEmail === 'string' &&
+    params.customerEmail.includes('@') &&
+    !params.customerEmail.startsWith('customer:')
+      ? params.customerEmail.trim().toLowerCase()
+      : null;
+
+  // J. Waiter table order -> notify Counter / Kitchen ONLY (no Rider, no Admin)
+  if (params.isNewWaiterOrder) {
+    const evtId = `push_waiter_kot_${safeOrderId}`;
+    results.counter = await dispatchPushNotification({
+      eventId: evtId,
+      portal: 'counter',
+      orderId: safeOrderId,
+      orderNumber: cleanNum,
+      orderSource: params.orderSource || 'waiter_app',
+      fcmPayload: buildCounterPushPayload({
+        eventId: evtId,
+        orderId: safeOrderId,
+        orderNumber: cleanNum,
+        orderSource: params.orderSource || 'waiter_app',
+        orderType: params.orderType || 'dine_in',
+        customerName: params.tableLabel ? String(params.tableLabel) : params.customerName,
+        itemCount: params.itemCount,
+        totalPkr: params.totalPkr,
+      }),
+      fcmPushConfigured: params.fcmPushConfigured,
+      sendTransport: params.sendTransport,
+      verifyUserStillAuthorized: params.verifyUserStillAuthorized,
+    });
+    return results;
+  }
+
+  // E / I. Rider assignment or reassignment
+  const nextRiderId = String(params.riderId || '').trim();
+  const prevRiderId = String(params.previousRiderId || '').trim();
+  const nextRiderEmail = String(params.riderEmail || '').trim().toLowerCase();
+  const prevRiderEmail = String(params.previousRiderEmail || '').trim().toLowerCase();
+  const riderAssignedOrChanged = Boolean(
+    (nextRiderId && nextRiderId !== prevRiderId) ||
+      (nextRiderEmail && nextRiderEmail !== prevRiderEmail),
+  );
+
+  if (riderAssignedOrChanged && nextStatus !== 'cancelled') {
+    const assignEventId = `rider_assign_${safeOrderId}_${nextRiderId || nextRiderEmail}`;
+    const assignRes = await dispatchRiderAssignmentWithReassign({
+      eventId: assignEventId,
+      orderId: safeOrderId,
+      orderNumber: cleanNum,
+      riderId: nextRiderId || null,
+      riderEmail: nextRiderEmail || null,
+      previousRiderId: prevRiderId || null,
+      previousRiderEmail: prevRiderEmail || null,
+      customerName: params.customerName || undefined,
+      deliveryAddress: params.deliveryAddress || undefined,
+      parcelSummary:
+        typeof params.itemCount === 'number' && params.itemCount > 0
+          ? `${params.itemCount} item${params.itemCount === 1 ? '' : 's'}`
+          : undefined,
+      paymentLine: params.paymentLine || undefined,
+      fcmPushConfigured: params.fcmPushConfigured,
+      sendTransport: params.sendTransport,
+      verifyUserStillAuthorized: params.verifyUserStillAuthorized,
+    });
+    results.rider = assignRes.assigned;
+    if (assignRes.removedOld) results.removedOldRider = assignRes.removedOld;
+
+    if (custUid || custEmail) {
+      const custEvtId = `cust_rider_${safeOrderId}_${nextRiderId || nextRiderEmail}`;
+      results.customer = await dispatchPushNotification({
+        eventId: custEvtId,
+        portal: 'customer',
+        onlyUserUid: custUid,
+        onlyUserEmail: custEmail,
+        orderId: safeOrderId,
+        orderNumber: cleanNum,
+        orderSource: 'customer_rider_assigned',
+        fcmPayload: buildCustomerPushPayload({
+          eventId: custEvtId,
+          orderId: safeOrderId,
+          orderNumber: cleanNum,
+          statusLabel: 'Rider Assigned',
+          title: `Rider Assigned — Order ${orderNum}`,
+          body: `${params.riderName || 'A delivery rider'} has been assigned to your order ${orderNum}.`,
+          riderName: params.riderName || undefined,
+          riderPhone: params.riderPhone || undefined,
+        }),
+        fcmPushConfigured: params.fcmPushConfigured,
+        sendTransport: params.sendTransport,
+      });
+    }
+  }
+
+  // F. Rider accepts delivery -> Customer update
+  if (params.riderAccepted && (custUid || custEmail)) {
+    const evtId = `cust_status_${safeOrderId}_rider_accepted`;
+    results.customer = await dispatchPushNotification({
+      eventId: evtId,
+      portal: 'customer',
+      onlyUserUid: custUid,
+      onlyUserEmail: custEmail,
+      orderId: safeOrderId,
+      orderNumber: cleanNum,
+      orderSource: 'customer_order_update',
+      fcmPayload: buildCustomerPushPayload({
+        eventId: evtId,
+        orderId: safeOrderId,
+        orderNumber: cleanNum,
+        statusLabel: 'Rider Accepted',
+        title: `Rider Accepted — Order ${orderNum}`,
+        body: `${params.riderName || 'Your rider'} accepted delivery for order ${orderNum}.`,
+        riderName: params.riderName || undefined,
+        riderPhone: params.riderPhone || undefined,
+      }),
+      fcmPushConfigured: params.fcmPushConfigured,
+      sendTransport: params.sendTransport,
+    });
+  }
+
+  // B / C / D / G / H / I. Order status transitions
+  const statusChanged = Boolean(nextStatus && nextStatus !== prevStatus);
+  if (statusChanged) {
+    const normalized = nextStatus;
+    if (['accepted', 'confirmed', 'preparing', 'in_kitchen', 'kitchen', 'cancelled'].includes(normalized)) {
+      markOrderPushAcknowledged(safeOrderId);
+    }
+
+    if (normalized === 'cancelled' && (prevRiderId || prevRiderEmail || nextRiderId || nextRiderEmail)) {
+      const targetRiderId = prevRiderId || nextRiderId || null;
+      const targetRiderEmail = prevRiderEmail || nextRiderEmail || null;
+      const remEvtId = `rider_cancel_${safeOrderId}_${targetRiderId || targetRiderEmail}`;
+      results.removedOldRider = await dispatchPushNotification({
+        eventId: remEvtId,
+        portal: 'rider',
+        riderId: targetRiderId,
+        riderEmail: targetRiderEmail,
+        orderId: safeOrderId,
+        orderNumber: cleanNum,
+        orderSource: 'order_cancelled',
+        fcmPayload: buildRiderPushPayload({
+          eventId: remEvtId,
+          orderId: safeOrderId,
+          orderNumber: cleanNum,
+          removed: true,
+        }),
+        fcmPushConfigured: params.fcmPushConfigured,
+        sendTransport: params.sendTransport,
+        verifyUserStillAuthorized: params.verifyUserStillAuthorized,
+      });
+    }
+
+    const statusMeta: Record<string, {key: string; label: string; title: string; body: string}> = {
+      accepted: {
+        key: 'accepted',
+        label: 'Accepted',
+        title: `Order ${orderNum} Accepted!`,
+        body: `Your order has been accepted by the counter and sent to our kitchen.`,
+      },
+      confirmed: {
+        key: 'accepted',
+        label: 'Accepted',
+        title: `Order ${orderNum} Accepted!`,
+        body: `Your order has been accepted by the counter and sent to our kitchen.`,
+      },
+      preparing: {
+        key: 'preparing',
+        label: 'Preparing',
+        title: `Order ${orderNum} is in the Kitchen!`,
+        body: `Our chefs are freshly preparing your order.`,
+      },
+      in_kitchen: {
+        key: 'preparing',
+        label: 'Preparing',
+        title: `Order ${orderNum} is in the Kitchen!`,
+        body: `Our chefs are freshly preparing your order.`,
+      },
+      kitchen: {
+        key: 'preparing',
+        label: 'Preparing',
+        title: `Order ${orderNum} is in the Kitchen!`,
+        body: `Our chefs are freshly preparing your order.`,
+      },
+      ready: {
+        key: 'ready',
+        label: 'Ready',
+        title: `Order ${orderNum} is Ready!`,
+        body:
+          params.orderType === 'delivery'
+            ? `Your food is packed and ready for rider dispatch.`
+            : `Your order is ready for pickup / serving.`,
+      },
+      ready_for_pickup: {
+        key: 'ready',
+        label: 'Ready',
+        title: `Order ${orderNum} is Ready!`,
+        body: `Your order is ready for pickup / serving.`,
+      },
+      ready_for_dispatch: {
+        key: 'ready',
+        label: 'Ready',
+        title: `Order ${orderNum} is Ready!`,
+        body: `Your food is packed and ready for rider dispatch.`,
+      },
+      dispatched: {
+        key: 'dispatched',
+        label: 'On the Way',
+        title: `Order ${orderNum} is On the Way!`,
+        body: params.riderName
+          ? `${params.riderName} is on the way with your order.`
+          : `Your delivery rider is on the way.`,
+      },
+      on_the_way: {
+        key: 'dispatched',
+        label: 'On the Way',
+        title: `Order ${orderNum} is On the Way!`,
+        body: params.riderName
+          ? `${params.riderName} is on the way with your order.`
+          : `Your delivery rider is on the way.`,
+      },
+      out_for_delivery: {
+        key: 'dispatched',
+        label: 'On the Way',
+        title: `Order ${orderNum} is On the Way!`,
+        body: params.riderName
+          ? `${params.riderName} is on the way with your order.`
+          : `Your delivery rider is on the way.`,
+      },
+      picked_up: {
+        key: 'dispatched',
+        label: 'On the Way',
+        title: `Order ${orderNum} is On the Way!`,
+        body: params.riderName
+          ? `${params.riderName} picked up your order and is on the way.`
+          : `Your delivery rider is on the way.`,
+      },
+      delivered: {
+        key: 'delivered',
+        label: 'Delivered',
+        title: `Order ${orderNum} Delivered!`,
+        body: `Your Dera Shanwari order has arrived. Enjoy your meal!`,
+      },
+      cancelled: {
+        key: 'cancelled',
+        label: 'Cancelled',
+        title: `Order ${orderNum} Cancelled`,
+        body: `Your order ${orderNum} has been cancelled. Contact us if you need help.`,
+      },
+    };
+
+    const meta = statusMeta[normalized];
+    if (meta && (custUid || custEmail)) {
+      const custEvtId = `cust_status_${safeOrderId}_${meta.key}`;
+      results.customer = await dispatchPushNotification({
+        eventId: custEvtId,
+        portal: 'customer',
+        onlyUserUid: custUid,
+        onlyUserEmail: custEmail,
+        orderId: safeOrderId,
+        orderNumber: cleanNum,
+        orderSource: 'customer_order_update',
+        fcmPayload: buildCustomerPushPayload({
+          eventId: custEvtId,
+          orderId: safeOrderId,
+          orderNumber: cleanNum,
+          statusLabel: meta.label,
+          title: meta.title,
+          body: meta.body,
+          riderName: params.riderName || undefined,
+          riderPhone: params.riderPhone || undefined,
+        }),
+        fcmPushConfigured: params.fcmPushConfigured,
+        sendTransport: params.sendTransport,
+      });
+    }
+  }
+
+  return results;
 }

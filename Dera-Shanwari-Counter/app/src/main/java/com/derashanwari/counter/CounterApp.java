@@ -19,7 +19,7 @@ import com.google.firebase.firestore.PersistentCacheSettings;
 
 public class CounterApp extends Application {
 
-    public static final String CHANNEL_NEW_ORDERS = "counter_new_orders";
+    public static final String CHANNEL_NEW_ORDERS = "dera_counter_orders_high";
     public static final String CHANNEL_SYNC_ALERTS = "counter_sync_alerts";
 
     private static CounterApp instance;
@@ -35,8 +35,12 @@ public class CounterApp extends Application {
         prefs = new CounterPrefs(this);
         applyThemeMode(prefs.getThemeMode());
 
-        FirebaseApp.initializeApp(this);
-        firestore = initNamedFirestore();
+        try {
+            FirebaseApp.initializeApp(this);
+            firestore = initNamedFirestore();
+        } catch (Throwable ignored) {
+            firestore = null;
+        }
 
         createNotificationChannels();
         CounterDatabase db = CounterDatabase.getInstance(this);

@@ -1,34 +1,34 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Dera Shanwari Rider Official Brand Palette (Emerald + Deep Forest + Warm Gold) -->
+    <!-- Unified Dera Shanwari Staff Portal Design System (Light) -->
     <color name="brand_emerald">#059669</color>
     <color name="brand_emerald_dark">#047857</color>
     <color name="brand_emerald_soft">#ECFDF5</color>
-    <color name="brand_forest">#0F2F28</color>
-    <color name="brand_forest_deep">#091E19</color>
-    <color name="brand_gold">#D4A039</color>
-    <color name="brand_amber">#D97706</color>
-    <color name="brand_amber_soft">#FEF3C7</color>
+    <color name="brand_forest">#0F172A</color>
+    <color name="brand_forest_deep">#020617</color>
+    <color name="brand_gold">#D9480F</color>
+    <color name="brand_amber">#E64A19</color>
+    <color name="brand_amber_soft">#FFF1EB</color>
 
     <!-- Surfaces & Neutrals (Light Mode) -->
-    <color name="bg_screen">#F6F8F7</color>
+    <color name="bg_screen">#EEF3FA</color>
     <color name="bg_card">#FFFFFF</color>
-    <color name="bg_surface_muted">#EEF2F1</color>
-    <color name="border_subtle">#DDE5E2</color>
+    <color name="bg_surface_muted">#F1F5FC</color>
+    <color name="border_subtle">#E2E8F0</color>
 
     <!-- Text Hierarchy -->
-    <color name="text_primary">#111827</color>
-    <color name="text_secondary">#4B5563</color>
-    <color name="text_muted">#6B7280</color>
+    <color name="text_primary">#0F172A</color>
+    <color name="text_secondary">#475569</color>
+    <color name="text_muted">#64748B</color>
     <color name="text_on_brand">#FFFFFF</color>
 
     <!-- Semantic Status Colors -->
     <color name="status_success">#059669</color>
-    <color name="status_success_bg">#D1FAE5</color>
-    <color name="status_warning">#D97706</color>
-    <color name="status_warning_bg">#FEF3C7</color>
+    <color name="status_success_bg">#ECFDF5</color>
+    <color name="status_warning">#B45309</color>
+    <color name="status_warning_bg">#FFFBEB</color>
     <color name="status_danger">#DC2626</color>
-    <color name="status_danger_bg">#FEE2E2</color>
+    <color name="status_danger_bg">#FEF2F2</color>
     <color name="status_info">#2563EB</color>
-    <color name="status_info_bg">#DBEAFE</color>
+    <color name="status_info_bg">#EFF6FF</color>
 </resources>

@@ -5,7 +5,7 @@
     <string name="brand_subtitle">Dera Shanwari Restaurant &amp; Fast Food</string>
 
     <!-- Notification Channels -->
-    <string name="notif_channel_deliveries_id">dera_rider_deliveries</string>
+    <string name="notif_channel_deliveries_id">dera_rider_orders_high</string>
     <string name="notif_channel_deliveries_name">Delivery Assignments</string>
     <string name="notif_channel_deliveries_desc">New assigned deliveries, dispatch updates, and cancellation alerts</string>
     <string name="notif_channel_gps_name">Live Delivery GPS Sharing</string>

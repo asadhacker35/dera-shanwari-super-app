@@ -28,6 +28,7 @@ import {
   buildCustomerPushPayload,
   buildOfferPushPayload,
   buildRiderPushPayload,
+  dispatchOrderLifecycleNotifications,
   dispatchPushNotification,
   dispatchRiderAssignmentWithReassign,
   getPushDeviceStatus,
@@ -2848,6 +2849,21 @@ app.post('/api/orders/cancel', createRateLimiter(20, 60_000), async (req: Reques
       return;
     }
 
+    void dispatchOrderLifecycleNotifications({
+      orderId,
+      orderNumber: String(existingOrder.orderNumber || orderId),
+      orderType: String(existingOrder.orderType || 'delivery'),
+      previousStatus: currentStatus,
+      nextStatus: 'cancelled',
+      customerUid: typeof existingOrder.customerUid === 'string' ? existingOrder.customerUid : null,
+      customerEmail: typeof existingOrder.customerEmail === 'string' ? existingOrder.customerEmail : null,
+      riderId: typeof existingOrder.riderId === 'string' ? existingOrder.riderId : null,
+      riderEmail: typeof existingOrder.riderEmail === 'string' ? existingOrder.riderEmail : null,
+      fcmPushConfigured: isFcmPushConfigured(),
+      sendTransport: createFcmSendTransport(),
+      verifyUserStillAuthorized: verifyUserStillAuthorizedForPush,
+    }).catch(() => {});
+
     res.status(200).json({
       ok: true,
       orderId,
@@ -5563,17 +5579,53 @@ app.put('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Respon
         return;
       }
     }
-    const enriched = {
+    const existingBefore = sbReady
+      ? await getSupabaseOrderForUi(orderId).catch(() => null)
+      : await getSqlOrderById(orderId).catch(() => null);
+    const enriched: Record<string, unknown> = {
       ...payload,
       updatedBy: payload.updatedBy || req.user!.email || req.user!.uid,
     };
+    const triggerLifecycle = (saved: Record<string, unknown>) => {
+      const orderSource = String(saved.orderSource || saved.channel || enriched.orderSource || enriched.channel || '').toLowerCase();
+      const orderType = String(saved.orderType || enriched.orderType || '').toLowerCase();
+      const isNewWaiterOrder = !existingBefore && orderType === 'dine_in' && (orderSource === 'waiter_app' || orderSource === 'waiter_order');
+      void dispatchOrderLifecycleNotifications({
+        orderId,
+        orderNumber: String(saved.orderNumber || existingBefore?.orderNumber || orderId),
+        orderType,
+        orderSource,
+        previousStatus: existingBefore ? String(existingBefore.status || '') : null,
+        nextStatus: String(saved.status || enriched.status || ''),
+        customerUid: typeof (saved.customerUid ?? existingBefore?.customerUid) === 'string' ? String(saved.customerUid ?? existingBefore?.customerUid) : null,
+        customerEmail: typeof (saved.customerEmail ?? existingBefore?.customerEmail) === 'string' ? String(saved.customerEmail ?? existingBefore?.customerEmail) : null,
+        customerName: typeof (saved.customerName ?? existingBefore?.customerName) === 'string' ? String(saved.customerName ?? existingBefore?.customerName) : null,
+        deliveryAddress: typeof (saved.deliveryAddress ?? existingBefore?.deliveryAddress) === 'string' ? String(saved.deliveryAddress ?? existingBefore?.deliveryAddress) : null,
+        tableId: typeof (saved.tableId ?? enriched.tableId) === 'string' ? String(saved.tableId ?? enriched.tableId) : null,
+        tableLabel: typeof (saved.tableLabel ?? enriched.tableLabel) === 'string' ? String(saved.tableLabel ?? enriched.tableLabel) : null,
+        totalPkr: typeof (saved.totalPkr ?? existingBefore?.totalPkr) === 'number' ? Number(saved.totalPkr ?? existingBefore?.totalPkr) : null,
+        riderId: typeof saved.riderId === 'string' ? saved.riderId : (typeof enriched.riderId === 'string' ? enriched.riderId : null),
+        riderEmail: typeof saved.riderEmail === 'string' ? saved.riderEmail : (typeof enriched.riderEmail === 'string' ? enriched.riderEmail : null),
+        riderName: typeof saved.riderName === 'string' ? saved.riderName : (typeof enriched.riderName === 'string' ? enriched.riderName : null),
+        riderPhone: typeof saved.riderPhone === 'string' ? saved.riderPhone : (typeof enriched.riderPhone === 'string' ? enriched.riderPhone : null),
+        previousRiderId: typeof existingBefore?.riderId === 'string' ? existingBefore.riderId : null,
+        previousRiderEmail: typeof existingBefore?.riderEmail === 'string' ? existingBefore.riderEmail : null,
+        riderAccepted: Boolean(!existingBefore?.riderAcceptedAt && (saved.riderAcceptedAt || enriched.riderAcceptedAt)),
+        isNewWaiterOrder,
+        fcmPushConfigured: isFcmPushConfigured(),
+        sendTransport: createFcmSendTransport(),
+        verifyUserStillAuthorized: verifyUserStillAuthorizedForPush,
+      }).catch(() => {});
+    };
     if (sbReady) {
       const saved = await upsertSupabaseOrderFromUiRecord(orderId, enriched);
+      triggerLifecycle(saved as Record<string, unknown>);
       res.json({ok: true, provider: 'supabase', order: saved});
       return;
     }
     await upsertFirebaseUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? null).catch(() => {});
     const saved = await upsertSqlOrder(orderId, enriched);
+    triggerLifecycle(saved as Record<string, unknown>);
     res.json({ok: true, provider: 'cloudsql', order: saved});
   } catch (error) {
     console.error('SQL order upsert failed:', error);
@@ -5599,9 +5651,11 @@ app.patch('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Resp
       return;
     }
     const patch = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const existingBefore = sbReady
+      ? await getSupabaseOrderForUi(orderId).catch(() => null)
+      : await getSqlOrderById(orderId).catch(() => null);
     if (access.isWaiterOnly) {
-      const existing = sbReady ? await getSupabaseOrderForUi(orderId) : await getSqlOrderById(orderId);
-      if (!existing || String(existing.orderType || '') !== 'dine_in') {
+      if (!existingBefore || String(existingBefore.orderType || '') !== 'dine_in') {
         res.status(403).json({ok: false, error: 'Forbidden: Waiters can only update dine-in orders.'});
         return;
       }
@@ -5610,18 +5664,44 @@ app.patch('/api/sql/orders/:id', requireAuth, async (req: AuthRequest, res: Resp
         return;
       }
     }
-    const enriched = {
+    const enriched: Record<string, unknown> = {
       ...patch,
       updatedAt: typeof patch.updatedAt === 'string' ? patch.updatedAt : new Date().toISOString(),
       updatedBy: patch.updatedBy || req.user!.email || req.user!.uid,
     };
+    const triggerLifecycle = (saved: Record<string, unknown>) => {
+      void dispatchOrderLifecycleNotifications({
+        orderId,
+        orderNumber: String(saved.orderNumber || existingBefore?.orderNumber || orderId),
+        orderType: String(saved.orderType || existingBefore?.orderType || ''),
+        previousStatus: existingBefore ? String(existingBefore.status || '') : null,
+        nextStatus: String(saved.status || enriched.status || ''),
+        customerUid: typeof (saved.customerUid ?? existingBefore?.customerUid) === 'string' ? String(saved.customerUid ?? existingBefore?.customerUid) : null,
+        customerEmail: typeof (saved.customerEmail ?? existingBefore?.customerEmail) === 'string' ? String(saved.customerEmail ?? existingBefore?.customerEmail) : null,
+        customerName: typeof (saved.customerName ?? existingBefore?.customerName) === 'string' ? String(saved.customerName ?? existingBefore?.customerName) : null,
+        deliveryAddress: typeof (saved.deliveryAddress ?? existingBefore?.deliveryAddress) === 'string' ? String(saved.deliveryAddress ?? existingBefore?.deliveryAddress) : null,
+        totalPkr: typeof (saved.totalPkr ?? existingBefore?.totalPkr) === 'number' ? Number(saved.totalPkr ?? existingBefore?.totalPkr) : null,
+        riderId: typeof saved.riderId === 'string' ? saved.riderId : (typeof enriched.riderId === 'string' ? enriched.riderId : null),
+        riderEmail: typeof saved.riderEmail === 'string' ? saved.riderEmail : (typeof enriched.riderEmail === 'string' ? enriched.riderEmail : null),
+        riderName: typeof saved.riderName === 'string' ? saved.riderName : (typeof enriched.riderName === 'string' ? enriched.riderName : null),
+        riderPhone: typeof saved.riderPhone === 'string' ? saved.riderPhone : (typeof enriched.riderPhone === 'string' ? enriched.riderPhone : null),
+        previousRiderId: typeof existingBefore?.riderId === 'string' ? existingBefore.riderId : null,
+        previousRiderEmail: typeof existingBefore?.riderEmail === 'string' ? existingBefore.riderEmail : null,
+        riderAccepted: Boolean(!existingBefore?.riderAcceptedAt && (saved.riderAcceptedAt || enriched.riderAcceptedAt)),
+        fcmPushConfigured: isFcmPushConfigured(),
+        sendTransport: createFcmSendTransport(),
+        verifyUserStillAuthorized: verifyUserStillAuthorizedForPush,
+      }).catch(() => {});
+    };
     if (sbReady) {
       const saved = await upsertSupabaseOrderFromUiRecord(orderId, enriched);
+      triggerLifecycle(saved as Record<string, unknown>);
       res.json({ok: true, provider: 'supabase', order: saved});
       return;
     }
     await upsertFirebaseUser(req.user!.uid, req.user!.email ?? '', req.user!.name ?? null).catch(() => {});
     const saved = await upsertSqlOrder(orderId, enriched);
+    triggerLifecycle(saved as Record<string, unknown>);
     res.json({ok: true, provider: 'cloudsql', order: saved});
   } catch (error) {
     console.error('SQL order patch failed:', error);

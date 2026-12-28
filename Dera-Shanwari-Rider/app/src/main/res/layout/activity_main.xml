@@ -11,23 +11,35 @@
         android:layout_height="match_parent"
         android:orientation="vertical">
 
-        <!-- Top Emerald Forest App Bar with Drawer, Title, and Online Toggle -->
+        <!-- Staff Portal White Header with RD Monogram Badge & Online Toggle -->
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="60dp"
-            android:background="@color/brand_forest"
+            android:layout_height="wrap_content"
+            android:background="@color/bg_card"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="12dp">
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="10dp">
 
             <ImageButton
                 android:id="@+id/btnOpenDrawer"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Menu"
                 android:src="@drawable/ic_drawer"
-                app:tint="@color/text_on_brand" />
+                app:tint="@color/text_primary" />
+
+            <TextView
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:layout_marginStart="4dp"
+                android:background="@color/brand_forest"
+                android:gravity="center"
+                android:text="RD"
+                android:textColor="@color/text_on_brand"
+                android:textSize="12sp"
+                android:textStyle="bold" />
 
             <LinearLayout
                 android:layout_width="0dp"
@@ -43,8 +55,8 @@
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:text="@string/app_name"
-                    android:textColor="@color/text_on_brand"
-                    android:textSize="17sp"
+                    android:textColor="@color/text_primary"
+                    android:textSize="15sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -53,8 +65,8 @@
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="Delivery Portal"
-                    android:textColor="@color/brand_gold"
+                    android:text="Rider Delivery Portal"
+                    android:textColor="@color/text_muted"
                     android:textSize="11sp" />
             </LinearLayout>
 
@@ -63,11 +75,16 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/status_offline"
-                android:textColor="@color/text_on_brand"
-                android:textSize="12sp"
+                android:textColor="@color/text_primary"
+                android:textSize="11sp"
                 android:textStyle="bold"
-                app:thumbTint="@color/brand_gold" />
+                app:thumbTint="@color/status_success" />
         </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/border_subtle" />
 
         <!-- Reactive Offline / Pending Sync Banner -->
         <LinearLayout
@@ -118,13 +135,19 @@
             android:layout_height="0dp"
             android:layout_weight="1" />
 
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/border_subtle" />
+
         <!-- Bottom Navigation -->
         <com.google.android.material.bottomnavigation.BottomNavigationView
             android:id="@+id/bottomNavigation"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="@color/bg_card"
-            app:itemIconTint="@color/brand_emerald"
+            app:elevation="0dp"
+            app:itemIconTint="@color/brand_forest"
             app:itemTextColor="@color/text_primary"
             app:labelVisibilityMode="labeled"
             app:menu="@menu/bottom_nav_menu" />
@@ -137,7 +160,7 @@
         android:layout_gravity="start"
         android:background="@color/bg_card"
         app:headerLayout="@layout/nav_header_rider"
-        app:itemIconTint="@color/brand_emerald"
+        app:itemIconTint="@color/brand_forest"
         app:itemTextColor="@color/text_primary"
         app:menu="@menu/drawer_nav_menu" />
 </androidx.drawerlayout.widget.DrawerLayout>

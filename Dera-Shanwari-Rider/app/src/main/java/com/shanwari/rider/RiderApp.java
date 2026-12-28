@@ -31,7 +31,8 @@ public class RiderApp extends Application {
     public static final String DEFAULT_API_BASE_URL =
             "https://ais-pre-rji3ftwmsp6rzor77h4rti-932750413110.asia-northeast1.run.app";
 
-    public static final String CHANNEL_DELIVERIES = "dera_rider_deliveries";
+    public static final String CHANNEL_DELIVERIES = "dera_rider_orders_high";
+    public static final String CHANNEL_DELIVERIES_LEGACY = "dera_rider_deliveries";
     public static final String CHANNEL_GPS = "dera_rider_gps";
 
     private static volatile RiderApp instance;
@@ -78,7 +79,7 @@ public class RiderApp extends Application {
                 db.setFirestoreSettings(settings);
                 namedFirestore = db;
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             Log.w(TAG, "Firebase initialization warning: " + e.getMessage());
         }
     }
@@ -108,6 +109,13 @@ public class RiderApp extends Application {
         deliveries.setDescription(getString(R.string.notif_channel_deliveries_desc));
         deliveries.enableVibration(true);
         nm.createNotificationChannel(deliveries);
+
+        NotificationChannel legacy = new NotificationChannel(
+                CHANNEL_DELIVERIES_LEGACY,
+                "Rider Deliveries (Legacy)",
+                NotificationManager.IMPORTANCE_HIGH
+        );
+        nm.createNotificationChannel(legacy);
 
         NotificationChannel gps = new NotificationChannel(
                 CHANNEL_GPS,

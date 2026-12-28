@@ -1,29 +1,39 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="brand_primary">#14532D</color>
-    <color name="brand_primary_dark">#0D3B20</color>
-    <color name="brand_accent">#D97706</color>
+    <!-- Unified Dera Shanwari Staff Portal Design System (Light) -->
+    <color name="brand_primary">#0F172A</color>
+    <color name="brand_primary_dark">#020617</color>
+    <color name="brand_accent">#E64A19</color>
     <color name="brand_on_primary">#FFFFFF</color>
+    <color name="ds_accent">#D9480F</color>
+    <color name="ds_accent_soft">#FFF1EB</color>
+    <color name="ds_accent_text">#B43403</color>
 
-    <color name="bg_surface">#F3F6F3</color>
+    <color name="bg_surface">#EEF3FA</color>
     <color name="bg_card">#FFFFFF</color>
-    <color name="bg_card_subtle">#EAF0EB</color>
-    <color name="border_subtle">#D6E0D8</color>
+    <color name="bg_card_subtle">#F1F5FC</color>
+    <color name="border_subtle">#E2E8F0</color>
 
     <color name="text_primary">#0F172A</color>
     <color name="text_secondary">#475569</color>
     <color name="text_muted">#64748B</color>
 
-    <color name="status_online">#15803D</color>
-    <color name="status_offline">#B91C1C</color>
+    <color name="status_online">#059669</color>
+    <color name="status_online_bg">#ECFDF5</color>
+    <color name="status_offline">#DC2626</color>
+    <color name="status_offline_bg">#FEF2F2</color>
     <color name="status_pending">#B45309</color>
-    <color name="status_info">#0369A1</color>
+    <color name="status_pending_bg">#FFFBEB</color>
+    <color name="status_info">#2563EB</color>
+    <color name="status_info_bg">#EFF6FF</color>
     <color name="status_conflict">#9333EA</color>
 
-    <color name="table_available_bg">#DCFCE7</color>
-    <color name="table_available_text">#166534</color>
-    <color name="table_occupied_bg">#FEF3C7</color>
-    <color name="table_occupied_text">#92400E</color>
+    <color name="table_available_bg">#ECFDF5</color>
+    <color name="table_available_text">#059669</color>
+    <color name="table_occupied_bg">#FEF2F2</color>
+    <color name="table_occupied_text">#DC2626</color>
+    <color name="table_reserved_bg">#EFF6FF</color>
+    <color name="table_reserved_text">#0284C7</color>
     <color name="table_conflict_bg">#F3E8FF</color>
     <color name="table_conflict_text">#6B21A8</color>
 </resources>

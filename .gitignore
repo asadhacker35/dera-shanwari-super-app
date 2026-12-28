@@ -43,3 +43,11 @@ waiter-app/www/
 *.tar.gz
 *.bak
 *.tmp
+
+# Native Android (Dera-Shanwari-*) local build files
+local.properties
+.gradle/
+**/app/google-services.json
+*.apk
+*.aab
+Dera-Shanwari-*/app/screenshots-tmp/

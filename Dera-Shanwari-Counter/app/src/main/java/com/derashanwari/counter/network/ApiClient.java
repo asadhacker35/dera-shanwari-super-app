@@ -100,9 +100,11 @@ public class ApiClient {
     public ApiResult registerPushToken(String token, String deviceId) {
         try {
             JSONObject body = new JSONObject();
-            body.put("token", token);
+            body.put("fcmToken", token);
             body.put("portal", "counter");
-            body.put("platform", "android");
+            body.put("platform", "android_native");
+            body.put("permissionState", "granted");
+            body.put("enabled", true);
             body.put("deviceId", deviceId);
             return executeRequest("POST", "/api/push/register", body);
         } catch (Exception e) {

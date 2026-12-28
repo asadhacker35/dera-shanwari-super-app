@@ -3,6 +3,7 @@ package com.derashanwari.waiter.notifications;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.SharedPreferences;
 
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
@@ -22,14 +23,50 @@ import com.google.firebase.messaging.RemoteMessage;
 import org.json.JSONObject;
 
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 
 public class WaiterMessagingService extends FirebaseMessagingService {
+
+    private static final String PREF_DEDUPE = "waiter_fcm_dedupe";
+    private static final String KEY_SEEN = "seen_event_ids";
 
     @Override
     public void onNewToken(@NonNull String token) {
         super.onNewToken(token);
         registerFcmTokenAsync(token);
+    }
+
+    public static JSONObject buildRegisterPayload(String token, String deviceId) {
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("fcmToken", token == null ? "" : token.trim());
+            payload.put("deviceId", deviceId == null ? "" : deviceId.trim());
+            payload.put("portal", "waiter");
+            payload.put("platform", "android_native");
+            payload.put("permissionState", "granted");
+            payload.put("enabled", true);
+            return payload;
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
+    private synchronized boolean markEventIdNew(String eventId) {
+        if (eventId == null || eventId.trim().isEmpty()) return true;
+        String clean = eventId.trim();
+        SharedPreferences sp = getSharedPreferences(PREF_DEDUPE, MODE_PRIVATE);
+        String raw = sp.getString(KEY_SEEN, "");
+        String[] parts = raw == null || raw.isEmpty() ? new String[0] : raw.split(",");
+        for (String p : parts) {
+            if (clean.equals(p)) return false;
+        }
+        StringBuilder sb = new StringBuilder(clean);
+        for (int i = 0; i < Math.min(parts.length, 49); i++) {
+            sb.append(',').append(parts[i]);
+        }
+        sp.edit().putString(KEY_SEEN, sb.toString()).apply();
+        return true;
     }
 
     @Override
@@ -39,6 +76,9 @@ public class WaiterMessagingService extends FirebaseMessagingService {
         if (!prefs.isNotificationsEnabled()) return;
 
         Map<String, String> data = message.getData();
+        String eventId = data.getOrDefault("eventId", "");
+        if (!markEventIdNew(eventId)) return;
+
         String title = message.getNotification() != null && message.getNotification().getTitle() != null
                 ? message.getNotification().getTitle()
                 : data.getOrDefault("title", "Dera Shanwari Waiter Alert");
@@ -65,6 +105,7 @@ public class WaiterMessagingService extends FirebaseMessagingService {
         Intent openIntent = new Intent(this, MainActivity.class);
         openIntent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         if (!tableId.isEmpty()) openIntent.putExtra("open_table_id", tableId);
+        if (!orderId.isEmpty()) openIntent.putExtra("orderId", orderId);
 
         PendingIntent pi = PendingIntent.getActivity(
                 this,
@@ -97,11 +138,13 @@ public class WaiterMessagingService extends FirebaseMessagingService {
             try {
                 WaiterSessionEntity session = WaiterDatabase.getInstance(this).waiterDao().getSessionSync();
                 if (session == null || !session.active) return;
-                JSONObject payload = new JSONObject();
-                payload.put("token", token);
-                payload.put("portal", "waiter");
-                payload.put("platform", "android");
-                payload.put("email", session.email);
+                SharedPreferences sp = getSharedPreferences(PREF_DEDUPE, MODE_PRIVATE);
+                String deviceId = sp.getString("device_id", "");
+                if (deviceId == null || deviceId.isEmpty()) {
+                    deviceId = "waiter_" + UUID.randomUUID().toString();
+                    sp.edit().putString("device_id", deviceId).apply();
+                }
+                JSONObject payload = buildRegisterPayload(token, deviceId);
                 new ApiClient().post("/api/push/register", payload);
             } catch (Exception ignored) {
             }

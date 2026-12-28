@@ -141,7 +141,7 @@ public final class WhatsAppOrderParser {
             }
             if (lower.startsWith("phone:") || lower.startsWith("mobile:") || lower.startsWith("contact:")) {
                 String val = line.substring(line.indexOf(':') + 1).trim();
-                if (!val.isEmpty()) result.customerPhone = val;
+                if (!val.isEmpty()) result.customerPhone = val.replaceAll("[\\s-]", "");
                 continue;
             }
             if (lower.startsWith("address:") || lower.startsWith("location:") || lower.startsWith("addr:")) {

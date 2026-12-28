@@ -4,6 +4,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
@@ -23,6 +24,9 @@ import java.util.concurrent.Executors;
 
 public class CounterMessagingService extends FirebaseMessagingService {
 
+    private static final String PREF_DEDUPE = "counter_fcm_dedupe";
+    private static final String KEY_SEEN = "seen_event_ids";
+
     @Override
     public void onNewToken(@NonNull String token) {
         super.onNewToken(token);
@@ -30,6 +34,23 @@ public class CounterMessagingService extends FirebaseMessagingService {
         if (app != null && app.getRepository() != null) {
             app.getRepository().registerFcmTokenAsync(token);
         }
+    }
+
+    private synchronized boolean markEventIdNew(String eventId) {
+        if (eventId == null || eventId.trim().isEmpty()) return true;
+        String clean = eventId.trim();
+        SharedPreferences sp = getSharedPreferences(PREF_DEDUPE, MODE_PRIVATE);
+        String raw = sp.getString(KEY_SEEN, "");
+        String[] parts = raw == null || raw.isEmpty() ? new String[0] : raw.split(",");
+        for (String p : parts) {
+            if (clean.equals(p)) return false;
+        }
+        StringBuilder sb = new StringBuilder(clean);
+        for (int i = 0; i < Math.min(parts.length, 49); i++) {
+            sb.append(',').append(parts[i]);
+        }
+        sp.edit().putString(KEY_SEEN, sb.toString()).apply();
+        return true;
     }
 
     @Override
@@ -41,6 +62,9 @@ public class CounterMessagingService extends FirebaseMessagingService {
         }
 
         Map<String, String> data = message.getData();
+        String eventId = data.get("eventId");
+        if (!markEventIdNew(eventId)) return;
+
         String title = message.getNotification() != null && message.getNotification().getTitle() != null
                 ? message.getNotification().getTitle()
                 : (data.get("title") != null ? data.get("title") : "New Dera Shanwari Order");

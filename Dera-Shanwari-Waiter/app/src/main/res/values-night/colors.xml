@@ -1,29 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="brand_primary">#1F8A5B</color>
-    <color name="brand_primary_dark">#0C4A2F</color>
-    <color name="brand_primary_soft">#163326</color>
-    <color name="brand_gold">#E5B342</color>
+    <!-- Unified Dera Shanwari Staff Portal Design System (Dark) -->
+    <color name="brand_primary">#F8FAFC</color>
+    <color name="brand_primary_dark">#0B101B</color>
+    <color name="brand_primary_soft">#1E293B</color>
+    <color name="brand_gold">#EA580C</color>
     <color name="brand_gold_soft">#332812</color>
+    <color name="ds_accent">#EA580C</color>
+    <color name="ds_accent_text">#FDBA74</color>
 
-    <color name="bg_screen">#0B120F</color>
-    <color name="bg_surface">#141F1A</color>
-    <color name="bg_surface_alt">#1C2A24</color>
-    <color name="border_subtle">#2A3D34</color>
+    <color name="bg_screen">#0B101B</color>
+    <color name="bg_surface">#161E2E</color>
+    <color name="bg_surface_alt">#1E293B</color>
+    <color name="border_subtle">#323846</color>
 
-    <color name="text_primary">#F2F6F3</color>
-    <color name="text_secondary">#A6B9AE</color>
-    <color name="text_on_primary">#FFFFFF</color>
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#CBD5E1</color>
+    <color name="text_muted">#94A3B8</color>
+    <color name="text_on_primary">#0F172A</color>
 
-    <color name="status_free">#4ADE80</color>
-    <color name="status_free_bg">#11301E</color>
-    <color name="status_occupied">#FBBF24</color>
-    <color name="status_occupied_bg">#36260A</color>
-    <color name="status_ready">#60A5FA</color>
-    <color name="status_ready_bg">#142847</color>
-    <color name="status_served">#2DD4BF</color>
-    <color name="status_served_bg">#0F2E2B</color>
+    <color name="status_free">#34D399</color>
+    <color name="status_free_bg">#0D2B24</color>
+    <color name="status_occupied">#F87171</color>
+    <color name="status_occupied_bg">#3B1719</color>
+    <color name="status_ready">#FBBF24</color>
+    <color name="status_ready_bg">#3A290B</color>
+    <color name="status_served">#34D399</color>
+    <color name="status_served_bg">#0D2B24</color>
+    <color name="status_reserved">#60A5FA</color>
+    <color name="status_reserved_bg">#172742</color>
     <color name="status_danger">#F87171</color>
-    <color name="status_danger_bg">#3D1515</color>
-    <color name="status_offline_bg">#9A3412</color>
+    <color name="status_danger_bg">#3B1719</color>
+    <color name="status_offline_bg">#3B1719</color>
 </resources>

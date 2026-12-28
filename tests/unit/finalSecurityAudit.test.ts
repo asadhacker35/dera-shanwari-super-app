@@ -414,7 +414,10 @@ describe('Final Security Audit — All 15 Minimum Firestore & Backend Security S
     for (const rules of [ACTIVE_RULES, PROPOSED_RULES]) {
       const tablesBlock = extractBlock(rules, '/tables/{tableId}');
       assert.match(tablesBlock, /resource\.data\.status != 'occupied'/);
-      assert.match(tablesBlock, /request\.resource\.data\.status != 'free'/);
+      assert.match(
+        tablesBlock,
+        /request\.resource\.data\.status != 'free'|!\(request\.resource\.data\.status in \['free', 'available', 'cleaning'\]\)/,
+      );
     }
   });
 
@@ -458,8 +461,13 @@ describe('Final Security Audit — All 15 Minimum Firestore & Backend Security S
       assert.doesNotMatch(ordersBlock, /allow list: if isStaff\(\)/, `${label}: Rider must not list all orders`);
       assert.match(ordersBlock, /allow get:[\s\S]*?\(isRider\(\) && resource\.data\.riderId == request\.auth\.uid\)/);
       assert.match(ordersBlock, /allow list:[\s\S]*?\(isRider\(\) && resource\.data\.riderId == request\.auth\.uid\)/);
-      // Rider cannot create orders
-      assert.equal(ordersBlock.includes('allow create: if isStaff() && !isRider()') || ordersBlock.includes('allow create: if ((isAdmin() || isCounter() || isWaiter())'), true);
+      // Rider cannot create orders (allow create explicitly excludes riders)
+      assert.equal(
+        ordersBlock.includes('allow create: if isStaff() && !isRider()') ||
+          ordersBlock.includes('allow create: if ((isAdmin() || isCounter() || isWaiter())') ||
+          (ordersBlock.includes('allow create: if ((isAdmin() || isCounter())') && !ordersBlock.includes('isRider() && request.resource')),
+        true,
+      );
 
       // Rider cannot read restaurantSettings or settings
       const rsBlock = extractBlock(rules, '/restaurantSettings/{docId}');

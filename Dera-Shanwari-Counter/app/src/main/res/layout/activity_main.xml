@@ -11,80 +11,112 @@
         android:layout_height="match_parent"
         android:orientation="vertical">
 
-        <!-- Compact Top Counter Status & Action Bar -->
+        <!-- Staff Portal White Header with CP Monogram, Connectivity & Sync Pills -->
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="54dp"
-            android:background="@color/brand_primary"
+            android:layout_height="wrap_content"
+            android:background="@color/bg_card"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="10dp">
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="10dp">
 
             <ImageButton
                 android:id="@+id/btnOpenDrawer"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Menu"
                 android:src="@drawable/ic_menu"
-                app:tint="#FFFFFF" />
+                app:tint="@color/text_primary" />
 
             <TextView
-                android:id="@+id/tvToolbarTitle"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
+                android:layout_marginStart="4dp"
+                android:background="@color/brand_primary"
+                android:gravity="center"
+                android:text="CP"
+                android:textColor="@color/brand_on_primary"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="8dp"
                 android:layout_weight="1"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="Counter POS"
-                android:textColor="#FFFFFF"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/tvToolbarTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="Counter POS"
+                    android:textColor="@color/text_primary"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="Cashier &amp; Kitchen Dispatch"
+                    android:textColor="@color/text_muted"
+                    android:textSize="11sp" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/tvConnectivityPill"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:background="@drawable/bg_status_badge"
+                android:background="@color/status_online_bg"
                 android:paddingHorizontal="8dp"
                 android:paddingVertical="4dp"
-                android:text="ONLINE"
+                android:text="● ONLINE"
                 android:textColor="@color/status_online"
-                android:textSize="11sp"
+                android:textSize="10sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/tvPendingOpsPill"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/bg_status_badge"
-                android:paddingHorizontal="8dp"
+                android:layout_marginStart="4dp"
+                android:background="@color/status_pending_bg"
+                android:paddingHorizontal="6dp"
                 android:paddingVertical="4dp"
                 android:text="0 pending"
                 android:textColor="@color/status_pending"
-                android:textSize="11sp"
+                android:textSize="10sp"
                 android:textStyle="bold"
                 android:visibility="gone" />
 
             <ImageButton
                 android:id="@+id/btnTopSync"
-                android:layout_width="38dp"
-                android:layout_height="38dp"
-                android:layout_marginStart="4dp"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginStart="2dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/sync_now"
                 android:src="@drawable/ic_sync"
-                app:tint="#FDE68A" />
+                app:tint="@color/text_primary" />
         </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/border_subtle" />
 
         <!-- Persistent Offline Banner when Disconnected -->
         <TextView
             android:id="@+id/tvOfflineBanner"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="#92400E"
+            android:background="@color/status_offline"
             android:gravity="center"
             android:paddingVertical="5dp"
             android:text="@string/offline_mode_banner"
@@ -100,12 +132,18 @@
             android:layout_height="0dp"
             android:layout_weight="1" />
 
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/border_subtle" />
+
         <!-- Fast-Tap Bottom Navigation for Rush Hour -->
         <com.google.android.material.bottomnavigation.BottomNavigationView
             android:id="@+id/bottomNav"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="@color/bg_card"
+            app:elevation="0dp"
             app:itemIconTint="@color/brand_primary"
             app:itemTextColor="@color/text_primary"
             app:labelVisibilityMode="labeled"

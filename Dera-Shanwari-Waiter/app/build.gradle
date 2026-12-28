@@ -1,6 +1,11 @@
 plugins {
     id 'com.android.application'
-    id 'com.google.gms.google-services'
+}
+
+if (file('google-services.json').exists()) {
+    apply plugin: 'com.google.gms.google-services'
+} else {
+    logger.warn("Dera Shanwari Waiter: app/google-services.json not found. Place Firebase google-services.json in app/ before release builds.")
 }
 
 android {
@@ -46,7 +51,7 @@ android {
 
     testOptions {
         unitTests {
-            includeAndroidResources = false
+            includeAndroidResources = true
             returnDefaultValues = true
         }
     }
@@ -71,6 +76,8 @@ dependencies {
 
     // WorkManager (Reliable Background Synchronization)
     implementation 'androidx.work:work-runtime:2.9.1'
+    implementation 'androidx.concurrent:concurrent-futures:1.2.0'
+    implementation 'com.google.guava:guava:32.1.3-android'
 
     // Networking
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
@@ -87,4 +94,5 @@ dependencies {
     // Unit Tests
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
+    testImplementation 'org.robolectric:robolectric:4.14.1'
 }

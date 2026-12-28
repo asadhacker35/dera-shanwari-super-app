@@ -19,7 +19,8 @@ import com.google.firebase.firestore.PersistentCacheSettings;
 
 public class WaiterApp extends Application {
 
-    public static final String CHANNEL_WAITER_ALERTS = "dera_waiter_alerts";
+    public static final String CHANNEL_WAITER_ALERTS = "dera_waiter_orders_high";
+    public static final String CHANNEL_WAITER_LEGACY = "dera_waiter_alerts";
 
     private static WaiterApp instance;
     private FirebaseFirestore firestore;
@@ -49,10 +50,10 @@ public class WaiterApp extends Application {
                             .build())
                     .build();
             firestore.setFirestoreSettings(settings);
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
             try {
                 firestore = FirebaseFirestore.getInstance();
-            } catch (Exception ignored2) {
+            } catch (Throwable ignored2) {
                 firestore = null;
             }
         }
@@ -85,16 +86,23 @@ public class WaiterApp extends Application {
 
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm == null) return;
+
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_WAITER_ALERTS,
                     "Waiter Kitchen & Table Alerts",
                     NotificationManager.IMPORTANCE_HIGH
             );
             channel.setDescription("Real-time kitchen ready alerts and dine-in table updates for Waiter staff.");
-            NotificationManager nm = getSystemService(NotificationManager.class);
-            if (nm != null) {
-                nm.createNotificationChannel(channel);
-            }
+            nm.createNotificationChannel(channel);
+
+            NotificationChannel legacy = new NotificationChannel(
+                    CHANNEL_WAITER_LEGACY,
+                    "Waiter Alerts (Legacy)",
+                    NotificationManager.IMPORTANCE_HIGH
+            );
+            nm.createNotificationChannel(legacy);
         }
     }
 

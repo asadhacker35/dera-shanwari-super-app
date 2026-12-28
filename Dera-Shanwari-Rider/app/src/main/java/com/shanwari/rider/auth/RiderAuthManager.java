@@ -491,10 +491,12 @@ public final class RiderAuthManager {
         if (fcmToken == null || fcmToken.trim().isEmpty()) return;
         try {
             JSONObject body = new JSONObject();
-            body.put("token", fcmToken.trim());
+            body.put("fcmToken", fcmToken.trim());
             body.put("portal", "rider");
             body.put("role", "rider");
-            body.put("platform", "android");
+            body.put("platform", "android_native");
+            body.put("permissionState", "granted");
+            body.put("enabled", true);
             body.put("deviceId", RiderPrefs.getInstance(appContext).getOrCreateDeviceId());
             body.put("riderId", safeStr(riderId));
             body.put("riderName", safeStr(riderName));
@@ -508,7 +510,8 @@ public final class RiderAuthManager {
         if (token == null || token.isEmpty()) return;
         try {
             JSONObject body = new JSONObject();
-            body.put("token", token);
+            body.put("fcmToken", token);
+            body.put("deviceId", RiderPrefs.getInstance(appContext).getOrCreateDeviceId());
             body.put("portal", "rider");
             ApiClient.getInstance(appContext).postJson("/api/push/unregister", body, true, true);
         } catch (Exception ignored) {

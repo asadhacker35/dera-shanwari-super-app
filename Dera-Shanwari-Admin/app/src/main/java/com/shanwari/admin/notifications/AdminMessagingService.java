@@ -13,20 +13,24 @@ import androidx.core.app.NotificationManagerCompat;
 
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
+import com.shanwari.admin.AdminApp;
 import com.shanwari.admin.R;
 import com.shanwari.admin.activities.MainActivity;
 import com.shanwari.admin.activities.OrderDetailActivity;
 import com.shanwari.admin.auth.AuthSessionManager;
+import com.shanwari.admin.data.local.AdminDatabase;
+import com.shanwari.admin.data.local.AdminNotificationEntity;
 import com.shanwari.admin.services.ApiClient;
 import com.shanwari.admin.utils.PreferencesManager;
 
 import org.json.JSONObject;
 
 import java.util.Map;
+import java.util.UUID;
 
 /**
- * Handles Firebase Cloud Messaging alerts for new orders, cancellations, and rider SOS.
- * Registers refreshed tokens with existing backend POST /api/push/register.
+ * Handles Firebase Cloud Messaging alerts for critical Admin escalations and ops alerts.
+ * Registers refreshed tokens with POST /api/push/register using server-required schema.
  */
 public class AdminMessagingService extends FirebaseMessagingService {
     private static final String TAG = "DeraAdminFCM";
@@ -37,32 +41,44 @@ public class AdminMessagingService extends FirebaseMessagingService {
         registerTokenWithBackend(token);
     }
 
-    public static void registerTokenWithBackend(String token) {
-        if (token == null || token.trim().isEmpty()) return;
-        if (AuthSessionManager.getCurrentUser() == null) return;
+    public static JSONObject buildRegisterPayload(String token, String deviceId) {
         try {
             JSONObject body = new JSONObject();
-            body.put("token", token.trim());
+            body.put("fcmToken", token == null ? "" : token.trim());
+            body.put("deviceId", deviceId == null ? "" : deviceId.trim());
             body.put("portal", "admin");
-            body.put("platform", "android");
-            ApiClient.request(
-                    com.shanwari.admin.AdminApp.getInstance(),
-                    "POST",
-                    "/api/push/register",
-                    body,
-                    true,
-                    new ApiClient.Callback() {
-                        @Override
-                        public void onSuccess(int code, String resp) {
-                            Log.d(TAG, "FCM token registered with backend.");
-                        }
-                        @Override
-                        public void onError(int code, String errorMessage) {
-                            Log.w(TAG, "FCM registration deferred (HTTP " + code + ").");
-                        }
+            body.put("platform", "android_native");
+            body.put("permissionState", "granted");
+            body.put("enabled", true);
+            return body;
+        } catch (Throwable t) {
+            return new JSONObject();
+        }
+    }
+
+    public static void registerTokenWithBackend(String token) {
+        if (token == null || token.trim().isEmpty()) return;
+        AdminApp app = AdminApp.getInstance();
+        if (app == null || AuthSessionManager.getCurrentUser() == null) return;
+        JSONObject body = buildRegisterPayload(token, PreferencesManager.getOrCreateDeviceId(app));
+        ApiClient.request(
+                app,
+                "POST",
+                "/api/push/register",
+                body,
+                true,
+                new ApiClient.Callback() {
+                    @Override
+                    public void onSuccess(int code, String resp) {
+                        Log.d(TAG, "FCM token registered with backend.");
                     }
-            );
-        } catch (Throwable ignored) {}
+
+                    @Override
+                    public void onError(int code, String errorMessage) {
+                        Log.w(TAG, "FCM registration deferred (HTTP " + code + ").");
+                    }
+                }
+        );
     }
 
     @Override
@@ -71,13 +87,32 @@ public class AdminMessagingService extends FirebaseMessagingService {
         if (!PreferencesManager.isNotificationsEnabled(this)) return;
 
         Map<String, String> data = remoteMessage.getData();
+        String eventId = data.getOrDefault("eventId", "");
+        if (!eventId.isEmpty() && !PreferencesManager.markEventIdSeenIfNew(this, eventId)) {
+            return; // Deduplicated
+        }
+
         String title = remoteMessage.getNotification() != null && remoteMessage.getNotification().getTitle() != null
                 ? remoteMessage.getNotification().getTitle()
                 : data.getOrDefault("title", "Dera Shanwari Admin");
         String body = remoteMessage.getNotification() != null && remoteMessage.getNotification().getBody() != null
                 ? remoteMessage.getNotification().getBody()
-                : data.getOrDefault("body", "New restaurant activity");
+                : data.getOrDefault("body", "New critical restaurant alert");
         String orderId = data.getOrDefault("orderId", "");
+        String type = data.getOrDefault("type", "operational_alert");
+
+        AdminDatabase.IO_EXECUTOR.execute(() -> {
+            AdminNotificationEntity entity = new AdminNotificationEntity();
+            entity.id = UUID.randomUUID().toString();
+            entity.eventId = eventId.isEmpty() ? entity.id : eventId;
+            entity.title = title;
+            entity.body = body;
+            entity.orderId = orderId == null ? "" : orderId;
+            entity.type = type == null ? "operational_alert" : type;
+            entity.read = false;
+            entity.createdAtMs = System.currentTimeMillis();
+            AdminDatabase.getInstance(getApplicationContext()).adminDao().insertNotificationIgnore(entity);
+        });
 
         Intent openIntent;
         if (orderId != null && !orderId.isEmpty()) {
@@ -95,10 +130,11 @@ public class AdminMessagingService extends FirebaseMessagingService {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, getString(R.string.notif_channel_orders_id))
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, AdminApp.CHANNEL_ADMIN_OPS_HIGH)
                 .setSmallIcon(R.drawable.ic_notifications)
                 .setContentTitle(title)
                 .setContentText(body)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent);

@@ -319,7 +319,7 @@ describe('Server Push Registry, Deduplication, Revocation & Honest Failure Repor
       };
       assert.equal(newOrderJson.delivered, true);
       assert.equal(newOrderJson.counter.sentCount, 1);
-      assert.equal(newOrderJson.admin.sentCount, 1);
+      assert.equal(newOrderJson.admin.sentCount, 0);
 
       // 6. Status endpoint reports last delivery succeeded
       const statusResp = await fetch(

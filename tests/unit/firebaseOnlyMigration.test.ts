@@ -56,7 +56,7 @@ test('Firebase Auth & RBAC rules remain intact for non-order collections', () =>
 
   assert.match(rootRules, /canReleaseTables\(\)/);
   assert.match(rootRules, /resource\.data\.status != 'occupied'/);
-  assert.match(rootRules, /request\.resource\.data\.status != 'free'/);
+  assert.match(rootRules, /!\(request\.resource\.data\.status in \['free', 'available', 'cleaning'\]\)/);
   assert.match(rootRules, /allow update, delete: if false;/);
   assert.match(rootRules, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;/);
 });

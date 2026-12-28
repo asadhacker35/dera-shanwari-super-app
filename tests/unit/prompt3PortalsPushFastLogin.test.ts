@@ -172,8 +172,8 @@ describe('Prompt 3 v2 — Background push idempotency, reminders, ack stop & rid
     });
     assert.equal(first.eventId, 'push_new_ord_rem_1');
     assert.equal(first.counter.sentCount, 1);
-    assert.equal(first.admin.sentCount, 1);
-    assert.equal(sent.length, 2);
+    assert.equal(first.admin.sentCount, 0);
+    assert.equal(sent.length, 1);
 
     // Duplicate call with same orderId is deduplicated
     const dup = await sendNewOrderPushWithReminders({
@@ -184,8 +184,7 @@ describe('Prompt 3 v2 — Background push idempotency, reminders, ack stop & rid
       reminderDelaysMs: [25, 80],
     });
     assert.equal(dup.counter.deduplicated, true);
-    assert.equal(dup.admin.deduplicated, true);
-    assert.equal(sent.length, 2);
+    assert.equal(sent.length, 1);
 
     // Wait for first reminder only, then acknowledge before second fires
     await new Promise((r) => setTimeout(r, 45));

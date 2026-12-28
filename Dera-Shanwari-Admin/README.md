@@ -70,3 +70,18 @@ Copy the `SHA1` and `SHA-256` values from the `Variant: debug` block into **Fire
 
 ## Build Verification Status
 This project was generated inside a container without Java (`javac`), Gradle, or Android SDK installed. Static XML, resource-reference, class-reference, secret-scan, and ZIP CRC checks were executed, but **Gradle compilation, APK assembly, runtime testing, and SHA-1/SHA-256 extraction were NOT performed in this container** and must be run in Android Studio or a configured CI/local Android SDK environment.
+
+## Staff Portal UI Parity, Offline Sync & FCM Upgrade
+
+- **Design System:** Aligned light and dark color tokens (`res/values/colors.xml`, `res/values-night/colors.xml`), headers, monogram badges, and cards with the original Dera Shanwari Staff Portal (`--ds-*` tokens: `#EEF3FA` canvas, `#FFFFFF` surface, `#0F172A` primary, `#D9480F`/`#E64A19` accent, `#059669` success, `#B45309` warning, `#DC2626` danger, `#2563EB` info).
+- **Offline-First Storage & Sync:** Room Database + WorkManager (`guava:32.1.3-android` + `concurrent-futures`) with persistent local cache, `Idempotency-Key` headers, conflict detection, and cached session restore.
+- **FCM Notifications:** Channel `dera_admin_ops_high`, `POST /api/push/register` payload using `fcmToken`, `deviceId`, `platform: "android_native"`, `permissionState`, and `enabled`, plus client-side `eventId` deduplication.
+- **Build & Test Commands:**
+  ```bash
+  # Place your Firebase-downloaded google-services.json into app/ (see app/google-services.json.example)
+  ./gradlew test
+  ./gradlew assembleDebug
+  ./gradlew assembleRelease
+  ./gradlew signingReport
+  ```
+- **Visual Verification:** Robolectric native graphics screenshot tests live in `PortalUiScreenshotAndParityTest.java` and output PNGs to `app/build/screenshots/`.

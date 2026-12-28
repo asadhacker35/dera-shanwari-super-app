@@ -7,16 +7,17 @@ import com.google.firebase.auth.FirebaseUser;
 import com.google.firebase.firestore.DocumentSnapshot;
 import com.google.firebase.firestore.FirebaseFirestore;
 import com.shanwari.admin.AdminApp;
+import com.shanwari.admin.data.local.AdminDatabase;
+import com.shanwari.admin.data.local.AdminSessionEntity;
 import com.shanwari.admin.services.ApiClient;
 import com.shanwari.admin.services.RolePermissionHelper;
-
-import org.json.JSONObject;
 
 import java.util.Locale;
 
 /**
  * Verifies Admin/Staff authorization using Firebase Auth + Owner email + Firestore authorizedEmails
- * + backend /api/auth/verify-super-admin. Never trusts locally persisted role strings.
+ * + backend /api/auth/verify-super-admin. Caches last verified session in Room strictly for
+ * instant offline launch, and always re-verifies in background when online.
  */
 public final class AuthSessionManager {
     public interface AuthCheckCallback {
@@ -56,10 +57,29 @@ public final class AuthSessionManager {
         }
     }
 
+    /** Instantly checks cached Room session for zero-wait offline launch. */
+    public static void checkCachedSessionAsync(Context context, AuthCheckCallback cb) {
+        AdminDatabase.IO_EXECUTOR.execute(() -> {
+            AdminSessionEntity session = AdminDatabase.getInstance(context).adminDao().getActiveSessionSync();
+            FirebaseUser user = getCurrentUser();
+            if (session != null && session.active && !session.email.isEmpty()) {
+                verifiedUid = session.uid;
+                verifiedEmail = session.email;
+                verifiedRole = session.role;
+                verifiedOwner = session.isOwner;
+                cb.onAuthorized(session.uid, session.email, session.displayName, session.role, session.isOwner);
+            } else if (user != null && user.getEmail() != null) {
+                verifyCurrentSession(context, cb);
+            } else {
+                cb.onUnauthorized("", "Not signed in.");
+            }
+        });
+    }
+
     public static void verifyCurrentSession(Context context, AuthCheckCallback cb) {
         FirebaseUser user = getCurrentUser();
         if (user == null || user.getEmail() == null) {
-            clearCachedState();
+            clearCachedState(context);
             cb.onUnauthorized("", "Not signed in.");
             return;
         }
@@ -69,11 +89,7 @@ public final class AuthSessionManager {
         final String displayName = user.getDisplayName() != null ? user.getDisplayName() : email;
 
         if (RolePermissionHelper.isOwnerEmail(email)) {
-            verifiedUid = uid;
-            verifiedEmail = email;
-            verifiedOwner = true;
-            verifiedRole = "owner";
-            // Confirm with backend silently when online (never blocks Owner from viewing cached data)
+            persistSession(context, uid, email, displayName, "owner", true);
             ApiClient.request(context, "GET", "/api/auth/verify-super-admin", null, true, new ApiClient.Callback() {
                 @Override
                 public void onSuccess(int code, String body) {}
@@ -84,10 +100,8 @@ public final class AuthSessionManager {
             return;
         }
 
-        // Check authorizedEmails on the explicit named Firestore database
         FirebaseFirestore db = AdminApp.getInstance().getFirestore();
         if (db == null) {
-            clearCachedState();
             cb.onUnauthorized(email, "Firebase configuration is incomplete.");
             return;
         }
@@ -95,23 +109,35 @@ public final class AuthSessionManager {
         db.collection("authorizedEmails")
                 .document(email)
                 .get()
-                .addOnSuccessListener(doc -> evaluateStaffDocument(doc, uid, email, displayName, cb))
+                .addOnSuccessListener(doc -> evaluateStaffDocument(context, doc, uid, email, displayName, cb))
                 .addOnFailureListener(e -> {
-                    clearCachedState();
-                    cb.onUnauthorized(email, "Unable to verify staff authorization.");
+                    // On offline/network failure, keep previously verified cached session
+                    AdminDatabase.IO_EXECUTOR.execute(() -> {
+                        AdminSessionEntity cached = AdminDatabase.getInstance(context).adminDao().getActiveSessionSync();
+                        if (cached != null && cached.active && email.equalsIgnoreCase(cached.email)) {
+                            verifiedUid = cached.uid;
+                            verifiedEmail = cached.email;
+                            verifiedRole = cached.role;
+                            verifiedOwner = cached.isOwner;
+                            cb.onAuthorized(cached.uid, cached.email, cached.displayName, cached.role, cached.isOwner);
+                        } else {
+                            clearCachedState(context);
+                            cb.onUnauthorized(email, "Unable to verify staff authorization.");
+                        }
+                    });
                 });
     }
 
-    private static void evaluateStaffDocument(DocumentSnapshot doc, String uid, String email, String displayName, AuthCheckCallback cb) {
+    private static void evaluateStaffDocument(Context context, DocumentSnapshot doc, String uid, String email, String displayName, AuthCheckCallback cb) {
         if (doc == null || !doc.exists()) {
-            clearCachedState();
+            clearCachedState(context);
             cb.onUnauthorized(email, "Account is not authorized for Dera Shanwari Admin.");
             return;
         }
         Boolean active = doc.getBoolean("active");
         String status = doc.getString("status");
         if (active == null || !active || (status != null && !status.isEmpty() && !"active".equalsIgnoreCase(status))) {
-            clearCachedState();
+            clearCachedState(context);
             cb.onUnauthorized(email, "Staff account is inactive or pending approval.");
             return;
         }
@@ -123,19 +149,35 @@ public final class AuthSessionManager {
                 || resolvedRole.equals("manager")
                 || resolvedRole.equals("accountant");
         if (!allowed) {
-            clearCachedState();
+            clearCachedState(context);
             cb.onUnauthorized(email, "Role '" + resolvedRole + "' does not have Admin console access.");
             return;
         }
+        boolean isOwner = resolvedRole.equals("owner") || resolvedRole.equals("super_admin");
+        persistSession(context, uid, email, displayName, resolvedRole, isOwner);
+        cb.onAuthorized(uid, email, displayName, resolvedRole, isOwner);
+    }
+
+    private static void persistSession(Context context, String uid, String email, String displayName, String role, boolean isOwner) {
         verifiedUid = uid;
         verifiedEmail = email;
-        verifiedOwner = resolvedRole.equals("owner") || resolvedRole.equals("super_admin");
-        verifiedRole = resolvedRole;
-        cb.onAuthorized(uid, email, displayName, resolvedRole, verifiedOwner);
+        verifiedOwner = isOwner;
+        verifiedRole = role;
+        AdminDatabase.IO_EXECUTOR.execute(() -> {
+            AdminSessionEntity entity = new AdminSessionEntity();
+            entity.uid = uid;
+            entity.email = email;
+            entity.displayName = displayName;
+            entity.role = role;
+            entity.isOwner = isOwner;
+            entity.active = true;
+            entity.verifiedAtMs = System.currentTimeMillis();
+            AdminDatabase.getInstance(context).adminDao().upsertSession(entity);
+        });
     }
 
     public static void signOut(Context context) {
-        clearCachedState();
+        clearCachedState(context);
         try {
             if (AdminApp.getInstance().isFirebaseReady()) {
                 FirebaseAuth.getInstance().signOut();
@@ -148,5 +190,12 @@ public final class AuthSessionManager {
         verifiedRole = "";
         verifiedUid = "";
         verifiedEmail = "";
+    }
+
+    public static void clearCachedState(Context context) {
+        clearCachedState();
+        if (context != null) {
+            AdminDatabase.IO_EXECUTOR.execute(() -> AdminDatabase.getInstance(context).adminDao().clearSessions());
+        }
     }
 }
