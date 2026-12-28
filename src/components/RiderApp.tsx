@@ -1075,6 +1075,13 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       setLocationMode(mode === 'live_tracking' ? 'live_tracking' : 'single_snapshot');
 
       try {
+        const activeOrderIds = activeAssignmentsRef.current
+          .map((a) => String(a.orderId || '').trim())
+          .filter(Boolean);
+        const riderDisplayName = effectiveProfile?.name || user?.displayName || 'Rider';
+        const riderPhoneVal = effectiveProfile?.phone || '';
+        const riderLocationMapUrl = buildGoogleMapsUrl(lat, lng);
+
         if (isPhoneMode && phoneSession) {
           const gpsRes = await fetch('/api/rider/phone/online', {
             method: 'POST',
@@ -1082,7 +1089,12 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               'Content-Type': 'application/json',
               Authorization: `Bearer ${phoneSession.token}`,
             },
-            body: JSON.stringify({lat, lng, accuracy: roundedAccuracy}),
+            body: JSON.stringify({
+              lat,
+              lng,
+              accuracy: roundedAccuracy,
+              orderIds: activeOrderIds,
+            }),
           });
           if (!gpsRes.ok) {
             const errData = (await gpsRes.json().catch(() => ({}))) as {error?: string};
@@ -1103,13 +1115,25 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           },
           {merge: true},
         );
-        const activeOrderId = activeAssignmentsRef.current[0]?.orderId;
-        if (activeOrderId) {
-          await setDoc(
-            doc(db, 'publicOrderTracking', activeOrderId),
-            {deliveryLat: lat, deliveryLng: lng, updatedAt: nowIso},
-            {merge: true},
-          ).catch(() => {});
+        if (activeOrderIds.length > 0) {
+          await Promise.allSettled(
+            activeOrderIds.map((oid) =>
+              setDoc(
+                doc(db, 'publicOrderTracking', oid),
+                {
+                  riderId: targetId,
+                  riderName: riderDisplayName,
+                  ...(riderPhoneVal ? {riderPhone: riderPhoneVal} : {}),
+                  riderLat: lat,
+                  riderLng: lng,
+                  riderLocationUpdatedAt: nowIso,
+                  riderLocationMapUrl,
+                  updatedAt: nowIso,
+                },
+                {merge: true},
+              ),
+            ),
+          );
         }
         const idToken = await user.getIdToken().catch(() => null);
         if (idToken) {
@@ -1124,8 +1148,9 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               lat,
               lng,
               status: effectiveProfile?.status || 'approved',
-              riderName: effectiveProfile?.name || user.displayName || 'Rider',
-              riderPhone: effectiveProfile?.phone || '',
+              riderName: riderDisplayName,
+              riderPhone: riderPhoneVal,
+              orderIds: activeOrderIds,
             }),
           }).catch(() => {});
         }
@@ -1588,6 +1613,25 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       );
       setDeliveringTarget(null);
       setFailingTarget(null);
+      if (nextStatus === 'accepted' || nextStatus === 'picked_up') {
+        void requestCurrentLocation({
+          enableHighAccuracy: true,
+          timeout: 10_000,
+          maximumAge: 15_000,
+          mode: 'live_tracking',
+        }).then((loc) => {
+          if (loc.ok) {
+            void pushLiveGpsCoords(
+              loc.location.lat,
+              loc.location.lng,
+              loc.location.accuracy,
+              true,
+              'live_tracking',
+              loc.location.timestamp,
+            );
+          }
+        });
+      }
       showToast(
         'success',
         nextStatus === 'delivered'
@@ -1629,6 +1673,25 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     );
     showToast('success', 'Order accepted! Customer phone, address & GPS navigation unlocked.');
     setBusyAction(null);
+
+    // Push a fresh GPS fix immediately so the customer can see the rider's live pin
+    void requestCurrentLocation({
+      enableHighAccuracy: true,
+      timeout: 10_000,
+      maximumAge: 15_000,
+      mode: 'live_tracking',
+    }).then((loc) => {
+      if (loc.ok) {
+        void pushLiveGpsCoords(
+          loc.location.lat,
+          loc.location.lng,
+          loc.location.accuracy,
+          true,
+          'live_tracking',
+          loc.location.timestamp,
+        );
+      }
+    });
 
     void (async () => {
       try {

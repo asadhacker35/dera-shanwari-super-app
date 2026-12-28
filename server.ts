@@ -73,6 +73,7 @@ import {
   listSupabasePrintJobsForUi,
   listSupabaseRiderAssignmentsForUi,
   nextSupabaseDailyOrderSequence,
+  syncActiveRiderGpsToSupabaseOrders,
   upsertSupabaseOrderFromUiRecord,
   upsertSupabasePrintJobFromUi,
   upsertSupabaseRiderAssignmentFromUi,
@@ -5018,21 +5019,89 @@ app.post('/api/rider/phone/online', async (req: Request, res: Response) => {
     if (typeof req.body?.isOnline === 'boolean') patch.isOnline = req.body.isOnline;
     if (typeof req.body?.lat === 'number' && Number.isFinite(req.body.lat)) patch.lastLat = req.body.lat;
     if (typeof req.body?.lng === 'number' && Number.isFinite(req.body.lng)) patch.lastLng = req.body.lng;
+    if (
+      typeof req.body?.lat === 'number' &&
+      Number.isFinite(req.body.lat) &&
+      typeof req.body?.lng === 'number' &&
+      Number.isFinite(req.body.lng)
+    ) {
+      patch.lastLocationAt = nowIso;
+    }
     if (typeof req.body?.accuracy === 'number' && Number.isFinite(req.body.accuracy)) {
       patch.locationAccuracyMeters = req.body.accuracy;
     }
     await riderRef.set(patch, {merge: true});
     const rData = (snap.data() || {}) as Record<string, unknown>;
+    const resolvedName = typeof rData.name === 'string' && rData.name.trim() ? rData.name.trim() : 'Rider';
+    const resolvedPhone =
+      typeof rData.phone === 'string' && rData.phone.trim() ? rData.phone.trim() : null;
+    const gpsLat = typeof patch.lastLat === 'number' ? patch.lastLat : null;
+    const gpsLng = typeof patch.lastLng === 'number' ? patch.lastLng : null;
+    const bodyOrderIds = Array.isArray(req.body?.orderIds)
+      ? req.body.orderIds.map((id: unknown) => String(id || '').trim()).filter(Boolean)
+      : [];
+
     await syncRiderAvailabilityToSupabase({
       riderUid: verified.riderId,
-      riderName: typeof rData.name === 'string' ? rData.name : 'Rider',
-      riderPhone: typeof rData.phone === 'string' ? rData.phone : null,
+      riderName: resolvedName,
+      riderPhone: resolvedPhone,
       status: String(rData.status || 'approved'),
       isOnline: typeof patch.isOnline === 'boolean' ? patch.isOnline : Boolean(rData.isOnline),
-      lastLat: typeof patch.lastLat === 'number' ? patch.lastLat : typeof rData.lastLat === 'number' ? rData.lastLat : null,
-      lastLng: typeof patch.lastLng === 'number' ? patch.lastLng : typeof rData.lastLng === 'number' ? rData.lastLng : null,
+      lastLat: gpsLat !== null ? gpsLat : typeof rData.lastLat === 'number' ? rData.lastLat : null,
+      lastLng: gpsLng !== null ? gpsLng : typeof rData.lastLng === 'number' ? rData.lastLng : null,
       deliveryZones: Array.isArray(rData.deliveryZones) ? rData.deliveryZones.map(String) : [],
     }).catch(() => {});
+
+    if (gpsLat !== null && gpsLng !== null) {
+      const riderLocationMapUrl = `https://www.google.com/maps?q=${gpsLat},${gpsLng}`;
+      void syncActiveRiderGpsToSupabaseOrders({
+        riderUid: verified.riderId,
+        riderName: resolvedName,
+        riderPhone: resolvedPhone,
+        lat: gpsLat,
+        lng: gpsLng,
+        updatedAt: nowIso,
+        orderIds: bodyOrderIds,
+      }).catch(() => {});
+      void (async () => {
+        try {
+          const targetOrderIds = new Set<string>(bodyOrderIds);
+          const activeSnap = await adminDb
+            .collection('riderAssignments')
+            .where('riderId', '==', verified.riderId)
+            .where('status', 'in', ['assigned', 'accepted', 'picked_up', 'arrived_customer'])
+            .limit(15)
+            .get();
+          activeSnap.forEach((d) => {
+            const oid = String(d.data()?.orderId || '').trim();
+            if (oid) targetOrderIds.add(oid);
+          });
+          await Promise.allSettled(
+            Array.from(targetOrderIds).map((oid) =>
+              adminDb
+                .collection('publicOrderTracking')
+                .doc(oid)
+                .set(
+                  {
+                    riderId: verified.riderId,
+                    riderName: resolvedName,
+                    ...(resolvedPhone ? {riderPhone: resolvedPhone} : {}),
+                    riderLat: gpsLat,
+                    riderLng: gpsLng,
+                    riderLocationUpdatedAt: nowIso,
+                    riderLocationMapUrl,
+                    updatedAt: nowIso,
+                  },
+                  {merge: true},
+                ),
+            ),
+          );
+        } catch {
+          // non-fatal
+        }
+      })();
+    }
+
     if (patch.isOnline === true) {
       void runOnlineAutomationCycle({reason: 'phone_rider_online', adminDb}).catch(() => {});
     }
@@ -5200,7 +5269,51 @@ app.get('/api/sql/orders/:id/tracking', async (req: Request, res: Response) => {
       res.status(404).json({ok: false, error: 'Order tracking not found.'});
       return;
     }
-    res.json({ok: true, tracking});
+    const enriched: Record<string, unknown> = {...tracking};
+    const stLower = String(enriched.status || '').toLowerCase();
+    const isDone = stLower === 'delivered' || stLower === 'completed' || stLower === 'cancelled';
+    const hasRider = Boolean(enriched.riderId || enriched.riderName);
+    if (hasRider && enriched.automationException === 'NO_AVAILABLE_RIDER') {
+      delete enriched.automationException;
+    }
+    if (!isDone && hasRider && (!enriched.riderPhone || enriched.riderLat == null || enriched.riderLng == null)) {
+      const adminDb = getAdminFirestoreInstance();
+      if (adminDb) {
+        try {
+          const potSnap = await adminDb.collection('publicOrderTracking').doc(orderId).get();
+          if (potSnap.exists) {
+            const pData = (potSnap.data() || {}) as Record<string, unknown>;
+            if (!enriched.riderId && pData.riderId) enriched.riderId = pData.riderId;
+            if (!enriched.riderPhone && pData.riderPhone) enriched.riderPhone = pData.riderPhone;
+            if (enriched.riderLat == null && typeof pData.riderLat === 'number') enriched.riderLat = pData.riderLat;
+            if (enriched.riderLng == null && typeof pData.riderLng === 'number') enriched.riderLng = pData.riderLng;
+            if (!enriched.riderLocationUpdatedAt && pData.riderLocationUpdatedAt) {
+              enriched.riderLocationUpdatedAt = pData.riderLocationUpdatedAt;
+            }
+          }
+          const rUid = String(enriched.riderId || '').trim();
+          if (rUid && (!enriched.riderPhone || enriched.riderLat == null || enriched.riderLng == null)) {
+            let rSnap = await adminDb.collection('riders').doc(rUid).get();
+            if (!rSnap.exists) {
+              const q = await adminDb.collection('riders').where('uid', '==', rUid).limit(1).get();
+              if (!q.empty) rSnap = q.docs[0];
+            }
+            if (rSnap.exists) {
+              const rData = (rSnap.data() || {}) as Record<string, unknown>;
+              if (!enriched.riderPhone && rData.phone) enriched.riderPhone = rData.phone;
+              if (enriched.riderLat == null && typeof rData.lastLat === 'number') enriched.riderLat = rData.lastLat;
+              if (enriched.riderLng == null && typeof rData.lastLng === 'number') enriched.riderLng = rData.lastLng;
+              if (!enriched.riderLocationUpdatedAt && (rData.lastLocationAt || rData.lastSeenAt)) {
+                enriched.riderLocationUpdatedAt = rData.lastLocationAt || rData.lastSeenAt;
+              }
+            }
+          }
+        } catch {
+          // non-fatal enrichment failure
+        }
+      }
+    }
+    res.json({ok: true, tracking: enriched});
   } catch (error) {
     console.error('SQL tracking fetch failed:', error);
     res.status(500).json({ok: false, error: 'Failed to load order tracking.'});
@@ -5929,19 +6042,64 @@ app.post('/api/automation/riders/heartbeat', requireAuth, async (req: AuthReques
         ? body.riderUid.trim()
         : req.user!.uid;
 
+    const hbLat = typeof body.lat === 'number' && Number.isFinite(body.lat) ? body.lat : null;
+    const hbLng = typeof body.lng === 'number' && Number.isFinite(body.lng) ? body.lng : null;
+    const hbName =
+      typeof body.riderName === 'string' && body.riderName.trim()
+        ? body.riderName.trim()
+        : req.user?.name || req.user?.email || 'Rider';
+    const hbPhone = typeof body.riderPhone === 'string' && body.riderPhone.trim() ? body.riderPhone.trim() : null;
+    const hbOrderIds = Array.isArray(body.orderIds)
+      ? body.orderIds.map((id) => String(id || '').trim()).filter(Boolean)
+      : [];
+    const nowIso = new Date().toISOString();
+
     await syncRiderAvailabilityToSupabase({
       riderUid: targetRiderUid,
-      riderName:
-        typeof body.riderName === 'string' && body.riderName.trim()
-          ? body.riderName.trim()
-          : req.user?.name || req.user?.email || 'Rider',
-      riderPhone: typeof body.riderPhone === 'string' ? body.riderPhone : null,
+      riderName: hbName,
+      riderPhone: hbPhone,
       status: typeof body.status === 'string' ? body.status : 'approved',
       isOnline: Boolean(body.isOnline),
-      lastLat: typeof body.lat === 'number' && Number.isFinite(body.lat) ? body.lat : null,
-      lastLng: typeof body.lng === 'number' && Number.isFinite(body.lng) ? body.lng : null,
+      lastLat: hbLat,
+      lastLng: hbLng,
       deliveryZones: Array.isArray(body.deliveryZones) ? body.deliveryZones.map(String) : undefined,
     });
+
+    if (hbLat !== null && hbLng !== null) {
+      void syncActiveRiderGpsToSupabaseOrders({
+        riderUid: targetRiderUid,
+        riderName: hbName,
+        riderPhone: hbPhone,
+        lat: hbLat,
+        lng: hbLng,
+        updatedAt: nowIso,
+        orderIds: hbOrderIds,
+      }).catch(() => {});
+      const adminDb = getAdminFirestoreInstance();
+      if (adminDb && hbOrderIds.length > 0) {
+        const riderLocationMapUrl = `https://www.google.com/maps?q=${hbLat},${hbLng}`;
+        void Promise.allSettled(
+          hbOrderIds.map((oid) =>
+            adminDb
+              .collection('publicOrderTracking')
+              .doc(oid)
+              .set(
+                {
+                  riderId: targetRiderUid,
+                  riderName: hbName,
+                  ...(hbPhone ? {riderPhone: hbPhone} : {}),
+                  riderLat: hbLat,
+                  riderLng: hbLng,
+                  riderLocationUpdatedAt: nowIso,
+                  riderLocationMapUrl,
+                  updatedAt: nowIso,
+                },
+                {merge: true},
+              ),
+          ),
+        );
+      }
+    }
 
     if (body.isOnline === true) {
       void runOnlineAutomationCycle({

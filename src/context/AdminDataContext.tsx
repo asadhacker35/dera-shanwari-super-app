@@ -5306,6 +5306,16 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         : undefined;
       const previousRiderEmail = previousRiderObj?.email || '';
 
+      const riderLocTimestamp = rider.lastLocationAt || rider.lastSeenAt;
+      const riderHasCoords =
+        typeof rider.lastLat === 'number' &&
+        Number.isFinite(rider.lastLat) &&
+        typeof rider.lastLng === 'number' &&
+        Number.isFinite(rider.lastLng);
+      const riderLocationMapUrl = riderHasCoords
+        ? `https://www.google.com/maps?q=${rider.lastLat},${rider.lastLng}`
+        : undefined;
+
       const assignmentPayload: RiderAssignment = {
         id: assignId,
         orderId: orderDocId,
@@ -5321,9 +5331,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         deliveryLng: order.deliveryLng,
         deliveryInstructions: order.deliveryInstructions,
         itemsSummary,
-        riderLat: rider.lastLat,
-        riderLng: rider.lastLng,
-        riderLocationUpdatedAt: rider.lastSeenAt,
+        riderLat: riderHasCoords ? rider.lastLat : undefined,
+        riderLng: riderHasCoords ? rider.lastLng : undefined,
+        riderLocationUpdatedAt: riderHasCoords ? riderLocTimestamp : undefined,
         paymentMethod: order.paymentMethod,
         paymentStatus: order.paymentStatus === 'refunded' ? 'unpaid' : order.paymentStatus,
         totalPkr: order.totalPkr,
@@ -5337,6 +5347,11 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         riderId: targetRiderUid,
         riderName: rider.name,
         riderPhone: rider.phone,
+        riderLat: riderHasCoords ? rider.lastLat : undefined,
+        riderLng: riderHasCoords ? rider.lastLng : undefined,
+        riderLocationUpdatedAt: riderHasCoords ? riderLocTimestamp : undefined,
+        riderLocationMapUrl,
+        automationException: '',
         status: nextStatus,
         operationalState: 'ASSIGNED_TO_RIDER',
         paymentState: isOnlinePaid
@@ -5454,9 +5469,11 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                   riderId: targetRiderUid,
                   riderName: rider.name,
                   riderPhone: rider.phone,
-                  riderLat: rider.lastLat,
-                  riderLng: rider.lastLng,
-                  riderLocationUpdatedAt: rider.lastSeenAt,
+                  riderLat: riderHasCoords ? rider.lastLat : undefined,
+                  riderLng: riderHasCoords ? rider.lastLng : undefined,
+                  riderLocationUpdatedAt: riderHasCoords ? riderLocTimestamp : undefined,
+                  riderLocationMapUrl,
+                  automationException: '',
                   deliveryLat: liveOrderForPush.deliveryLat,
                   deliveryLng: liveOrderForPush.deliveryLng,
                   updatedAt: nowIso,

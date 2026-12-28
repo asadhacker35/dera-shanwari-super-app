@@ -458,6 +458,19 @@ export function mapSupabaseOrderToUiRecord(row: Record<string, unknown>): Record
     riderId: row.assigned_rider_uid ?? metadata.riderId,
     riderName: row.assigned_rider_name ?? metadata.riderName,
     riderPhone: row.assigned_rider_phone ?? metadata.riderPhone,
+    deliveryLat: toFiniteCoord(row.delivery_lat ?? metadata.deliveryLat),
+    deliveryLng: toFiniteCoord(row.delivery_lng ?? metadata.deliveryLng),
+    locationMapUrl: row.location_map_url ?? metadata.locationMapUrl,
+    riderLat: toFiniteCoord(metadata.riderLat),
+    riderLng: toFiniteCoord(metadata.riderLng),
+    riderLocationUpdatedAt:
+      typeof metadata.riderLocationUpdatedAt === 'string' && metadata.riderLocationUpdatedAt.trim()
+        ? metadata.riderLocationUpdatedAt.trim()
+        : undefined,
+    riderLocationMapUrl:
+      typeof metadata.riderLocationMapUrl === 'string' && metadata.riderLocationMapUrl.trim()
+        ? metadata.riderLocationMapUrl.trim()
+        : undefined,
     subtotalPkr: Number(row.subtotal_pkr ?? metadata.subtotalPkr ?? 0),
     discountPkr: Number(row.discount_pkr ?? metadata.discountPkr ?? 0),
     taxPkr: Number(row.tax_pkr ?? metadata.taxPkr ?? 0),
@@ -473,6 +486,16 @@ export function mapSupabaseOrderToUiRecord(row: Record<string, unknown>): Record
     updatedAt: row.updated_at ?? metadata.updatedAt,
     pendingSync: false,
   };
+}
+
+function toFiniteCoord(value: unknown): number | undefined {
+  const num =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim() !== ''
+        ? Number(value)
+        : NaN;
+  return Number.isFinite(num) && Math.abs(num) <= 180 ? num : undefined;
 }
 
 const VALID_LEGACY_ORDER_SOURCES = new Set([
@@ -997,6 +1020,97 @@ export async function addSupabaseOrderEvent(
 export async function getSupabasePublicOrderTracking(orderId: string): Promise<Record<string, unknown> | null> {
   const ui = await getSupabaseOrderForUi(orderId);
   if (!ui) return null;
+
+  let riderId = String(ui.riderId || '').trim() || undefined;
+  let riderName = String(ui.riderName || '').trim() || undefined;
+  let riderPhone = String(ui.riderPhone || '').trim() || undefined;
+  let riderLat = toFiniteCoord(ui.riderLat);
+  let riderLng = toFiniteCoord(ui.riderLng);
+  let riderLocationUpdatedAt =
+    typeof ui.riderLocationUpdatedAt === 'string' && ui.riderLocationUpdatedAt.trim()
+      ? ui.riderLocationUpdatedAt.trim()
+      : undefined;
+  const deliveryLat = toFiniteCoord(ui.deliveryLat);
+  const deliveryLng = toFiniteCoord(ui.deliveryLng);
+
+  const statusLower = String(ui.status || '').toLowerCase();
+  const isFinished =
+    statusLower === 'delivered' || statusLower === 'completed' || statusLower === 'cancelled';
+
+  const sb = getSupabaseAdmin();
+  if (sb && !isFinished && (riderId || riderName)) {
+    try {
+      // Backfill rider identity/phone from rider_assignments if missing on order row
+      if (!riderId || !riderPhone || !riderName) {
+        const orderRow = await findSupabaseOrderRow(orderId);
+        if (orderRow?.id) {
+          const { data: assignRow } = await sb
+            .from('rider_assignments')
+            .select('rider_firebase_uid, rider_name, rider_phone, status, assigned_at')
+            .eq('order_id', orderRow.id)
+            .in('status', ['assigned', 'accepted', 'picked_up'])
+            .order('assigned_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          if (assignRow) {
+            if (!riderId && assignRow.rider_firebase_uid) {
+              riderId = String(assignRow.rider_firebase_uid).trim() || undefined;
+            }
+            if (!riderName && assignRow.rider_name) {
+              riderName = String(assignRow.rider_name).trim() || undefined;
+            }
+            if (!riderPhone && assignRow.rider_phone) {
+              riderPhone = String(assignRow.rider_phone).trim() || undefined;
+            }
+          }
+        }
+      }
+
+      // Enrich phone & freshest live GPS from rider_availability
+      if (riderId) {
+        const { data: raRow } = await sb
+          .from('rider_availability')
+          .select('rider_name, rider_phone, last_lat, last_lng, last_seen_at, updated_at')
+          .eq('firebase_uid', riderId)
+          .maybeSingle();
+        if (raRow) {
+          if (!riderName && raRow.rider_name) {
+            riderName = String(raRow.rider_name).trim() || undefined;
+          }
+          if (!riderPhone && raRow.rider_phone) {
+            riderPhone = String(raRow.rider_phone).trim() || undefined;
+          }
+          const raLat = toFiniteCoord(raRow.last_lat);
+          const raLng = toFiniteCoord(raRow.last_lng);
+          const raUpdatedAt = String(raRow.last_seen_at || raRow.updated_at || '').trim() || undefined;
+          if (raLat !== undefined && raLng !== undefined) {
+            const currentTs = riderLocationUpdatedAt ? Date.parse(riderLocationUpdatedAt) : 0;
+            const raTs = raUpdatedAt ? Date.parse(raUpdatedAt) : 0;
+            if (riderLat === undefined || riderLng === undefined || raTs >= currentTs) {
+              riderLat = raLat;
+              riderLng = raLng;
+              riderLocationUpdatedAt = raUpdatedAt || riderLocationUpdatedAt;
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: keep base order tracking data if enrichment table unavailable
+    }
+  }
+
+  const riderLocationMapUrl =
+    riderLat !== undefined && riderLng !== undefined
+      ? `https://www.google.com/maps?q=${riderLat},${riderLng}`
+      : typeof ui.riderLocationMapUrl === 'string'
+        ? ui.riderLocationMapUrl
+        : undefined;
+
+  // Never show stale NO_AVAILABLE_RIDER warning once a rider is assigned
+  const rawException = ui.automationException ? String(ui.automationException) : undefined;
+  const automationException =
+    rawException === 'NO_AVAILABLE_RIDER' && (riderId || riderName) ? undefined : rawException;
+
   return {
     id: ui.id,
     orderId: ui.id,
@@ -1012,12 +1126,19 @@ export async function getSupabasePublicOrderTracking(orderId: string): Promise<R
     prepStartedAt: ui.prepStartedAt,
     prepReadyAt: ui.prepReadyAt,
     prepExtendedMinutes: ui.prepExtendedMinutes,
-    automationException: ui.automationException,
+    automationException,
     customerName: ui.customerName,
     tableLabel: ui.tableLabel,
-    riderId: ui.riderId,
-    riderName: ui.riderName,
-    riderPhone: ui.riderPhone,
+    riderId,
+    riderName,
+    riderPhone,
+    riderLat: !isFinished ? riderLat : undefined,
+    riderLng: !isFinished ? riderLng : undefined,
+    riderLocationUpdatedAt: !isFinished ? riderLocationUpdatedAt : undefined,
+    riderLocationMapUrl: !isFinished ? riderLocationMapUrl : undefined,
+    deliveryLat,
+    deliveryLng,
+    locationMapUrl: ui.locationMapUrl,
     subtotalPkr: ui.subtotalPkr,
     deliveryFeePkr: ui.deliveryFeePkr,
     taxPkr: ui.taxPkr,
@@ -1032,6 +1153,82 @@ export async function getSupabasePublicOrderTracking(orderId: string): Promise<R
     createdAt: ui.createdAt,
     updatedAt: ui.updatedAt,
   };
+}
+
+export async function syncActiveRiderGpsToSupabaseOrders(params: {
+  riderUid: string;
+  riderName?: string | null;
+  riderPhone?: string | null;
+  lat: number;
+  lng: number;
+  updatedAt?: string;
+  orderIds?: string[];
+}): Promise<number> {
+  const sb = getSupabaseAdmin();
+  if (!sb) return 0;
+  const riderUid = String(params.riderUid || '').trim();
+  const lat = toFiniteCoord(params.lat);
+  const lng = toFiniteCoord(params.lng);
+  if (!riderUid || lat === undefined || lng === undefined) return 0;
+
+  const updatedAt = params.updatedAt || new Date().toISOString();
+  const riderLocationMapUrl = `https://www.google.com/maps?q=${lat},${lng}`;
+  const cleanPhone = params.riderPhone ? String(params.riderPhone).trim().slice(0, 40) : '';
+  const cleanName = params.riderName ? String(params.riderName).trim().slice(0, 120) : '';
+
+  try {
+    const targetIds = new Set<string>(
+      Array.isArray(params.orderIds) ? params.orderIds.map((id) => String(id || '').trim()).filter(Boolean) : [],
+    );
+    const { data: activeRows } = await sb
+      .from('orders')
+      .select('id, external_id, assigned_rider_uid, assigned_rider_name, assigned_rider_phone, status, metadata')
+      .eq('assigned_rider_uid', riderUid)
+      .not('status', 'in', '(delivered,completed,cancelled)')
+      .limit(20);
+
+    const rowsToUpdate = new Map<string, Record<string, unknown>>();
+    for (const r of (activeRows || []) as Array<Record<string, unknown>>) {
+      if (r.id) rowsToUpdate.set(String(r.id), r);
+    }
+
+    for (const extId of targetIds) {
+      const found = await findSupabaseOrderRow(extId);
+      if (found?.id) {
+        const st = String(found.status || '').toLowerCase();
+        if (!['delivered', 'completed', 'cancelled'].includes(st)) {
+          rowsToUpdate.set(String(found.id), found);
+        }
+      }
+    }
+
+    let updatedCount = 0;
+    for (const [rowId, row] of rowsToUpdate.entries()) {
+      const prevMeta =
+        row.metadata && typeof row.metadata === 'object' ? (row.metadata as Record<string, unknown>) : {};
+      const nextMeta: Record<string, unknown> = {
+        ...prevMeta,
+        riderId: row.assigned_rider_uid || riderUid,
+        riderName: cleanName || row.assigned_rider_name || prevMeta.riderName,
+        ...(cleanPhone ? { riderPhone: cleanPhone } : {}),
+        riderLat: lat,
+        riderLng: lng,
+        riderLocationUpdatedAt: updatedAt,
+        riderLocationMapUrl,
+      };
+      const patch: Record<string, unknown> = {
+        metadata: nextMeta,
+        updated_at: updatedAt,
+      };
+      if (cleanPhone && !row.assigned_rider_phone) patch.assigned_rider_phone = cleanPhone;
+      if (cleanName && !row.assigned_rider_name) patch.assigned_rider_name = cleanName;
+      const { error } = await sb.from('orders').update(patch).eq('id', rowId);
+      if (!error) updatedCount += 1;
+    }
+    return updatedCount;
+  } catch {
+    return 0;
+  }
 }
 
 export async function listSupabaseRiderAssignmentsForUi(riderId?: string): Promise<Record<string, unknown>[]> {

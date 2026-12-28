@@ -21,6 +21,7 @@ import {
   Copy,
   Crosshair,
   Edit3,
+  ExternalLink,
   Flame,
   Heart,
   Home,
@@ -1050,16 +1051,52 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
     const applyTrackingUpdate = (data: PublicOrderTracking) => {
       if (cancelled) return;
       const prev = prevTrackingRef.current;
-      prevTrackingRef.current = data;
-      setLiveTracking(data);
+      const isSameRider =
+        !prev?.riderId || !data.riderId || prev.riderId === data.riderId;
+      const merged: PublicOrderTracking = {
+        ...(prev && isSameRider ? prev : {}),
+        ...data,
+        riderId: data.riderId || (isSameRider ? prev?.riderId : undefined),
+        riderName: data.riderName || (isSameRider ? prev?.riderName : undefined),
+        riderPhone: data.riderPhone || (isSameRider ? prev?.riderPhone : undefined),
+        riderLat:
+          typeof data.riderLat === 'number' && Number.isFinite(data.riderLat)
+            ? data.riderLat
+            : isSameRider
+              ? prev?.riderLat
+              : undefined,
+        riderLng:
+          typeof data.riderLng === 'number' && Number.isFinite(data.riderLng)
+            ? data.riderLng
+            : isSameRider
+              ? prev?.riderLng
+              : undefined,
+        riderLocationUpdatedAt:
+          data.riderLocationUpdatedAt || (isSameRider ? prev?.riderLocationUpdatedAt : undefined),
+        deliveryLat:
+          typeof data.deliveryLat === 'number' && Number.isFinite(data.deliveryLat)
+            ? data.deliveryLat
+            : prev?.deliveryLat,
+        deliveryLng:
+          typeof data.deliveryLng === 'number' && Number.isFinite(data.deliveryLng)
+            ? data.deliveryLng
+            : prev?.deliveryLng,
+        automationException:
+          data.automationException === 'NO_AVAILABLE_RIDER' && (data.riderId || data.riderName)
+            ? undefined
+            : data.automationException,
+      };
+      prevTrackingRef.current = merged;
+      setLiveTracking(merged);
       setOrderHistory(
-        updateLocalOrderStatus(activeTrackOrderId, data.status, {
-          isServed: data.isServed,
-          riderId: data.riderId,
-          riderName: data.riderName,
+        updateLocalOrderStatus(activeTrackOrderId, merged.status, {
+          isServed: merged.isServed,
+          riderId: merged.riderId,
+          riderName: merged.riderName,
+          riderPhone: merged.riderPhone,
         }),
       );
-      const alert = buildCustomerOrderUpdateNotification(prev, {...data, id: activeTrackOrderId});
+      const alert = buildCustomerOrderUpdateNotification(prev, {...merged, id: activeTrackOrderId});
       if (alert) {
         showToast(`${alert.title} — ${alert.body}`);
         void showSystemNotification({
@@ -1113,6 +1150,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
             isServed: rec.isServed,
             riderId: rec.riderId,
             riderName: rec.riderName,
+            riderPhone: rec.riderPhone,
             items: Array.isArray(rec.items) ? rec.items : [],
             deliveryAddress: rec.deliveryAddress,
             createdAt: toSafeIsoString(rec.createdAt),
@@ -4418,7 +4456,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                         </span>
                       </div>
                       <h1 className="text-xl sm:text-2xl font-extrabold text-stone-950 font-mono mt-0.5 tabular-nums">
-                        #{activeOrderSummary.orderNumber}
+                        #{String(activeOrderSummary.orderNumber || '').replace(/^#+/, '')}
                       </h1>
                       {activeOrderSummary.deliveryAddress && (
                         <div className="mt-1.5 text-xs text-stone-600 flex items-start gap-1.5">
@@ -4635,7 +4673,11 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                             )}
 
                             {liveTracking?.automationException &&
-                              liveTracking.automationException !== 'PAYMENT_VERIFICATION_FAILED' && (
+                              liveTracking.automationException !== 'PAYMENT_VERIFICATION_FAILED' &&
+                              !(
+                                liveTracking.automationException === 'NO_AVAILABLE_RIDER' &&
+                                (liveTracking?.riderId || liveTracking?.riderName || activeOrderSummary.riderName)
+                              ) && (
                                 <div className="rounded-xl bg-stone-50 border border-stone-200 px-3 py-2 text-[11px] font-semibold text-stone-700 flex items-center gap-1.5">
                                   <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                                   <span>
@@ -4694,59 +4736,116 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                   )}
 
                   {/* Assigned Rider Call + WhatsApp Card & Live Rider Tracking Map */}
-                  {liveTracking?.riderName && (
-                    <div className="space-y-3">
-                      <div className="rounded-2xl bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 p-4 flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                            <Truck className="w-5 h-5" />
-                          </div>
-                          <div>
-                            <div className="text-xs text-emerald-800 font-semibold">Assigned Delivery Rider</div>
-                            <div className="text-sm font-bold text-stone-950">{liveTracking.riderName}</div>
-                            {liveTracking.riderPhone && (
-                              <div className="text-[11px] font-mono text-stone-600">{liveTracking.riderPhone}</div>
+                  {(liveTracking?.riderName || activeOrderSummary.riderName || liveTracking?.riderId) && (() => {
+                    const displayOrderNo = String(activeOrderSummary.orderNumber || '').replace(/^#+/, '');
+                    const displayRiderName =
+                      liveTracking?.riderName || activeOrderSummary.riderName || 'Delivery Rider';
+                    const displayRiderPhone =
+                      liveTracking?.riderPhone || activeOrderSummary.riderPhone || '';
+                    const isFinished =
+                      trackedStatus === 'delivered' ||
+                      trackedStatus === 'completed' ||
+                      trackedStatus === 'cancelled';
+                    const canSeeRiderLoc = canViewRiderLocationForOrder({
+                      viewerRole: 'customer',
+                      orderId: activeOrderSummary.id,
+                      orderStatus: trackedStatus,
+                      trackingOrderId: liveTracking?.id || activeOrderSummary.id,
+                    });
+                    const riderHasCoords = isValidLatLng(liveTracking?.riderLat, liveTracking?.riderLng);
+                    const riderFresh = getLocationFreshness(liveTracking?.riderLocationUpdatedAt);
+                    const riderMapsUrl =
+                      riderHasCoords
+                        ? buildGoogleMapsUrl(liveTracking!.riderLat as number, liveTracking!.riderLng as number)
+                        : null;
+                    return (
+                      <div className="space-y-3" data-testid="customer-assigned-rider-card">
+                        <div className="rounded-2xl bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 p-4 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-10 h-10 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                                <Truck className="w-5 h-5" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-xs text-emerald-800 font-semibold">
+                                  Assigned Delivery Rider
+                                </div>
+                                <div className="text-sm font-bold text-stone-950 truncate">
+                                  {displayRiderName}
+                                </div>
+                                {displayRiderPhone ? (
+                                  <a
+                                    href={`tel:${normalizePkPhone(displayRiderPhone)}`}
+                                    className="text-xs font-mono font-bold text-emerald-800 hover:underline inline-block"
+                                  >
+                                    {displayRiderPhone}
+                                  </a>
+                                ) : (
+                                  <div className="text-[11px] font-medium text-amber-800">
+                                    Rider phone number syncing — check again in a moment.
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            {displayRiderPhone && (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <a
+                                  href={`tel:${normalizePkPhone(displayRiderPhone)}`}
+                                  className="px-3.5 py-2 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                                >
+                                  <Phone className="w-3.5 h-3.5" />
+                                  <span>Call Rider</span>
+                                </a>
+                                <a
+                                  href={`https://wa.me/${toWhatsAppNumber(displayRiderPhone)}?text=${encodeURIComponent(
+                                    `Assalam-o-Alaikum ${displayRiderName}, I am tracking my Dera Shanwari order #${displayOrderNo}.`,
+                                  )}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="px-3.5 py-2 rounded-full bg-green-600 hover:bg-green-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                                >
+                                  <MessageCircle className="w-3.5 h-3.5" />
+                                  <span>WhatsApp</span>
+                                </a>
+                              </div>
                             )}
                           </div>
-                        </div>
-                        {liveTracking.riderPhone && (
-                          <div className="flex flex-wrap items-center gap-2">
-                            <a
-                              href={`tel:${normalizePkPhone(liveTracking.riderPhone)}`}
-                              className="px-3.5 py-2 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
-                            >
-                              <Phone className="w-3.5 h-3.5" />
-                              <span>Call Rider</span>
-                            </a>
-                            <a
-                              href={`https://wa.me/${toWhatsAppNumber(liveTracking.riderPhone)}?text=${encodeURIComponent(
-                                `Assalam-o-Alaikum ${liveTracking.riderName}, I am tracking my Dera Shanwari order #${activeOrderSummary.orderNumber}.`,
-                              )}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="px-3.5 py-2 rounded-full bg-green-600 hover:bg-green-500 text-white text-xs font-bold inline-flex items-center gap-1.5"
-                            >
-                              <MessageCircle className="w-3.5 h-3.5" />
-                              <span>WhatsApp</span>
-                            </a>
-                          </div>
-                        )}
-                      </div>
 
-                      {activeOrderSummary.orderType === 'delivery' && (() => {
-                        const isFinished =
-                          trackedStatus === 'delivered' ||
-                          trackedStatus === 'completed' ||
-                          trackedStatus === 'cancelled';
-                        const canSeeRiderLoc = canViewRiderLocationForOrder({
-                          viewerRole: 'customer',
-                          orderId: activeOrderSummary.id,
-                          orderStatus: trackedStatus,
-                          trackingOrderId: liveTracking.id,
-                        });
-                        const riderHasCoords = isValidLatLng(liveTracking.riderLat, liveTracking.riderLng);
-                        const riderFresh = getLocationFreshness(liveTracking.riderLocationUpdatedAt);
-                        return (
+                          {!isFinished && activeOrderSummary.orderType === 'delivery' && (
+                            <div className="pt-2.5 border-t border-emerald-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                              {canSeeRiderLoc && riderHasCoords && riderMapsUrl ? (
+                                <>
+                                  <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-900">
+                                    <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                    <span>
+                                      {riderFresh.status === 'live'
+                                        ? 'Rider Live GPS Active'
+                                        : `Rider Last Location (${riderFresh.label})`}
+                                    </span>
+                                  </span>
+                                  <a
+                                    href={riderMapsUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="px-3 py-1.5 rounded-full bg-white border border-emerald-300 hover:border-emerald-500 text-emerald-900 font-bold inline-flex items-center gap-1.5"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                    <span>Track Rider Live</span>
+                                  </a>
+                                </>
+                              ) : (
+                                <span className="inline-flex items-center gap-1.5 text-emerald-900/85 font-medium">
+                                  <MapPin className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                  <span>
+                                    Waiting for {displayRiderName} to share live GPS location. You can call or WhatsApp above directly.
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        {activeOrderSummary.orderType === 'delivery' && (
                           <div className="space-y-2.5">
                             {isFinished ? (
                               <div className="rounded-2xl bg-stone-100 border border-stone-200 px-3.5 py-2.5 text-xs text-stone-700 font-medium">
@@ -4754,16 +4853,12 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                               </div>
                             ) : canSeeRiderLoc && riderHasCoords ? (
                               <LocationShareControls
-                                lat={liveTracking.riderLat}
-                                lng={liveTracking.riderLng}
-                                timestamp={liveTracking.riderLocationUpdatedAt}
-                                label={
-                                  liveTracking.riderName
-                                    ? `${liveTracking.riderName}'s Shared Delivery Location`
-                                    : 'Rider Shared Delivery Location'
-                                }
-                                orderNumber={activeOrderSummary.orderNumber}
-                                whatsappPhone={liveTracking.riderPhone}
+                                lat={liveTracking?.riderLat}
+                                lng={liveTracking?.riderLng}
+                                timestamp={liveTracking?.riderLocationUpdatedAt}
+                                label={`${displayRiderName}'s Shared Delivery Location`}
+                                orderNumber={displayOrderNo}
+                                whatsappPhone={displayRiderPhone || undefined}
                                 trackingStatus={
                                   riderFresh.status === 'live' ? 'live_tracking' : 'single_snapshot'
                                 }
@@ -4775,21 +4870,21 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                             {!isFinished && (
                               <LiveDeliveryMap
                                 theme="light"
-                                riderLat={canSeeRiderLoc ? liveTracking.riderLat : undefined}
-                                riderLng={canSeeRiderLoc ? liveTracking.riderLng : undefined}
-                                riderName={liveTracking.riderName}
-                                riderLocationUpdatedAt={liveTracking.riderLocationUpdatedAt}
-                                deliveryLat={liveTracking.deliveryLat ?? savedAddress?.lat}
-                                deliveryLng={liveTracking.deliveryLng ?? savedAddress?.lng}
+                                riderLat={canSeeRiderLoc ? liveTracking?.riderLat : undefined}
+                                riderLng={canSeeRiderLoc ? liveTracking?.riderLng : undefined}
+                                riderName={displayRiderName}
+                                riderLocationUpdatedAt={liveTracking?.riderLocationUpdatedAt}
+                                deliveryLat={liveTracking?.deliveryLat ?? savedAddress?.lat}
+                                deliveryLng={liveTracking?.deliveryLng ?? savedAddress?.lng}
                                 deliveryLabel={activeOrderSummary.deliveryAddress || 'Your Delivery Location'}
                                 showNavigateButton={true}
                               />
                             )}
                           </div>
-                        );
-                      })()}
-                    </div>
-                  )}
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {activeOrderSummary.orderType === 'delivery' &&
                     isValidLatLng(
@@ -5078,7 +5173,9 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                             onClick={() => setActiveTrackOrderId(ord.id)}
                             className="text-left min-w-0 cursor-pointer"
                           >
-                            <div className="text-sm font-bold font-mono text-stone-900">#{ord.orderNumber}</div>
+                            <div className="text-sm font-bold font-mono text-stone-900">
+                              #{String(ord.orderNumber || '').replace(/^#+/, '')}
+                            </div>
                             <div className="text-[11px] text-stone-500 truncate">
                               {ord.items.length} dish(es) · {ord.status}
                             </div>
@@ -5133,7 +5230,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                 <span className="inline-flex items-center gap-2 min-w-0">
                   <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                   <span className="truncate">
-                    Active Order #{activeOrderForPill.orderNumber} · {activeOrderForPill.status.toUpperCase()}
+                    Active Order #{String(activeOrderForPill.orderNumber || '').replace(/^#+/, '')} · {activeOrderForPill.status.toUpperCase()}
                   </span>
                 </span>
                 <span className="inline-flex items-center gap-0.5 text-amber-300 font-bold shrink-0">

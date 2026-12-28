@@ -1138,6 +1138,7 @@ export interface RiderRecord {
   activeOrderId?: string;
   lastLat?: number;
   lastLng?: number;
+  lastLocationAt?: string;
   locationAccuracyMeters?: number;
   lastSeenAt?: string;
   fcmToken?: string;
