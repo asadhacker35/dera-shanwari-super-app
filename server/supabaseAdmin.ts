@@ -1223,3 +1223,330 @@ export async function upsertSupabasePrintJobFromUi(
   if (error) throw error;
   return { id: jobId, ...(data as Record<string, unknown>) };
 }
+
+export type BillPrintOutcome = 'printed' | 'failed';
+
+export interface BillPrintClaimResult {
+  ok: boolean;
+  claimed: boolean;
+  duplicateBlocked: boolean;
+  idempotencyKey: string;
+  jobId?: string;
+  existingStatus?: string;
+  orderRevision: number;
+  message: string;
+}
+
+const activeBillClaimLocks = new Map<string, Promise<unknown>>();
+const BILL_PRINT_INFLIGHT_STALE_MS = 25_000;
+
+export function normalizeBillPrinterChannel(
+  raw?: unknown,
+): 'rawbt' | 'bluetooth' | 'wifi_tcp' | 'browser_print' | 'usb_serial' {
+  const clean = String(raw || 'rawbt').trim().toLowerCase();
+  if (clean === 'bluetooth' || clean === 'bluetooth_ble') return 'bluetooth';
+  if (clean === 'wifi_tcp' || clean === 'wifi_lan_tcp') return 'wifi_tcp';
+  if (clean === 'browser' || clean === 'browser_print') return 'browser_print';
+  if (clean === 'usb_serial') return 'usb_serial';
+  return 'rawbt';
+}
+
+export function evaluateBillPrintClaimRow(
+  existingRow: { id?: unknown; status?: unknown; created_at?: unknown; printed_at?: unknown; payload?: unknown } | null,
+  options?: { allowReprint?: boolean; nowMs?: number },
+): { canClaim: boolean; reason?: 'already_printed' | 'in_flight'; existingStatus?: string } {
+  if (!existingRow) return { canClaim: true };
+  if (options?.allowReprint) return { canClaim: true };
+  const status = String(existingRow.status || '').trim().toLowerCase();
+  if (status === 'printed') {
+    return { canClaim: false, reason: 'already_printed', existingStatus: 'printed' };
+  }
+  if (status === 'printing') {
+    const payload =
+      existingRow.payload && typeof existingRow.payload === 'object'
+        ? (existingRow.payload as Record<string, unknown>)
+        : {};
+    const claimedAtIso = String(payload.claimedAt || existingRow.created_at || '');
+    const claimedMs = new Date(claimedAtIso).getTime();
+    const nowMs = options?.nowMs ?? Date.now();
+    if (Number.isFinite(claimedMs) && nowMs - claimedMs < BILL_PRINT_INFLIGHT_STALE_MS) {
+      return { canClaim: false, reason: 'in_flight', existingStatus: 'printing' };
+    }
+  }
+  return { canClaim: true, existingStatus: status || 'queued' };
+}
+
+async function runWithBillClaimMutex<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = activeBillClaimLocks.get(key) || Promise.resolve();
+  const next = prev.catch(() => undefined).then(fn);
+  activeBillClaimLocks.set(key, next);
+  try {
+    return await next;
+  } finally {
+    if (activeBillClaimLocks.get(key) === next) {
+      activeBillClaimLocks.delete(key);
+    }
+  }
+}
+
+export async function claimSupabaseBillPrintJob(params: {
+  orderId: string;
+  orderNumber?: string;
+  orderRevision?: number;
+  isTableBill?: boolean;
+  printerChannel?: string;
+  requestedByUid?: string;
+  requestedByName?: string;
+  allowReprint?: boolean;
+}): Promise<BillPrintClaimResult> {
+  const cleanOrderId = String(params.orderId || '').trim();
+  const rev = Math.max(1, Math.floor(Number(params.orderRevision) || 1));
+  const idempotencyKey = `${cleanOrderId}:bill:r${rev}`.slice(0, 120);
+  const sb = getSupabaseAdmin();
+  if (!sb) {
+    return {
+      ok: false,
+      claimed: false,
+      duplicateBlocked: false,
+      idempotencyKey,
+      orderRevision: rev,
+      message: 'Supabase admin client is not configured.',
+    };
+  }
+
+  return runWithBillClaimMutex(idempotencyKey, async () => {
+    const orderRow = cleanOrderId ? await findSupabaseOrderRow(cleanOrderId) : null;
+    const { data: existing, error: lookupErr } = await sb
+      .from('print_jobs')
+      .select('id, status, created_at, printed_at, payload')
+      .eq('idempotency_key', idempotencyKey)
+      .maybeSingle();
+
+    if (lookupErr) throw lookupErr;
+
+    const decision = evaluateBillPrintClaimRow(existing, { allowReprint: params.allowReprint });
+    if (!decision.canClaim) {
+      return {
+        ok: true,
+        claimed: false,
+        duplicateBlocked: true,
+        idempotencyKey,
+        jobId: existing?.id ? String(existing.id) : undefined,
+        existingStatus: decision.existingStatus,
+        orderRevision: rev,
+        message:
+          decision.reason === 'in_flight'
+            ? `Bill print already in progress for revision #${rev}.`
+            : `Bill already printed for revision #${rev}.`,
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const effectiveKey =
+      params.allowReprint && existing?.status === 'printed'
+        ? `${idempotencyKey}:reprint:${Date.now()}`.slice(0, 120)
+        : idempotencyKey;
+    const printerChannel = normalizeBillPrinterChannel(params.printerChannel);
+    const jobType = params.isTableBill ? 'table_bill' : 'customer_bill';
+    const orderNum = params.orderNumber
+      ? String(params.orderNumber).slice(0, 40)
+      : orderRow?.order_number
+        ? String(orderRow.order_number)
+        : null;
+    const claimPayload = {
+      orderId: cleanOrderId,
+      orderNumber: orderNum,
+      orderRevision: rev,
+      claimedAt: nowIso,
+      isReprint: Boolean(params.allowReprint && existing?.status === 'printed'),
+    };
+
+    if (existing && effectiveKey === idempotencyKey) {
+      const { data: updated, error: updErr } = await sb
+        .from('print_jobs')
+        .update({
+          order_id: orderRow?.id ?? null,
+          order_number: orderNum,
+          job_type: jobType,
+          printer_channel: printerChannel,
+          order_revision: rev,
+          status: 'printing',
+          error_message: null,
+          requested_by_uid: params.requestedByUid ? String(params.requestedByUid).slice(0, 120) : null,
+          requested_by_name: params.requestedByName ? String(params.requestedByName).slice(0, 120) : null,
+          payload: claimPayload,
+          printed_at: null,
+        })
+        .eq('idempotency_key', effectiveKey)
+        .select('id')
+        .single();
+      if (updErr) throw updErr;
+      return {
+        ok: true,
+        claimed: true,
+        duplicateBlocked: false,
+        idempotencyKey: effectiveKey,
+        jobId: updated?.id ? String(updated.id) : undefined,
+        orderRevision: rev,
+        message: 'Bill print claim acquired.',
+      };
+    }
+
+    const { data: inserted, error: insErr } = await sb
+      .from('print_jobs')
+      .insert({
+        idempotency_key: effectiveKey,
+        order_id: orderRow?.id ?? null,
+        order_number: orderNum,
+        job_type: jobType,
+        printer_channel: printerChannel,
+        order_revision: rev,
+        status: 'printing',
+        error_message: null,
+        requested_by_uid: params.requestedByUid ? String(params.requestedByUid).slice(0, 120) : null,
+        requested_by_name: params.requestedByName ? String(params.requestedByName).slice(0, 120) : null,
+        payload: claimPayload,
+        printed_at: null,
+      })
+      .select('id')
+      .single();
+
+    if (insErr) {
+      if (insErr.code === '23505') {
+        return {
+          ok: true,
+          claimed: false,
+          duplicateBlocked: true,
+          idempotencyKey: effectiveKey,
+          existingStatus: 'printing',
+          orderRevision: rev,
+          message: `Concurrent bill print blocked for revision #${rev}.`,
+        };
+      }
+      throw insErr;
+    }
+
+    return {
+      ok: true,
+      claimed: true,
+      duplicateBlocked: false,
+      idempotencyKey: effectiveKey,
+      jobId: inserted?.id ? String(inserted.id) : undefined,
+      orderRevision: rev,
+      message: 'Bill print claim acquired.',
+    };
+  });
+}
+
+export async function finalizeSupabaseBillPrintJob(params: {
+  idempotencyKey: string;
+  orderId: string;
+  orderRevision?: number;
+  outcome: BillPrintOutcome;
+  printerChannel?: string;
+  errorMessage?: string;
+  actorUid?: string;
+  actorName?: string;
+  clientJobId?: string;
+}): Promise<{ ok: boolean; status: BillPrintOutcome; idempotencyKey: string }> {
+  const sb = getSupabaseAdmin();
+  if (!sb) {
+    throw new Error('Supabase admin client is not configured.');
+  }
+  const cleanKey = String(params.idempotencyKey || '').trim().slice(0, 120);
+  const rev = Math.max(1, Math.floor(Number(params.orderRevision) || 1));
+  const nowIso = new Date().toISOString();
+  const isSuccess = params.outcome === 'printed';
+
+  const { data: existing } = await sb
+    .from('print_jobs')
+    .select('id, payload, order_id, order_number')
+    .eq('idempotency_key', cleanKey)
+    .maybeSingle();
+
+  const existingPayload =
+    existing?.payload && typeof existing.payload === 'object'
+      ? (existing.payload as Record<string, unknown>)
+      : {};
+
+  const nextPayload = {
+    ...existingPayload,
+    orderId: params.orderId,
+    orderRevision: rev,
+    ...(params.clientJobId ? { clientJobId: params.clientJobId } : {}),
+    finalizedAt: nowIso,
+    outcome: isSuccess ? 'printed' : 'failed',
+  };
+
+  if (existing) {
+    const { error: updErr } = await sb
+      .from('print_jobs')
+      .update({
+        status: isSuccess ? 'printed' : 'failed',
+        printer_channel: normalizeBillPrinterChannel(params.printerChannel),
+        error_message: isSuccess ? null : String(params.errorMessage || 'Print dispatch failed').slice(0, 300),
+        printed_at: isSuccess ? nowIso : null,
+        payload: nextPayload,
+      })
+      .eq('idempotency_key', cleanKey);
+    if (updErr) throw updErr;
+  } else {
+    const orderRow = params.orderId ? await findSupabaseOrderRow(params.orderId) : null;
+    const { error: insErr } = await sb
+      .from('print_jobs')
+      .upsert(
+        {
+          idempotency_key: cleanKey,
+          order_id: orderRow?.id ?? null,
+          order_number: orderRow?.order_number ? String(orderRow.order_number) : null,
+          job_type: 'customer_bill',
+          printer_channel: normalizeBillPrinterChannel(params.printerChannel),
+          order_revision: rev,
+          status: isSuccess ? 'printed' : 'failed',
+          error_message: isSuccess ? null : String(params.errorMessage || 'Print dispatch failed').slice(0, 300),
+          requested_by_uid: params.actorUid ? String(params.actorUid).slice(0, 120) : null,
+          requested_by_name: params.actorName ? String(params.actorName).slice(0, 120) : null,
+          printed_at: isSuccess ? nowIso : null,
+          payload: nextPayload,
+        },
+        { onConflict: 'idempotency_key' },
+      );
+    if (insErr) throw insErr;
+  }
+
+  // Record printed revision inside orders.metadata only when print actually succeeded
+  if (isSuccess && params.orderId) {
+    try {
+      const orderRow = await findSupabaseOrderRow(params.orderId);
+      if (orderRow?.id) {
+        const currentMeta =
+          orderRow.metadata && typeof orderRow.metadata === 'object'
+            ? (orderRow.metadata as Record<string, unknown>)
+            : {};
+        const prevCount = Number(currentMeta.customerPrintCount || 0);
+        await sb
+          .from('orders')
+          .update({
+            updated_at: nowIso,
+            metadata: {
+              ...currentMeta,
+              customerPrintCount: prevCount + 1,
+              customerPrintedRevision: rev,
+              billPrintedAt: nowIso,
+              billPrintedBy: params.actorName || params.actorUid || 'counter',
+            },
+          })
+          .eq('id', orderRow.id);
+      }
+    } catch {
+      // Non-fatal: print_jobs already holds the authoritative printed record
+    }
+  }
+
+  return {
+    ok: true,
+    status: isSuccess ? 'printed' : 'failed',
+    idempotencyKey: cleanKey,
+  };
+}
+

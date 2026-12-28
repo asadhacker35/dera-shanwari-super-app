@@ -136,10 +136,17 @@ import {
   syncPortalPushRegistration,
 } from '../lib/pushNotifications';
 import {
+  acquireInFlightPrintLock,
+  buildPrintOnceKey,
   isOrderSlipPrinted,
   markSlipPrintedOnce,
+  releaseInFlightPrintLock,
   shouldBlockDuplicatePrint,
 } from '../lib/printOnceGuard';
+import {
+  sqlClaimBillPrintJob,
+  sqlFinalizeBillPrintJob,
+} from '../lib/sqlOrdersClient';
 import {
   StaffActionButton,
   StaffLoadingScreen,
@@ -334,6 +341,8 @@ export const CounterApp: React.FC<{
   const [cart, setCart] = useState<OrderLineItem[]>([]);
   const [submittingOrder, setSubmittingOrder] = useState<boolean>(false);
   const [busyOrderId] = useState<string | null>(null);
+  const [printingBillOrderId, setPrintingBillOrderId] = useState<string | null>(null);
+  const [addOnTableId, setAddOnTableId] = useState<string | null>(null);
 
   // Modals State
   const [ordersModalOpen, setOrdersModalOpen] = useState<boolean>(false);
@@ -590,6 +599,16 @@ export const CounterApp: React.FC<{
     [sortedTables, selectedTableId],
   );
 
+  const activeAddOnTable = useMemo(() => {
+    const candidateId = addOnTableId || (orderType === 'dine_in' ? selectedTableId : '');
+    if (!candidateId) return null;
+    const tbl = sortedTables.find((t) => t.id === candidateId) || null;
+    if (!tbl) return null;
+    const activeOrd = getTableActiveOrder(tbl, effectiveOrders);
+    if (!activeOrd) return null;
+    return {table: tbl, order: activeOrd};
+  }, [addOnTableId, orderType, selectedTableId, sortedTables, effectiveOrders]);
+
 
 
   // Categories & Filtered Menu (includes 1-tap Drinks / Bar chip)
@@ -723,7 +742,7 @@ export const CounterApp: React.FC<{
     order: OrderRecord,
     slipType: 'kitchen' | 'bill',
     explicitReprint = false,
-  ) => {
+  ): Promise<boolean> => {
     const nowIso = new Date().toISOString();
     const orderDocId = resolveOrderDocId(order);
     const actor = user?.email || adminProfile?.email || 'counter';
@@ -748,178 +767,277 @@ export const CounterApp: React.FC<{
     ) {
       pushToast(
         'info',
-        `${slipType === 'kitchen' ? 'Kitchen KOT' : 'Bill'} already printed once for #${order.orderNumber}. Use + Add Items for new dishes.`,
+        `${slipType === 'kitchen' ? 'Kitchen KOT' : 'Bill'} already printed for #${order.orderNumber}.`,
       );
       return true;
     }
 
-    const kitchenPromotion =
-      slipType === 'kitchen'
-        ? buildKitchenPrintTrackingPatch(order, orderDocId, nowIso)
-        : {shouldPromote: false, orderPatch: {}, trackingPatch: null};
+    const lockKey = buildPrintOnceKey(printTarget);
+    if (slipType === 'bill' && !acquireInFlightPrintLock(lockKey)) {
+      pushToast('info', `Bill print already in progress for #${order.orderNumber}.`);
+      return false;
+    }
+    if (slipType === 'bill') {
+      setPrintingBillOrderId(orderDocId);
+    }
 
-    if (printMode === 'browser') {
-      const formatted =
-        slipType === 'kitchen'
-          ? formatThermalKitchenTicket(order, paperWidth)
-          : formatThermalCustomerReceipt(order, settings, {paperWidth});
-      markSlipPrintedOnce(printTarget);
-      setBrowserPrintText(formatted);
-      window.setTimeout(() => {
-        try {
-          window.print();
-        } catch {
-          // ignore
+    let claimedIdempotencyKey: string | null = null;
+    try {
+      if (slipType === 'bill') {
+        const claimRes = await sqlClaimBillPrintJob({
+          orderId: orderDocId,
+          orderNumber: order.orderNumber,
+          orderRevision: currentRev,
+          isTableBill: order.orderType === 'dine_in',
+          printerChannel: printMode,
+          allowReprint: explicitReprint,
+        });
+        claimedIdempotencyKey = claimRes.idempotencyKey;
+        if (!claimRes.claimed || claimRes.duplicateBlocked) {
+          if (!String(claimRes.message || '').toLowerCase().includes('progress')) {
+            markSlipPrintedOnce(printTarget);
+            setOptimisticOrderPatches((prev) => ({
+              ...prev,
+              [orderDocId]: {
+                ...(prev[orderDocId] || {}),
+                customerPrintedRevision: currentRev,
+                customerPrintCount: Math.max(1, Number(order.customerPrintCount || 0)),
+              },
+            }));
+          }
+          pushToast(
+            'info',
+            claimRes.message || `Bill already printed for #${order.orderNumber} (Rev #${currentRev}).`,
+          );
+          return false;
         }
-      }, 80);
-      const printRevisionPatch =
+      }
+
+      const kitchenPromotion =
         slipType === 'kitchen'
-          ? {
-              kitchenPrintCount: (order.kitchenPrintCount || 0) + 1,
-              kitchenPrintedRevision: currentRev,
-              kitchenPrintedAt: nowIso,
-              ...kitchenPromotion.orderPatch,
-            }
-          : {
-              customerPrintCount: (order.customerPrintCount || 0) + 1,
-              customerPrintedRevision: currentRev,
-            };
+          ? buildKitchenPrintTrackingPatch(order, orderDocId, nowIso)
+          : {shouldPromote: false, orderPatch: {}, trackingPatch: null};
+
+      if (printMode === 'browser') {
+        const formatted =
+          slipType === 'kitchen'
+            ? formatThermalKitchenTicket(order, paperWidth)
+            : formatThermalCustomerReceipt(order, settings, {paperWidth, isReprint: explicitReprint});
+        setBrowserPrintText(formatted);
+        try {
+          await new Promise<void>((resolve) => {
+            window.setTimeout(() => {
+              window.print();
+              resolve();
+            }, 80);
+          });
+        } catch (err) {
+          if (slipType === 'bill' && claimedIdempotencyKey) {
+            void sqlFinalizeBillPrintJob({
+              idempotencyKey: claimedIdempotencyKey,
+              orderId: orderDocId,
+              orderRevision: currentRev,
+              outcome: 'failed',
+              printerChannel: 'browser_print',
+              errorMessage: err instanceof Error ? err.message : 'Browser print dialog failed',
+            });
+          }
+          pushToast('error', `Print failed for #${order.orderNumber}. Please try again.`);
+          return false;
+        }
+
+        markSlipPrintedOnce(printTarget);
+        const printRevisionPatch =
+          slipType === 'kitchen'
+            ? {
+                kitchenPrintCount: (order.kitchenPrintCount || 0) + 1,
+                kitchenPrintedRevision: currentRev,
+                kitchenPrintedAt: nowIso,
+                ...kitchenPromotion.orderPatch,
+              }
+            : {
+                customerPrintCount: (order.customerPrintCount || 0) + 1,
+                customerPrintedRevision: currentRev,
+                billPrintedAt: nowIso,
+                billPrintedBy: actor,
+              };
+        setOptimisticOrderPatches((prev) => ({
+          ...prev,
+          [orderDocId]: {
+            ...(prev[orderDocId] || {}),
+            lastPrintedAt: nowIso,
+            ...printRevisionPatch,
+            updatedAt: nowIso,
+          },
+        }));
+        void safeUpdateDoc('orders', orderDocId, {
+          lastPrintedAt: nowIso,
+          ...printRevisionPatch,
+          updatedAt: nowIso,
+        }).catch(() => {});
+        if (slipType === 'bill' && claimedIdempotencyKey) {
+          void sqlFinalizeBillPrintJob({
+            idempotencyKey: claimedIdempotencyKey,
+            orderId: orderDocId,
+            orderRevision: currentRev,
+            outcome: 'printed',
+            printerChannel: 'browser_print',
+          });
+        }
+        if (kitchenPromotion.shouldPromote && kitchenPromotion.trackingPatch) {
+          void safeSetDoc('publicOrderTracking', orderDocId, kitchenPromotion.trackingPatch).catch(() => {});
+          void safeSetDoc(`orders/${orderDocId}/events`, `evt_kot_prep_${Date.now()}`, {
+            action: 'kitchen_kot_preparing',
+            note: `Kitchen Parchi printed by ${actor} — status auto-updated to PREPARING`,
+            actorEmail: actor,
+            createdAt: nowIso,
+          }).catch(() => {});
+        }
+        pushToast(
+          'success',
+          kitchenPromotion.shouldPromote
+            ? `Kitchen Parchi printed — #${order.orderNumber} updated to Preparing.`
+            : `${slipType === 'kitchen' ? 'Kitchen KOT' : 'Bill'} printed for #${order.orderNumber}.`,
+        );
+        return true;
+      }
+
+      const jobType = slipType === 'kitchen' ? 'kitchen_ticket' : 'customer_receipt';
+      const result = await dispatchRawBtPrint({
+        order,
+        settings,
+        jobType,
+        paperWidth,
+        requestedByRole: 'counter',
+        requestedByEmail: actor,
+        deviceId: getOrCreateDeviceId(),
+        explicitReprint,
+        connectionMode: printMode,
+      });
+
+      if (result.duplicateBlocked) {
+        if (kitchenPromotion.shouldPromote && kitchenPromotion.trackingPatch) {
+          void safeUpdateDoc('orders', orderDocId, kitchenPromotion.orderPatch).catch(() => {});
+          void safeSetDoc('publicOrderTracking', orderDocId, kitchenPromotion.trackingPatch).catch(() => {});
+        }
+        pushToast(
+          'info',
+          `Already printed (${slipType === 'kitchen' ? 'KOT' : 'Bill'}) for rev #${currentRev}.`,
+        );
+        return true;
+      }
+
+      const isConfirmedPrinted = result.ok && result.honestStatus === 'printed';
+      const isSentToRawBt = result.ok && result.honestStatus === 'sent_to_rawbt';
+      const isBillSuccess = slipType === 'bill' && result.ok;
+      lastHonestPrintResultRef.current.set(
+        orderDocId,
+        isConfirmedPrinted || isBillSuccess ? 'printed' : isSentToRawBt ? 'sent_to_rawbt' : 'failed',
+      );
+
+      if (slipType === 'bill' && claimedIdempotencyKey) {
+        void sqlFinalizeBillPrintJob({
+          idempotencyKey: claimedIdempotencyKey,
+          orderId: orderDocId,
+          orderRevision: currentRev,
+          outcome: isBillSuccess ? 'printed' : 'failed',
+          printerChannel: result.channel,
+          errorMessage: isBillSuccess ? undefined : result.message || result.job.lastError || 'Printer failed',
+          clientJobId: result.job.id,
+        });
+      }
+
+      const rawBtRevisionPatch =
+        jobType === 'kitchen_ticket'
+          ? isConfirmedPrinted
+            ? {
+                kitchenPrintCount: (order.kitchenPrintCount || 0) + 1,
+                kitchenPrintedRevision: currentRev,
+                kitchenPrintedAt: nowIso,
+                printStatus: 'printed' as const,
+                ...kitchenPromotion.orderPatch,
+              }
+            : {
+                printStatus: (isSentToRawBt ? 'sent_to_rawbt' : 'failed') as 'sent_to_rawbt' | 'failed',
+              }
+          : isBillSuccess
+            ? {
+                customerPrintCount: (order.customerPrintCount || 0) + 1,
+                customerPrintedRevision: currentRev,
+                billPrintedAt: nowIso,
+                billPrintedBy: actor,
+              }
+            : {};
+
       setOptimisticOrderPatches((prev) => ({
         ...prev,
         [orderDocId]: {
           ...(prev[orderDocId] || {}),
-          lastPrintedAt: nowIso,
-          ...printRevisionPatch,
+          lastPrintJobId: result.job.id,
+          lastPrintStatus: isBillSuccess ? 'printed' : result.honestStatus,
+          ...(isConfirmedPrinted || isBillSuccess ? {lastPrintedAt: nowIso} : {}),
+          ...rawBtRevisionPatch,
           updatedAt: nowIso,
         },
       }));
+
+      void safeSetDoc('printJobs', result.job.id, {
+        ...(result.job as unknown as Record<string, unknown>),
+        ...(slipType === 'bill' ? {status: isBillSuccess ? 'printed' : 'failed'} : {}),
+      });
       void safeUpdateDoc('orders', orderDocId, {
-        lastPrintedAt: nowIso,
-        ...printRevisionPatch,
+        lastPrintJobId: result.job.id,
+        lastPrintStatus: isBillSuccess ? 'printed' : result.honestStatus,
+        ...(isConfirmedPrinted || isBillSuccess ? {lastPrintedAt: nowIso} : {}),
+        ...rawBtRevisionPatch,
         updatedAt: nowIso,
       }).catch(() => {});
-      if (kitchenPromotion.shouldPromote && kitchenPromotion.trackingPatch) {
+
+      if (isConfirmedPrinted && kitchenPromotion.shouldPromote && kitchenPromotion.trackingPatch) {
         void safeSetDoc('publicOrderTracking', orderDocId, kitchenPromotion.trackingPatch).catch(() => {});
         void safeSetDoc(`orders/${orderDocId}/events`, `evt_kot_prep_${Date.now()}`, {
           action: 'kitchen_kot_preparing',
-          note: `Kitchen Parchi printed by ${actor} — status auto-updated to PREPARING`,
+          note: `Kitchen Parchi confirmed printed by ${actor} — status auto-updated to PREPARING`,
           actorEmail: actor,
           createdAt: nowIso,
         }).catch(() => {});
       }
-      pushToast(
-        'success',
-        kitchenPromotion.shouldPromote
-          ? `Kitchen Parchi printed — #${order.orderNumber} updated to Preparing.`
-          : `Printed #${order.orderNumber} (${slipType === 'kitchen' ? 'Kitchen KOT' : 'Bill'}).`,
-      );
-      return true;
-    }
 
-    const jobType = slipType === 'kitchen' ? 'kitchen_ticket' : 'customer_receipt';
-    const result = await dispatchRawBtPrint({
-      order,
-      settings,
-      jobType,
-      paperWidth,
-      requestedByRole: 'counter',
-      requestedByEmail: actor,
-      deviceId: getOrCreateDeviceId(),
-      explicitReprint,
-      connectionMode: printMode,
-    });
-
-    if (result.duplicateBlocked) {
-      if (kitchenPromotion.shouldPromote && kitchenPromotion.trackingPatch) {
-        void safeUpdateDoc('orders', orderDocId, kitchenPromotion.orderPatch).catch(() => {});
-        void safeSetDoc('publicOrderTracking', orderDocId, kitchenPromotion.trackingPatch).catch(() => {});
+      if (isConfirmedPrinted || isBillSuccess) {
+        markSlipPrintedOnce(printTarget);
+        pushToast(
+          'success',
+          kitchenPromotion.shouldPromote
+            ? `Printed & confirmed: #${order.orderNumber} (Kitchen Parchi · Preparing).`
+            : `Bill printed for #${order.orderNumber}.`,
+        );
+        return true;
+      }
+      if (isSentToRawBt) {
+        pushToast(
+          'info',
+          `Sent to RawBT for #${order.orderNumber}. Tap "Confirm Printed" once the receipt finishes printing.`,
+        );
+        return true;
       }
       pushToast(
-        'info',
-        `Already printed (${slipType === 'kitchen' ? 'KOT' : 'Bill'}) for rev #${currentRev}.`,
+        'error',
+        result.message || `Print failed for #${order.orderNumber} — tap Print Bill to retry.`,
       );
-      return true;
+      return false;
+    } finally {
+      if (slipType === 'bill') {
+        releaseInFlightPrintLock(lockKey);
+        setPrintingBillOrderId((prev) => (prev === orderDocId ? null : prev));
+      }
     }
-
-    const isConfirmedPrinted = result.ok && result.honestStatus === 'printed';
-    const isSentToRawBt = result.ok && result.honestStatus === 'sent_to_rawbt';
-    lastHonestPrintResultRef.current.set(orderDocId, isConfirmedPrinted ? 'printed' : isSentToRawBt ? 'sent_to_rawbt' : 'failed');
-
-    const rawBtRevisionPatch =
-      jobType === 'kitchen_ticket'
-        ? isConfirmedPrinted
-          ? {
-              kitchenPrintCount: (order.kitchenPrintCount || 0) + 1,
-              kitchenPrintedRevision: currentRev,
-              kitchenPrintedAt: nowIso,
-              printStatus: 'printed' as const,
-              ...kitchenPromotion.orderPatch,
-            }
-          : {
-              printStatus: (isSentToRawBt ? 'sent_to_rawbt' : 'failed') as 'sent_to_rawbt' | 'failed',
-            }
-        : isConfirmedPrinted
-          ? {
-              customerPrintCount: (order.customerPrintCount || 0) + 1,
-              customerPrintedRevision: currentRev,
-            }
-          : {};
-    setOptimisticOrderPatches((prev) => ({
-      ...prev,
-      [orderDocId]: {
-        ...(prev[orderDocId] || {}),
-        lastPrintJobId: result.job.id,
-        lastPrintStatus: result.honestStatus,
-        ...(isConfirmedPrinted ? {lastPrintedAt: nowIso} : {}),
-        ...rawBtRevisionPatch,
-        updatedAt: nowIso,
-      },
-    }));
-
-    void safeSetDoc('printJobs', result.job.id, result.job as unknown as Record<string, unknown>);
-    void safeUpdateDoc('orders', orderDocId, {
-      lastPrintJobId: result.job.id,
-      lastPrintStatus: result.honestStatus,
-      ...(isConfirmedPrinted ? {lastPrintedAt: nowIso} : {}),
-      ...rawBtRevisionPatch,
-      updatedAt: nowIso,
-    }).catch(() => {});
-
-    if (isConfirmedPrinted && kitchenPromotion.shouldPromote && kitchenPromotion.trackingPatch) {
-      void safeSetDoc('publicOrderTracking', orderDocId, kitchenPromotion.trackingPatch).catch(() => {});
-      void safeSetDoc(`orders/${orderDocId}/events`, `evt_kot_prep_${Date.now()}`, {
-        action: 'kitchen_kot_preparing',
-        note: `Kitchen Parchi confirmed printed by ${actor} — status auto-updated to PREPARING`,
-        actorEmail: actor,
-        createdAt: nowIso,
-      }).catch(() => {});
-    }
-
-    if (isConfirmedPrinted) {
-      markSlipPrintedOnce(printTarget);
-      pushToast(
-        'success',
-        kitchenPromotion.shouldPromote
-          ? `Printed & confirmed: #${order.orderNumber} (Kitchen Parchi · Preparing).`
-          : `Printed: #${order.orderNumber} (${slipType === 'kitchen' ? 'Kitchen Parchi' : 'Bill'}).`,
-      );
-      return true;
-    }
-    if (isSentToRawBt) {
-      pushToast(
-        'info',
-        `Sent to RawBT for #${order.orderNumber}. Tap "Confirm Printed" once the receipt finishes printing.`,
-      );
-      return true;
-    }
-    pushToast('error', result.message || 'RawBT print failed — kept in print queue for retry.');
-    return false;
   };
 
   // Submit Counter Order (new Dine-In / append to busy Table / Takeaway / Delivery)
   const submitCounterOrder = async (
     slipType: 'kitchen' | 'bill',
     overrideTableId?: string,
+    options?: {skipPrint?: boolean},
   ) => {
     if (cart.length === 0) {
       pushToast('warning', 'Select at least one dish from the menu first.');
@@ -1057,15 +1175,19 @@ export const CounterApp: React.FC<{
           updatedAt: nowIso,
         };
 
-        void triggerSlipPrint(printOrder, slipType, false);
+        if (!options?.skipPrint) {
+          void triggerSlipPrint(printOrder, slipType, false);
+        }
 
+        const addedQty = addOnLines.reduce((sum, x) => sum + Number(x.quantity || 1), 0);
         setCart([]);
         setOrderNote('');
+        setAddOnTableId(null);
         setViewOrderModalOpen(false);
         setTablesModalOpen(false);
         pushToast(
           'success',
-          `Added ${addOnLines.length} item(s) to Table T${targetTable.number} (#${existingTableOrder.orderNumber}).`,
+          `Added ${addedQty} item(s) to Table T${targetTable.number} (#${existingTableOrder.orderNumber}) · New Bill ${formatPkr(nextTotal)}.`,
         );
 
         void Promise.allSettled([
@@ -3098,6 +3220,32 @@ export const CounterApp: React.FC<{
           </div>
         )}
 
+        {/* Active Table Add-Item Context Banner */}
+        {orderType === 'dine_in' && activeAddOnTable && (
+          <div className="mt-2.5 px-3 py-2.5 rounded-[14px] border border-amber-500/60 bg-amber-500/12 flex items-center justify-between gap-2 flex-wrap">
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold text-amber-900 dark:text-amber-200">
+                Adding Items to Table T{activeAddOnTable.table.number} · #{activeAddOnTable.order.orderNumber}
+              </div>
+              <div className="text-[11px] font-semibold opacity-85 tabular-nums">
+                Current Bill: {formatPkr(activeAddOnTable.order.totalPkr)}
+                {cartItemCount > 0 ? ` + ${formatPkr(cartSubtotal)} new = ${formatPkr(activeAddOnTable.order.totalPkr + cartSubtotal)}` : ' · Tap items below'}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setAddOnTableId(null);
+                setSelectedTableId('');
+                setCart([]);
+              }}
+              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer ${ui.neutralBtn}`}
+            >
+              Exit Table
+            </button>
+          </div>
+        )}
+
         {/* Horizontal Category Strip */}
         <div className="flex gap-2 overflow-x-auto pt-3 pb-1.5 no-scrollbar">
           {categories.map((cat) => {
@@ -3253,21 +3401,44 @@ export const CounterApp: React.FC<{
             <strong className="text-sm font-extrabold tabular-nums">{formatPkr(cartTotal)}</strong>
           </div>
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={submittingOrder}
-              onClick={() => void submitCounterOrder('kitchen')}
-              className="min-h-[40px] px-3 py-2 rounded-[12px] bg-[var(--ds-warning)] text-slate-950 font-extrabold text-[11px] shadow-[0_3px_0_var(--ds-warning)] active:scale-95 disabled:opacity-60 cursor-pointer"
-            >
-              Kitchen Print
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewOrderModalOpen(true)}
-              className="min-h-[40px] px-3 py-2 rounded-[12px] bg-[var(--ds-accent)] text-white font-extrabold text-[11px] shadow-[0_3px_0_var(--ds-accent-text)] active:scale-95 cursor-pointer"
-            >
-              Checkout
-            </button>
+            {activeAddOnTable && orderType === 'dine_in' ? (
+              <>
+                <button
+                  type="button"
+                  disabled={submittingOrder}
+                  onClick={() => void submitCounterOrder('kitchen', activeAddOnTable.table.id, {skipPrint: true})}
+                  className="min-h-[40px] px-3 py-2 rounded-[12px] bg-[var(--ds-accent)] text-white font-extrabold text-[11px] shadow-[0_3px_0_var(--ds-accent-text)] active:scale-95 disabled:opacity-60 cursor-pointer"
+                >
+                  Add to T{activeAddOnTable.table.number}
+                </button>
+                <button
+                  type="button"
+                  disabled={submittingOrder}
+                  onClick={() => void submitCounterOrder('kitchen', activeAddOnTable.table.id)}
+                  className="min-h-[40px] px-3 py-2 rounded-[12px] bg-[var(--ds-warning)] text-slate-950 font-extrabold text-[11px] shadow-[0_3px_0_var(--ds-warning)] active:scale-95 disabled:opacity-60 cursor-pointer"
+                >
+                  Add &amp; KOT
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={submittingOrder}
+                  onClick={() => void submitCounterOrder('kitchen')}
+                  className="min-h-[40px] px-3 py-2 rounded-[12px] bg-[var(--ds-warning)] text-slate-950 font-extrabold text-[11px] shadow-[0_3px_0_var(--ds-warning)] active:scale-95 disabled:opacity-60 cursor-pointer"
+                >
+                  Kitchen Print
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewOrderModalOpen(true)}
+                  className="min-h-[40px] px-3 py-2 rounded-[12px] bg-[var(--ds-accent)] text-white font-extrabold text-[11px] shadow-[0_3px_0_var(--ds-accent-text)] active:scale-95 cursor-pointer"
+                >
+                  Checkout
+                </button>
+              </>
+            )}
           </div>
         </motion.div>
       )}
@@ -3445,7 +3616,9 @@ export const CounterApp: React.FC<{
         operatorName={operatorName}
         isDark={themeMode === 'dark'}
         initialFocusTableId={tableDetailId}
+        printingOrderId={printingBillOrderId}
         onStartOrderForTable={(tbl) => {
+          setAddOnTableId(null);
           setOrderType('dine_in');
           setSelectedTableId(tbl.id);
           setGuestCount(tbl.seats || 2);
@@ -3454,10 +3627,12 @@ export const CounterApp: React.FC<{
         onAddItemsToTable={(tbl, ord) => {
           setOrderType('dine_in');
           setSelectedTableId(tbl.id);
+          setAddOnTableId(tbl.id);
           setGuestCount(tbl.guestCount || ord.guestCount || 2);
           setViewOrderModalOpen(false);
           setTablesModalOpen(false);
-          pushToast('info', `Pick dishes to add to ${tbl.label || `Table T${tbl.number}`}.`);
+          setTableDetailId(null);
+          pushToast('info', `Adding dishes to ${tbl.label || `Table T${tbl.number}`} (#${ord.orderNumber}).`);
         }}
         onSendCartToTable={async (tbl) => {
           setOrderType('dine_in');
@@ -4040,22 +4215,45 @@ export const CounterApp: React.FC<{
             </div>
 
             <div className={`p-3.5 border-t grid grid-cols-2 gap-2 ${ui.glass}`}>
-              <button
-                type="button"
-                disabled={submittingOrder || cart.length === 0}
-                onClick={() => void submitCounterOrder('kitchen')}
-                className="py-2.5 rounded-[13px] bg-[var(--ds-warning)] text-slate-950 font-extrabold text-xs shadow-[0_3px_0_var(--ds-warning)] disabled:opacity-60 cursor-pointer"
-              >
-                {submittingOrder ? 'Saving...' : 'Kitchen Print'}
-              </button>
-              <button
-                type="button"
-                disabled={submittingOrder || cart.length === 0}
-                onClick={() => void submitCounterOrder('bill')}
-                className="py-2.5 rounded-[13px] bg-[var(--ds-accent)] text-white font-extrabold text-xs shadow-[0_3px_0_var(--ds-accent-text)] disabled:opacity-60 cursor-pointer"
-              >
-                {submittingOrder ? 'Saving...' : 'Print Bill'}
-              </button>
+              {activeAddOnTable && orderType === 'dine_in' ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={submittingOrder || cart.length === 0}
+                    onClick={() => void submitCounterOrder('kitchen', activeAddOnTable.table.id, {skipPrint: true})}
+                    className="py-2.5 rounded-[13px] bg-[var(--ds-accent)] text-white font-extrabold text-xs shadow-[0_3px_0_var(--ds-accent-text)] disabled:opacity-60 cursor-pointer"
+                  >
+                    {submittingOrder ? 'Saving...' : `Add to Table T${activeAddOnTable.table.number}`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submittingOrder || cart.length === 0}
+                    onClick={() => void submitCounterOrder('kitchen', activeAddOnTable.table.id)}
+                    className="py-2.5 rounded-[13px] bg-[var(--ds-warning)] text-slate-950 font-extrabold text-xs shadow-[0_3px_0_var(--ds-warning)] disabled:opacity-60 cursor-pointer"
+                  >
+                    {submittingOrder ? 'Saving...' : 'Add & Kitchen Print'}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={submittingOrder || cart.length === 0}
+                    onClick={() => void submitCounterOrder('kitchen')}
+                    className="py-2.5 rounded-[13px] bg-[var(--ds-warning)] text-slate-950 font-extrabold text-xs shadow-[0_3px_0_var(--ds-warning)] disabled:opacity-60 cursor-pointer"
+                  >
+                    {submittingOrder ? 'Saving...' : 'Kitchen Print'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submittingOrder || cart.length === 0}
+                    onClick={() => void submitCounterOrder('bill')}
+                    className="py-2.5 rounded-[13px] bg-[var(--ds-accent)] text-white font-extrabold text-xs shadow-[0_3px_0_var(--ds-accent-text)] disabled:opacity-60 cursor-pointer"
+                  >
+                    {submittingOrder ? 'Saving...' : 'Print Bill'}
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>

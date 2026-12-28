@@ -635,9 +635,24 @@ export function formatThermalCustomerReceipt(
     out.push(center(`Tel: ${settings.phone || settings.officialWhatsApp}`));
   }
   out.push(doubleLine);
-  out.push(center(options?.isReprint ? '*** REPRINT RECEIPT ***' : 'CUSTOMER BILL'));
+  const billRev = Math.max(1, Math.floor(Number(order.orderRevision) || 1));
+  const billTitle = options?.isReprint
+    ? '*** REPRINT RECEIPT ***'
+    : billRev > 1
+      ? `CUSTOMER BILL (REVISED Rev #${billRev})`
+      : 'CUSTOMER BILL';
+  out.push(center(billTitle));
   out.push(line);
   out.push(row(`Order: #${String(order.orderNumber || order.id || '')}`, String(order.orderType || 'delivery').replace(/_/g, ' ').toUpperCase()));
+  const createdMs = new Date(order.createdAt || Date.now()).getTime();
+  const safeDate = Number.isFinite(createdMs) ? new Date(createdMs) : new Date();
+  const karachiDate = safeDate.toLocaleDateString('en-PK', {
+    timeZone: 'Asia/Karachi',
+    year: 'numeric',
+    month: 'short',
+    day: '2-digit',
+  });
+  out.push(`Date:   ${karachiDate}`);
   out.push(`Time:   ${formatKarachiTime(order.createdAt)}`);
   out.push(`Source: ${String(order.channel || 'pos_walkin').replace(/_/g, ' ').toUpperCase()}`);
   if (order.tableLabel) {
@@ -651,14 +666,20 @@ export function formatThermalCustomerReceipt(
   for (const item of order.items || []) {
     const label = `${item.quantity}x ${item.name}`;
     const priceStr = formatPkr(item.lineTotalPkr);
+    const unitPriceNote =
+      item.unitPricePkr > 0
+        ? item.quantity > 1
+          ? `   @ ${formatPkr(item.unitPricePkr)} each`
+          : `   @ ${formatPkr(item.unitPricePkr)} unit`
+        : '';
     if (label.length + priceStr.length + 1 <= line.length) {
       out.push(row(label, priceStr));
-      if (item.quantity > 1 && item.unitPricePkr > 0) {
-        out.push(`   @ ${formatPkr(item.unitPricePkr)} each`);
+      if (unitPriceNote) {
+        out.push(unitPriceNote);
       }
     } else {
       out.push(...wrap(label));
-      const unitInfo = item.quantity > 1 && item.unitPricePkr > 0 ? `  @ ${formatPkr(item.unitPricePkr)} ea` : '  ';
+      const unitInfo = unitPriceNote ? unitPriceNote.trimStart() : '  ';
       out.push(row(unitInfo, priceStr));
     }
     if (item.modifiers?.length) {

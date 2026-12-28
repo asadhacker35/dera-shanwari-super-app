@@ -821,3 +821,90 @@ export async function sqlUpsertPrintJob(
   }
   return false;
 }
+
+export interface ClientBillClaimResult {
+  claimed: boolean;
+  duplicateBlocked: boolean;
+  offlineFallback?: boolean;
+  idempotencyKey: string;
+  orderRevision: number;
+  message?: string;
+}
+
+export async function sqlClaimBillPrintJob(params: {
+  orderId: string;
+  orderNumber?: string;
+  orderRevision: number;
+  isTableBill?: boolean;
+  printerChannel?: string;
+  allowReprint?: boolean;
+}): Promise<ClientBillClaimResult> {
+  const rev = Math.max(1, Math.floor(Number(params.orderRevision) || 1));
+  const fallbackKey = `${String(params.orderId || '').trim()}:bill:r${rev}`;
+  const headers = await getBearerHeaders();
+  if (!headers.Authorization) {
+    return {
+      claimed: true,
+      duplicateBlocked: false,
+      offlineFallback: true,
+      idempotencyKey: fallbackKey,
+      orderRevision: rev,
+    };
+  }
+  const resp = await fetchJson<{
+    ok?: boolean;
+    claimed?: boolean;
+    duplicateBlocked?: boolean;
+    idempotencyKey?: string;
+    orderRevision?: number;
+    message?: string;
+  }>('/api/sql/print-jobs/claim-bill', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      orderId: params.orderId,
+      orderNumber: params.orderNumber,
+      orderRevision: rev,
+      isTableBill: Boolean(params.isTableBill),
+      printerChannel: params.printerChannel || 'rawbt',
+      allowReprint: Boolean(params.allowReprint),
+    }),
+  });
+  if (resp && typeof resp.claimed === 'boolean') {
+    return {
+      claimed: resp.claimed,
+      duplicateBlocked: Boolean(resp.duplicateBlocked),
+      idempotencyKey: resp.idempotencyKey || fallbackKey,
+      orderRevision: resp.orderRevision || rev,
+      message: resp.message,
+    };
+  }
+  // If backend is unreachable / offline (503 / network / static host), allow local print guard to proceed
+  return {
+    claimed: true,
+    duplicateBlocked: false,
+    offlineFallback: true,
+    idempotencyKey: fallbackKey,
+    orderRevision: rev,
+  };
+}
+
+export async function sqlFinalizeBillPrintJob(params: {
+  idempotencyKey: string;
+  orderId: string;
+  orderRevision: number;
+  outcome: 'printed' | 'failed';
+  printerChannel?: string;
+  errorMessage?: string;
+  clientJobId?: string;
+}): Promise<boolean> {
+  const headers = await getBearerHeaders();
+  if (!headers.Authorization) return false;
+  const resp = await fetchJson<{ ok?: boolean }>('/api/sql/print-jobs/finalize-bill', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(params),
+  });
+  return Boolean(resp?.ok);
+}
+

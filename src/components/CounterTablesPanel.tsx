@@ -1,14 +1,11 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {
   AlertTriangle,
-  ArrowRightLeft,
   CalendarClock,
-  Check,
   CheckCircle2,
   Minus,
   Plus,
   Printer,
-  Scissors,
   Search,
   Sparkles,
   Trash2,
@@ -31,7 +28,8 @@ import type {
   OrderRecord,
 } from '../types';
 import {formatPkr} from '../lib/format';
-import {isOrderSlipPrinted} from '../lib/printOnceGuard';
+import {computeOrderPaymentSummary} from '../lib/paymentLedger';
+import {hasRevisedOrderSincePrint, isOrderSlipPrinted} from '../lib/printOnceGuard';
 import {
   buildOrphanRepairPlan,
   canPerformTableAction,
@@ -69,7 +67,7 @@ interface CounterTablesPanelProps {
   onPrintSlip: (order: OrderRecord, type: 'kitchen' | 'bill', duplicate?: boolean) => Promise<void>;
   onSettleTable: (table: DiningTable, order: OrderRecord, method: BusyPaymentMethod, discountPkr: number) => Promise<void>;
   onBumpTable: (table: DiningTable, order: OrderRecord) => void;
-  onMarkServed: (table: DiningTable, order: OrderRecord) => Promise<void>;
+  onMarkServed?: (table: DiningTable, order: OrderRecord) => Promise<void>;
   onTransferTable: (from: DiningTable, to: DiningTable, order: OrderRecord) => Promise<void>;
   onLocalTableUpdate: (tableId: string, patch: Partial<DiningTable>) => Promise<void>;
   onCreateTable?: (record: DiningTable) => Promise<void>;
@@ -80,6 +78,7 @@ interface CounterTablesPanelProps {
   pushToast: (type: 'success' | 'error' | 'warning' | 'info', msg: string) => void;
   isDark: boolean;
   initialFocusTableId?: string | null;
+  printingOrderId?: string | null;
 }
 
 export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
@@ -99,7 +98,6 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
   onPrintSlip,
   onSettleTable,
   onBumpTable,
-  onMarkServed,
   onTransferTable,
   onLocalTableUpdate,
   onCreateTable,
@@ -110,6 +108,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
   pushToast,
   isDark,
   initialFocusTableId,
+  printingOrderId,
 }) => {
   const [floorFilter, setFloorFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilterKey>('all');
@@ -119,7 +118,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
   const [busyAction, setBusyAction] = useState(false);
 
   // Sheet sub-views
-  const [subMode, setSubMode] = useState<'main' | 'reserve' | 'transfer' | 'merge' | 'split' | 'move_item' | 'force_free' | 'meta'>('main');
+  const [subMode, setSubMode] = useState<'main' | 'reserve' | 'clear_confirm' | 'transfer' | 'merge' | 'split' | 'move_item' | 'force_free' | 'meta'>('main');
   const [payMethod, setPayMethod] = useState<BusyPaymentMethod>('Cash');
   const [discountInput, setDiscountInput] = useState('');
   const [reserveName, setReserveName] = useState('');
@@ -139,7 +138,6 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
   const [createTableOpen, setCreateTableOpen] = useState(false);
   const [confirmDeleteMeta, setConfirmDeleteMeta] = useState(false);
   const [showOrphanPreview, setShowOrphanPreview] = useState(false);
-  const [showMoreActions, setShowMoreActions] = useState(false);
 
   // 8-second Undo toast state for freeing orphan table
   const [undoOrphan, setUndoOrphan] = useState<{
@@ -936,290 +934,280 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                 </div>
               )}
 
-              {subMode === 'main' && activeState.visualStatus === 'occupied' && activeState.activeOrder && (
-                <div className="space-y-3">
-                  {/* Bill Summary + Guest Stepper */}
-                  <div className={`p-3 rounded-xl border border-orange-500/70 flex items-center justify-between ${cardCls}`}>
-                    <div>
-                      <div className={`text-[10px] font-bold ${mutedCls}`}>Current Bill</div>
-                      <div className="text-lg font-black text-orange-400">{formatPkr(activeState.activeOrder.totalPkr)}</div>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <Users className={`w-3.5 h-3.5 ${mutedCls}`} />
-                      <button
-                        type="button"
-                        disabled={busyAction}
-                        onClick={() =>
-                          void runAction('table_update_guests', async () => {
-                            const next = Math.max(1, (activeState.table.guestCount || activeState.activeOrder?.guestCount || 2) - 1);
-                            await onLocalTableUpdate(activeState.table.id, {guestCount: next});
-                          })
-                        }
-                        className={`w-7 h-7 rounded-lg border flex items-center justify-center cursor-pointer ${btnNeutral}`}
-                      >
-                        <Minus className="w-3 h-3" />
-                      </button>
-                      <span className="font-black w-5 text-center">
-                        {activeState.table.guestCount || activeState.activeOrder.guestCount || 2}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={busyAction}
-                        onClick={() =>
-                          void runAction('table_update_guests', async () => {
-                            const next = Math.min(60, (activeState.table.guestCount || activeState.activeOrder?.guestCount || 2) + 1);
-                            await onLocalTableUpdate(activeState.table.id, {guestCount: next});
-                          })
-                        }
-                        className={`w-7 h-7 rounded-lg border flex items-center justify-center cursor-pointer ${btnNeutral}`}
-                      >
-                        <Plus className="w-3 h-3" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Line Items */}
-                  <div className={`rounded-xl border p-2.5 space-y-1.5 max-h-40 overflow-y-auto ${cardCls}`}>
-                    {(activeState.activeOrder.items || []).map((it) => (
-                      <div key={it.lineId} className="flex items-center justify-between gap-2">
-                        <span className="truncate">
-                          <strong>{it.quantity}x</strong> {it.name}
-                          {it.isAddOn && <span className="ml-1 text-[9px] text-amber-400 font-bold">ADD-ON</span>}
-                        </span>
-                        <span className="font-bold text-orange-400 shrink-0">{formatPkr(it.lineTotalPkr)}</span>
+              {subMode === 'main' && activeState.visualStatus === 'occupied' && activeState.activeOrder && (() => {
+                const activeOrd = activeState.activeOrder!;
+                const ordDocId = activeOrd.firestoreDocId || activeOrd.id;
+                const billSummary = computeOrderPaymentSummary(activeOrd);
+                const billPrinted = isOrderSlipPrinted({
+                  orderId: ordDocId,
+                  slipType: 'bill',
+                  orderRevision: activeOrd.orderRevision,
+                  customerPrintCount: activeOrd.customerPrintCount,
+                  customerPrintedRevision: activeOrd.customerPrintedRevision,
+                });
+                const needsRevisedBill = !billPrinted && hasRevisedOrderSincePrint({
+                  orderRevision: activeOrd.orderRevision,
+                  customerPrintedRevision: activeOrd.customerPrintedRevision,
+                  customerPrintCount: activeOrd.customerPrintCount,
+                });
+                const isPrintingThisBill = printingOrderId === ordDocId;
+                return (
+                  <div className="space-y-3" data-testid="occupied-table-simple-sheet">
+                    {/* Compact Bill Overview */}
+                    <div className={`p-3.5 rounded-xl border border-orange-500/60 flex items-center justify-between gap-3 ${cardCls}`}>
+                      <div>
+                        <div className={`text-[11px] font-bold ${mutedCls}`}>
+                          Order #{activeOrd.orderNumber} · {(activeOrd.items || []).reduce((sum, x) => sum + Number(x.quantity || 1), 0)} Items
+                        </div>
+                        <div className="text-xl font-black text-orange-500 dark:text-orange-400 tabular-nums">
+                          {formatPkr(activeOrd.totalPkr)}
+                        </div>
                       </div>
-                    ))}
-                  </div>
-
-                  {/* Payment & Optional Discount */}
-                  {can('settle') && (
-                    <div className="space-y-2">
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {(['Cash', 'EasyPaisa', 'JazzCash'] as BusyPaymentMethod[]).map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            onClick={() => setPayMethod(m)}
-                            className={`py-2 rounded-xl border font-bold cursor-pointer ${
-                              payMethod === m ? 'bg-orange-500 border-orange-500 text-white' : btnNeutral
-                            }`}
-                          >
-                            {m}
-                          </button>
-                        ))}
+                      <div className="text-right">
+                        <div className={`text-[11px] font-bold tabular-nums ${billSummary.remainingBalancePkr === 0 ? 'text-emerald-600 dark:text-emerald-400' : mutedCls}`}>
+                          {billSummary.remainingBalancePkr === 0 ? 'Paid in full' : `Due ${formatPkr(billSummary.remainingBalancePkr)}`}
+                        </div>
+                        <div className={`text-[11px] font-semibold mt-0.5 ${
+                          billPrinted
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : needsRevisedBill
+                              ? 'text-amber-600 dark:text-amber-300'
+                              : mutedCls
+                        }`}>
+                          {billPrinted ? 'Bill Printed' : needsRevisedBill ? 'Modified · Revised Bill Ready' : 'Bill Not Printed'}
+                        </div>
                       </div>
-                      {can('discount') && (
-                        <input
-                          type="number"
-                          min={0}
-                          value={discountInput}
-                          onChange={(e) => setDiscountInput(e.target.value)}
-                          placeholder="Discount PKR (optional)"
-                          className={`w-full h-9 px-3 rounded-xl border text-xs outline-none ${cardCls}`}
-                        />
-                      )}
                     </div>
-                  )}
 
-                  {/* Primary High-Contrast Mobile Actions (4 big tap targets max) */}
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onAddItemsToTable(activeState.table, activeState.activeOrder!);
-                        setActiveTableId(null);
-                        onClose();
-                      }}
-                      className="min-h-[48px] py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-sm cursor-pointer active:scale-[0.98]"
-                    >
-                      + Add Items
-                    </button>
-                    {can('settle') ? (
+                    {/* Itemized Order Bill Preview */}
+                    <div className={`rounded-xl border p-3 space-y-2 max-h-48 overflow-y-auto ${cardCls}`}>
+                      {(activeOrd.items || []).map((it) => (
+                        <div key={it.lineId} className="flex items-center justify-between gap-2 text-xs">
+                          <span className="truncate">
+                            <strong className="tabular-nums">{it.quantity}x</strong> {it.name}
+                          </span>
+                          <span className="font-bold text-orange-500 dark:text-orange-400 shrink-0 tabular-nums">
+                            {formatPkr(it.lineTotalPkr)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Strictly 3 Primary Actions */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
                       <button
                         type="button"
+                        data-testid="table-action-add-item"
                         onClick={() => {
-                          const targetTbl = activeState.table;
-                          const targetOrd = activeState.activeOrder;
-                          const method = payMethod;
-                          const disc = discountInput.trim() ? Math.max(0, Math.round(Number(discountInput) || 0)) : 0;
-                          const prevSnapshot: Partial<DiningTable> = {
-                            status: targetTbl.status,
-                            activeOrderId: targetTbl.activeOrderId,
-                            guestCount: targetTbl.guestCount,
-                            occupiedSince: targetTbl.occupiedSince,
-                            serverName: targetTbl.serverName,
-                            updatedAt: targetTbl.updatedAt,
-                          };
-                          const clearedPatch: Partial<DiningTable> = {
-                            status: 'free',
-                            guestCount: 0,
-                            activeOrderId: '',
-                            occupiedSince: '',
-                            serverName: '',
-                            updatedAt: new Date().toISOString(),
-                          };
-
-                          // Instant offline-first local clear & close — syncs automatically to Admin
-                          onPatchLocalTables?.([{tableId: targetTbl.id, patch: clearedPatch}]);
+                          onAddItemsToTable(activeState.table, activeOrd);
                           setActiveTableId(null);
-                          setSubMode('main');
-                          setShowMoreActions(false);
+                          onClose();
+                        }}
+                        className="min-h-[48px] px-4 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-[0.98] transition-transform text-slate-950 font-black text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>ADD ITEM</span>
+                      </button>
 
-                          if (!targetOrd) {
-                            pushToast('info', `${getTableDisplayLabel(targetTbl)} cleared.`);
-                            void onLocalTableUpdate(targetTbl.id, {
-                              status: 'free',
-                              activeOrderId: '',
-                              guestCount: 0,
-                              occupiedSince: '',
-                              serverName: '',
-                            }).catch((err) => {
-                              onPatchLocalTables?.([{tableId: targetTbl.id, patch: prevSnapshot}]);
-                              recordOpsError('table_settle', err);
-                              pushToast('error', formatActionableOpsError('table_settle', err));
-                            });
+                      <button
+                        type="button"
+                        data-testid="table-action-clear-table"
+                        onClick={() => {
+                          if (!can('settle')) {
+                            pushToast('warning', 'Only Counter staff can clear occupied tables.');
                             return;
                           }
-
-                          void onSettleTable(targetTbl, targetOrd, method, disc).catch((err) => {
-                            if (isMissingOrderError(err)) {
-                              pushToast('info', `${getTableDisplayLabel(targetTbl)} cleared — linked order was already closed.`);
-                              return;
-                            }
-                            onPatchLocalTables?.([{tableId: targetTbl.id, patch: prevSnapshot}]);
-                            recordOpsError('table_settle', err);
-                            pushToast('error', formatActionableOpsError('table_settle', err));
-                          });
+                          setPayMethod('Cash');
+                          setDiscountInput(activeOrd.discountPkr ? String(activeOrd.discountPkr) : '');
+                          setSubMode('clear_confirm');
                         }}
-                        className="min-h-[48px] py-2.5 rounded-xl bg-[var(--ds-success)] hover:opacity-90 active:scale-[0.98] transition-transform text-white font-black text-sm cursor-pointer"
+                        className="min-h-[48px] px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] transition-transform text-white font-black text-sm flex items-center justify-center gap-1.5 cursor-pointer"
                       >
-                        Paid &amp; Clear
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>CLEAR TABLE</span>
                       </button>
-                    ) : (
+
                       <button
                         type="button"
-                        disabled={busyAction}
-                        onClick={() =>
-                          void runAction('table_mark_served', () => onMarkServed(activeState.table, activeState.activeOrder!))
-                        }
-                        className={`min-h-[48px] py-2.5 rounded-xl border font-bold flex items-center justify-center gap-1 cursor-pointer ${btnNeutral}`}
+                        data-testid="table-action-print-bill"
+                        disabled={billPrinted || isPrintingThisBill || busyAction}
+                        onClick={() => void onPrintSlip(activeOrd, 'bill', false)}
+                        className="min-h-[48px] px-4 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 active:scale-[0.98] transition-transform text-white font-black text-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
                       >
-                        <Check className="w-4 h-4 text-emerald-400" />
-                        <span>{activeState.activeOrder.isServed ? 'Served ✓' : 'Mark Served'}</span>
+                        <Printer className="w-4 h-4" />
+                        <span>
+                          {isPrintingThisBill
+                            ? 'PRINTING...'
+                            : billPrinted
+                              ? 'BILL PRINTED'
+                              : needsRevisedBill
+                                ? 'PRINT REVISED BILL'
+                                : 'PRINT BILL'}
+                        </span>
                       </button>
-                    )}
-                    {(() => {
-                      const activeOrd = activeState.activeOrder!;
-                      const ordDocId = activeOrd.firestoreDocId || activeOrd.id;
-                      const kotPrinted = isOrderSlipPrinted({
-                        orderId: ordDocId,
-                        slipType: 'kitchen',
-                        orderRevision: activeOrd.orderRevision,
-                        kitchenPrintCount: activeOrd.kitchenPrintCount,
-                        kitchenPrintedRevision: activeOrd.kitchenPrintedRevision,
-                        lastAddOnId: activeOrd.lastAddOnId,
-                        notes: activeOrd.notes,
-                      });
-                      const billPrinted = isOrderSlipPrinted({
-                        orderId: ordDocId,
-                        slipType: 'bill',
-                        orderRevision: activeOrd.orderRevision,
-                        customerPrintCount: activeOrd.customerPrintCount,
-                        customerPrintedRevision: activeOrd.customerPrintedRevision,
-                      });
-                      return (
-                        <>
-                          <button
-                            type="button"
-                            disabled={kotPrinted}
-                            onClick={() => void onPrintSlip(activeState.activeOrder!, 'kitchen', false)}
-                            className="min-h-[44px] py-2 rounded-xl bg-yellow-400 text-slate-950 font-extrabold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
-                          >
-                            <Printer className="w-4 h-4" />
-                            <span>{kotPrinted ? 'KOT Printed ✓' : 'Kitchen KOT'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={billPrinted}
-                            onClick={() => void onPrintSlip(activeState.activeOrder!, 'bill', false)}
-                            className="min-h-[44px] py-2 rounded-xl bg-sky-600 text-white font-extrabold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
-                          >
-                            <Printer className="w-4 h-4" />
-                            <span>{billPrinted ? 'Bill Printed ✓' : 'Print Bill'}</span>
-                          </button>
-                        </>
-                      );
-                    })()}
+                    </div>
                   </div>
+                );
+              })()}
 
-                  {/* Secondary Table Controls (collapsed by default to keep mobile UI ultra-simple) */}
-                  <button
-                    type="button"
-                    onClick={() => setShowMoreActions((v) => !v)}
-                    className={`w-full min-h-[38px] rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${btnNeutral}`}
-                  >
-                    <span>{showMoreActions ? 'Hide Extra Actions' : 'More Table Actions'}</span>
-                  </button>
+              {/* Sub-mode: Clear Table Confirmation Dialog */}
+              {subMode === 'clear_confirm' && activeState.activeOrder && (() => {
+                const targetTbl = activeState.table;
+                const targetOrd = activeState.activeOrder!;
+                const disc = discountInput.trim() ? Math.max(0, Math.round(Number(discountInput) || 0)) : 0;
+                const discountedTotal = Math.max(
+                  0,
+                  (targetOrd.subtotalPkr || 0) -
+                    disc +
+                    (targetOrd.taxPkr || 0) +
+                    (targetOrd.deliveryFeePkr || 0) +
+                    (targetOrd.extraChargesPkr || 0),
+                );
+                const previewSummary = computeOrderPaymentSummary({
+                  ...targetOrd,
+                  totalPkr: discountedTotal,
+                });
+                const isBalanceCleared = previewSummary.remainingBalancePkr === 0;
+                const executeClearTable = () => {
+                  if (!can('settle')) {
+                    pushToast('error', 'Only Counter staff have permission to clear tables.');
+                    return;
+                  }
+                  const prevSnapshot: Partial<DiningTable> = {
+                    status: targetTbl.status,
+                    activeOrderId: targetTbl.activeOrderId,
+                    guestCount: targetTbl.guestCount,
+                    occupiedSince: targetTbl.occupiedSince,
+                    serverName: targetTbl.serverName,
+                    updatedAt: targetTbl.updatedAt,
+                  };
+                  const clearedPatch: Partial<DiningTable> = {
+                    status: 'free',
+                    guestCount: 0,
+                    activeOrderId: '',
+                    occupiedSince: '',
+                    serverName: '',
+                    updatedAt: new Date().toISOString(),
+                  };
 
-                  {showMoreActions && (
-                    <div className="space-y-2 pt-1">
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          disabled={busyAction}
-                          onClick={() =>
-                            void runAction('table_mark_served', () => onMarkServed(activeState.table, activeState.activeOrder!))
-                          }
-                          className={`min-h-[40px] py-2 rounded-xl border font-bold flex items-center justify-center gap-1 cursor-pointer ${btnNeutral}`}
-                        >
-                          <Check className="w-3.5 h-3.5 text-emerald-400" />
-                          <span>{activeState.activeOrder.isServed ? 'Served ✓' : 'Mark Served'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onBumpTable(activeState.table, activeState.activeOrder!);
-                            setActiveTableId(null);
-                          }}
-                          className="min-h-[40px] py-2 rounded-xl bg-red-600 text-white font-extrabold cursor-pointer"
-                        >
-                          Bump Table
-                        </button>
+                  onPatchLocalTables?.([{tableId: targetTbl.id, patch: clearedPatch}]);
+                  setActiveTableId(null);
+                  setSubMode('main');
+
+                  void onSettleTable(targetTbl, targetOrd, payMethod, disc).catch((err) => {
+                    if (isMissingOrderError(err)) {
+                      pushToast('info', `${getTableDisplayLabel(targetTbl)} cleared — linked order was already closed.`);
+                      return;
+                    }
+                    onPatchLocalTables?.([{tableId: targetTbl.id, patch: prevSnapshot}]);
+                    recordOpsError('table_settle', err);
+                    pushToast('error', formatActionableOpsError('table_settle', err));
+                  });
+                };
+
+                return (
+                  <div className="space-y-3" data-testid="clear-table-confirm-dialog">
+                    <div className="p-3.5 rounded-xl border border-amber-500/50 bg-amber-500/12 text-amber-950 dark:text-amber-100 space-y-1">
+                      <div className="font-extrabold flex items-center gap-1.5 text-sm">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <span>Clear {getTableDisplayLabel(targetTbl)}?</span>
                       </div>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setSubMode('transfer')}
-                          className={`py-2 rounded-lg border font-bold flex items-center justify-center gap-1 cursor-pointer ${btnNeutral}`}
-                        >
-                          <ArrowRightLeft className="w-3 h-3" />
-                          <span>Transfer</span>
-                        </button>
-                        {can('split_bill') && (
-                          <button
-                            type="button"
-                            onClick={() => setSubMode('split')}
-                            className={`py-2 rounded-lg border font-bold flex items-center justify-center gap-1 cursor-pointer ${btnNeutral}`}
-                          >
-                            <Scissors className="w-3 h-3" />
-                            <span>Split</span>
-                          </button>
+                      <p className="text-xs leading-relaxed opacity-90">
+                        Clearing this table removes the active order (#{targetOrd.orderNumber}) from the table and makes it available for a new customer. Historical orders and Admin financial records are preserved.
+                      </p>
+                    </div>
+
+                    <div className={`p-3 rounded-xl border space-y-1.5 ${cardCls}`}>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className={mutedCls}>Order Status</span>
+                        <span className="font-bold uppercase">{String(targetOrd.status || 'preparing')}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className={mutedCls}>Total Bill</span>
+                        <span className="font-extrabold tabular-nums">{formatPkr(discountedTotal)}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-xs">
+                        <span className={mutedCls}>Remaining Balance</span>
+                        <span className={`font-black tabular-nums ${isBalanceCleared ? 'text-emerald-600 dark:text-emerald-400' : 'text-orange-500 dark:text-orange-400'}`}>
+                          {formatPkr(previewSummary.remainingBalancePkr)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {!can('settle') ? (
+                      <div className="p-3 rounded-xl border border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300 text-xs font-bold">
+                        Only Counter staff with settlement permission can free occupied tables.
+                      </div>
+                    ) : !isBalanceCleared ? (
+                      <div className="space-y-2">
+                        <div className={`text-[11px] font-bold ${mutedCls}`}>Collect balance before clearing:</div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(['Cash', 'EasyPaisa', 'JazzCash'] as BusyPaymentMethod[]).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setPayMethod(m)}
+                              className={`py-2 rounded-xl border font-bold cursor-pointer ${
+                                payMethod === m ? 'bg-orange-500 border-orange-500 text-white' : btnNeutral
+                              }`}
+                            >
+                              {m}
+                            </button>
+                          ))}
+                        </div>
+                        {can('discount') && (
+                          <input
+                            type="number"
+                            min={0}
+                            value={discountInput}
+                            onChange={(e) => setDiscountInput(e.target.value)}
+                            placeholder="Discount PKR (optional)"
+                            className={`w-full h-9 px-3 rounded-xl border text-xs outline-none ${cardCls}`}
+                          />
                         )}
                       </div>
-                      {can('force_free') && (
+                    ) : null}
+
+                    <div className="flex flex-col gap-2 pt-1">
+                      {can('settle') && (
                         <button
                           type="button"
-                          onClick={() => setSubMode('force_free')}
-                          className="w-full py-2 rounded-xl border border-red-500/40 text-red-700 dark:text-red-400 hover:bg-red-500/10 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                          data-testid="confirm-clear-table-btn"
+                          disabled={busyAction}
+                          onClick={executeClearTable}
+                          className="w-full min-h-[46px] py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm cursor-pointer disabled:opacity-50"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                      <span>Force Free Table (Requires Reason)</span>
-                    </button>
-                  )}
+                          {isBalanceCleared
+                            ? 'Confirm Clear Table'
+                            : `Settle (${payMethod} ${formatPkr(previewSummary.remainingBalancePkr)}) & Clear Table`}
+                        </button>
+                      )}
+                      {can('settle') && !isBalanceCleared && (
+                        <button
+                          type="button"
+                          data-testid="cancel-and-clear-table-btn"
+                          disabled={busyAction}
+                          onClick={() => {
+                            onBumpTable(targetTbl, targetOrd);
+                            setActiveTableId(null);
+                            setSubMode('main');
+                          }}
+                          className="w-full py-2.5 rounded-xl border border-red-500/45 text-red-700 dark:text-red-300 hover:bg-red-500/10 font-bold cursor-pointer"
+                        >
+                          Cancel Order &amp; Clear Table
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSubMode('main')}
+                        className={`w-full py-2.5 rounded-xl border font-bold cursor-pointer ${btnNeutral}`}
+                      >
+                        Back
+                      </button>
                     </div>
-                  )}
-                </div>
-              )}
+                  </div>
+                );
+              })()}
 
               {/* Sub-mode: Reserve */}
               {subMode === 'reserve' && (

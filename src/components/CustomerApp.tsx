@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {motion} from 'framer-motion';
-import {DS_SPRING_SNAPPY} from './ui';
+import {AnimatePresence, MotionConfig, motion} from 'framer-motion';
+import {DS_EASE, DS_SPRING_SNAPPY, FoodCardImage} from './ui';
 import {PortalAiChatBot} from './PortalAiChatBot';
 import {
   findBestMenuItemMatch,
@@ -3687,6 +3687,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
   );
 
   return (
+    <MotionConfig reducedMotion="user">
     <div className="customer-surface min-h-screen bg-[radial-gradient(circle_at_top_left,#FFF0E5_0%,#FFFDFB_48%,#EEFBF5_100%)] text-stone-900 pb-28 lg:pb-12 overflow-x-clip transition-colors duration-200">
       {/* Clean Minimal Restaurant Header */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-stone-200/70">
@@ -4406,7 +4407,17 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                         <span aria-hidden="true">·</span>
                         <span>{formatKarachiTime(activeOrderSummary.createdAt)}</span>
                       </div>
-                      <h1 className="text-xl sm:text-2xl font-extrabold text-stone-950 font-mono mt-1">
+                      <div className="text-xs font-semibold text-emerald-700 mb-1 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {trackedStatus === 'cancelled'
+                            ? 'Order Cancelled'
+                            : trackedStatus === 'completed' || trackedStatus === 'delivered'
+                              ? 'Order Delivered'
+                              : 'Order Placed · Live Tracker'}
+                        </span>
+                      </div>
+                      <h1 className="text-xl sm:text-2xl font-extrabold text-stone-950 font-mono mt-0.5 tabular-nums">
                         #{activeOrderSummary.orderNumber}
                       </h1>
                       {activeOrderSummary.deliveryAddress && (
@@ -4452,7 +4463,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                             ? 'bg-amber-50 border-amber-300 text-amber-900'
                             : 'bg-stone-50 border-stone-200 text-stone-800';
                     return (
-                      <div className={`rounded-2xl border-2 p-4 space-y-3 ${badgeCls}`}>
+                      <div className={`rounded-2xl border p-4 space-y-3 ${badgeCls}`}>
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2 font-extrabold text-sm">
                             <Wallet className="w-4 h-4 shrink-0" />
@@ -5208,27 +5219,50 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
             {/* Clean Photographic Restaurant Hero Banner */}
             {view === 'home' && (
               <section className="space-y-3">
-                <div className="relative rounded-2xl sm:rounded-3xl overflow-hidden bg-stone-950 shadow-sm min-h-[180px] sm:min-h-[250px] flex items-end">
+                <div className="relative rounded-2xl sm:rounded-3xl overflow-hidden bg-stone-950 shadow-md min-h-[210px] sm:min-h-[270px] flex items-end">
                   <img
                     src={CATEGORY_DISH_FALLBACKS.karahiHandi}
                     alt={`${settings.name || 'Dera Shanwari'} — Shanwari Karahi & Charcoal BBQ`}
                     className="absolute inset-0 w-full h-full object-cover object-center"
                   />
-                  <div className="absolute inset-0 bg-gradient-to-t from-stone-950/90 via-stone-950/50 to-stone-950/20 sm:bg-gradient-to-r sm:from-stone-950/90 sm:via-stone-950/55 sm:to-stone-950/15" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-stone-950/92 via-stone-950/58 to-stone-950/20 sm:bg-gradient-to-r sm:from-stone-950/92 sm:via-stone-950/60 sm:to-stone-950/15" />
 
                   <div className="relative z-10 w-full p-4 sm:p-7 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-                    <div className="space-y-1 sm:space-y-1.5 max-w-xl min-w-0">
+                    <div className="space-y-1.5 sm:space-y-2 max-w-xl min-w-0">
                       <div className="flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold text-amber-300 tracking-wide overflow-hidden whitespace-nowrap">
                         <span dir="rtl" className="truncate">{settings.urduName || 'ڈیرہ شنواری'}</span>
                         <span aria-hidden="true" className="shrink-0">·</span>
                         <span dir="ltr" className="truncate">{settings.openingHours || '11:00 AM – 01:00 AM'}</span>
                       </div>
-                      <h1 className="text-xl sm:text-3xl font-extrabold tracking-tight text-white font-display leading-tight truncate">
-                        {settings.name || 'Dera Shanwari'} — Karahi &amp; BBQ
+                      <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white font-display leading-tight [text-wrap:balance]">
+                        {settings.name || 'Dera Shanwari'} — Authentic Karahi &amp; Charcoal BBQ
                       </h1>
-                      <p className="text-xs sm:text-sm text-stone-200 leading-snug truncate">
-                        GPS · COD / EasyPaisa / JazzCash
+                      <p className="text-xs sm:text-sm text-stone-200 leading-snug">
+                        Fresh Mutton &amp; Chicken Karahi · COD / EasyPaisa / JazzCash
                       </p>
+                      <div className="pt-1 flex flex-wrap items-center gap-2.5">
+                        <motion.button
+                          type="button"
+                          whileTap={{scale: 0.96}}
+                          transition={DS_SPRING_SNAPPY}
+                          onClick={() => {
+                            document.getElementById('customer-menu-section')?.scrollIntoView({behavior: 'smooth', block: 'start'});
+                          }}
+                          className="min-h-[40px] px-5 py-2 rounded-full bg-gradient-to-r from-[#EA580C] to-[#DC2626] hover:from-[#DC4D07] hover:to-[#B91C1C] text-white text-xs sm:text-sm font-extrabold shadow-md shadow-orange-950/35 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <span>Order Now</span>
+                          <ChevronRight className="w-4 h-4" />
+                        </motion.button>
+                        {activeValidOffers.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setView('offers')}
+                            className="min-h-[40px] px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-sm border border-white/25 text-white text-xs font-bold cursor-pointer transition"
+                          >
+                            Live Deals ({activeValidOffers.length})
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {featuredDish && (
@@ -5320,18 +5354,14 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                       <div
                         key={`pop_${dish.id}`}
                         onClick={() => openDishModal(dish)}
-                        className="rounded-2xl bg-white/95 border border-stone-200/80 p-2.5 flex items-center gap-2.5 shadow-xs hover:border-amber-400 transition cursor-pointer"
+                        className="rounded-2xl bg-white/95 border border-stone-200/80 p-2.5 flex items-center gap-2.5 shadow-xs ds-card-hover hover:border-amber-400 cursor-pointer"
                       >
-                        <img
+                        <FoodCardImage
                           src={resolveDishDisplayImage(dish)}
+                          fallbackSrc={resolveDishFallbackImage(dish)}
                           alt={dish.name}
-                          referrerPolicy="no-referrer"
-                          loading="lazy"
-                          onError={(e) => {
-                            const fb = resolveDishFallbackImage(dish);
-                            if (e.currentTarget.src !== fb) e.currentTarget.src = fb;
-                          }}
-                          className="w-12 h-12 rounded-xl object-cover shrink-0 bg-orange-50"
+                          aspectClassName="aspect-square"
+                          className="w-12 h-12 rounded-xl shrink-0"
                         />
                         <div className="min-w-0 flex-1">
                           <div className="text-xs font-bold text-stone-950 truncate">{dish.name}</div>
@@ -5347,7 +5377,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
             )}
 
             {/* Main 12-Column Storefront Workspace */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
+            <div id="customer-menu-section" className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start scroll-mt-20">
               {/* Left 8 Columns: Category Strip + Menu Dish Grid */}
               <div className="lg:col-span-8 space-y-5">
                 {view === 'home' ? (
@@ -5420,21 +5450,17 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                         <article
                           key={item.id}
                           onClick={() => openDishModal(item)}
-                          className="rounded-2xl sm:rounded-3xl bg-white/95 border border-stone-200/80 overflow-hidden shadow-[0_10px_28px_-16px_rgba(24,24,27,0.14)] hover:-translate-y-0.5 hover:border-orange-300/70 transition flex flex-col justify-between cursor-pointer group"
+                          className="rounded-2xl sm:rounded-3xl bg-white/95 border border-stone-200/80 overflow-hidden shadow-[0_10px_28px_-16px_rgba(24,24,27,0.14)] ds-card-hover hover:border-orange-300/70 flex flex-col justify-between cursor-pointer group"
                         >
                           <div>
-                            <div className="aspect-[16/10] sm:aspect-[4/3] bg-gradient-to-br from-orange-50 to-amber-50 relative overflow-hidden">
-                              <img
-                                src={imgUrl}
-                                alt={item.name}
-                                referrerPolicy="no-referrer"
-                                loading="lazy"
-                                onError={(e) => {
-                                  const target = e.currentTarget;
-                                  if (target.src !== fallbackImg) target.src = fallbackImg;
-                                }}
-                                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
-                              />
+                            <FoodCardImage
+                              src={imgUrl}
+                              fallbackSrc={fallbackImg}
+                              alt={item.name}
+                              aspectClassName="aspect-[4/3]"
+                              className="bg-gradient-to-br from-orange-50 to-amber-50"
+                              imgClassName="group-hover:scale-[1.03]"
+                            >
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -5442,7 +5468,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                                   toggleFavorite(item.id);
                                 }}
                                 aria-label={isFav ? `Remove ${item.name} from favorites` : `Save ${item.name} to favorites`}
-                                className="absolute top-2.5 end-2.5 w-10 h-10 rounded-full bg-white/90 backdrop-blur-sm flex items-center justify-center shadow-sm cursor-pointer"
+                                className="absolute top-2.5 end-2.5 w-10 h-10 rounded-full bg-white/90 backdrop-blur-sm flex items-center justify-center shadow-sm cursor-pointer transition-transform active:scale-90"
                               >
                                 <Heart
                                   className={`w-4 h-4 ${
@@ -5450,19 +5476,22 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                                   }`}
                                 />
                               </button>
-                            </div>
+                            </FoodCardImage>
 
                             <div className="p-3.5 sm:p-4 pb-2 space-y-1.5">
-                              <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-stone-500">
+                              <div className="flex items-center gap-1.5 text-[11px] font-medium text-stone-500 min-w-0">
                                 <span className="truncate">{item.categoryName}</span>
                                 {itemRatingsMap[item.id]?.count > 0 && (
-                                  <span className="inline-flex items-center gap-0.5 font-bold text-amber-600 shrink-0 tabular-nums">
-                                    <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
-                                    <span>{itemRatingsMap[item.id].avg}</span>
-                                    <span className="text-stone-400 font-normal">
-                                      ({itemRatingsMap[item.id].count})
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="inline-flex items-center gap-0.5 font-bold text-amber-600 shrink-0 tabular-nums">
+                                      <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
+                                      <span>{itemRatingsMap[item.id].avg}</span>
+                                      <span className="text-stone-400 font-normal">
+                                        ({itemRatingsMap[item.id].count})
+                                      </span>
                                     </span>
-                                  </span>
+                                  </>
                                 )}
                               </div>
                               <h3 className="text-[15px] font-bold text-stone-950 leading-snug line-clamp-2">
@@ -5494,8 +5523,10 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                             </div>
 
                             {hasVariants ? (
-                              <button
+                              <motion.button
                                 type="button"
+                                whileTap={{scale: 0.96}}
+                                transition={DS_SPRING_SNAPPY}
                                 onClick={() => openDishModal(item)}
                                 className="min-h-[38px] px-3.5 rounded-full bg-gradient-to-r from-[#EA580C] to-[#DC2626] hover:from-[#DC4D07] hover:to-[#B91C1C] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
                               >
@@ -5506,13 +5537,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                                       ? 'Select Drink'
                                       : 'Select Option'}
                                 </span>
-                              </button>
+                              </motion.button>
                             ) : qty > 0 ? (
                               <div className="inline-flex items-center gap-1.5 rounded-full bg-stone-100 p-1">
                                 <button
                                   type="button"
                                   onClick={() => adjustCart(item.id, -1)}
-                                  className="w-8 h-8 rounded-full bg-white text-stone-800 flex items-center justify-center shadow-xs cursor-pointer"
+                                  className="w-8 h-8 rounded-full bg-white text-stone-800 flex items-center justify-center shadow-xs cursor-pointer active:scale-90 transition-transform"
                                   aria-label={`Decrease ${item.name}`}
                                 >
                                   <Minus className="w-3.5 h-3.5" />
@@ -5523,21 +5554,23 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => adjustCart(item.id, 1)}
-                                  className="w-8 h-8 rounded-full bg-stone-950 text-white flex items-center justify-center cursor-pointer"
+                                  className="w-8 h-8 rounded-full bg-stone-950 text-white flex items-center justify-center cursor-pointer active:scale-90 transition-transform"
                                   aria-label={`Increase ${item.name}`}
                                 >
                                   <Plus className="w-3.5 h-3.5" />
                                 </button>
                               </div>
                             ) : (
-                              <button
+                              <motion.button
                                 type="button"
+                                whileTap={{scale: 0.96}}
+                                transition={DS_SPRING_SNAPPY}
                                 onClick={() => adjustCart(item.id, 1)}
                                 className="min-h-[38px] px-4 rounded-full bg-gradient-to-r from-[#EA580C] to-[#DC2626] hover:from-[#DC4D07] hover:to-[#B91C1C] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <Plus className="w-3.5 h-3.5" />
                                 <span>Add</span>
-                              </button>
+                              </motion.button>
                             )}
                           </div>
                         </article>
@@ -5686,12 +5719,21 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
       </nav>
 
       {/* Mobile Bottom Sheet Drawer */}
+      <AnimatePresence>
       {mobileBagOpen && (
-        <div
+        <motion.div
+          initial={{opacity: 0}}
+          animate={{opacity: 1}}
+          exit={{opacity: 0}}
+          transition={{duration: 0.18, ease: DS_EASE}}
           className="lg:hidden fixed inset-0 z-50 flex items-end bg-black/50 backdrop-blur-xs"
           onClick={() => setMobileBagOpen(false)}
         >
-          <div
+          <motion.div
+            initial={{y: 40, opacity: 0.9}}
+            animate={{y: 0, opacity: 1}}
+            exit={{y: 40, opacity: 0}}
+            transition={{duration: 0.2, ease: DS_EASE}}
             className="w-full max-h-[90vh] overflow-y-auto rounded-t-3xl bg-white p-4 sm:p-5 pb-6 space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
@@ -5708,11 +5750,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               </button>
             </div>
             {renderCheckoutModule()}
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Dish Detail & Size / Variant / Extras Selector Modal */}
+      <AnimatePresence>
       {selectedDishModal && (() => {
         const selectableOptions = getSelectableDishOptions(selectedDishModal);
         const hasVariants = selectableOptions.length > 0;
@@ -5734,11 +5778,19 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
         const dishFallbackImg = resolveDishFallbackImage(selectedDishModal);
 
         return (
-          <div
+          <motion.div
+            initial={{opacity: 0}}
+            animate={{opacity: 1}}
+            exit={{opacity: 0}}
+            transition={{duration: 0.16, ease: DS_EASE}}
             className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
             onClick={() => setSelectedDishModal(null)}
           >
-            <div
+            <motion.div
+              initial={{y: 24, opacity: 0.9, scale: 0.98}}
+              animate={{y: 0, opacity: 1, scale: 1}}
+              exit={{y: 20, opacity: 0, scale: 0.98}}
+              transition={{duration: 0.2, ease: DS_EASE}}
               className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl bg-white overflow-hidden shadow-2xl max-h-[90vh] flex flex-col"
               onClick={(e) => e.stopPropagation()}
             >
@@ -5972,10 +6024,11 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                   </button>
                 </div>
               </div>
-            </div>
-          </div>
+            </motion.div>
+          </motion.div>
         );
       })()}
+      </AnimatePresence>
 
       {/* Customer Profile, Manual Address, GPS Control & Delete Account Modal */}
       {loginModalOpen && (
@@ -6242,12 +6295,20 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
       )}
 
       {/* Floating Toast */}
+      <AnimatePresence>
       {toastMsg && (
-        <div className="fixed bottom-20 lg:bottom-6 inset-x-3 sm:inset-x-auto sm:end-4 z-50 rounded-2xl bg-stone-950 text-white px-4 py-3 text-xs font-semibold shadow-xl flex items-center gap-2 sm:max-w-sm">
+        <motion.div
+          initial={{opacity: 0, y: 12}}
+          animate={{opacity: 1, y: 0}}
+          exit={{opacity: 0, y: 10}}
+          transition={{duration: 0.18, ease: DS_EASE}}
+          className="fixed bottom-20 lg:bottom-6 inset-x-3 sm:inset-x-auto sm:end-4 z-50 rounded-2xl bg-stone-950 text-white px-4 py-3 text-xs font-semibold shadow-xl flex items-center gap-2 sm:max-w-sm"
+        >
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           <span>{toastMsg}</span>
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       <ReceiptScannerModal
         isOpen={scanReceiptModalOpen}
@@ -6256,5 +6317,6 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
         settings={settings as unknown as RestaurantSettings}
       />
     </div>
+    </MotionConfig>
   );
 };

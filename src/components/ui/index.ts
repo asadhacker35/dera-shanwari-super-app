@@ -80,3 +80,7 @@ export type {
   StaffCardProps,
   RiderCardProps,
 } from './PremiumDomainCards';
+
+export {FoodCardImage} from './FoodCardImage';
+export type {FoodCardImageProps} from './FoodCardImage';
+

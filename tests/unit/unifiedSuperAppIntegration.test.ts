@@ -220,11 +220,11 @@ test('Unified portals preserve strict security invariants and avoid competing SW
   const counterCombined = `${counterSrc}\n${tablesPanelSrc}`;
   assert.match(counterSrc, /Dark(?: Glass)?/);
   assert.match(counterSrc, /Light(?: Glass)?/);
-  assert.match(counterCombined, /\+ Add Items|Add Items/);
+  assert.match(counterCombined, /\+ Add Items|Add Items|ADD ITEM/);
   assert.match(counterCombined, /Kitchen Print|Kitchen KOT/);
-  assert.match(counterCombined, /Print Bill/);
-  assert.match(counterCombined, /Paid (?:&|&amp;) Clear/);
-  assert.match(counterCombined, /Bump Table|Bump/);
+  assert.match(counterCombined, /Print Bill|PRINT BILL/);
+  assert.match(counterCombined, /Paid (?:&|&amp;) Clear|CLEAR TABLE/);
+  assert.match(counterCombined, /Bump Table|Bump|Cancel Order/);
   assert.match(counterSrc, /classifyCounterPipelineStage|getActiveOrdersByStage/);
   assert.doesNotMatch(counterSrc, /\bwindow\.open\s*\(/);
 });

@@ -125,3 +125,37 @@ export function isOrderSlipPrinted(params: {
     storage: params.storage,
   });
 }
+
+const inFlightPrintLocks = new Set<string>();
+
+export function acquireInFlightPrintLock(key: string): boolean {
+  const clean = String(key || '').trim();
+  if (!clean) return false;
+  if (inFlightPrintLocks.has(clean)) return false;
+  inFlightPrintLocks.add(clean);
+  return true;
+}
+
+export function releaseInFlightPrintLock(key: string): void {
+  const clean = String(key || '').trim();
+  if (clean) inFlightPrintLocks.delete(clean);
+}
+
+export function isInFlightPrintLock(key: string): boolean {
+  const clean = String(key || '').trim();
+  return Boolean(clean && inFlightPrintLocks.has(clean));
+}
+
+export function hasRevisedOrderSincePrint(params: {
+  orderRevision?: number | null;
+  customerPrintedRevision?: number | null;
+  customerPrintCount?: number | null;
+}): boolean {
+  const rev = Math.max(1, Math.floor(Number(params.orderRevision) || 1));
+  const printedRev = Math.max(0, Math.floor(Number(params.customerPrintedRevision) || 0));
+  if (printedRev > 0) {
+    return rev > printedRev;
+  }
+  return rev > 1 && Number(params.customerPrintCount || 0) > 0;
+}
+

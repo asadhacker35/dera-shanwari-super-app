@@ -62,7 +62,9 @@ import {requireAuth, type AuthRequest} from './src/middleware/auth.ts';
 import {supabaseOrdersRouter} from './server/supabaseOrdersRouter.ts';
 import {
   addSupabaseOrderEvent,
+  claimSupabaseBillPrintJob,
   deleteSupabaseOrder,
+  finalizeSupabaseBillPrintJob,
   getSupabaseOrderForUi,
   getSupabasePublicOrderTracking,
   getSupabaseRestaurantSettings,
@@ -5725,6 +5727,79 @@ app.put('/api/sql/print-jobs/:id', requireAuth, async (req: AuthRequest, res: Re
   } catch (error) {
     console.error('SQL print job save failed:', error);
     res.status(500).json({ok: false, error: 'Failed to save print job.'});
+  }
+});
+
+app.post('/api/sql/print-jobs/claim-bill', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const access = await resolveSqlEndpointAccess(req);
+    if (!access.isOperationalStaff && !access.isWaiterOnly) {
+      res.status(403).json({ok: false, error: 'Forbidden: Operational staff authorization required.'});
+      return;
+    }
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady) {
+      res.status(503).json({ok: false, error: 'Supabase operational print service is not configured.'});
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const orderId = String(body.orderId || '').trim();
+    if (!orderId || orderId.length > 120) {
+      res.status(400).json({ok: false, error: 'Valid orderId is required.'});
+      return;
+    }
+    const claimResult = await claimSupabaseBillPrintJob({
+      orderId,
+      orderNumber: body.orderNumber ? String(body.orderNumber) : undefined,
+      orderRevision: Number(body.orderRevision || 1),
+      isTableBill: Boolean(body.isTableBill),
+      printerChannel: body.printerChannel ? String(body.printerChannel) : 'rawbt',
+      requestedByUid: req.user!.uid,
+      requestedByName: req.user!.name || req.user!.email || 'Counter Staff',
+      allowReprint: Boolean(body.allowReprint),
+    });
+    res.json(claimResult);
+  } catch (error) {
+    console.error('SQL claim bill print job failed:', error);
+    res.status(500).json({ok: false, error: 'Failed to claim bill print lock.'});
+  }
+});
+
+app.post('/api/sql/print-jobs/finalize-bill', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const access = await resolveSqlEndpointAccess(req);
+    if (!access.isOperationalStaff && !access.isWaiterOnly) {
+      res.status(403).json({ok: false, error: 'Forbidden: Operational staff authorization required.'});
+      return;
+    }
+    const sbReady = isSupabaseAdminConfigured();
+    if (!sbReady) {
+      res.status(503).json({ok: false, error: 'Supabase operational print service is not configured.'});
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const idempotencyKey = String(body.idempotencyKey || '').trim();
+    const orderId = String(body.orderId || '').trim();
+    const outcome = body.outcome === 'printed' ? 'printed' : 'failed';
+    if (!idempotencyKey || !orderId) {
+      res.status(400).json({ok: false, error: 'idempotencyKey and orderId are required.'});
+      return;
+    }
+    const finalized = await finalizeSupabaseBillPrintJob({
+      idempotencyKey,
+      orderId,
+      orderRevision: Number(body.orderRevision || 1),
+      outcome,
+      printerChannel: body.printerChannel ? String(body.printerChannel) : 'rawbt',
+      errorMessage: body.errorMessage ? String(body.errorMessage) : undefined,
+      actorUid: req.user!.uid,
+      actorName: req.user!.name || req.user!.email || 'Counter Staff',
+      clientJobId: body.clientJobId ? String(body.clientJobId) : undefined,
+    });
+    res.json(finalized);
+  } catch (error) {
+    console.error('SQL finalize bill print job failed:', error);
+    res.status(500).json({ok: false, error: 'Failed to finalize bill print status.'});
   }
 });
 
