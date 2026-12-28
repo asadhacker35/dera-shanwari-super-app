@@ -20,6 +20,7 @@ import {
   Clock,
   Copy,
   Crosshair,
+  Download,
   Edit3,
   ExternalLink,
   Flame,
@@ -94,6 +95,18 @@ import {
   writeScopedCache,
 } from '../lib/persistentCache';
 import {apiUrl} from '../lib/apiClient';
+import {
+  buildCustomerOrderExportText,
+  buildCustomerOrdersBatchExportText,
+  buildWhatsAppOrderComplaintMessage,
+  cleanOrderNumberLabel,
+  computeOrderVerificationCode,
+  downloadOrderProofTextFile,
+  formatElapsedOrderWait,
+  formatVerifiedKarachiTimestamp,
+  resolveDefaultComplaintReason,
+  type ComplaintReasonKey,
+} from '../lib/customerOrderProof';
 
 const CUSTOMER_CART_STORAGE_KEY = 'dera_customer_cart_v1';
 
@@ -550,6 +563,9 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
   const [reviewRiderComment, setReviewRiderComment] = useState<string>('');
   const [submittingReview, setSubmittingReview] = useState<boolean>(false);
   const [editingReviewOrderId, setEditingReviewOrderId] = useState<string | null>(null);
+  const [complaintReason, setComplaintReason] = useState<ComplaintReasonKey>('order_delayed');
+  const [complaintPhoneOverride, setComplaintPhoneOverride] = useState<string>('');
+  const [complaintNote, setComplaintNote] = useState<string>('');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const checkoutSectionRef = useRef<HTMLDivElement | null>(null);
@@ -1219,10 +1235,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
       const rows = await sqlFetchOrders({limit: 40});
       if (!rows || cancelled) return;
       setOrderHistory((prev) => {
+        const prevById = new Map<string, LocalCustomerOrderSummary>();
+        for (const local of prev) prevById.set(local.id, local);
         const byId = new Map<string, LocalCustomerOrderSummary>();
         for (const r of rows) {
           const rec = r as unknown as OrderRecord;
           if (!rec.id) continue;
+          const prevMatch = prevById.get(rec.id);
           byId.set(rec.id, {
             id: rec.id,
             orderNumber: rec.orderNumber || rec.id,
@@ -1233,6 +1252,8 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
             totalPkr: Number(rec.totalPkr || 0),
             status: rec.status || 'new',
             isServed: rec.isServed,
+            customerName: rec.customerName || prevMatch?.customerName,
+            customerPhone: rec.customerPhone || prevMatch?.customerPhone,
             riderId: rec.riderId,
             riderName: rec.riderName,
             riderPhone: rec.riderPhone,
@@ -2264,6 +2285,8 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
       status: finalStatus,
       items: finalItems,
       deliveryAddress: orderType === 'delivery' ? savedProfile.address : undefined,
+      customerName: effectiveName || undefined,
+      customerPhone: effectivePhone || undefined,
       createdAt: nowIso,
       pendingSync: savedOffline,
       syncStatus,
@@ -2862,6 +2885,90 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
     () => orderHistory.find((o) => o.id === activeTrackOrderId) || orderHistory[0] || null,
     [orderHistory, activeTrackOrderId],
   );
+
+  useEffect(() => {
+    if (!activeOrderSummary) return;
+    const wait = formatElapsedOrderWait(activeOrderSummary.createdAt);
+    setComplaintReason(
+      resolveDefaultComplaintReason(
+        activeOrderSummary,
+        wait.elapsedMinutes,
+        settings.prepTargetMinutes || 25,
+      ),
+    );
+    setComplaintPhoneOverride(
+      activeOrderSummary.customerPhone || savedAddress?.phone || addrForm.phone || '',
+    );
+    setComplaintNote('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeOrderSummary?.id]);
+
+  const handleSendWhatsAppComplaint = (
+    order: LocalCustomerOrderSummary,
+    opts?: {reason?: ComplaintReasonKey; phone?: string; note?: string},
+  ) => {
+    const phone = String(
+      opts?.phone ?? order.customerPhone ?? savedAddress?.phone ?? addrForm.phone ?? '',
+    ).trim();
+    const customerName = String(
+      order.customerName ?? savedAddress?.name ?? addrForm.name ?? '',
+    ).trim();
+    const msg = buildWhatsAppOrderComplaintMessage({
+      order,
+      customerPhone: phone,
+      customerName,
+      reason: opts?.reason,
+      customerNote: opts?.note,
+      trackedStatus: activeOrderSummary?.id === order.id ? trackedStatus : order.status,
+      nowMs: Date.now(),
+      prepTargetMinutes: settings.prepTargetMinutes || 25,
+    });
+    const target = toWhatsAppNumber(settings.officialWhatsApp || settings.phone || '');
+    const url = target
+      ? `https://wa.me/${target}?text=${encodeURIComponent(msg)}`
+      : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+    const link = document.createElement('a');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.click();
+    showToast(
+      target
+        ? 'WhatsApp opened with verified order complaint details!'
+        : 'WhatsApp opened — choose restaurant contact to send verified complaint.',
+    );
+  };
+
+  const handleExportSingleOrderProof = (order: LocalCustomerOrderSummary) => {
+    const cleanNo = cleanOrderNumberLabel(order.orderNumber).replace(/[^a-zA-Z0-9_-]+/g, '-');
+    const content = buildCustomerOrderExportText({
+      order,
+      customerPhone: order.customerPhone || savedAddress?.phone || addrForm.phone || '',
+      customerName: order.customerName || savedAddress?.name || addrForm.name || '',
+      trackedStatus: activeOrderSummary?.id === order.id ? trackedStatus : order.status,
+      nowMs: Date.now(),
+    });
+    downloadOrderProofTextFile(`dera-shanwari-order-${cleanNo}-proof.txt`, content);
+    showToast('Order proof exported!');
+  };
+
+  const handleExportAllOrdersProof = () => {
+    if (orderHistory.length === 0) {
+      showToast('No orders to export yet.');
+      return;
+    }
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const content = buildCustomerOrdersBatchExportText(
+      orderHistory,
+      {
+        name: savedAddress?.name || addrForm.name || '',
+        phone: savedAddress?.phone || addrForm.phone || '',
+      },
+      Date.now(),
+    );
+    downloadOrderProofTextFile(`dera-shanwari-orders-proof-${dateStamp}.txt`, content);
+    showToast(`Exported ${orderHistory.length} order proof(s)!`);
+  };
 
   const isDineInTrackedOrder =
     (liveTracking?.orderType || activeOrderSummary?.orderType) === 'dine_in';
@@ -4483,14 +4590,27 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               <h1 className="text-lg sm:text-xl font-extrabold font-display text-stone-950">
                 Your Orders
               </h1>
-              <button
-                type="button"
-                onClick={() => setScanReceiptModalOpen(true)}
-                className="px-3 py-1.5 rounded-xl bg-white border border-stone-200 text-stone-700 hover:border-stone-400 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
-              >
-                <QrCode className="w-3.5 h-3.5" />
-                <span>Scan Receipt</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {orderHistory.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="export-all-orders-btn"
+                    onClick={handleExportAllOrdersProof}
+                    className="px-3 py-1.5 rounded-xl bg-white border border-stone-200 text-stone-700 hover:border-orange-400 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export Orders</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setScanReceiptModalOpen(true)}
+                  className="px-3 py-1.5 rounded-xl bg-white border border-stone-200 text-stone-700 hover:border-stone-400 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>Scan Receipt</span>
+                </button>
+              </div>
             </div>
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
             <div className="lg:col-span-7 rounded-2xl sm:rounded-3xl bg-white/95 border border-stone-200/80 p-4 sm:p-6 shadow-[0_14px_34px_-16px_rgba(24,24,27,0.12)] space-y-5 sm:space-y-6">
@@ -5197,6 +5317,136 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                     </div>
                   )}
 
+                  {/* Delay / Missing-Record Complaint & Verified Order Proof Export */}
+                  {(() => {
+                    const effectivePhone =
+                      complaintPhoneOverride ||
+                      activeOrderSummary.customerPhone ||
+                      savedAddress?.phone ||
+                      addrForm.phone ||
+                      '';
+                    const cleanNo = cleanOrderNumberLabel(activeOrderSummary.orderNumber);
+                    const placedPkt = formatVerifiedKarachiTimestamp(activeOrderSummary.createdAt);
+                    const waitInfo = formatElapsedOrderWait(
+                      activeOrderSummary.createdAt,
+                      trackingClockMs,
+                    );
+                    const verificationCode = computeOrderVerificationCode({
+                      id: activeOrderSummary.id,
+                      orderNumber: cleanNo,
+                      customerPhone: effectivePhone,
+                      createdAt: activeOrderSummary.createdAt,
+                      totalPkr: activeOrderSummary.totalPkr,
+                    });
+                    const reasonOptions: Array<{key: ComplaintReasonKey; label: string}> = [
+                      {key: 'order_delayed', label: 'Order Delayed'},
+                      {key: 'missing_at_counter', label: 'Missing at Counter/Admin'},
+                      {key: 'rider_delay', label: 'Rider Delayed'},
+                    ];
+                    return (
+                      <div
+                        data-testid="customer-order-complaint-panel"
+                        className="rounded-2xl bg-amber-50/70 border border-amber-200/90 p-4 space-y-3"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-extrabold text-amber-950 flex items-center gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                              <span>Order Late or Not Reached Counter / Admin?</span>
+                            </div>
+                            <p className="text-[11px] text-amber-900/80 mt-0.5">
+                              Send verified proof directly on WhatsApp or export a copy of this order.
+                            </p>
+                          </div>
+                          <span className="px-2.5 py-1 rounded-lg bg-white border border-amber-200 font-mono text-[11px] font-bold text-stone-900 shrink-0">
+                            {verificationCode}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                          <div className="rounded-xl bg-white/90 border border-amber-200/70 px-2.5 py-1.5">
+                            <span className="text-stone-500 block">Order #</span>
+                            <span className="font-mono font-bold text-stone-950">#{cleanNo}</span>
+                          </div>
+                          <div className="rounded-xl bg-white/90 border border-amber-200/70 px-2.5 py-1.5">
+                            <span className="text-stone-500 block">Verified Placed Time</span>
+                            <span className="font-semibold text-stone-900">{placedPkt}</span>
+                          </div>
+                          <div className="rounded-xl bg-white/90 border border-amber-200/70 px-2.5 py-1.5">
+                            <span className="text-stone-500 block">Waiting Time</span>
+                            <span className="font-bold text-amber-900">{waitInfo.label}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5">
+                          {reasonOptions.map((opt) => {
+                            const active = complaintReason === opt.key;
+                            return (
+                              <button
+                                key={opt.key}
+                                type="button"
+                                onClick={() => setComplaintReason(opt.key)}
+                                className={`px-3 py-1.5 rounded-full text-[11px] font-bold border cursor-pointer transition ${
+                                  active
+                                    ? 'bg-stone-950 text-white border-stone-950'
+                                    : 'bg-white text-stone-700 border-amber-200 hover:border-amber-400'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            type="tel"
+                            value={complaintPhoneOverride}
+                            onChange={(e) => setComplaintPhoneOverride(e.target.value)}
+                            placeholder="Your phone number for verification"
+                            aria-label="Phone number for order verification"
+                            className="min-h-[40px] px-3 rounded-xl bg-white border border-amber-200 text-xs text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-amber-500"
+                          />
+                          <input
+                            type="text"
+                            value={complaintNote}
+                            onChange={(e) => setComplaintNote(e.target.value)}
+                            placeholder="Optional note (e.g. waiting 40 mins)..."
+                            aria-label="Optional complaint note"
+                            className="min-h-[40px] px-3 rounded-xl bg-white border border-amber-200 text-xs text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-amber-500"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            data-testid="whatsapp-delay-complaint-btn"
+                            onClick={() =>
+                              handleSendWhatsAppComplaint(activeOrderSummary, {
+                                reason: complaintReason,
+                                phone: complaintPhoneOverride,
+                                note: complaintNote,
+                              })
+                            }
+                            className="min-h-[44px] px-4 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition"
+                          >
+                            <MessageCircle className="w-4 h-4" />
+                            <span>Complain on WhatsApp (Verified)</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="export-active-order-btn"
+                            onClick={() => handleExportSingleOrderProof(activeOrderSummary)}
+                            className="min-h-[44px] px-4 rounded-2xl bg-white border border-stone-300 hover:border-orange-400 text-stone-900 text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition"
+                          >
+                            <Download className="w-4 h-4" />
+                            <span>Export Order Proof</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   <div className="flex flex-wrap gap-2.5">
                     <button
                       type="button"
@@ -5305,6 +5555,22 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                                 <span>{ordReview ? `${ordReview.itemRating}/5` : 'Review'}</span>
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => handleExportSingleOrderProof(ord)}
+                              className="px-2.5 py-1.5 rounded-full bg-white border border-stone-200 hover:border-orange-400 text-[11px] font-bold text-stone-700 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>Export</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSendWhatsAppComplaint(ord)}
+                              className="px-2.5 py-1.5 rounded-full bg-rose-50 border border-rose-200 hover:border-rose-400 text-[11px] font-bold text-rose-700 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <MessageCircle className="w-3 h-3" />
+                              <span>Complain</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleReorder(ord)}

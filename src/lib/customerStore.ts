@@ -29,6 +29,8 @@ export interface LocalCustomerOrderSummary {
   isServed?: boolean;
   items: OrderRecord['items'];
   deliveryAddress?: string;
+  customerName?: string;
+  customerPhone?: string;
   riderId?: string;
   riderName?: string;
   riderPhone?: string;
