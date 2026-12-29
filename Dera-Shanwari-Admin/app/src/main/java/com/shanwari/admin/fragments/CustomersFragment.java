@@ -51,7 +51,7 @@ public class CustomersFragment extends Fragment implements MainActivity.Refresha
         txtEmpty = v.findViewById(R.id.txtEmptyState);
         edtSearch = v.findViewById(R.id.edtSearch);
         edtSearch.setVisibility(View.VISIBLE);
-        edtSearch.setHint("Search customer name, phone, or email...");
+        edtSearch.setHint(R.string.dlg_search_customer);
 
         RecyclerView rv = v.findViewById(R.id.recyclerList);
         adapter = new GenericRowAdapter(row -> {
@@ -99,7 +99,7 @@ public class CustomersFragment extends Fragment implements MainActivity.Refresha
                 if (!isAdded()) return;
                 swipe.setRefreshing(false);
                 txtEmpty.setVisibility(View.VISIBLE);
-                txtEmpty.setText(FormatUtils.safeText(message, "Unable to load customers."));
+                txtEmpty.setText(FormatUtils.safeText(message, txtEmpty.getContext().getString(R.string.java_unable_to_load_customers)));
                 Toast.makeText(requireContext(), message, Toast.LENGTH_SHORT).show();
             }
         });
@@ -133,7 +133,7 @@ public class CustomersFragment extends Fragment implements MainActivity.Refresha
             int textRes = repeat ? R.color.status_success : R.color.status_info;
 
             rows.add(new GenericRowAdapter.Row(
-                    FormatUtils.safeText(c.name, "Customer"),
+                    FormatUtils.safeText(c.name, getString(R.string.dlg_customer)),
                     sub.toString(),
                     badge,
                     bgRes,
@@ -145,7 +145,7 @@ public class CustomersFragment extends Fragment implements MainActivity.Refresha
         adapter.submitList(rows);
         if (rows.isEmpty()) {
             txtEmpty.setVisibility(View.VISIBLE);
-            txtEmpty.setText(q.isEmpty() ? "No customer records found." : "No customers match \"" + q + "\".");
+            txtEmpty.setText((q.isEmpty() ? txtEmpty.getContext().getString(R.string.java_no_customer_records_found) : txtEmpty.getContext().getString(R.string.java_no_customers_match, q)));
         } else {
             txtEmpty.setVisibility(View.GONE);
         }
@@ -164,18 +164,18 @@ public class CustomersFragment extends Fragment implements MainActivity.Refresha
         }
 
         AlertDialog.Builder b = new AlertDialog.Builder(requireContext())
-                .setTitle(FormatUtils.safeText(c.name, "Customer"))
+                .setTitle(FormatUtils.safeText(c.name, getString(R.string.dlg_customer)))
                 .setMessage(msg.toString())
-                .setNegativeButton("Close", null);
+                .setNegativeButton(R.string.dlg_close, null);
 
         String dial = FormatUtils.sanitizePhone(c.phone);
         if (!dial.isEmpty()) {
-            b.setPositiveButton("Call", (d, w) -> {
+            b.setPositiveButton(R.string.dlg_call, (d, w) -> {
                 Intent intent = new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + dial));
                 try {
                     startActivity(intent);
                 } catch (Exception e) {
-                    Toast.makeText(requireContext(), "No dialer app available.", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(requireContext(), R.string.java_no_dialer_app_available, Toast.LENGTH_SHORT).show();
                 }
             });
         }

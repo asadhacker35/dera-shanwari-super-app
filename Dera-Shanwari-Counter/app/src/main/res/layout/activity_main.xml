@@ -26,7 +26,7 @@
                 android:layout_width="38dp"
                 android:layout_height="38dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Menu"
+                android:contentDescription="@string/ui_menu"
                 android:src="@drawable/ic_menu"
                 app:tint="@color/text_primary" />
 
@@ -36,7 +36,7 @@
                 android:layout_marginStart="4dp"
                 android:background="@color/brand_primary"
                 android:gravity="center"
-                android:text="CP"
+                android:text="@string/ui_cp"
                 android:textColor="@color/brand_on_primary"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -54,7 +54,7 @@
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="Counter POS"
+                    android:text="@string/ui_counter_pos"
                     android:textColor="@color/text_primary"
                     android:textSize="15sp"
                     android:textStyle="bold" />
@@ -64,7 +64,7 @@
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="Cashier &amp; Kitchen Dispatch"
+                    android:text="@string/ui_cashier_kitchen_dispatch"
                     android:textColor="@color/text_muted"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -76,7 +76,7 @@
                 android:background="@color/status_online_bg"
                 android:paddingHorizontal="8dp"
                 android:paddingVertical="4dp"
-                android:text="● ONLINE"
+                android:text="@string/ui_online"
                 android:textColor="@color/status_online"
                 android:textSize="10sp"
                 android:textStyle="bold" />
@@ -89,7 +89,7 @@
                 android:background="@color/status_pending_bg"
                 android:paddingHorizontal="6dp"
                 android:paddingVertical="4dp"
-                android:text="0 pending"
+                android:text="@string/ui_0_pending"
                 android:textColor="@color/status_pending"
                 android:textSize="10sp"
                 android:textStyle="bold"

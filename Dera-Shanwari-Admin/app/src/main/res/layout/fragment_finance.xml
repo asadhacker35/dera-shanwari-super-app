@@ -27,7 +27,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:checked="true"
-                    android:text="Today"
+                    android:text="@string/ui_today"
                     android:textColor="@color/chip_period_text"
                     app:chipBackgroundColor="@color/chip_period_bg"
                     app:chipStrokeColor="@color/ds_border"
@@ -37,7 +37,7 @@
                     style="@style/Widget.MaterialComponents.Chip.Choice"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="All Recent"
+                    android:text="@string/ui_all_recent"
                     android:textColor="@color/chip_period_text"
                     app:chipBackgroundColor="@color/chip_period_bg"
                     app:chipStrokeColor="@color/ds_border"
@@ -51,8 +51,8 @@
                 android:layout_marginTop="10dp"
                 app:contentPadding="16dp">
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Net Profit (Revenue − Expenses)" android:textColor="@color/ds_text_muted" android:textSize="12sp" />
-                    <TextView android:id="@+id/txtFinNet" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="PKR 0" android:textColor="@color/ds_text" android:textSize="26sp" android:textStyle="bold" />
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/ui_net_profit_revenue_expenses" android:textColor="@color/ds_text_muted" android:textSize="12sp" />
+                    <TextView android:id="@+id/txtFinNet" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="@string/ui_pkr_0" android:textColor="@color/ds_text" android:textSize="26sp" android:textStyle="bold" />
                     <TextView android:id="@+id/txtFinBreakdown" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:textColor="@color/ds_text_muted" android:textSize="12sp" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
@@ -64,7 +64,7 @@
                 android:layout_marginTop="@dimen/ds_gap"
                 app:contentPadding="14dp">
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Payment Methods (COD / JazzCash / Easypaisa)" android:textColor="@color/ds_text" android:textSize="14sp" android:textStyle="bold" />
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/ui_payment_methods_cod_jazzcash_easypaisa" android:textColor="@color/ds_text" android:textSize="14sp" android:textStyle="bold" />
                     <com.shanwari.admin.views.SimpleBarChartView
                         android:id="@+id/chartPayments"
                         android:layout_width="match_parent"
@@ -79,13 +79,13 @@
                 android:layout_marginTop="14dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
-                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Expenses" android:textColor="@color/ds_text" android:textSize="15sp" android:textStyle="bold" />
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/ui_expenses" android:textColor="@color/ds_text" android:textSize="15sp" android:textStyle="bold" />
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnAddExpense"
                     style="@style/DS.Button.Gold"
                     android:layout_width="wrap_content"
                     android:layout_height="38dp"
-                    android:text="+ Add Expense"
+                    android:text="@string/ui_add_expense"
                     android:textSize="12sp" />
             </LinearLayout>
 

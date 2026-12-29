@@ -99,10 +99,10 @@ public class TableDetailActivity extends AppCompatActivity {
             currentTable = table;
             if (table != null) {
                 tvTitle.setText(TableStateResolver.formatTableDisplayLabel(table.tableNumber, table.label));
-                tvStatusPill.setText(table.status != null ? table.status.toUpperCase(Locale.US) : "AVAILABLE");
+                tvStatusPill.setText((table.status != null ? table.status.toUpperCase(Locale.US) : tvStatusPill.getContext().getString(R.string.java_available)));
                 if (table.hasConflict) {
                     tvConflictAlert.setVisibility(View.VISIBLE);
-                    tvConflictAlert.setText("SYNC CONFLICT: " + table.conflictMessage + " (Tap to review)");
+                    tvConflictAlert.setText(tvConflictAlert.getContext().getString(R.string.java_sync_conflict_tap_to_review, table.conflictMessage));
                 } else {
                     tvConflictAlert.setVisibility(View.GONE);
                 }
@@ -149,7 +149,7 @@ public class TableDetailActivity extends AppCompatActivity {
 
     private void showAddMenuItemDialog() {
         if (cachedMenu.isEmpty()) {
-            Toast.makeText(this, "No menu items cached yet. Sync once while online.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, R.string.java_no_menu_items_cached_yet_sync_once_while, Toast.LENGTH_LONG).show();
             return;
         }
         String[] labels = new String[cachedMenu.size()];
@@ -158,12 +158,12 @@ public class TableDetailActivity extends AppCompatActivity {
             labels[i] = m.name + " — " + FormatUtils.formatPkr(m.pricePkr);
         }
         new AlertDialog.Builder(this)
-                .setTitle("Add Item to " + (currentTable != null ? currentTable.label : "Table"))
+                .setTitle(getString(R.string.dlg_add_item_to, currentTable != null ? currentTable.label : getString(R.string.dlg_table)))
                 .setItems(labels, (d, which) -> {
                     MenuItemEntity chosen = cachedMenu.get(which);
                     addOrIncrementCart(chosen.id, chosen.name, "", chosen.pricePkr);
                 })
-                .setNegativeButton("Close", null)
+                .setNegativeButton(R.string.dlg_close, null)
                 .show();
     }
 
@@ -195,7 +195,7 @@ public class TableDetailActivity extends AppCompatActivity {
     }
 
     private void updateTotalLabel() {
-        tvRunningTotal.setText("Running Bill (" + cartLines.size() + " lines): " + FormatUtils.formatPkr(computeSubtotal()));
+        tvRunningTotal.setText(tvRunningTotal.getContext().getString(R.string.java_running_bill_lines, cartLines.size(), FormatUtils.formatPkr(computeSubtotal())));
     }
 
     private String serializeCartJson() {
@@ -217,7 +217,7 @@ public class TableDetailActivity extends AppCompatActivity {
 
     private void saveTableOrderAndPrint(boolean printKot) {
         if (cartLines.isEmpty()) {
-            Toast.makeText(this, "Add at least one menu item first.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, R.string.java_add_at_least_one_menu_item_first, Toast.LENGTH_SHORT).show();
             return;
         }
         String itemsJson = serializeCartJson();
@@ -260,7 +260,7 @@ public class TableDetailActivity extends AppCompatActivity {
 
     private void printActiveTableOrder(String docType) {
         if (activeOrder == null) {
-            Toast.makeText(this, "Save the table order first before printing.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, R.string.java_save_the_table_order_first_before_printing, Toast.LENGTH_SHORT).show();
             return;
         }
         repo.getPrinterManager().enqueueAndPrintOrder(this, activeOrder, docType, false,
@@ -271,7 +271,7 @@ public class TableDetailActivity extends AppCompatActivity {
         double total = activeOrder != null ? activeOrder.totalPkr : computeSubtotal();
         String[] methods = new String[]{"Cash", "JazzCash", "Easypaisa", "Bank Transfer", "Card"};
         new AlertDialog.Builder(this)
-                .setTitle("Settle & Free Table (" + FormatUtils.formatPkr(total) + ")")
+                .setTitle(getString(R.string.dlg_settle_free_table, FormatUtils.formatPkr(total)))
                 .setItems(methods, (d, which) -> {
                     String method = methods[which].toLowerCase(Locale.US).replace(" ", "_");
                     repo.settleAndReleaseTableOfflineFirst(tableId, method, total, (ok, order, msg) -> {
@@ -285,19 +285,19 @@ public class TableDetailActivity extends AppCompatActivity {
                         }
                     });
                 })
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton(R.string.dlg_cancel, null)
                 .show();
     }
 
     private void showConflictResolutionDialog() {
         if (currentTable == null) return;
         new AlertDialog.Builder(this)
-                .setTitle("Table Offline Sync Conflict")
-                .setMessage(currentTable.conflictMessage + "\n\nBoth orders remain safely saved in Room/Orders Queue. Mark this table conflict reviewed?")
-                .setPositiveButton("Acknowledge & Clear Alert", (d, w) ->
+                .setTitle(R.string.dlg_table_conflict)
+                .setMessage(getString(R.string.dlg_table_conflict_msg, currentTable.conflictMessage))
+                .setPositiveButton(R.string.dlg_ack_clear_alert, (d, w) ->
                         repo.clearTableConflictFlag(tableId, () ->
-                                Toast.makeText(this, "Conflict alert cleared.", Toast.LENGTH_SHORT).show()))
-                .setNegativeButton("Keep Flag", null)
+                                Toast.makeText(this, R.string.java_conflict_alert_cleared, Toast.LENGTH_SHORT).show()))
+                .setNegativeButton(R.string.dlg_keep_flag, null)
                 .show();
     }
 }

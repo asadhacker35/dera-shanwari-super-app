@@ -84,12 +84,12 @@ public class OrderDetailActivity extends AppCompatActivity {
     }
 
     private void renderOrder(CounterOrderEntity o) {
-        tvHeader.setText(o.orderNumber != null ? o.orderNumber : "Order");
-        tvSyncBadge.setText(FormatUtils.humanizeSyncState(o.syncState));
+        tvHeader.setText((o.orderNumber != null ? o.orderNumber : tvHeader.getContext().getString(R.string.java_order)));
+        tvSyncBadge.setText(FormatUtils.humanizeSyncState(this, o.syncState));
         tvOrderNumber.setText((o.tableLabel != null && !o.tableLabel.isEmpty() ? o.tableLabel + " • " : "") + o.orderNumber);
 
         String meta = (o.orderType != null ? o.orderType.toUpperCase(Locale.US) : "ORDER")
-                + " • Status: " + FormatUtils.humanizeStatus(o.status)
+                + " • Status: " + FormatUtils.humanizeStatus(this, o.status)
                 + " • Channel: " + (o.channel != null ? o.channel : "counter")
                 + "\nTime: " + FormatUtils.formatDateTime(o.createdAtMs)
                 + " • Rev " + Math.max(1, o.orderRevision);
@@ -103,10 +103,9 @@ public class OrderDetailActivity extends AppCompatActivity {
         tvCustomer.setText(cust.toString());
 
         if (o.riderName != null && !o.riderName.isEmpty()) {
-            tvRider.setText("Assigned Rider: " + o.riderName
-                    + (o.riderPhone != null && !o.riderPhone.isEmpty() ? " (" + o.riderPhone + ")" : ""));
+            tvRider.setText(tvRider.getContext().getString(R.string.java_assigned_rider, o.riderName, (o.riderPhone != null && !o.riderPhone.isEmpty() ? " (" + o.riderPhone + ")" : "")));
         } else {
-            tvRider.setText("Assigned Rider: Not assigned");
+            tvRider.setText(R.string.java_assigned_rider_not_assigned);
         }
 
         tvItems.setText(formatItemsText(o.itemsJson));
@@ -150,17 +149,17 @@ public class OrderDetailActivity extends AppCompatActivity {
     private void confirmCancelOrder() {
         if (currentOrder == null) return;
         new AlertDialog.Builder(this)
-                .setTitle("Cancel Order?")
-                .setMessage("Cancel " + currentOrder.orderNumber + "? This action will sync to Admin.")
-                .setPositiveButton("Cancel Order", (d, w) -> updateStatus("cancelled", null))
-                .setNegativeButton("Keep", null)
+                .setTitle(R.string.dlg_cancel_order_q)
+                .setMessage(getString(R.string.dlg_cancel_order_msg, currentOrder.orderNumber))
+                .setPositiveButton(R.string.dlg_cancel_order, (d, w) -> updateStatus("cancelled", null))
+                .setNegativeButton(R.string.dlg_keep, null)
                 .show();
     }
 
     private void showRiderPickerDialog() {
         if (currentOrder == null) return;
         if (cachedRiders.isEmpty()) {
-            Toast.makeText(this, "No active riders cached yet. Tap Sync when online to fetch riders.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, R.string.java_no_active_riders_cached_yet_tap_sync_when, Toast.LENGTH_LONG).show();
             return;
         }
         String[] labels = new String[cachedRiders.size()];
@@ -169,13 +168,13 @@ public class OrderDetailActivity extends AppCompatActivity {
             labels[i] = r.name + (r.phone != null ? " (" + r.phone + ")" : "") + (r.online ? " [Online]" : " [Offline]");
         }
         new AlertDialog.Builder(this)
-                .setTitle("Assign Delivery Rider")
+                .setTitle(R.string.dlg_assign_delivery_rider)
                 .setItems(labels, (d, which) -> {
                     RiderSummaryEntity chosen = cachedRiders.get(which);
                     repo.assignRiderOfflineFirst(currentOrder.id, chosen,
                             (ok, updated, msg) -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show());
                 })
-                .setNegativeButton("Close", null)
+                .setNegativeButton(R.string.dlg_close, null)
                 .show();
     }
 

@@ -25,7 +25,7 @@
                     android:id="@+id/tvProfileHeaderName"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Rider Profile"
+                    android:text="@string/ui_rider_profile"
                     android:textColor="@color/text_primary"
                     android:textSize="19sp"
                     android:textStyle="bold" />
@@ -51,7 +51,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"
-                    android:hint="Rider Name">
+                    android:hint="@string/ui_rider_name">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etProfileName"
@@ -65,7 +65,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:hint="Mobile Number">
+                    android:hint="@string/ui_mobile_number">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etProfilePhone"
@@ -79,7 +79,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:hint="Gmail Account (Linked)">
+                    android:hint="@string/ui_gmail_account_linked">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etProfileEmail"
@@ -95,7 +95,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:hint="Vehicle Type">
+                    android:hint="@string/ui_vehicle_type">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etProfileVehicle"
@@ -108,7 +108,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:hint="Number Plate">
+                    android:hint="@string/ui_number_plate">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etProfilePlate"

@@ -48,7 +48,7 @@ public class SyncRecordAdapter extends RecyclerView.Adapter<SyncRecordAdapter.VH
     public void onBindViewHolder(@NonNull VH holder, int position) {
         Row r = rows.get(position);
         holder.tvTitle.setText(r.title);
-        holder.tvStatus.setText(FormatUtils.humanizeSyncState(r.status));
+        holder.tvStatus.setText(FormatUtils.humanizeSyncState(holder.tvStatus.getContext(), r.status));
         holder.tvSub.setText(r.subtitle);
 
         int colorRes = R.color.status_info;

@@ -104,7 +104,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Counter Phone Access (Phone &amp; Optional Gmail)"
+                    android:text="@string/ui_counter_phone_access_phone_optional_gmail"
                     android:textColor="@color/text_primary"
                     android:textSize="15sp"
                     android:textStyle="bold" />
@@ -114,7 +114,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:hint="Rider Full Name">
+                    android:hint="@string/ui_rider_full_name">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etPhoneName"
@@ -128,7 +128,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:hint="Mobile Number (e.g. 03001234567)">
+                    android:hint="@string/ui_mobile_number_e_g_03001234567">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etPhoneNumber"
@@ -142,7 +142,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:hint="Gmail Account (Optional — links with Admin access)">
+                    android:hint="@string/ui_gmail_account_optional_links_with_admin_access">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etPhoneEmail"
@@ -156,7 +156,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:hint="Bike / Plate Number (Optional)">
+                    android:hint="@string/ui_bike_plate_number_optional">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etPhonePlate"
@@ -193,7 +193,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Complete Rider Profile"
+                    android:text="@string/ui_complete_rider_profile"
                     android:textColor="@color/text_primary"
                     android:textSize="18sp"
                     android:textStyle="bold" />
@@ -211,7 +211,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
-                    android:hint="Full Name">
+                    android:hint="@string/ui_full_name">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etRegName"
@@ -225,7 +225,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:hint="Phone Number">
+                    android:hint="@string/ui_phone_number">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etRegPhone"
@@ -239,13 +239,13 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:hint="Vehicle Type (Bike / Scooter / Car)">
+                    android:hint="@string/ui_vehicle_type_bike_scooter_car">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etRegVehicle"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Bike" />
+                        android:text="@string/ui_bike" />
                 </com.google.android.material.textfield.TextInputLayout>
 
                 <com.google.android.material.textfield.TextInputLayout
@@ -253,7 +253,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:hint="Number Plate">
+                    android:hint="@string/ui_number_plate">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etRegPlate"
@@ -300,7 +300,7 @@
                     android:id="@+id/imgApprovalIcon"
                     android:layout_width="44dp"
                     android:layout_height="44dp"
-                    android:contentDescription="Status"
+                    android:contentDescription="@string/ui_status"
                     android:src="@drawable/ic_warning"
                     app:tint="@color/status_warning" />
 

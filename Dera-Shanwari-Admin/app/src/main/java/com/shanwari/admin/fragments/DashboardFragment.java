@@ -47,7 +47,7 @@ public class DashboardFragment extends Fragment implements MainActivity.Refresha
         txtTables = v.findViewById(R.id.txtKpiTables);
         chartStatus = v.findViewById(R.id.chartOrderStatus);
 
-        txtDate.setText("Karachi Date: " + FormatUtils.todayKarachiKey());
+        txtDate.setText(txtDate.getContext().getString(R.string.java_karachi_date, FormatUtils.todayKarachiKey()));
         AnimationUtilsHelper.animateCardEnter(v.findViewById(R.id.cardHero), 0);
         AnimationUtilsHelper.animateCardEnter(v.findViewById(R.id.cardKpiTotal), 50);
         AnimationUtilsHelper.animateCardEnter(v.findViewById(R.id.cardKpiActive), 90);
@@ -128,12 +128,12 @@ public class DashboardFragment extends Fragment implements MainActivity.Refresha
         txtCompleted.setText(String.valueOf(completed));
 
         chartStatus.setEntries(Arrays.asList(
-                new SimpleBarChartView.BarEntry("Pending", pending, String.valueOf(pending), ContextCompat.getColor(requireContext(), R.color.status_warning)),
-                new SimpleBarChartView.BarEntry("Preparing", preparing, String.valueOf(preparing), ContextCompat.getColor(requireContext(), R.color.status_info)),
-                new SimpleBarChartView.BarEntry("Ready", ready, String.valueOf(ready), ContextCompat.getColor(requireContext(), R.color.brand_gold)),
-                new SimpleBarChartView.BarEntry("On Way", dispatched, String.valueOf(dispatched), ContextCompat.getColor(requireContext(), R.color.brand_primary)),
-                new SimpleBarChartView.BarEntry("Completed", completed, String.valueOf(completed), ContextCompat.getColor(requireContext(), R.color.status_success)),
-                new SimpleBarChartView.BarEntry("Cancelled", cancelled, String.valueOf(cancelled), ContextCompat.getColor(requireContext(), R.color.status_danger))
+                new SimpleBarChartView.BarEntry(getString(R.string.status_pending), pending, String.valueOf(pending), ContextCompat.getColor(requireContext(), R.color.status_warning)),
+                new SimpleBarChartView.BarEntry(getString(R.string.status_preparing), preparing, String.valueOf(preparing), ContextCompat.getColor(requireContext(), R.color.status_info)),
+                new SimpleBarChartView.BarEntry(getString(R.string.status_ready), ready, String.valueOf(ready), ContextCompat.getColor(requireContext(), R.color.brand_gold)),
+                new SimpleBarChartView.BarEntry(getString(R.string.status_on_way), dispatched, String.valueOf(dispatched), ContextCompat.getColor(requireContext(), R.color.brand_primary)),
+                new SimpleBarChartView.BarEntry(getString(R.string.status_completed), completed, String.valueOf(completed), ContextCompat.getColor(requireContext(), R.color.status_success)),
+                new SimpleBarChartView.BarEntry(getString(R.string.status_cancelled), cancelled, String.valueOf(cancelled), ContextCompat.getColor(requireContext(), R.color.status_danger))
         ));
     }
 }

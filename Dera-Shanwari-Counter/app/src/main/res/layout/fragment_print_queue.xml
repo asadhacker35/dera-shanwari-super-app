@@ -15,7 +15,7 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="RawBT Thermal Printer Status"
+            android:text="@string/ui_rawbt_thermal_printer_status"
             android:textColor="@color/text_primary"
             android:textSize="15sp"
             android:textStyle="bold" />
@@ -47,7 +47,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Test RawBT Print"
+                android:text="@string/ui_test_rawbt_print"
                 android:textAllCaps="false"
                 android:textSize="12sp" />
 
@@ -58,7 +58,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
                 android:layout_weight="1"
-                android:text="Retry Failed Jobs"
+                android:text="@string/ui_retry_failed_jobs"
                 android:textAllCaps="false"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -68,7 +68,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
-        android:text="Persistent Print Queue &amp; Recent Slips"
+        android:text="@string/ui_persistent_print_queue_recent_slips"
         android:textColor="@color/text_primary"
         android:textSize="13sp"
         android:textStyle="bold" />

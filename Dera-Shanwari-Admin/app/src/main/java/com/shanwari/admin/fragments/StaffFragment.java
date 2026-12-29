@@ -46,7 +46,7 @@ public class StaffFragment extends Fragment implements MainActivity.RefreshableF
         TextView banner = v.findViewById(R.id.txtListBanner);
         if (!AuthSessionManager.isVerifiedOwner()) {
             banner.setVisibility(View.VISIBLE);
-            banner.setText("View-only mode: only the Super Admin / Owner can modify staff permissions.");
+            banner.setText(R.string.java_view_only_mode_only_the_super_admin_owner);
         }
         RecyclerView rv = v.findViewById(R.id.recyclerList);
         adapter = new GenericRowAdapter(row -> {
@@ -57,7 +57,7 @@ public class StaffFragment extends Fragment implements MainActivity.RefreshableF
         View fab = v.findViewById(R.id.fabAdd);
         if (fab != null && AuthSessionManager.isVerifiedOwner()) {
             fab.setVisibility(View.VISIBLE);
-            fab.setContentDescription("Grant Gmail Access");
+            fab.setContentDescription(getString(R.string.dlg_grant_gmail_access));
             fab.setOnClickListener(btn -> openGrantAccessDialog());
         }
         rv.setLayoutManager(new LinearLayoutManager(requireContext()));
@@ -69,7 +69,7 @@ public class StaffFragment extends Fragment implements MainActivity.RefreshableF
 
     private void openGrantAccessDialog() {
         if (!RolePermissionHelper.canEditStaffPermissions(AuthSessionManager.isVerifiedOwner())) {
-            Toast.makeText(getContext(), "Owner / Super Admin access required.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(getContext(), R.string.java_owner_super_admin_access_required, Toast.LENGTH_SHORT).show();
             return;
         }
         ScrollView sv = new ScrollView(requireContext());
@@ -79,16 +79,16 @@ public class StaffFragment extends Fragment implements MainActivity.RefreshableF
         sv.addView(box);
 
         final android.widget.EditText etName = new android.widget.EditText(requireContext());
-        etName.setHint("Full Name");
+        etName.setHint(R.string.dlg_full_name);
         box.addView(etName);
 
         final android.widget.EditText etPhone = new android.widget.EditText(requireContext());
-        etPhone.setHint("Phone Number (e.g. 03001234567)");
+        etPhone.setHint(R.string.dlg_phone_hint);
         etPhone.setInputType(android.text.InputType.TYPE_CLASS_PHONE);
         box.addView(etPhone);
 
         final android.widget.EditText etEmail = new android.widget.EditText(requireContext());
-        etEmail.setHint("Gmail Address (e.g. staff@gmail.com)");
+        etEmail.setHint(R.string.dlg_gmail_hint);
         etEmail.setInputType(android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
         box.addView(etEmail);
 
@@ -98,9 +98,9 @@ public class StaffFragment extends Fragment implements MainActivity.RefreshableF
         box.addView(spRole);
 
         new AlertDialog.Builder(requireContext())
-                .setTitle("Grant Gmail Role Access")
+                .setTitle(R.string.dlg_grant_gmail_role)
                 .setView(sv)
-                .setPositiveButton("Authorize", (d, w) -> {
+                .setPositiveButton(R.string.dlg_authorize, (d, w) -> {
                     String name = etName.getText().toString().trim();
                     String phone = etPhone.getText().toString().trim();
                     String email = etEmail.getText().toString().trim();
@@ -116,7 +116,7 @@ public class StaffFragment extends Fragment implements MainActivity.RefreshableF
                                 }
                             });
                 })
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton(R.string.dlg_cancel, null)
                 .show();
     }
 
@@ -156,7 +156,7 @@ public class StaffFragment extends Fragment implements MainActivity.RefreshableF
 
     private void openPermissionDialog(StaffMember member) {
         if (!RolePermissionHelper.canEditStaffPermissions(AuthSessionManager.isVerifiedOwner())) {
-            Toast.makeText(getContext(), "Owner / Super Admin access required to edit permissions.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(getContext(), R.string.java_owner_super_admin_access_required_to_edit_permissions, Toast.LENGTH_SHORT).show();
             return;
         }
         ScrollView sv = new ScrollView(requireContext());
@@ -166,7 +166,7 @@ public class StaffFragment extends Fragment implements MainActivity.RefreshableF
         sv.addView(box);
 
         SwitchMaterial swActive = new SwitchMaterial(requireContext());
-        swActive.setText("Account Active");
+        swActive.setText(R.string.java_account_active);
         swActive.setChecked(member.active);
         box.addView(swActive);
 
@@ -180,9 +180,9 @@ public class StaffFragment extends Fragment implements MainActivity.RefreshableF
         }
 
         new AlertDialog.Builder(requireContext())
-                .setTitle("Permissions: " + member.name)
+                .setTitle(getString(R.string.dlg_permissions, member.name))
                 .setView(sv)
-                .setPositiveButton("Save", (d, w) -> {
+                .setPositiveButton(R.string.dlg_save, (d, w) -> {
                     Map<String, Boolean> updated = new LinkedHashMap<>();
                     for (Map.Entry<String, SwitchMaterial> e : permSwitches.entrySet()) {
                         updated.put(e.getKey(), e.getValue().isChecked());
@@ -198,7 +198,7 @@ public class StaffFragment extends Fragment implements MainActivity.RefreshableF
                                 }
                             });
                 })
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton(R.string.dlg_cancel, null)
                 .show();
     }
 }

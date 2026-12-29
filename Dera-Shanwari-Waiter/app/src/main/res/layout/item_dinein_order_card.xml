@@ -18,7 +18,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Table 3 • DS-W120501"
+            android:text="@string/ui_table_3_ds_w120501"
             android:textColor="@color/text_primary"
             android:textSize="15sp"
             android:textStyle="bold" />
@@ -32,7 +32,7 @@
             android:paddingTop="3dp"
             android:paddingEnd="8dp"
             android:paddingBottom="3dp"
-            android:text="PREPARING"
+            android:text="@string/ui_preparing"
             android:textSize="10sp"
             android:textStyle="bold" />
     </LinearLayout>
@@ -42,7 +42,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:text="4 guests • Waiter Ali • Rs 3,450 • Synced"
+        android:text="@string/ui_4_guests_waiter_ali_rs_3_450_synced"
         android:textColor="@color/text_secondary"
         android:textSize="12sp" />
 
@@ -70,7 +70,7 @@
             android:backgroundTint="@color/brand_primary"
             android:insetTop="0dp"
             android:insetBottom="0dp"
-            android:text="Add / Edit"
+            android:text="@string/ui_add_edit"
             android:textAllCaps="false"
             android:textColor="@color/text_on_primary"
             android:textSize="12sp" />
@@ -84,7 +84,7 @@
             android:layout_weight="1"
             android:insetTop="0dp"
             android:insetBottom="0dp"
-            android:text="Mark Served"
+            android:text="@string/ui_mark_served"
             android:textAllCaps="false"
             android:textSize="12sp" />
 
@@ -96,7 +96,7 @@
             android:layout_marginStart="6dp"
             android:insetTop="0dp"
             android:insetBottom="0dp"
-            android:text="KOT"
+            android:text="@string/ui_kot"
             android:textAllCaps="false"
             android:textSize="12sp" />
     </LinearLayout>

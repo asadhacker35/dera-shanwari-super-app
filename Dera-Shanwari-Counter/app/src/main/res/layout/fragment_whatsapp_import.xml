@@ -19,7 +19,7 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="WhatsApp Order Importer (Offline-Ready)"
+                android:text="@string/ui_whatsapp_order_importer_offline_ready"
                 android:textColor="@color/text_primary"
                 android:textSize="16sp"
                 android:textStyle="bold" />
@@ -28,7 +28,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Paste customer WhatsApp message below. Items are matched against cached Dera Shanwari menu; uncertain items are flagged for confirmation."
+                android:text="@string/ui_paste_customer_whatsapp_message_below_items_are"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
@@ -39,7 +39,7 @@
                 android:layout_marginTop="10dp"
                 android:background="@drawable/bg_status_badge"
                 android:gravity="top|start"
-                android:hint="Paste WhatsApp order text (items, phone, address, location link)..."
+                android:hint="@string/ui_paste_whatsapp_order_text_items_phone_address_lo"
                 android:inputType="textMultiLine"
                 android:padding="10dp"
                 android:textColor="@color/text_primary"
@@ -57,7 +57,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Parse Message"
+                    android:text="@string/ui_parse_message"
                     android:textAllCaps="false" />
 
                 <com.google.android.material.button.MaterialButton
@@ -66,7 +66,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="8dp"
-                    android:text="Clear"
+                    android:text="@string/ui_clear"
                     android:textAllCaps="false" />
             </LinearLayout>
         </LinearLayout>
@@ -85,7 +85,7 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Confirm Parsed Order Details"
+                android:text="@string/ui_confirm_parsed_order_details"
                 android:textColor="@color/text_primary"
                 android:textSize="15sp"
                 android:textStyle="bold" />
@@ -106,7 +106,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:hint="Customer Name"
+                android:hint="@string/ui_customer_name"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp" />
 
@@ -114,7 +114,7 @@
                 android:id="@+id/etWaCustomerPhone"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:hint="Phone Number"
+                android:hint="@string/ui_phone_number"
                 android:inputType="phone"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp" />
@@ -123,7 +123,7 @@
                 android:id="@+id/etWaAddress"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:hint="Delivery Address / Table Note"
+                android:hint="@string/ui_delivery_address_table_note"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp" />
 
@@ -148,7 +148,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Save Order"
+                    android:text="@string/ui_save_order"
                     android:textAllCaps="false" />
 
                 <com.google.android.material.button.MaterialButton
@@ -157,7 +157,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginStart="8dp"
                     android:layout_weight="1.3"
-                    android:text="Save &amp; Print KOT"
+                    android:text="@string/ui_save_print_kot"
                     android:textAllCaps="false" />
             </LinearLayout>
         </LinearLayout>

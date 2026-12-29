@@ -32,7 +32,7 @@
             android:title="@string/nav_settings" />
     </group>
 
-    <item android:title="Session">
+    <item android:title="@string/ui_session">
         <menu>
             <item
                 android:id="@+id/drawer_sign_out"

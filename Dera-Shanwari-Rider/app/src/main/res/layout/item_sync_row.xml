@@ -17,7 +17,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Sync event"
+            android:text="@string/ui_sync_event"
             android:textColor="@color/text_primary"
             android:textSize="13sp"
             android:textStyle="bold" />
@@ -26,7 +26,7 @@
             android:id="@+id/tvSyncRowOutcome"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="SUCCESS"
+            android:text="@string/ui_success"
             android:textColor="@color/status_success"
             android:textSize="11sp"
             android:textStyle="bold" />

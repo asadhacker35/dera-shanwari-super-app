@@ -84,7 +84,7 @@ public class WhatsAppImportFragment extends Fragment {
     private void runParse() {
         String raw = etRawText.getText() != null ? etRawText.getText().toString().trim() : "";
         if (raw.isEmpty()) {
-            Toast.makeText(requireContext(), "Paste a WhatsApp message first.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(requireContext(), R.string.java_paste_a_whatsapp_message_first, Toast.LENGTH_SHORT).show();
             return;
         }
         List<WhatsAppOrderParser.CatalogItem> catalog = buildCatalogFromMenu();
@@ -97,10 +97,10 @@ public class WhatsAppImportFragment extends Fragment {
 
         if (lastParsed.unresolvedCount > 0) {
             tvWarning.setVisibility(View.VISIBLE);
-            tvWarning.setText(lastParsed.unresolvedCount + " item(s) could not be matched cleanly to the cached menu. Verify before saving — no prices were invented.");
+            tvWarning.setText(tvWarning.getContext().getString(R.string.java_item_s_could_not_be_matched_cleanly_to, lastParsed.unresolvedCount));
         } else if (lastParsed.items.isEmpty()) {
             tvWarning.setVisibility(View.VISIBLE);
-            tvWarning.setText("No menu items detected. Check format (e.g. '2x Chicken Karahi') or sync menu first.");
+            tvWarning.setText(R.string.java_no_menu_items_detected_check_format_e_g);
         } else {
             tvWarning.setVisibility(View.GONE);
         }
@@ -146,7 +146,7 @@ public class WhatsAppImportFragment extends Fragment {
 
     private void saveParsedOrder(boolean printKot) {
         if (lastParsed == null || lastParsed.items.isEmpty()) {
-            Toast.makeText(requireContext(), "Parse a valid WhatsApp order first.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(requireContext(), R.string.java_parse_a_valid_whatsapp_order_first, Toast.LENGTH_SHORT).show();
             return;
         }
         JSONArray itemsArr = new JSONArray();

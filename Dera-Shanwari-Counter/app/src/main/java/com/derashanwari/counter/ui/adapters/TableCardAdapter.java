@@ -70,14 +70,14 @@ public class TableCardAdapter extends RecyclerView.Adapter<TableCardAdapter.VH> 
         );
 
         holder.tvName.setText(TableStateResolver.formatTableDisplayLabel(t.tableNumber, t.label));
-        holder.tvFloor.setText((t.floorName != null ? t.floorName : "Main Hall") + " • " + t.seats + " seats");
+        holder.tvFloor.setText(holder.tvFloor.getContext().getString(R.string.java_seats, (t.floorName != null ? t.floorName : holder.tvFloor.getContext().getString(R.string.java_main_hall)), t.seats));
 
         if (t.hasConflict) {
-            holder.tvStatus.setText("CONFLICT");
+            holder.tvStatus.setText(R.string.java_conflict);
             holder.tvStatus.setBackgroundColor(ContextCompat.getColor(holder.itemView.getContext(), R.color.table_conflict_bg));
             holder.tvStatus.setTextColor(ContextCompat.getColor(holder.itemView.getContext(), R.color.table_conflict_text));
         } else if (TableStateResolver.TABLE_OCCUPIED.equals(effectiveStatus)) {
-            holder.tvStatus.setText("OCCUPIED");
+            holder.tvStatus.setText(R.string.java_occupied);
             holder.tvStatus.setBackgroundColor(ContextCompat.getColor(holder.itemView.getContext(), R.color.table_occupied_bg));
             holder.tvStatus.setTextColor(ContextCompat.getColor(holder.itemView.getContext(), R.color.table_occupied_text));
         } else {
@@ -87,9 +87,9 @@ public class TableCardAdapter extends RecyclerView.Adapter<TableCardAdapter.VH> 
         }
 
         if (activeOrder != null) {
-            holder.tvAmount.setText("Bill: " + FormatUtils.formatPkr(activeOrder.totalPkr));
+            holder.tvAmount.setText(holder.tvAmount.getContext().getString(R.string.java_bill, FormatUtils.formatPkr(activeOrder.totalPkr)));
         } else {
-            holder.tvAmount.setText(TableStateResolver.TABLE_OCCUPIED.equals(effectiveStatus) ? "Active order" : "Tap to open");
+            holder.tvAmount.setText((TableStateResolver.TABLE_OCCUPIED.equals(effectiveStatus) ? R.string.java_active_order : R.string.java_tap_to_open));
         }
 
         holder.root.setOnClickListener(v -> {

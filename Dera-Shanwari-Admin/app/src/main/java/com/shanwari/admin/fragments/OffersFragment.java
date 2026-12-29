@@ -55,11 +55,11 @@ public class OffersFragment extends Fragment implements MainActivity.Refreshable
         txtEmpty = v.findViewById(R.id.txtEmptyState);
         edtSearch = v.findViewById(R.id.edtSearch);
         edtSearch.setVisibility(View.VISIBLE);
-        edtSearch.setHint("Search daily offers...");
+        edtSearch.setHint(R.string.dlg_search_offers);
 
         FloatingActionButton fab = v.findViewById(R.id.fabAdd);
         fab.setVisibility(View.VISIBLE);
-        fab.setContentDescription("Add offer");
+        fab.setContentDescription(getString(R.string.dlg_add_offer));
         fab.setOnClickListener(view -> openOfferEditor(null));
 
         RecyclerView rv = v.findViewById(R.id.recyclerList);
@@ -105,7 +105,7 @@ public class OffersFragment extends Fragment implements MainActivity.Refreshable
                 if (!isAdded()) return;
                 swipe.setRefreshing(false);
                 txtEmpty.setVisibility(View.VISIBLE);
-                txtEmpty.setText(FormatUtils.safeText(message, "Unable to load offers."));
+                txtEmpty.setText(FormatUtils.safeText(message, txtEmpty.getContext().getString(R.string.java_unable_to_load_offers)));
                 Toast.makeText(requireContext(), message, Toast.LENGTH_SHORT).show();
             }
         });
@@ -139,7 +139,7 @@ public class OffersFragment extends Fragment implements MainActivity.Refreshable
         adapter.submitList(rows);
         if (rows.isEmpty()) {
             txtEmpty.setVisibility(View.VISIBLE);
-            txtEmpty.setText(q.isEmpty() ? "No daily offers created yet. Tap + to add one." : "No offers match \"" + q + "\".");
+            txtEmpty.setText((q.isEmpty() ? txtEmpty.getContext().getString(R.string.java_no_daily_offers_created_yet_tap_to_add) : txtEmpty.getContext().getString(R.string.java_no_offers_match, q)));
         } else {
             txtEmpty.setVisibility(View.GONE);
         }
@@ -166,10 +166,10 @@ public class OffersFragment extends Fragment implements MainActivity.Refreshable
         RadioGroup rgType = new RadioGroup(requireContext());
         rgType.setOrientation(LinearLayout.HORIZONTAL);
         RadioButton rbPercent = new RadioButton(requireContext());
-        rbPercent.setText("Percent (%)");
+        rbPercent.setText(R.string.java_percent);
         rbPercent.setId(View.generateViewId());
         RadioButton rbFixed = new RadioButton(requireContext());
-        rbFixed.setText("Fixed (PKR)");
+        rbFixed.setText(R.string.java_fixed_pkr);
         rbFixed.setId(View.generateViewId());
         rgType.addView(rbPercent);
         rgType.addView(rbFixed);
@@ -177,7 +177,7 @@ public class OffersFragment extends Fragment implements MainActivity.Refreshable
         else rbPercent.setChecked(true);
 
         SwitchMaterial switchActive = new SwitchMaterial(requireContext());
-        switchActive.setText("Offer Active");
+        switchActive.setText(R.string.java_offer_active);
         switchActive.setChecked(draft.active);
 
         form.addView(edtTitle);
@@ -189,18 +189,18 @@ public class OffersFragment extends Fragment implements MainActivity.Refreshable
         form.addView(switchActive);
 
         AlertDialog.Builder b = new AlertDialog.Builder(requireContext())
-                .setTitle(isNew ? "New Daily Offer" : "Edit Offer")
+                .setTitle(isNew ? R.string.dlg_new_daily_offer : R.string.dlg_edit_offer)
                 .setView(scroll)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Save", null);
+                .setNegativeButton(R.string.dlg_cancel, null)
+                .setPositiveButton(R.string.dlg_save, null);
 
         if (!isNew) {
-            b.setNeutralButton(draft.active ? "Pause" : "Activate", (d, w) -> {
+            b.setNeutralButton(draft.active ? R.string.dlg_pause : R.string.dlg_activate, (d, w) -> {
                 offerRepo.toggleActive(draft.id, !draft.active, new OfferRepository.SaveCallback() {
                     @Override
                     public void onSuccess() {
                         if (!isAdded()) return;
-                        Toast.makeText(requireContext(), !draft.active ? "Offer activated." : "Offer paused.", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(requireContext(), (!draft.active ? R.string.java_offer_activated : R.string.java_offer_paused), Toast.LENGTH_SHORT).show();
                         loadOffers();
                     }
 
@@ -217,7 +217,7 @@ public class OffersFragment extends Fragment implements MainActivity.Refreshable
         dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(btn -> {
             String title = edtTitle.getText().toString().trim();
             if (title.isEmpty()) {
-                edtTitle.setError("Title is required");
+                edtTitle.setError(getString(R.string.dlg_title_required));
                 return;
             }
             double value = 0;
@@ -226,17 +226,17 @@ public class OffersFragment extends Fragment implements MainActivity.Refreshable
                 try {
                     value = Double.parseDouble(rawVal);
                 } catch (NumberFormatException e) {
-                    edtValue.setError("Enter a valid number");
+                    edtValue.setError(getString(R.string.dlg_enter_valid_number));
                     return;
                 }
             }
             if (value < 0) {
-                edtValue.setError("Discount cannot be negative");
+                edtValue.setError(getString(R.string.dlg_discount_not_negative));
                 return;
             }
             String banner = edtBanner.getText().toString().trim();
             if (!banner.isEmpty() && !banner.toLowerCase(Locale.US).startsWith("https://")) {
-                edtBanner.setError("Use an https:// URL");
+                edtBanner.setError(getString(R.string.dlg_use_https_url));
                 return;
             }
 
@@ -255,7 +255,7 @@ public class OffersFragment extends Fragment implements MainActivity.Refreshable
                 public void onSuccess() {
                     if (!isAdded()) return;
                     dialog.dismiss();
-                    Toast.makeText(requireContext(), "Offer saved.", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(requireContext(), R.string.java_offer_saved, Toast.LENGTH_SHORT).show();
                     loadOffers();
                 }
 

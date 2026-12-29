@@ -142,8 +142,8 @@ public final class RiderRepository {
         String normalizedTarget = DeliveryStateMachine.normalizeStatus(targetStatus);
         String effectiveCurrent = assignment.getEffectiveStatus();
         if (!DeliveryStateMachine.canTransition(effectiveCurrent, normalizedTarget)) {
-            postResult(cb, false, "Transition from " + DeliveryStateMachine.humanLabel(effectiveCurrent)
-                    + " to " + DeliveryStateMachine.humanLabel(normalizedTarget) + " is not allowed.");
+            postResult(cb, false, "Transition from " + DeliveryStateMachine.humanLabel(appContext, effectiveCurrent)
+                    + " to " + DeliveryStateMachine.humanLabel(appContext, normalizedTarget) + " is not allowed.");
             return;
         }
 
@@ -196,8 +196,8 @@ public final class RiderRepository {
             SyncScheduler.enqueueImmediateSync(appContext);
             boolean online = NetworkMonitor.getInstance(appContext).isOnlineNow();
             postResult(cb, true, online
-                    ? "Updated to " + DeliveryStateMachine.humanLabel(normalizedTarget) + " — syncing..."
-                    : "Saved offline (" + DeliveryStateMachine.humanLabel(normalizedTarget) + ") — Pending Sync");
+                    ? "Updated to " + DeliveryStateMachine.humanLabel(appContext, normalizedTarget) + " — syncing..."
+                    : "Saved offline (" + DeliveryStateMachine.humanLabel(appContext, normalizedTarget) + ") — Pending Sync");
         });
     }
 

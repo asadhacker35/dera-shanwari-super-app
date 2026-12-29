@@ -15,8 +15,8 @@
         android:layout_height="wrap_content"
         android:orientation="vertical">
 
-        <TextView android:id="@+id/txtTableLabel" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="T-1" android:textColor="@color/ds_text" android:textSize="17sp" android:textStyle="bold" />
-        <TextView android:id="@+id/txtTableStatus" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:background="@drawable/bg_status_pill" android:paddingHorizontal="8dp" android:paddingVertical="2dp" android:text="FREE" android:textSize="10sp" android:textStyle="bold" />
+        <TextView android:id="@+id/txtTableLabel" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/ui_t_1" android:textColor="@color/ds_text" android:textSize="17sp" android:textStyle="bold" />
+        <TextView android:id="@+id/txtTableStatus" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:background="@drawable/bg_status_pill" android:paddingHorizontal="8dp" android:paddingVertical="2dp" android:text="@string/ui_free" android:textSize="10sp" android:textStyle="bold" />
         <TextView android:id="@+id/txtTableInfo" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:textColor="@color/ds_text_muted" android:textSize="12sp" />
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>

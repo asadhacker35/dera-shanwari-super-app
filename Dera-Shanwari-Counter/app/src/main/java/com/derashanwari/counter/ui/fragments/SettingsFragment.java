@@ -66,9 +66,7 @@ public class SettingsFragment extends Fragment {
         // Load staff profile
         repo.observeSession().observe(getViewLifecycleOwner(), s -> {
             if (s != null) {
-                tvProfile.setText(s.displayName + "\n" + s.email
-                        + "\nRole: " + (s.primaryRole != null ? s.primaryRole.toUpperCase(Locale.US) : "COUNTER")
-                        + " • Release Tables: " + (s.canReleaseTables ? "Allowed" : "Restricted"));
+                tvProfile.setText(tvProfile.getContext().getString(R.string.java_role_release_tables, s.displayName, s.email, (s.primaryRole != null ? s.primaryRole.toUpperCase(Locale.US) : tvProfile.getContext().getString(R.string.java_counter)), tvProfile.getContext().getString((s.canReleaseTables ? R.string.java_allowed : R.string.java_restricted))));
             }
         });
 
@@ -100,7 +98,7 @@ public class SettingsFragment extends Fragment {
 
             String lanIp = etLanIp.getText() != null ? etLanIp.getText().toString().trim() : "";
             if (RawBtPrinterManager.CHANNEL_LAN_TCP.equals(channel) && !FormatUtils.isPrivateLanIpv4(lanIp)) {
-                Toast.makeText(requireContext(), "Enter a valid private LAN IPv4 (e.g. 192.168.1.100).", Toast.LENGTH_LONG).show();
+                Toast.makeText(requireContext(), R.string.java_enter_a_valid_private_lan_ipv4_e_g, Toast.LENGTH_LONG).show();
                 return;
             }
 
@@ -108,7 +106,7 @@ public class SettingsFragment extends Fragment {
             prefs.setPrinterChannel(channel);
             prefs.setLanPrinterIp(lanIp);
             prefs.setAutoPrintKot(swAutoKot.isChecked());
-            Toast.makeText(requireContext(), "Printer preferences saved.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(requireContext(), R.string.java_printer_preferences_saved, Toast.LENGTH_SHORT).show();
         });
 
         rgTheme.setOnCheckedChangeListener((group, checkedId) -> {

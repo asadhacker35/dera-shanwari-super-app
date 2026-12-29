@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Unified Dera Shanwari Staff Portal Design System (Light) -->
-    <color name="brand_emerald">#059669</color>
-    <color name="brand_emerald_dark">#047857</color>
-    <color name="brand_emerald_soft">#ECFDF5</color>
-    <color name="brand_forest">#0F172A</color>
-    <color name="brand_forest_deep">#020617</color>
+    <color name="brand_emerald">#D9480F</color>
+    <color name="brand_emerald_dark">#B43403</color>
+    <color name="brand_emerald_soft">#FFF1EB</color>
+    <color name="brand_forest">#B43403</color>
+    <color name="brand_forest_deep">#7C2D12</color>
     <color name="brand_gold">#D9480F</color>
-    <color name="brand_amber">#E64A19</color>
+    <color name="brand_amber">#D9480F</color>
     <color name="brand_amber_soft">#FFF1EB</color>
 
     <!-- Surfaces & Neutrals (Light Mode) -->

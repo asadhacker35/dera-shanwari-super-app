@@ -21,7 +21,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:letterSpacing="0.06"
-                android:text="EXECUTIVE MONITORING"
+                android:text="@string/ui_executive_monitoring"
                 android:textColor="@color/ds_accent_text"
                 android:textSize="11sp"
                 android:textStyle="bold" />
@@ -30,7 +30,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="Restaurant Operations Overview"
+                android:text="@string/ui_restaurant_operations_overview"
                 android:textColor="@color/ds_text"
                 android:textSize="20sp"
                 android:textStyle="bold" />
@@ -40,7 +40,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="Synced live from shared backend"
+                android:text="@string/ui_synced_live_from_shared_backend"
                 android:textColor="@color/ds_text_subtle"
                 android:textSize="12sp" />
 
@@ -78,7 +78,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:letterSpacing="0.06"
-                                android:text="REVENUE"
+                                android:text="@string/ui_revenue"
                                 android:textColor="@color/ds_text_subtle"
                                 android:textSize="11sp"
                                 android:textStyle="bold" />
@@ -88,7 +88,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="4dp"
-                                android:text="Rs 0"
+                                android:text="@string/ui_rs_0"
                                 android:textColor="@color/ds_text"
                                 android:textSize="20sp"
                                 android:textStyle="bold" />
@@ -98,7 +98,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="2dp"
-                                android:text="0 total orders"
+                                android:text="@string/ui_0_total_orders"
                                 android:textColor="@color/ds_text_subtle"
                                 android:textSize="11sp" />
                         </LinearLayout>
@@ -120,7 +120,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:letterSpacing="0.06"
-                                android:text="ACTIVE ORDERS"
+                                android:text="@string/ui_active_orders"
                                 android:textColor="@color/ds_text_subtle"
                                 android:textSize="11sp"
                                 android:textStyle="bold" />
@@ -159,7 +159,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:letterSpacing="0.06"
-                                android:text="OCCUPIED TABLES"
+                                android:text="@string/ui_occupied_tables"
                                 android:textColor="@color/ds_text_subtle"
                                 android:textSize="11sp"
                                 android:textStyle="bold" />
@@ -192,7 +192,7 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:letterSpacing="0.06"
-                                android:text="COMPLETED"
+                                android:text="@string/ui_completed"
                                 android:textColor="@color/ds_text_subtle"
                                 android:textSize="11sp"
                                 android:textStyle="bold" />
@@ -231,7 +231,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Live Order Queue Summary"
+                        android:text="@string/ui_live_order_queue_summary"
                         android:textColor="@color/ds_text"
                         android:textSize="15sp"
                         android:textStyle="bold" />
@@ -251,7 +251,7 @@
                 android:layout_marginTop="16dp"
                 android:layout_marginBottom="8dp"
                 android:letterSpacing="0.06"
-                android:text="QUICK ACTIONS"
+                android:text="@string/ui_quick_actions"
                 android:textColor="@color/ds_text_subtle"
                 android:textSize="11sp"
                 android:textStyle="bold" />
@@ -268,7 +268,7 @@
                     android:layout_marginEnd="6dp"
                     android:layout_weight="1"
                     android:backgroundTint="@color/brand_primary"
-                    android:text="Inspect All Orders"
+                    android:text="@string/ui_inspect_all_orders"
                     android:textAllCaps="false"
                     android:textColor="@color/on_brand_primary"
                     android:textStyle="bold"
@@ -281,7 +281,7 @@
                     android:layout_marginStart="6dp"
                     android:layout_weight="1"
                     android:backgroundTint="@color/ds_accent_btn"
-                    android:text="Tables"
+                    android:text="@string/nav_tables"
                     android:textAllCaps="false"
                     android:textColor="@color/white"
                     android:textStyle="bold"
@@ -301,7 +301,7 @@
                     android:layout_height="46dp"
                     android:layout_marginEnd="6dp"
                     android:layout_weight="1"
-                    android:text="Menu"
+                    android:text="@string/nav_menu"
                     android:textAllCaps="false"
                     android:textColor="@color/ds_text"
                     android:textStyle="bold"
@@ -315,7 +315,7 @@
                     android:layout_height="46dp"
                     android:layout_marginStart="6dp"
                     android:layout_weight="1"
-                    android:text="Payments &amp; COD"
+                    android:text="@string/ui_payments_cod"
                     android:textAllCaps="false"
                     android:textColor="@color/ds_text"
                     android:textStyle="bold"

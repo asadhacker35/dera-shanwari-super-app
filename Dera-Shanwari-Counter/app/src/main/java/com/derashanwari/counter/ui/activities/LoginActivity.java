@@ -108,7 +108,7 @@ public class LoginActivity extends AppCompatActivity {
     private void showPending(String msg) {
         pendingApproval = true;
         setLoading(false);
-        btnSignIn.setText("Check Approval Again / منظوری دوبارہ چیک کریں");
+        btnSignIn.setText(R.string.java_check_approval_again);
         tvError.setText(msg);
         tvError.setVisibility(View.VISIBLE);
     }

@@ -219,13 +219,29 @@ test('Team F native: chaaron apps pending guard, pending record, Urdu, Check Aga
   assert.doesNotMatch(rider, /rider_reg_/);
   assert.match(rider, /verifyPhoneSessionOnlineBlocking/, 'phone rider flow maujood rahe');
 
-  for (const file of [
-    'Dera-Shanwari-Admin/app/src/main/java/com/shanwari/admin/activities/LoginActivity.java',
-    'Dera-Shanwari-Counter/app/src/main/java/com/derashanwari/counter/ui/activities/LoginActivity.java',
-    'Dera-Shanwari-Waiter/app/src/main/java/com/derashanwari/waiter/ui/activities/LoginActivity.java',
+  // 9.5 round: Check Approval Again likhai string resource mein hai.
+  // Code mein resource ka istemal, English strings mein asal lafz aur
+  // Urdu strings mein Urdu script, teeno pin hain, pehle se sakht hai.
+  for (const [file, stringsEn, stringsUr] of [
+    [
+      'Dera-Shanwari-Admin/app/src/main/java/com/shanwari/admin/activities/LoginActivity.java',
+      'Dera-Shanwari-Admin/app/src/main/res/values/strings.xml',
+      'Dera-Shanwari-Admin/app/src/main/res/values-ur/strings.xml',
+    ],
+    [
+      'Dera-Shanwari-Counter/app/src/main/java/com/derashanwari/counter/ui/activities/LoginActivity.java',
+      'Dera-Shanwari-Counter/app/src/main/res/values/strings.xml',
+      'Dera-Shanwari-Counter/app/src/main/res/values-ur/strings.xml',
+    ],
+    [
+      'Dera-Shanwari-Waiter/app/src/main/java/com/derashanwari/waiter/ui/activities/LoginActivity.java',
+      'Dera-Shanwari-Waiter/app/src/main/res/values/strings.xml',
+      'Dera-Shanwari-Waiter/app/src/main/res/values-ur/strings.xml',
+    ],
   ]) {
-    assert.match(readText(file), /Check Approval Again/, file);
-    assert.match(readText(file), URDU, file);
+    assert.match(readText(file), /R\.string\.java_check_approval_again/, file);
+    assert.match(readText(stringsEn), /java_check_approval_again">Check Approval Again</, stringsEn);
+    assert.match(readText(stringsUr), /java_check_approval_again">[^<]*[\u0600-\u06FF]/, stringsUr);
   }
 
   const riderStrings = readText('Dera-Shanwari-Rider/app/src/main/res/values/strings.xml');

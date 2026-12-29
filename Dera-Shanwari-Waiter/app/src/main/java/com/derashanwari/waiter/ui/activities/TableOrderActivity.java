@@ -143,9 +143,7 @@ public class TableOrderActivity extends AppCompatActivity {
                         orderLines.remove(position);
                         refreshCartUi();
                     } else {
-                        Toast.makeText(TableOrderActivity.this,
-                                "Sent kitchen items cannot be removed without Counter/Admin permission.",
-                                Toast.LENGTH_SHORT).show();
+                        Toast.makeText(TableOrderActivity.this, R.string.java_sent_kitchen_items_cannot_be_removed_without_counter, Toast.LENGTH_SHORT).show();
                     }
                 }
             }
@@ -232,7 +230,7 @@ public class TableOrderActivity extends AppCompatActivity {
     private void loadTableData() {
         repository.loadTableAndOrder(tableId, (ok, msg, bundle) -> {
             if (!ok || bundle == null || bundle.table == null) {
-                Toast.makeText(this, "Table unavailable in local cache.", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, R.string.java_table_unavailable_in_local_cache, Toast.LENGTH_SHORT).show();
                 finish();
                 return;
             }
@@ -240,12 +238,12 @@ public class TableOrderActivity extends AppCompatActivity {
             currentOrder = bundle.activeOrder;
             currentSession = bundle.session;
 
-            tvTableTitle.setText(WaiterTableResolver.formatTableLabel(currentTable.tableNumber, currentTable.label));
+            tvTableTitle.setText(WaiterTableResolver.formatTableLabel(this, currentTable.tableNumber, currentTable.label));
             orderLineAdapter.setCanRemoveSyncedItems(currentSession != null && currentSession.canRemoveSyncedItems);
 
             if (currentTable.hasConflict && currentTable.conflictMessage != null) {
                 tvTableConflictBanner.setVisibility(View.VISIBLE);
-                tvTableConflictBanner.setText("OFFLINE CONFLICT: " + currentTable.conflictMessage);
+                tvTableConflictBanner.setText(tvTableConflictBanner.getContext().getString(R.string.java_offline_conflict, currentTable.conflictMessage));
             } else {
                 tvTableConflictBanner.setVisibility(View.GONE);
             }
@@ -266,19 +264,19 @@ public class TableOrderActivity extends AppCompatActivity {
 
     private void bindOrderHeader() {
         if (currentOrder == null) {
-            tvTableOrderMeta.setText("Free Table • Start New Dine-In Order");
-            tvOrderSyncBadge.setText("NEW");
+            tvTableOrderMeta.setText(R.string.java_free_table_start_new_dine_in_order);
+            tvOrderSyncBadge.setText(R.string.java_new);
             layoutActiveOrderActions.setVisibility(View.GONE);
-            btnSaveAndPrintKot.setText("Save & Print KOT");
+            btnSaveAndPrintKot.setText(R.string.ui_save_print_kot);
         } else {
-            String statusTxt = currentOrder.isServed ? "Served" : FormatUtils.humanizeOrderStatus(currentOrder.status);
-            tvTableOrderMeta.setText(currentOrder.orderNumber + " • " + statusTxt + " • Rev " + currentOrder.orderRevision);
-            tvOrderSyncBadge.setText(FormatUtils.humanizeSyncState(currentOrder.syncState));
+            String statusTxt = currentOrder.isServed ? getString(R.string.status_served) : FormatUtils.humanizeOrderStatus(this, currentOrder.status);
+            tvTableOrderMeta.setText(tvTableOrderMeta.getContext().getString(R.string.java_rev, currentOrder.orderNumber, statusTxt, currentOrder.orderRevision));
+            tvOrderSyncBadge.setText(FormatUtils.humanizeSyncState(this, currentOrder.syncState));
             layoutActiveOrderActions.setVisibility(View.VISIBLE);
             btnMarkServed.setEnabled(!currentOrder.isServed);
-            btnMarkServed.setText(currentOrder.isServed ? "Served" : "Mark Served");
+            btnMarkServed.setText((currentOrder.isServed ? R.string.java_served : R.string.ui_mark_served));
 
-            btnSaveAndPrintKot.setText(hasUnsentDraftItems() ? "Add-On & Print KOT" : "Update & Print KOT");
+            btnSaveAndPrintKot.setText((hasUnsentDraftItems() ? R.string.java_add_on_print_kot : R.string.java_update_print_kot));
         }
     }
 
@@ -383,16 +381,16 @@ public class TableOrderActivity extends AppCompatActivity {
 
     private void showItemNoteDialog(OrderLineAdapter.OrderLineItem line) {
         EditText input = new EditText(this);
-        input.setHint("e.g., No onion, extra butter, well done");
+        input.setHint(R.string.dlg_cooking_note_hint);
         input.setText(line.notes == null ? "" : line.notes);
         new AlertDialog.Builder(this)
-                .setTitle("Cooking Note — " + line.name)
+                .setTitle(getString(R.string.dlg_cooking_note, line.name))
                 .setView(input)
-                .setPositiveButton("Save", (d, w) -> {
+                .setPositiveButton(R.string.dlg_save, (d, w) -> {
                     line.notes = input.getText().toString().trim();
                     refreshCartUi();
                 })
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton(R.string.dlg_cancel, null)
                 .show();
     }
 
@@ -416,7 +414,7 @@ public class TableOrderActivity extends AppCompatActivity {
 
     private void saveOrder(boolean printKotNow) {
         if (orderLines.isEmpty()) {
-            Toast.makeText(this, "Please add at least one dish to this table.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, R.string.java_please_add_at_least_one_dish_to_this, Toast.LENGTH_SHORT).show();
             return;
         }
         try {
@@ -461,7 +459,7 @@ public class TableOrderActivity extends AppCompatActivity {
                     }
             );
         } catch (Exception e) {
-            Toast.makeText(this, "Could not prepare order payload: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, this.getString(R.string.java_could_not_prepare_order_payload, e.getMessage()), Toast.LENGTH_SHORT).show();
         }
     }
 

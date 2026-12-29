@@ -251,8 +251,12 @@ test('Dera-Shanwari-Admin handles non-JSON/HTML responses explicitly and keeps d
   assert.match(orderRepo, /trimmed\.startsWith\("\["\)/);
   assert.match(orderRepo, /Server returned a web page instead of orders JSON/);
 
+  // 9.5 round: brand primary chaaron mein narangi #D9480F, us par likhai safed
+  // light aur night dono mein, warna gehra rang narangi par parha nahi jata.
+  assert.match(colorsLight, /name="brand_primary">#D9480F/);
+  assert.match(colorsDark, /name="brand_primary">#D9480F/);
   assert.match(colorsLight, /name="on_brand_primary">#FFFFFF/);
-  assert.match(colorsDark, /name="on_brand_primary">#0B101B/);
+  assert.match(colorsDark, /name="on_brand_primary">#FFFFFF/);
   assert.match(themes, /name="android:textColor">@color\/on_brand_primary/);
   assert.match(themes, /name="android:textColor">@color\/white/);
   assert.match(financeXml, /chip_period_bg/);

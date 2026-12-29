@@ -38,7 +38,7 @@ public class SyncHistoryFragment extends Fragment {
         tvSummaryTitle = v.findViewById(R.id.tvSyncSummaryTitle);
         v.findViewById(R.id.btnRetrySyncAll).setOnClickListener(btn -> {
             repository.triggerSilentSync();
-            Toast.makeText(requireContext(), "Synchronizing pending offline records...", Toast.LENGTH_SHORT).show();
+            Toast.makeText(requireContext(), R.string.java_synchronizing_pending_offline_records, Toast.LENGTH_SHORT).show();
         });
 
         RecyclerView rv = v.findViewById(R.id.rvSyncHistory);
@@ -48,7 +48,7 @@ public class SyncHistoryFragment extends Fragment {
 
         repository.observePendingOpsCount().observe(getViewLifecycleOwner(), count -> {
             int n = count == null ? 0 : count;
-            tvSummaryTitle.setText(n + (n == 1 ? " pending offline action" : " pending offline actions"));
+            tvSummaryTitle.setText(tvSummaryTitle.getContext().getString(R.string.java_text, n, tvSummaryTitle.getContext().getString((n == 1 ? R.string.java_pending_offline_action : R.string.java_pending_offline_actions))));
         });
 
         repository.observeSyncHistory().observe(getViewLifecycleOwner(), adapter::submitList);

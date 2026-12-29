@@ -71,46 +71,46 @@ public class TableCardAdapter extends RecyclerView.Adapter<TableCardAdapter.VH> 
         String visual = WaiterTableResolver.resolveVisualStatus(t.status, order != null ? order.id : t.activeOrderId, order != null ? order.status : null);
         String serving = WaiterTableResolver.resolveServingStatus(visual, order != null ? order.status : null, order != null && order.isServed);
 
-        h.tvLabel.setText(WaiterTableResolver.formatTableLabel(t.tableNumber, t.label));
-        h.tvFloorSeats.setText((t.floorName == null ? "Main Hall" : t.floorName) + " • " + Math.max(1, t.seats) + " seats");
+        h.tvLabel.setText(WaiterTableResolver.formatTableLabel(h.tvLabel.getContext(), t.tableNumber, t.label));
+        h.tvFloorSeats.setText(h.tvFloorSeats.getContext().getString(R.string.java_seats, (t.floorName == null ? h.tvFloorSeats.getContext().getString(R.string.java_main_hall) : t.floorName), Math.max(1, t.seats)));
 
         if (WaiterTableResolver.TABLE_FREE.equals(visual)) {
-            h.tvBadge.setText("FREE");
+            h.tvBadge.setText(R.string.ui_free);
             h.tvBadge.setTextColor(ContextCompat.getColor(ctx, R.color.status_free));
             h.tvBadge.setBackgroundColor(ContextCompat.getColor(ctx, R.color.status_free_bg));
-            h.tvServing.setText("Tap to open order");
+            h.tvServing.setText(R.string.java_tap_to_open_order);
             h.tvServing.setTextColor(ContextCompat.getColor(ctx, R.color.status_free));
             h.tvSummary.setVisibility(View.GONE);
         } else if (WaiterTableResolver.SERVING_READY_TO_SERVE.equals(serving)) {
-            h.tvBadge.setText("READY");
+            h.tvBadge.setText(R.string.java_ready);
             h.tvBadge.setTextColor(ContextCompat.getColor(ctx, R.color.status_ready));
             h.tvBadge.setBackgroundColor(ContextCompat.getColor(ctx, R.color.status_ready_bg));
-            h.tvServing.setText("Ready — Serve Now");
+            h.tvServing.setText(R.string.java_ready_serve_now);
             h.tvServing.setTextColor(ContextCompat.getColor(ctx, R.color.status_ready));
             bindOrderSummary(h, t, order);
         } else if (WaiterTableResolver.SERVING_SERVED.equals(serving)) {
-            h.tvBadge.setText("SERVED");
+            h.tvBadge.setText(R.string.java_served_2);
             h.tvBadge.setTextColor(ContextCompat.getColor(ctx, R.color.status_served));
             h.tvBadge.setBackgroundColor(ContextCompat.getColor(ctx, R.color.status_served_bg));
-            h.tvServing.setText("Served • Awaiting Counter Bill");
+            h.tvServing.setText(R.string.java_served_awaiting_counter_bill);
             h.tvServing.setTextColor(ContextCompat.getColor(ctx, R.color.status_served));
             bindOrderSummary(h, t, order);
         } else {
-            h.tvBadge.setText("OCCUPIED");
+            h.tvBadge.setText(R.string.java_occupied_2);
             h.tvBadge.setTextColor(ContextCompat.getColor(ctx, R.color.status_occupied));
             h.tvBadge.setBackgroundColor(ContextCompat.getColor(ctx, R.color.status_occupied_bg));
-            h.tvServing.setText(order != null ? FormatUtils.humanizeOrderStatus(order.status) : "Occupied");
+            h.tvServing.setText((order != null ? FormatUtils.humanizeOrderStatus(h.tvServing.getContext(), order.status) : h.tvServing.getContext().getString(R.string.java_occupied)));
             h.tvServing.setTextColor(ContextCompat.getColor(ctx, R.color.status_occupied));
             bindOrderSummary(h, t, order);
         }
 
         if (t.hasConflict) {
             h.tvSyncOrConflict.setVisibility(View.VISIBLE);
-            h.tvSyncOrConflict.setText("CONFLICT — Counter Review Needed");
+            h.tvSyncOrConflict.setText(R.string.java_conflict_counter_review_needed);
             h.tvSyncOrConflict.setTextColor(ContextCompat.getColor(ctx, R.color.status_danger));
         } else if (t.hasLocalPendingChange || (order != null && !"SYNCED".equalsIgnoreCase(order.syncState))) {
             h.tvSyncOrConflict.setVisibility(View.VISIBLE);
-            h.tvSyncOrConflict.setText("Pending Offline Sync");
+            h.tvSyncOrConflict.setText(R.string.java_pending_offline_sync);
             h.tvSyncOrConflict.setTextColor(ContextCompat.getColor(ctx, R.color.brand_gold));
         } else {
             h.tvSyncOrConflict.setVisibility(View.GONE);
@@ -124,9 +124,9 @@ public class TableCardAdapter extends RecyclerView.Adapter<TableCardAdapter.VH> 
     private void bindOrderSummary(VH h, DiningTableEntity t, DineInOrderEntity order) {
         h.tvSummary.setVisibility(View.VISIBLE);
         if (order != null) {
-            h.tvSummary.setText(order.orderNumber + " • " + order.guestCount + " guests");
+            h.tvSummary.setText(h.tvSummary.getContext().getString(R.string.java_guests_3, order.orderNumber, order.guestCount));
         } else {
-            h.tvSummary.setText(Math.max(1, t.guestCount) + " guests • " + (t.serverName == null ? "Waiter" : t.serverName));
+            h.tvSummary.setText(h.tvSummary.getContext().getString(R.string.java_guests_2, Math.max(1, t.guestCount), (t.serverName == null ? h.tvSummary.getContext().getString(R.string.java_waiter) : t.serverName)));
         }
     }
 

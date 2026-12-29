@@ -31,7 +31,7 @@ export const LanguageToggle: React.FC<{
       aria-label={commonText('language', language)}
       className={`${
         floating
-          ? 'fixed z-[999] top-[max(0.5rem,env(safe-area-inset-top))] right-[max(0.5rem,env(safe-area-inset-right))] shadow-lg'
+          ? 'fixed z-[999] bottom-[calc(6rem+env(safe-area-inset-bottom))] lg:bottom-6 right-[max(0.5rem,env(safe-area-inset-right))] shadow-lg'
           : ''
       } inline-flex items-center gap-1 rounded-full border border-[var(--ds-border)] bg-[var(--ds-surface)]/95 backdrop-blur-md p-1 ${className}`}
     >

@@ -65,7 +65,7 @@ public class CartLineAdapter extends RecyclerView.Adapter<CartLineAdapter.VH> {
                 ? (line.name + " (" + line.variant + ")")
                 : line.name;
         holder.tvTitle.setText(label);
-        holder.tvSub.setText(FormatUtils.formatPkr(line.unitPricePkr) + " each • Line: " + FormatUtils.formatPkr(line.lineTotal()));
+        holder.tvSub.setText(holder.tvSub.getContext().getString(R.string.java_each_line, FormatUtils.formatPkr(line.unitPricePkr), FormatUtils.formatPkr(line.lineTotal())));
         holder.tvQty.setText(String.valueOf(line.quantity));
 
         holder.btnMinus.setOnClickListener(v -> {

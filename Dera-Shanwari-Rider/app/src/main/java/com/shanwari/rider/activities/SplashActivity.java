@@ -20,7 +20,7 @@ public class SplashActivity extends AppCompatActivity {
         setContentView(R.layout.activity_splash);
 
         TextView tvStatus = findViewById(R.id.tvSplashStatus);
-        tvStatus.setText("Verifying Rider session...");
+        tvStatus.setText(R.string.java_verifying_rider_session);
 
         RiderAuthManager.getInstance(this).resolveCurrentSessionAsync(res -> {
             if (isFinishing() || isDestroyed()) return;

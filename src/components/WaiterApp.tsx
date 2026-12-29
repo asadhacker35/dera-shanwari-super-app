@@ -162,7 +162,7 @@ function readInitialWaiterTheme(): WaiterThemeMode {
   } catch {
     // ignore storage errors
   }
-  return 'dark';
+  return 'light'; // Safed Dera staff default, Team C 9.5
 }
 
 function readOrInitWaiterShiftStartMs(): number {
@@ -336,12 +336,13 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     [],
   );
 
-  const flushWaiterBumpQueue = React.useCallback(async () => {
+  const flushWaiterBumpQueue = React.useCallback(async (): Promise<{remaining: number; conflicted: number}> => {
     const queue = readWaiterBumpQueue();
     setPendingBumpCount(queue.length);
-    if (queue.length === 0 || !isOnline || !auth.currentUser) return;
+    if (queue.length === 0) return {remaining: 0, conflicted: 0};
+    if (!isOnline || !auth.currentUser) return {remaining: queue.length, conflicted: 0};
     const conn = await checkServerConnectivity();
-    if (!conn.online) return;
+    if (!conn.online) return {remaining: queue.length, conflicted: 0};
     try {
       const idToken = await auth.currentUser.getIdToken();
       const results = await syncOfflineOpsViaServerProxy({
@@ -351,6 +352,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         operations: queue,
       });
       const remaining: BatchSyncOperationInput[] = [];
+      let conflicted = 0;
       for (const op of queue) {
         const res = results.find((r) => r.eventId === op.eventId);
         if (!res) {
@@ -364,6 +366,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             failureReason: undefined,
           });
         } else if (res.status === 'conflict') {
+          conflicted += 1;
           await patchSyncHistoryEntry(op.orderId, {
             bumpSyncStatus: 'conflict',
             syncStatus: 'conflict',
@@ -383,8 +386,10 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       if (remaining.length < queue.length) {
         void refreshOrdersNow();
       }
+      return {remaining: remaining.length, conflicted};
     } catch {
       // Keep queued bumps durable for next automatic retry
+      return {remaining: queue.length, conflicted: 0};
     }
   }, [isOnline, refreshOrdersNow]);
 
@@ -457,8 +462,17 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       pushToast('info', `Bump saved offline for #${ord.orderNumber} — will sync automatically when internet returns.`);
       return;
     }
-    await flushWaiterBumpQueue();
-    pushToast('success', `Bump synced for #${ord.orderNumber}.`);
+    const bumpFlush = await flushWaiterBumpQueue();
+    if (bumpFlush.conflicted > 0) {
+      pushToast('warning', `Bump conflict for #${ord.orderNumber}, order badal chuka hai, Counter se check karo.`);
+    } else if (bumpFlush.remaining > 0) {
+      pushToast(
+        'info',
+        `Bump saved for #${ord.orderNumber}, sync baqi hai, internet par khud chala jayega.`,
+      );
+    } else {
+      pushToast('success', `Bump synced for #${ord.orderNumber}.`);
+    }
   };
 
   const {isInstallable, isInstalled, isIOS, install} = usePWAInstall();

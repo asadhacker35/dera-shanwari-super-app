@@ -142,6 +142,59 @@ service cloud.firestore {
         );
     }
 
+    // Team B 9.5 round: waiter create naam wala khula nukta band.
+    // staffHasRole('waiter') wala banda pehli dafa waiter doc banate waqt
+    // doosre waiter ka naam rakh kar us ke serverName walay order parh aur
+    // badal sakta tha (pending doc par bhi, kyunke isWaiterRole authorized
+    // role se milta hai aur waiterOwnName doc ka naam leta hai). Ab jis ke
+    // paas waiter role pehle se hai, us ka doc naam sirf wahi hoga jo
+    // Admin ne authorizedEmails mein diya hai, pending ho ya approved.
+    // Role na ho to sirf pending darkhwast banti hai, naam Admin approve
+    // karte waqt dekhega, pending ko order access hai hi nahi.
+    // authorizedEmails mein naam khali ho to self-create rukega, Admin
+    // pehle wahan naam likhe ya khud waiter doc banaye. Ye fail-closed hai.
+    function staffAuthName() {
+      return (
+        hasActiveStaffAuth()
+        && 'name' in get(staffAuthDocPath()).data
+        && get(staffAuthDocPath()).data.name is string
+      )
+        ? get(staffAuthDocPath()).data.name
+        : '';
+    }
+
+    function isValidWaiterSelfCreate(data) {
+      return data.keys().hasOnly(['id', 'uid', 'email', 'name', 'phone',
+          'photoUrl', 'status', 'isOnline', 'lastSeenAt', 'createdAt',
+          'updatedAt'])
+        && data.uid == request.auth.uid
+        && (!('id' in data) || data.id == request.auth.uid)
+        && data.email is string
+        && data.email.lower() == callerEmail()
+        && data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 120
+        && (!('phone' in data)
+          || (data.phone is string && data.phone.size() <= 32))
+        && (!('photoUrl' in data)
+          || (data.photoUrl is string && data.photoUrl.size() <= 950))
+        && (
+          (
+            data.status == 'pending'
+            && (
+              !staffHasRole('waiter')
+              || (staffAuthName() != '' && data.name == staffAuthName())
+            )
+          )
+          || (
+            data.status == 'approved'
+            && staffHasRole('waiter')
+            && staffAuthName() != ''
+            && data.name == staffAuthName()
+          )
+        );
+    }
+
     function isActiveOrderData(data) {
       return 'status' in data
         && data.status in ['new', 'pending', 'accepted', 'preparing', 'ready', 'dispatched'];
@@ -804,10 +857,13 @@ service cloud.firestore {
     match /waiters/{waiterId} {
       allow get: if (isSignedIn() && request.auth.uid == waiterId) || isAdmin() || isCounter();
       allow list: if isAdmin() || isCounter();
+      // Self-create sakht hai: approved sirf authorized naam par, aur
+      // waiter role wala pending bhi authorized naam par hi banega.
+      // Admin/Owner khud doc bana sakta hai.
       allow create: if (
           hasVerifiedEmail()
           && request.auth.uid == waiterId
-          && (isOwner() || request.resource.data.status == 'pending' || staffHasRole('waiter'))
+          && (isOwner() || isValidWaiterSelfCreate(request.resource.data))
         )
         || isAdmin();
       // Naam sirf pending darkhwast mein badal sakta hai. Approve ke baad

@@ -1,5 +1,9 @@
 package com.derashanwari.counter.utils;
 
+import android.content.Context;
+
+import com.derashanwari.counter.R;
+
 import java.text.NumberFormat;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -88,6 +92,52 @@ public final class FormatUtils {
             case "COMPLETED": return "Completed";
             case "FAILED": return "Failed";
             case "NEEDS_MANUAL_RETRY": return "Needs Manual Retry";
+            default: return status;
+        }
+    }
+
+    public static String humanizeStatus(Context context, String status) {
+        if (context == null) return humanizeStatus(status);
+        if (status == null || status.trim().isEmpty()) return context.getString(R.string.status_pending);
+        switch (status.trim().toLowerCase(Locale.US)) {
+            case "pending": return context.getString(R.string.status_new_order);
+            case "accepted": return context.getString(R.string.status_accepted);
+            case "preparing": return context.getString(R.string.status_preparing);
+            case "ready": return context.getString(R.string.status_ready);
+            case "assigned":
+            case "on_the_way":
+            case "out_for_delivery": return context.getString(R.string.status_on_the_way);
+            case "delivered": return context.getString(R.string.status_delivered);
+            case "completed": return context.getString(R.string.status_completed);
+            case "cancelled": return context.getString(R.string.status_cancelled);
+            default: return status;
+        }
+    }
+
+    public static String humanizeSyncState(Context context, String syncState) {
+        if (context == null) return humanizeSyncState(syncState);
+        if (syncState == null) return context.getString(R.string.status_saved_on_device);
+        switch (syncState.trim().toUpperCase(Locale.US)) {
+            case "SAVED_LOCAL": return context.getString(R.string.status_saved_on_device);
+            case "WAITING_SYNC": return context.getString(R.string.status_waiting_sync);
+            case "SYNCING": return context.getString(R.string.status_synchronizing);
+            case "SYNCED": return context.getString(R.string.status_synced);
+            case "FAILED": return context.getString(R.string.status_failed);
+            case "CONFLICT": return context.getString(R.string.status_conflict_attention);
+            default: return syncState;
+        }
+    }
+
+    public static String humanizePrintStatus(Context context, String status) {
+        if (context == null) return humanizePrintStatus(status);
+        if (status == null) return context.getString(R.string.status_pending);
+        switch (status.trim().toUpperCase(Locale.US)) {
+            case "PENDING": return context.getString(R.string.status_queued);
+            case "PRINTING": return context.getString(R.string.status_printing);
+            case "SUBMITTED_TO_RAWBT": return context.getString(R.string.status_submitted_rawbt);
+            case "COMPLETED": return context.getString(R.string.status_completed);
+            case "FAILED": return context.getString(R.string.status_failed);
+            case "NEEDS_MANUAL_RETRY": return context.getString(R.string.status_needs_manual_retry);
             default: return status;
         }
     }

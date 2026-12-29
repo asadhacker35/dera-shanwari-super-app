@@ -55,8 +55,7 @@ public class SettingsFragment extends Fragment {
         WaiterApp.getInstance().getRepository().observeSession().observe(getViewLifecycleOwner(), s -> {
             if (s != null) {
                 tvProfileName.setText(s.displayName);
-                tvProfileMeta.setText(s.email + " • Role: " + s.primaryRole
-                        + " • Kitchen KOT Only (Bill sirf Counter/Admin)");
+                tvProfileMeta.setText(tvProfileMeta.getContext().getString(R.string.java_role_kitchen_kot_only_bill_sirf_counter_admin, s.email, s.primaryRole));
             }
         });
 
@@ -102,7 +101,7 @@ public class SettingsFragment extends Fragment {
 
         String lanIp = etLanPrinterIp.getText().toString().trim();
         if (RawBtPrinterManager.CHANNEL_LAN_TCP.equals(ch) && !FormatUtils.isPrivateLanIpv4(lanIp)) {
-            Toast.makeText(requireContext(), "Enter a valid private LAN IPv4 (e.g. 192.168.1.200).", Toast.LENGTH_LONG).show();
+            Toast.makeText(requireContext(), R.string.java_enter_a_valid_private_lan_ipv4_e_g, Toast.LENGTH_LONG).show();
             return;
         }
         prefs.setPrinterChannel(ch);
@@ -117,6 +116,6 @@ public class SettingsFragment extends Fragment {
         prefs.setThemeMode(theme);
         WaiterApp.applySavedTheme(theme);
 
-        Toast.makeText(requireContext(), "Waiter settings saved.", Toast.LENGTH_SHORT).show();
+        Toast.makeText(requireContext(), R.string.java_waiter_settings_saved, Toast.LENGTH_SHORT).show();
     }
 }

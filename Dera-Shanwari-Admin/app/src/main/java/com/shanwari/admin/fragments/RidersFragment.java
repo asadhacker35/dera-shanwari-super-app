@@ -36,7 +36,7 @@ public class RidersFragment extends Fragment implements MainActivity.Refreshable
         root.setPadding(pad, pad, pad, pad);
 
         TextView eyebrow = new TextView(requireContext());
-        eyebrow.setText("FLEET & CASH ON DELIVERY");
+        eyebrow.setText(R.string.java_fleet_cash_on_delivery);
         eyebrow.setTextSize(11);
         eyebrow.setLetterSpacing(0.06f);
         eyebrow.setTypeface(eyebrow.getTypeface(), android.graphics.Typeface.BOLD);
@@ -44,7 +44,7 @@ public class RidersFragment extends Fragment implements MainActivity.Refreshable
         root.addView(eyebrow);
 
         TextView title = new TextView(requireContext());
-        title.setText("Riders & Delivery Monitoring");
+        title.setText(R.string.java_riders_delivery_monitoring);
         title.setTextSize(20);
         title.setTypeface(title.getTypeface(), android.graphics.Typeface.BOLD);
         title.setTextColor(ContextCompat.getColor(requireContext(), R.color.ds_text));
@@ -58,7 +58,7 @@ public class RidersFragment extends Fragment implements MainActivity.Refreshable
         root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         txtEmpty = new TextView(requireContext());
-        txtEmpty.setText("No rider records synced yet. Pull down or tap refresh when online.");
+        txtEmpty.setText(R.string.java_no_rider_records_synced_yet_pull_down_or);
         txtEmpty.setTextColor(ContextCompat.getColor(requireContext(), R.color.ds_text_subtle));
         txtEmpty.setTextSize(13);
         listContainer.addView(txtEmpty);
@@ -112,7 +112,7 @@ public class RidersFragment extends Fragment implements MainActivity.Refreshable
         inner.setOrientation(LinearLayout.VERTICAL);
 
         TextView head = new TextView(requireContext());
-        head.setText(name + "  ·  " + (online ? "● ONLINE" : "● OFFLINE"));
+        head.setText(head.getContext().getString(R.string.java_text_2, name, head.getContext().getString((online ? R.string.java_online : R.string.java_offline_3))));
         head.setTextSize(15);
         head.setTypeface(head.getTypeface(), android.graphics.Typeface.BOLD);
         head.setTextColor(ContextCompat.getColor(requireContext(), online ? R.color.status_success : R.color.ds_text_subtle));
@@ -125,7 +125,7 @@ public class RidersFragment extends Fragment implements MainActivity.Refreshable
         inner.addView(sub);
 
         TextView metrics = new TextView(requireContext());
-        metrics.setText("Delivered: " + delivered + "   |   COD Held: Rs " + Math.round(codHeld));
+        metrics.setText(metrics.getContext().getString(R.string.java_delivered_cod_held_rs, delivered, Math.round(codHeld)));
         metrics.setTextSize(13);
         metrics.setTypeface(metrics.getTypeface(), android.graphics.Typeface.BOLD);
         metrics.setTextColor(ContextCompat.getColor(requireContext(), R.color.ds_accent_text));

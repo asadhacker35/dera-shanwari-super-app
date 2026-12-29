@@ -128,7 +128,7 @@ export const KitchenDisplayView: React.FC<{
 
   return (
     <div className="staff-portal-root ds-glass-canvas min-h-screen text-[var(--ds-text)] flex flex-col">
-      <header className="sticky top-0 z-20 h-14 px-3 sm:px-4 ds-glass-header border-b flex items-center justify-between gap-3">
+      <header className="sticky top-0 z-20 min-h-14 px-3 sm:px-4 py-2 ds-glass-header border-b flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <PortalExitButton onClick={onBackToCustomer} compact />
           <ChefHat className="w-5 h-5 text-[var(--ds-accent-text)] shrink-0" />
@@ -149,7 +149,7 @@ export const KitchenDisplayView: React.FC<{
               Apps
             </Button>
           )}
-          <ThemeSegmentedControl />
+          <div className="hidden sm:block w-[230px] shrink-0"><ThemeSegmentedControl /></div>
           <Button variant="ghost" size="sm" onClick={() => void logout()} leftIcon={<LogOut className="w-4 h-4" />}>
             Sign out
           </Button>

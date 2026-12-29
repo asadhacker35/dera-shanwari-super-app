@@ -131,7 +131,7 @@ public class LoginActivity extends AppCompatActivity {
                 runOnUiThread(() -> {
                     setLoading(false);
                     pendingApproval = true;
-                    btnSignIn.setText("Check Approval Again / منظوری دوبارہ چیک کریں");
+                    btnSignIn.setText(R.string.java_check_approval_again);
                     btnSwitch.setVisibility(View.VISIBLE);
                     showError(reason);
                 });

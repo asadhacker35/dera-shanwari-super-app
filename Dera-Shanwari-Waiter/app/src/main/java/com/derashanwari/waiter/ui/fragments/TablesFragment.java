@@ -33,14 +33,13 @@ import java.util.Map;
 
 public class TablesFragment extends Fragment {
 
-    private static final String[][] FILTERS = {
-            {"ALL", "All Tables"},
-            {"FREE", "Free"},
-            {"OCCUPIED", "Occupied"},
-            {"READY", "Ready to Serve"},
-            {"NOT_SERVED", "Not Served"},
-            {"SERVED", "Served"},
-            {"MINE", "My Tables"}
+    private static final String[] FILTER_KEYS = {
+            "ALL", "FREE", "OCCUPIED", "READY", "NOT_SERVED", "SERVED", "MINE"
+    };
+    private static final int[] FILTER_LABELS = {
+            R.string.status_all_tables, R.string.status_free, R.string.status_occupied,
+            R.string.status_ready_to_serve, R.string.status_not_served,
+            R.string.status_served, R.string.status_my_tables
     };
 
     private WaiterRepository repository;
@@ -101,13 +100,14 @@ public class TablesFragment extends Fragment {
 
     private void buildFilterChips() {
         chipGroup.removeAllViews();
-        for (String[] f : FILTERS) {
+        for (int i = 0; i < FILTER_KEYS.length; i++) {
+            final String filterKey = FILTER_KEYS[i];
             Chip chip = new Chip(requireContext());
-            chip.setText(f[1]);
+            chip.setText(FILTER_LABELS[i]);
             chip.setCheckable(true);
-            chip.setChecked(f[0].equals(selectedFilter));
+            chip.setChecked(filterKey.equals(selectedFilter));
             chip.setOnClickListener(v -> {
-                selectedFilter = f[0];
+                selectedFilter = filterKey;
                 for (int i = 0; i < chipGroup.getChildCount(); i++) {
                     View c = chipGroup.getChildAt(i);
                     if (c instanceof Chip) ((Chip) c).setChecked(c == chip);

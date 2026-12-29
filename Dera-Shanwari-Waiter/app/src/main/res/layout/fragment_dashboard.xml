@@ -20,7 +20,7 @@
                 android:id="@+id/tvWelcomeWaiter"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Floor Operations"
+                android:text="@string/ui_floor_operations"
                 android:textColor="@color/text_primary"
                 android:textSize="20sp"
                 android:textStyle="bold" />
@@ -30,7 +30,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="Last synced: --"
+                android:text="@string/ui_last_synced"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
@@ -52,7 +52,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Available Tables"
+                        android:text="@string/ui_available_tables"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
 
@@ -79,7 +79,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Occupied Tables"
+                        android:text="@string/ui_occupied_tables"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
 
@@ -113,7 +113,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Ready to Serve"
+                        android:text="@string/ui_ready_to_serve"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
 
@@ -140,7 +140,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Awaiting / Preparing"
+                        android:text="@string/ui_awaiting_preparing"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
 
@@ -174,7 +174,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="My Active Tables"
+                        android:text="@string/ui_my_active_tables"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
 
@@ -201,7 +201,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Pending Sync Queue"
+                        android:text="@string/ui_pending_sync_queue"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
 
@@ -230,7 +230,7 @@
                     android:layout_height="48dp"
                     android:layout_weight="1"
                     android:backgroundTint="@color/brand_primary"
-                    android:text="Open Tables"
+                    android:text="@string/ui_open_tables"
                     android:textAllCaps="false"
                     android:textColor="@color/text_on_primary"
                     android:textStyle="bold" />
@@ -242,7 +242,7 @@
                     android:layout_height="48dp"
                     android:layout_marginStart="10dp"
                     android:layout_weight="1"
-                    android:text="Sync Now"
+                    android:text="@string/ui_sync_now"
                     android:textAllCaps="false" />
             </LinearLayout>
 
@@ -252,7 +252,7 @@
                 android:layout_marginTop="14dp"
                 android:background="@drawable/bg_card_rounded"
                 android:padding="12dp"
-                android:text="Floor Rule: You can open free tables, add dishes, send Add-On KOTs, and mark dishes served — even offline. Tables are settled and freed exclusively at the Counter."
+                android:text="@string/ui_floor_rule_you_can_open_free_tables_add_dishes_s"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
         </LinearLayout>

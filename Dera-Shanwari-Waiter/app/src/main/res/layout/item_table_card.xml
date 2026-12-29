@@ -19,7 +19,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Table 1"
+            android:text="@string/ui_table_1"
             android:textColor="@color/text_primary"
             android:textSize="16sp"
             android:textStyle="bold" />
@@ -33,7 +33,7 @@
             android:paddingTop="3dp"
             android:paddingEnd="7dp"
             android:paddingBottom="3dp"
-            android:text="FREE"
+            android:text="@string/ui_free"
             android:textSize="10sp"
             android:textStyle="bold" />
     </LinearLayout>
@@ -43,7 +43,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:text="Main Hall • 4 seats"
+        android:text="@string/ui_main_hall_4_seats"
         android:textColor="@color/text_secondary"
         android:textSize="11sp" />
 
@@ -52,7 +52,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
-        android:text="Tap to start dine-in order"
+        android:text="@string/ui_tap_to_start_dine_in_order"
         android:textColor="@color/text_primary"
         android:textSize="12sp"
         android:textStyle="bold" />

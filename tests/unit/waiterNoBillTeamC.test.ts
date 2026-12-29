@@ -67,7 +67,12 @@ describe('Team C Waiter Print Bill / View Bill / release band', () => {
     assert.match(queue, /isKitchenDocument\(job\.documentType\)/);
     const settings = read(`${WAITER_JAVA}/ui/fragments/SettingsFragment.java`);
     assert.doesNotMatch(settings, /Table Bill Print Enabled/);
-    assert.match(settings, /Kitchen KOT Only/);
+    // 9.5 round: likhai string resource mein hai, English aur Urdu dono pin.
+    assert.match(settings, /R\.string\.java_role_kitchen_kot_only_bill_sirf_counter_admin/);
+    const waiterStringsEn = read('Dera-Shanwari-Waiter/app/src/main/res/values/strings.xml');
+    const waiterStringsUr = read('Dera-Shanwari-Waiter/app/src/main/res/values-ur/strings.xml');
+    assert.match(waiterStringsEn, /java_role_kitchen_kot_only_bill_sirf_counter_admin">[^<]*Kitchen KOT Only \(Bill is Counter\/Admin only\)/);
+    assert.match(waiterStringsUr, /java_role_kitchen_kot_only_bill_sirf_counter_admin">[^<]*KOT/);
   });
 
   it('native Waiter: card par order total (View Bill) nahi', () => {

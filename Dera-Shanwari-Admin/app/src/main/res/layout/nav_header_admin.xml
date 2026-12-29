@@ -38,7 +38,7 @@
         android:background="@color/brand_primary_container"
         android:paddingHorizontal="8dp"
         android:paddingVertical="3dp"
-        android:text="ADMIN"
+        android:text="@string/ui_admin"
         android:textColor="@color/white"
         android:textSize="10sp"
         android:textStyle="bold" />

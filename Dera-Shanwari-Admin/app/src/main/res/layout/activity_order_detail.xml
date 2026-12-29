@@ -13,7 +13,7 @@
         android:background="@color/brand_primary"
         app:navigationIcon="@drawable/ic_back"
         app:navigationIconTint="@color/on_brand_primary"
-        app:title="Order Details"
+        app:title="@string/ui_order_details"
         app:titleTextColor="@color/on_brand_primary" />
 
     <ScrollView
@@ -61,7 +61,7 @@
                             android:background="@drawable/bg_status_pill"
                             android:paddingHorizontal="12dp"
                             android:paddingVertical="4dp"
-                            android:text="Pending"
+                            android:text="@string/ui_pending"
                             android:textSize="12sp"
                             android:textStyle="bold" />
                     </LinearLayout>
@@ -121,7 +121,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Order Items"
+                        android:text="@string/ui_order_items"
                         android:textColor="@color/ds_text"
                         android:textSize="14sp"
                         android:textStyle="bold" />
@@ -143,7 +143,7 @@
                         android:id="@+id/txtDetailTotal"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Total: PKR 0"
+                        android:text="@string/ui_total_pkr_0"
                         android:textColor="@color/ds_text"
                         android:textSize="16sp"
                         android:textStyle="bold" />
@@ -164,7 +164,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="48dp"
                 android:layout_marginTop="@dimen/ds_gap"
-                android:text="Assign Rider"
+                android:text="@string/ui_assign_rider"
                 android:textStyle="bold" />
 
             <LinearLayout

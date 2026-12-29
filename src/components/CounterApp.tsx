@@ -233,7 +233,7 @@ function readInitialTheme(): ThemeMode {
   } catch {
     // ignore storage errors
   }
-  return 'dark';
+  return 'light'; // Safed Dera staff default, Team C 9.5
 }
 
 function readOrInitShiftStartMs(): number {

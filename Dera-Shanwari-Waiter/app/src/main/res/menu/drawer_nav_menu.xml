@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <menu xmlns:android="http://schemas.android.com/apk/res/android">
     <group android:checkableBehavior="single">
-        <item android:id="@+id/drawer_home" android:icon="@drawable/ic_dashboard" android:title="Waiter Dashboard" />
-        <item android:id="@+id/drawer_tables" android:icon="@drawable/ic_tables" android:title="Dining Tables" />
-        <item android:id="@+id/drawer_orders" android:icon="@drawable/ic_orders" android:title="Active Dine-In Orders" />
-        <item android:id="@+id/drawer_print" android:icon="@drawable/ic_printer" android:title="RawBT Print Queue" />
+        <item android:id="@+id/drawer_home" android:icon="@drawable/ic_dashboard" android:title="@string/ui_waiter_dashboard" />
+        <item android:id="@+id/drawer_tables" android:icon="@drawable/ic_tables" android:title="@string/ui_dining_tables" />
+        <item android:id="@+id/drawer_orders" android:icon="@drawable/ic_orders" android:title="@string/ui_active_dine_in_orders" />
+        <item android:id="@+id/drawer_print" android:icon="@drawable/ic_printer" android:title="@string/ui_rawbt_print_queue" />
         <item android:id="@+id/drawer_sync"
-        android:visible="false" android:icon="@drawable/ic_sync" android:title="Pending &amp; Sync History" />
-        <item android:id="@+id/drawer_settings" android:icon="@drawable/ic_settings" android:title="Settings &amp; Printer" />
+        android:visible="false" android:icon="@drawable/ic_sync" android:title="@string/ui_pending_sync_history" />
+        <item android:id="@+id/drawer_settings" android:icon="@drawable/ic_settings" android:title="@string/ui_settings_printer" />
     </group>
 </menu>

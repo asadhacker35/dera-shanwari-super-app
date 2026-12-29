@@ -65,7 +65,7 @@ public class MenuGridAdapter extends RecyclerView.Adapter<MenuGridAdapter.VH> {
 
         if (hasVariants) {
             holder.tvVariantHint.setVisibility(View.VISIBLE);
-            holder.tvVariantHint.setText("Tap to choose size / portion");
+            holder.tvVariantHint.setText(R.string.java_tap_to_choose_size_portion);
         } else {
             holder.tvVariantHint.setVisibility(View.GONE);
         }

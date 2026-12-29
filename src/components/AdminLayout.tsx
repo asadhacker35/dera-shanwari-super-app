@@ -1018,7 +1018,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         {/* Main Content Shell */}
         <div className="flex-1 min-w-0 flex flex-col">
           {/* Executive 3-Zone Glassmorphic Header */}
-          <header className="sticky top-0 z-30 ds-glass-header border-b px-2.5 sm:px-5 h-14 flex items-center justify-between gap-1.5 sm:gap-2 no-print overflow-hidden">
+          <header className="sticky top-0 z-30 ds-glass-header border-b px-2.5 sm:px-5 min-h-14 py-1.5 flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 no-print">
             {/* Left: Top-Left Exit Button + Mobile Drawer Toggle + Page Title + Shift */}
             <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden">
               <PortalExitButton onClick={onOpenCustomerStorefront} compact />
@@ -1033,7 +1033,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               </button>
 
               <div className="min-w-0 flex items-center gap-2.5 overflow-hidden">
-                <h1 className="text-sm sm:text-base font-bold text-[var(--ds-text)] truncate min-w-0">
+                <h1 className="hidden sm:block text-sm sm:text-base font-bold text-[var(--ds-text)] truncate min-w-0">
                   {currentNav ? t(currentNav.en, currentNav.ur, language) : 'Admin'}
                 </h1>
                 <button

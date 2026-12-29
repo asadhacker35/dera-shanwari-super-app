@@ -58,14 +58,14 @@ public class MenuGridAdapter extends RecyclerView.Adapter<MenuGridAdapter.VH> {
         if (item.available) {
             h.itemView.setAlpha(1.0f);
             boolean hasVariants = item.variantsJson != null && item.variantsJson.length() > 4;
-            h.tvAvailability.setText(hasVariants ? "Options available" : "Tap to add");
+            h.tvAvailability.setText((hasVariants ? R.string.java_options_available : R.string.ui_tap_to_add));
             h.tvAvailability.setTextColor(ContextCompat.getColor(ctx, R.color.text_secondary));
             h.itemView.setOnClickListener(v -> {
                 if (listener != null) listener.onMenuItemTapped(item);
             });
         } else {
             h.itemView.setAlpha(0.5f);
-            h.tvAvailability.setText("Out of Stock");
+            h.tvAvailability.setText(R.string.java_out_of_stock);
             h.tvAvailability.setTextColor(ContextCompat.getColor(ctx, R.color.status_danger));
             h.itemView.setOnClickListener(null);
         }

@@ -93,7 +93,6 @@ import {
   verifyTableQrToken,
 } from './server/securityK1.ts';
 import {
-  decideMergeCaller,
   decidePaymentProofSubmission,
   sanitizeWaiterOrderWrite,
   validatePaymentProofPayload,
@@ -537,6 +536,7 @@ export interface ServerAuthTestHooks {
       orderPatch: Record<string, unknown>,
       trackingPatch: Record<string, unknown>,
     ) => Promise<void>;
+    updateOrder?: (orderId: string, patch: Record<string, unknown>) => Promise<void>;
   };
   verifyAppCheck?: (token: string) => Promise<boolean>;
   billPrintStore?: BillPrintStore;
@@ -5971,19 +5971,27 @@ app.post('/api/orders/cancel', createRateLimiter(20, 60_000), async (req: Reques
       return;
     }
 
-    let isAuthorizedStaffCanceller = caller.emailVerified && isSuperAdminEmail(caller.email);
+    // Team B 9.5 round: Counter/manager/cashier sirf chal raha order
+    // cancel karega. Completed/delivered order cancel karna total sale
+    // ghatana hai, woh sirf Owner/Admin ka haq hai. Pehle har staff
+    // canceller har status cancel kar sakta tha.
+    let isAdminCanceller = Boolean(caller.emailVerified && isSuperAdminEmail(caller.email));
+    let isAuthorizedStaffCanceller = isAdminCanceller;
     if (!isAuthorizedStaffCanceller && caller.emailVerified && caller.email) {
       const authHeader = req.headers.authorization || '';
       const rawToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const readStaffDoc = serverAuthTestHooks?.lookupDoc ?? lookupFirestoreDocWithToken;
       const staffDoc = rawToken
-        ? await lookupFirestoreDocWithToken('authorizedEmails', caller.email.toLowerCase(), rawToken).catch(() => null)
+        ? await readStaffDoc('authorizedEmails', caller.email.toLowerCase(), rawToken).catch(() => null)
         : null;
       if (staffDoc && staffDoc.active === true && (!staffDoc.status || staffDoc.status === 'active')) {
         const primaryRole = String(staffDoc.role || '').toLowerCase();
         const roleList = Array.isArray(staffDoc.roles) ? staffDoc.roles.map((r) => String(r).toLowerCase()) : [];
         const combined = new Set([primaryRole, ...roleList]);
-        if (
-          combined.has('admin') ||
+        if (combined.has('admin') || combined.has('owner') || combined.has('super_admin')) {
+          isAdminCanceller = true;
+          isAuthorizedStaffCanceller = true;
+        } else if (
           combined.has('manager') ||
           combined.has('counter') ||
           combined.has('cashier')
@@ -6005,6 +6013,24 @@ app.post('/api/orders/cancel', createRateLimiter(20, 60_000), async (req: Reques
     }
 
     const currentStatus = String(existingOrder.status || '').toLowerCase();
+    if (currentStatus === 'cancelled') {
+      res.status(409).json({
+        ok: false,
+        error: 'Order is already cancelled.',
+      });
+      return;
+    }
+    if (
+      isAuthorizedStaffCanceller &&
+      !isAdminCanceller &&
+      !['new', 'pending', 'accepted', 'preparing', 'ready', 'dispatched'].includes(currentStatus)
+    ) {
+      res.status(409).json({
+        ok: false,
+        error: 'Completed ya delivered order sirf Admin cancel kar sakta hai.',
+      });
+      return;
+    }
     if (!isAuthorizedStaffCanceller && !['new', 'pending'].includes(currentStatus)) {
       res.status(409).json({
         ok: false,
@@ -6086,6 +6112,161 @@ app.post('/api/orders/cancel', createRateLimiter(20, 60_000), async (req: Reques
     });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Offline sync-batch (/api/ops/sync-batch), Team A 9.5 drill 29 Dec 2026.
+// Waiter offline Bump queue yahin flush hoti hai (syncOfflineOpsViaServerProxy),
+// pehle ye endpoint tha hi nahi, har bump 404 par atak jata tha aur queue
+// kabhi khali nahi hoti thi. Ab: sirf active staff (pending verify par hi
+// 403), sirf bump_order asal lagta hai, baqi op saaf failed, jhoota applied
+// nahi. Duplicate idempotencyKey par duplicate_skipped, purani revision ya
+// complete/cancel order par conflict, order history delete nahi hoti.
+// ---------------------------------------------------------------------------
+app.post(
+  '/api/ops/sync-batch',
+  verifyFirebaseIdToken,
+  createRateLimiter(30, 60_000),
+  async (req: Request, res: Response) => {
+    const verifiedUser = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser!;
+    if (
+      !verifiedUser.isOwner &&
+      !['owner', 'manager', 'counter', 'cashier', 'waiter', 'kitchen'].includes(verifiedUser.role)
+    ) {
+      res.status(403).json({ok: false, error: 'Offline sync sirf active staff ke liye hai.'});
+      return;
+    }
+    const body = (req.body || {}) as {operations?: unknown};
+    const operations = Array.isArray(body.operations) ? body.operations.slice(0, 50) : [];
+    if (operations.length === 0) {
+      res.status(400).json({ok: false, error: 'operations lazmi hain.'});
+      return;
+    }
+
+    const orderStore = serverAuthTestHooks?.orderStore;
+    const sbReady = !orderStore && isSupabaseAdminConfigured();
+    const adminDb = orderStore || sbReady ? null : getCredentialedAdminFirestore();
+
+    const loadOrder = async (orderId: string): Promise<Record<string, unknown> | null> => {
+      if (orderStore?.getExistingOrder) return orderStore.getExistingOrder(orderId);
+      if (sbReady) return getSupabaseOrderForUi(orderId);
+      if (adminDb) {
+        const snap = await adminDb.collection('orders').doc(orderId).get();
+        return snap.exists ? (snap.data() as Record<string, unknown>) : null;
+      }
+      return null;
+    };
+    const savePatch = async (orderId: string, patch: Record<string, unknown>): Promise<boolean> => {
+      if (orderStore?.updateOrder) {
+        await orderStore.updateOrder(orderId, patch);
+        return true;
+      }
+      if (sbReady) {
+        await upsertSupabaseOrderFromUiRecord(orderId, patch);
+        return true;
+      }
+      if (adminDb) {
+        await adminDb.collection('orders').doc(orderId).update(patch);
+        return true;
+      }
+      return false;
+    };
+
+    const results: Array<Record<string, unknown>> = [];
+    for (const rawOp of operations) {
+      const op = (rawOp || {}) as Record<string, unknown>;
+      const eventId = String(op.eventId || '').trim().slice(0, 160);
+      const idempotencyKey = String(op.idempotencyKey || '').trim().slice(0, 160);
+      const orderId = String(op.orderId || '').trim();
+      const base = {eventId, idempotencyKey, serverRecordId: orderId};
+      try {
+        if (!eventId || !idempotencyKey || !/^[a-zA-Z0-9_-]{4,120}$/.test(orderId)) {
+          results.push({...base, status: 'failed', error: 'eventId, idempotencyKey aur sahi orderId lazmi hain.'});
+          continue;
+        }
+        if (String(op.operationType || '') !== 'bump_order') {
+          results.push({
+            ...base,
+            status: 'failed',
+            error: 'Ye offline op server par abhi supported nahi, queue mein rahegi.',
+          });
+          continue;
+        }
+        const existing = await loadOrder(orderId);
+        if (!existing) {
+          results.push({...base, status: 'failed', error: 'Order server par nahi mila.'});
+          continue;
+        }
+        const currentRevision = Math.max(
+          1,
+          Math.floor(Number(existing.orderRevision ?? existing.revision) || 1),
+        );
+        if (
+          existing.bumpedIncomplete === true &&
+          String(existing.bumpSyncIdempotencyKey || '') === idempotencyKey
+        ) {
+          results.push({...base, status: 'duplicate_skipped', serverRevision: currentRevision});
+          continue;
+        }
+        const status = String(existing.status || '').trim().toLowerCase();
+        if (status === 'completed' || status === 'cancelled') {
+          results.push({
+            ...base,
+            status: 'conflict',
+            serverRevision: currentRevision,
+            error: 'Order complete/cancel ho chuka hai, bump nahi lagega.',
+          });
+          continue;
+        }
+        if (existing.bumpedIncomplete === true) {
+          results.push({...base, status: 'duplicate_skipped', serverRevision: currentRevision});
+          continue;
+        }
+        const expectedRevision = Number(op.expectedRevision);
+        if (Number.isFinite(expectedRevision) && expectedRevision > 0 && expectedRevision !== currentRevision) {
+          results.push({
+            ...base,
+            status: 'conflict',
+            serverRevision: currentRevision,
+            error: 'Order badal chuka hai, purana offline bump nahi lagega.',
+          });
+          continue;
+        }
+        const payload = (op.payload || {}) as Record<string, unknown>;
+        const nowIso = new Date().toISOString();
+        const patch: Record<string, unknown> = {
+          operationalState: 'BUMPED_INCOMPLETE',
+          bumpedIncomplete: true,
+          incompleteReason: 'other',
+          incompleteNotes: String(payload.note || 'Bumped by Waiter App').trim().slice(0, 300),
+          bumpedAt: nowIso,
+          bumpedBy: verifiedUser.email,
+          bumpedRole: verifiedUser.role,
+          bumpSyncIdempotencyKey: idempotencyKey,
+          bumpResolvedAt: '',
+          bumpResolutionNote: '',
+          updatedAt: nowIso,
+        };
+        const saved = await savePatch(orderId, patch);
+        if (!saved) {
+          results.push({
+            ...base,
+            status: 'failed',
+            error: 'Server order database configured nahi hai, bump queue mein rahega.',
+          });
+          continue;
+        }
+        results.push({...base, status: 'applied', serverRevision: currentRevision});
+      } catch (err) {
+        results.push({
+          ...base,
+          status: 'failed',
+          error: err instanceof Error ? err.message.slice(0, 200) : 'Offline sync fail.',
+        });
+      }
+    }
+    res.json({ok: true, results});
+  },
+);
 
 // ---------------------------------------------------------------------------
 // Rider Assignment Push Notification Sender (/api/notifications/rider-push)
@@ -11046,7 +11227,38 @@ export async function startServer() {
       // J10 perf (Hostinger Unlimited): pehle na gzip tha na cache header,
       // har load par poora bundle raw aata tha. Hashed asset hamesha ke liye
       // cache, html/version kabhi cache nahi, text file gzip mein.
+      // Team B 9.5 round: brotli quality 9 pehle, gzip fallback. Customer
+      // pehla load gzip 551,746 byte se brotli 508,230 byte, 43,516 byte
+      // (7.9%) kam, local naapa gaya. Compress aik dafa hota hai, phir
+      // cache se jata hai, is liye quality 9 ka CPU kharcha pehli hit par
+      // hi hai (sab se bari file 475KB par takreeban 189ms local).
+      // ETag bhi hai: index.html no-cache hai lekin badla na ho to 304
+      // milega, poora html dobara nahi jayega.
       const gzipCache = new Map<string, {mtimeMs: number; body: Buffer}>();
+      const pickEncoding = (accept: string): 'br' | 'gzip' | null => {
+        const allows = (name: string): boolean => {
+          const match = new RegExp(`\\b${name}\\b\\s*(?:;\\s*q=([0-9.]+))?`).exec(accept);
+          return match !== null && match[1] !== '0' && match[1] !== '0.0';
+        };
+        if (allows('br')) return 'br';
+        if (allows('gzip')) return 'gzip';
+        return null;
+      };
+      const compressBody = (
+        raw: Buffer,
+        encoding: 'br' | 'gzip',
+        done: (err: Error | null, body: Buffer) => void,
+      ): void => {
+        if (encoding === 'br') {
+          zlib.brotliCompress(
+            raw,
+            {params: {[zlib.constants.BROTLI_PARAM_QUALITY]: 9}},
+            done,
+          );
+          return;
+        }
+        zlib.gzip(raw, {level: 9}, done);
+      };
       const GZIP_TYPES: Record<string, string> = {
         '.js': 'text/javascript; charset=utf-8',
         '.css': 'text/css; charset=utf-8',
@@ -11069,8 +11281,8 @@ export async function startServer() {
       };
       app.use((req, res, next) => {
         if (req.method !== 'GET' && req.method !== 'HEAD') return next();
-        const accept = String(req.headers['accept-encoding'] || '');
-        if (!/\bgzip\b/.test(accept)) return next();
+        const encoding = pickEncoding(String(req.headers['accept-encoding'] || ''));
+        if (!encoding) return next();
         let relPath = '';
         try {
           relPath = decodeURIComponent(req.path);
@@ -11084,23 +11296,36 @@ export async function startServer() {
         if (!filePath.startsWith(distDir + path.sep)) return next();
         fs.stat(filePath, (statErr, stat) => {
           if (statErr || !stat.isFile() || stat.size < 1024) return next();
+          const etag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}-${encoding}"`;
           const send = (body: Buffer) => {
             res.setHeader('Content-Type', contentType);
-            res.setHeader('Content-Encoding', 'gzip');
+            if (encoding === 'br') {
+              res.setHeader('Content-Encoding', 'br');
+            } else {
+              res.setHeader('Content-Encoding', 'gzip');
+            }
             res.setHeader('Vary', 'Accept-Encoding');
             res.setHeader('Cache-Control', cacheControlFor(filePath));
+            res.setHeader('ETag', etag);
             res.setHeader('Content-Length', String(body.length));
             if (req.method === 'HEAD') return res.end();
             return res.end(body);
           };
-          const cached = gzipCache.get(filePath);
+          if (String(req.headers['if-none-match'] || '') === etag) {
+            res.setHeader('Cache-Control', cacheControlFor(filePath));
+            res.setHeader('ETag', etag);
+            res.setHeader('Vary', 'Accept-Encoding');
+            return res.status(304).end();
+          }
+          const cacheKey = `${encoding}:${filePath}`;
+          const cached = gzipCache.get(cacheKey);
           if (cached && cached.mtimeMs === stat.mtimeMs) return send(cached.body);
           fs.readFile(filePath, (readErr, raw) => {
             if (readErr) return next();
-            zlib.gzip(raw, {level: 9}, (gzipErr, body) => {
-              if (gzipErr) return next();
+            compressBody(raw, encoding, (compressErr, body) => {
+              if (compressErr) return next();
               if (gzipCache.size > 200) gzipCache.clear();
-              gzipCache.set(filePath, {mtimeMs: stat.mtimeMs, body});
+              gzipCache.set(cacheKey, {mtimeMs: stat.mtimeMs, body});
               return send(body);
             });
           });
@@ -11121,28 +11346,43 @@ export async function startServer() {
         const indexPath = path.join(distDir, 'index.html');
         if (fs.existsSync(indexPath)) {
           res.setHeader('Cache-Control', 'no-cache');
-          // J10: SPA route (/customer, /counter...) par bhi html gzip mein jaye.
-          if (/\bgzip\b/.test(String(req.headers['accept-encoding'] || ''))) {
-            const sendGzippedIndex = (body: Buffer) => {
-              res.setHeader('Content-Type', 'text/html; charset=utf-8');
-              res.setHeader('Content-Encoding', 'gzip');
+          // J10: SPA route (/customer, /counter...) par bhi html compressed
+          // jaye. Team B: brotli pehle, ETag par 304.
+          const indexEncoding = pickEncoding(String(req.headers['accept-encoding'] || ''));
+          if (indexEncoding) {
+            const indexStat = fs.statSync(indexPath);
+            const indexEtag = `W/"${indexStat.size}-${Math.floor(indexStat.mtimeMs)}-${indexEncoding}"`;
+            if (String(req.headers['if-none-match'] || '') === indexEtag) {
+              res.setHeader('ETag', indexEtag);
               res.setHeader('Vary', 'Accept-Encoding');
+              res.status(304).end();
+              return;
+            }
+            const sendCompressedIndex = (body: Buffer) => {
+              res.setHeader('Content-Type', 'text/html; charset=utf-8');
+              if (indexEncoding === 'br') {
+                res.setHeader('Content-Encoding', 'br');
+              } else {
+                res.setHeader('Content-Encoding', 'gzip');
+              }
+              res.setHeader('Vary', 'Accept-Encoding');
+              res.setHeader('ETag', indexEtag);
               res.setHeader('Content-Length', String(body.length));
               res.end(body);
             };
-            const cachedIndex = gzipCache.get(indexPath);
-            const indexStat = fs.statSync(indexPath);
+            const indexCacheKey = `${indexEncoding}:${indexPath}`;
+            const cachedIndex = gzipCache.get(indexCacheKey);
             if (cachedIndex && cachedIndex.mtimeMs === indexStat.mtimeMs) {
-              sendGzippedIndex(cachedIndex.body);
+              sendCompressedIndex(cachedIndex.body);
               return;
             }
-            zlib.gzip(fs.readFileSync(indexPath), {level: 9}, (gzipErr, body) => {
-              if (gzipErr) {
+            compressBody(fs.readFileSync(indexPath), indexEncoding, (compressErr, body) => {
+              if (compressErr) {
                 res.sendFile(indexPath);
                 return;
               }
-              gzipCache.set(indexPath, {mtimeMs: indexStat.mtimeMs, body});
-              sendGzippedIndex(body);
+              gzipCache.set(indexCacheKey, {mtimeMs: indexStat.mtimeMs, body});
+              sendCompressedIndex(body);
             });
             return;
           }

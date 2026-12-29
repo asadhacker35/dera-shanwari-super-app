@@ -33,7 +33,7 @@ public class SplashActivity extends AppCompatActivity {
             @Override
             public void onSuccess(CounterSessionEntity session, boolean verifiedOnline) {
                 runOnUiThread(() -> {
-                    tvStatus.setText("Welcome, " + session.displayName);
+                    tvStatus.setText(tvStatus.getContext().getString(R.string.java_welcome, session.displayName));
                     // Background re-verification when online; never blocks offline startup!
                     FirebaseUser fbUser = FirebaseAuth.getInstance().getCurrentUser();
                     if (fbUser != null && CounterApp.getInstance().getNetworkMonitor().isOnline()) {

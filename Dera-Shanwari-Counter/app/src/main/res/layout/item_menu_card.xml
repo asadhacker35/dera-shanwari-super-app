@@ -12,7 +12,7 @@
         android:layout_width="match_parent"
         android:layout_height="84dp"
         android:background="@color/bg_card_subtle"
-        android:contentDescription="Menu Item"
+        android:contentDescription="@string/ui_menu_item"
         android:scaleType="centerCrop" />
 
     <TextView

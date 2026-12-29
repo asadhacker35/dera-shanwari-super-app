@@ -24,7 +24,7 @@
                 android:id="@+id/tvSyncSummaryTitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="0 pending offline actions"
+                android:text="@string/ui_0_pending_offline_actions"
                 android:textColor="@color/text_primary"
                 android:textSize="15sp"
                 android:textStyle="bold" />
@@ -34,7 +34,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="Automatic WorkManager sync runs on reconnect."
+                android:text="@string/ui_automatic_workmanager_sync_runs_on_reconnect"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -44,7 +44,7 @@
             android:layout_width="wrap_content"
             android:layout_height="40dp"
             android:backgroundTint="@color/brand_primary"
-            android:text="Sync Now"
+            android:text="@string/ui_sync_now"
             android:textAllCaps="false"
             android:textColor="@color/text_on_primary" />
     </LinearLayout>

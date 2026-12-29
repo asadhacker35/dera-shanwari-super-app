@@ -66,7 +66,7 @@ public class MainActivity extends AppCompatActivity {
 
         btnDrawer.setOnClickListener(v -> drawerLayout.openDrawer(GravityCompat.START));
         btnSync.setOnClickListener(v -> {
-            Toast.makeText(this, "Syncing local queue & cloud data...", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, R.string.java_syncing_local_queue_cloud_data, Toast.LENGTH_SHORT).show();
             SyncScheduler.enqueueImmediateSync(this);
             repo.refreshAllFromServerAsync((ok, summary) ->
                     Toast.makeText(this, summary, Toast.LENGTH_SHORT).show());
@@ -164,7 +164,7 @@ public class MainActivity extends AppCompatActivity {
     private void observeTopBarState() {
         repo.getNetworkMonitor().observeOnline().observe(this, online -> {
             boolean isOnline = Boolean.TRUE.equals(online);
-            tvConnectivityPill.setText(isOnline ? "ONLINE" : "OFFLINE");
+            tvConnectivityPill.setText((isOnline ? R.string.java_online : R.string.java_offline));
             tvConnectivityPill.setTextColor(ContextCompat.getColor(
                     this, isOnline ? R.color.status_online : R.color.status_offline));
             tvOfflineBanner.setVisibility(isOnline ? View.GONE : View.VISIBLE);
@@ -174,7 +174,7 @@ public class MainActivity extends AppCompatActivity {
             int c = count != null ? count : 0;
             if (c > 0) {
                 tvPendingOpsPill.setVisibility(View.VISIBLE);
-                tvPendingOpsPill.setText(c + " pending");
+                tvPendingOpsPill.setText(tvPendingOpsPill.getContext().getString(R.string.java_pending, c));
             } else {
                 tvPendingOpsPill.setVisibility(View.GONE);
             }
@@ -191,9 +191,9 @@ public class MainActivity extends AppCompatActivity {
                     finish();
                     return;
                 }
-                tvName.setText(session.displayName != null ? session.displayName : "Counter Staff");
+                tvName.setText((session.displayName != null ? session.displayName : tvName.getContext().getString(R.string.ui_counter_staff)));
                 tvEmail.setText(session.email != null ? session.email : "");
-                tvRole.setText("ROLE: " + (session.primaryRole != null ? session.primaryRole.toUpperCase(Locale.US) : "COUNTER"));
+                tvRole.setText(tvRole.getContext().getString(R.string.java_role, (session.primaryRole != null ? session.primaryRole.toUpperCase(Locale.US) : tvRole.getContext().getString(R.string.java_counter))));
             });
         }
     }

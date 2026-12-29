@@ -148,7 +148,9 @@ Ye sab asal phone par check kiye baghair pakka nahi mana jayega:
 6. Total sale sirf Admin mein dikhe. Rider ko sirf baqi COD dikhe,
    total sale kabhi na dikhe.
 7. Phone ki zaban Urdu karne par app ki likhai Urdu script mein aaye.
-   Sach ye hai ke kuch likhai abhi layout mein English hardcoded hai,
-   woh Urdu par bhi English dikhegi, ye kami baqi hai.
+   29 Dec 9.5 round mein layout, Java setText/Toast aur dialog/hint ki
+   English likhai string resource mein chali gayi hai, English aur Urdu
+   dono. Sirf save hone wala data aur na-maloom server status English
+   shakal mein reh sakta hai. Asal Urdu phone par shakal NOT VERIFIED hai.
 8. Rider assign: Admin doc id wale rider ko bhi order dikhe, delivered
    ke baad order ghayab na ho.

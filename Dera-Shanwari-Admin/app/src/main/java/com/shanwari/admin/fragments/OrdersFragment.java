@@ -49,12 +49,12 @@ public class OrdersFragment extends Fragment implements MainActivity.Refreshable
         RecyclerView rv = v.findViewById(R.id.recyclerList);
         EditText edtSearch = v.findViewById(R.id.edtSearch);
         edtSearch.setVisibility(View.VISIBLE);
-        edtSearch.setHint("Search order #, customer, phone...");
+        edtSearch.setHint(R.string.dlg_search_orders);
         v.findViewById(R.id.scrollChips).setVisibility(View.VISIBLE);
         ChipGroup chips = v.findViewById(R.id.chipGroupFilter);
 
         String[] filters = {"all", "pending", "preparing", "ready", "dispatched", "completed", "cancelled"};
-        String[] labels = {"All", "New", "Preparing", "Ready", "On Way", "Completed", "Cancelled"};
+        int[] labels = {R.string.status_all, R.string.status_new, R.string.status_preparing, R.string.status_ready, R.string.status_on_way, R.string.status_completed, R.string.status_cancelled};
         for (int i = 0; i < filters.length; i++) {
             final String fKey = filters[i];
             Chip chip = new Chip(requireContext());

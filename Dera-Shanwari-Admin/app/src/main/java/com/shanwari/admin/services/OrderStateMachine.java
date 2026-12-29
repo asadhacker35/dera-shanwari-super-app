@@ -1,5 +1,9 @@
 package com.shanwari.admin.services;
 
+import android.content.Context;
+
+import com.shanwari.admin.R;
+
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -62,6 +66,20 @@ public final class OrderStateMachine {
                 return Collections.singletonList("completed");
             default:
                 return Collections.emptyList();
+        }
+    }
+
+    public static String getActionLabel(Context context, String targetStatus) {
+        if (context == null) return getActionLabel(targetStatus);
+        switch (normalizeStatus(targetStatus)) {
+            case "accepted": return context.getString(R.string.action_accept_order);
+            case "preparing": return context.getString(R.string.action_start_preparing);
+            case "ready": return context.getString(R.string.action_mark_ready);
+            case "dispatched": return context.getString(R.string.action_dispatch_on_way);
+            case "delivered": return context.getString(R.string.action_mark_delivered);
+            case "completed": return context.getString(R.string.action_complete_order);
+            case "cancelled": return context.getString(R.string.action_cancel_order);
+            default: return targetStatus;
         }
     }
 

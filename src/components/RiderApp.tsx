@@ -2697,7 +2697,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                   {activeProfile.name}
                 </span>
                 <span
-                  className={`px-1.5 sm:px-2 py-0.5 rounded-lg text-[9px] sm:text-[10px] font-black tracking-wider border shrink-0 ${
+                  className={`hidden sm:inline-block px-1.5 sm:px-2 py-0.5 rounded-lg text-[13px] font-black tracking-wider border shrink-0 ${
                     activeProfile.isOnline
                       ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
                       : 'bg-[var(--ds-surface-2)] text-[var(--ds-text-muted)] border-[var(--ds-border)]'
@@ -2706,7 +2706,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                   {activeProfile.isOnline ? 'ONLINE' : 'OFFLINE'}
                 </span>
               </div>
-              <div className="text-[10px] sm:text-[11px] font-medium text-[var(--ds-text-muted)] flex items-center gap-1.5 truncate">
+              <div className="text-[13px] font-medium text-[var(--ds-text-muted)] hidden sm:flex items-center gap-1.5 truncate">
                 <span
                   className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                     locationMode === 'error' || gpsStatus === 'error'

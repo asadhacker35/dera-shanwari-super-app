@@ -36,7 +36,7 @@
         android:layout_height="wrap_content"
         android:gravity="center"
         android:padding="24dp"
-        android:text="No orders in this queue."
+        android:text="@string/ui_no_orders_in_this_queue"
         android:textColor="@color/text_muted"
         android:visibility="gone" />
 

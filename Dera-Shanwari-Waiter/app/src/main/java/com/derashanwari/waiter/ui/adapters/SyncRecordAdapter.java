@@ -39,7 +39,7 @@ public class SyncRecordAdapter extends RecyclerView.Adapter<SyncRecordAdapter.VH
         Context ctx = h.itemView.getContext();
         SyncHistoryEntity r = records.get(position);
         h.tvTitle.setText(r.summary == null ? r.operationType : r.summary);
-        h.tvBadge.setText(r.status == null ? "INFO" : r.status);
+        h.tvBadge.setText((r.status == null ? h.tvBadge.getContext().getString(R.string.java_info) : r.status));
         h.tvDetail.setText(r.detail == null ? "" : r.detail);
         h.tvTime.setText(FormatUtils.formatDateTime(r.timestampMs));
 

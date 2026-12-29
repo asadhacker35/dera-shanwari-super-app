@@ -41,10 +41,8 @@ public class SettingsFragment extends Fragment implements MainActivity.Refreshab
         TextView txtRole = v.findViewById(R.id.txtSettingsRole);
         txtHealthStatus = v.findViewById(R.id.txtHealthStatus);
 
-        txtEmail.setText(FormatUtils.safeText(AuthSessionManager.getVerifiedEmail(), "Signed-in Admin"));
-        txtRole.setText(AuthSessionManager.isVerifiedOwner()
-                ? "SUPER ADMIN / OWNER"
-                : FormatUtils.safeText(AuthSessionManager.getVerifiedRole(), "STAFF").toUpperCase(Locale.US));
+        txtEmail.setText(FormatUtils.safeText(AuthSessionManager.getVerifiedEmail(), txtEmail.getContext().getString(R.string.java_signed_in_admin)));
+        txtRole.setText((AuthSessionManager.isVerifiedOwner() ? txtRole.getContext().getString(R.string.java_super_admin_owner) : FormatUtils.safeText(AuthSessionManager.getVerifiedRole(), txtRole.getContext().getString(R.string.java_staff)).toUpperCase(Locale.US)));
 
         btnLight = v.findViewById(R.id.btnThemeLight);
         btnDark = v.findViewById(R.id.btnThemeDark);
@@ -89,7 +87,7 @@ public class SettingsFragment extends Fragment implements MainActivity.Refreshab
     private void runHealthCheck() {
         if (!isAdded()) return;
         String baseUrl = PreferencesManager.getApiBaseUrl(requireContext());
-        txtHealthStatus.setText("Checking " + baseUrl + " ...");
+        txtHealthStatus.setText(txtHealthStatus.getContext().getString(R.string.java_checking, baseUrl));
 
         final StringBuilder report = new StringBuilder("Endpoint: ").append(baseUrl);
         settingsRepo.checkBackendHealth(requireContext(), new ApiClient.Callback() {
@@ -136,10 +134,10 @@ public class SettingsFragment extends Fragment implements MainActivity.Refreshab
     private void confirmLogout() {
         if (!isAdded()) return;
         new AlertDialog.Builder(requireContext())
-                .setTitle("Sign Out")
-                .setMessage("Sign out of Dera Shanwari Admin on this device?")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Sign Out", (d, w) -> {
+                .setTitle(R.string.dlg_sign_out)
+                .setMessage(R.string.dlg_sign_out_admin_msg)
+                .setNegativeButton(R.string.dlg_cancel, null)
+                .setPositiveButton(R.string.dlg_sign_out, (d, w) -> {
                     if (getActivity() instanceof MainActivity) {
                         ((MainActivity) getActivity()).performLogout();
                     }

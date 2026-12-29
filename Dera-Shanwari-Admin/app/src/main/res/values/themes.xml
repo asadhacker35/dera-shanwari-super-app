@@ -6,7 +6,7 @@
         <item name="colorOnPrimary">@color/white</item>
         <item name="colorSecondary">@color/brand_gold</item>
         <item name="colorSecondaryVariant">@color/brand_gold_dark</item>
-        <item name="colorOnSecondary">@color/brand_gold_ink</item>
+        <item name="colorOnSecondary">@color/white</item>
         <item name="android:colorBackground">@color/ds_bg</item>
         <item name="colorSurface">@color/ds_surface</item>
         <item name="colorOnSurface">@color/ds_text</item>

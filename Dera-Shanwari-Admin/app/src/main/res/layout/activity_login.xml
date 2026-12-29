@@ -83,7 +83,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="46dp"
                     android:layout_marginTop="10dp"
-                    android:text="Switch Google Account"
+                    android:text="@string/ui_switch_google_account"
                     android:textAllCaps="false"
                     android:visibility="gone" />
             </LinearLayout>
@@ -95,7 +95,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:gravity="center"
-            android:text="Protected by Firebase Authentication &amp; role-based backend authorization."
+            android:text="@string/ui_protected_by_firebase_authentication_role_based"
             android:textColor="@color/ds_text_muted"
             android:textSize="12sp" />
     </LinearLayout>

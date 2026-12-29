@@ -132,7 +132,7 @@ public class LoginActivity extends AppCompatActivity {
 
     private void showPending(String msg) {
         pendingApproval = true;
-        btnGoogleSignIn.setText("Check Approval Again / منظوری دوبارہ چیک کریں");
+        btnGoogleSignIn.setText(R.string.java_check_approval_again);
         tvLoginError.setVisibility(View.VISIBLE);
         tvLoginError.setText(msg);
     }

@@ -42,14 +42,15 @@ public class OrdersQueueFragment extends Fragment {
     private LinearLayout llTabs;
     private TextView tvEmpty;
 
-    private static final String[][] STAGE_TABS = new String[][]{
-            {"all_active", "Active"},
-            {CounterStateMachine.STAGE_NEW, "New"},
-            {CounterStateMachine.STAGE_PREPARING, "Preparing"},
-            {CounterStateMachine.STAGE_READY, "Ready"},
-            {CounterStateMachine.STAGE_ON_WAY, "On Way"},
-            {CounterStateMachine.STAGE_COD_UNPAID, "COD Collect"},
-            {"history", "History"}
+    private static final String[] STAGE_KEYS = {
+            "all_active", CounterStateMachine.STAGE_NEW, CounterStateMachine.STAGE_PREPARING,
+            CounterStateMachine.STAGE_READY, CounterStateMachine.STAGE_ON_WAY,
+            CounterStateMachine.STAGE_COD_UNPAID, "history"
+    };
+    private static final int[] STAGE_LABELS = {
+            R.string.status_active, R.string.status_new, R.string.status_preparing,
+            R.string.status_ready, R.string.status_on_way, R.string.status_cod_collect,
+            R.string.status_history
     };
 
     @Nullable
@@ -104,12 +105,13 @@ public class OrdersQueueFragment extends Fragment {
     private void rebuildTabs() {
         if (getContext() == null) return;
         llTabs.removeAllViews();
-        for (String[] tab : STAGE_TABS) {
+        for (int i = 0; i < STAGE_KEYS.length; i++) {
+            final String tabKey = STAGE_KEYS[i];
             MaterialButton b = new MaterialButton(requireContext());
-            b.setText(tab[1]);
+            b.setText(STAGE_LABELS[i]);
             b.setAllCaps(false);
             b.setTextSize(11f);
-            b.setAlpha(tab[0].equals(selectedStage) ? 1.0f : 0.6f);
+            b.setAlpha(tabKey.equals(selectedStage) ? 1.0f : 0.6f);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -117,7 +119,7 @@ public class OrdersQueueFragment extends Fragment {
             lp.setMarginEnd(6);
             b.setLayoutParams(lp);
             b.setOnClickListener(v -> {
-                selectedStage = tab[0];
+                selectedStage = tabKey;
                 rebuildTabs();
                 applyFilter();
             });

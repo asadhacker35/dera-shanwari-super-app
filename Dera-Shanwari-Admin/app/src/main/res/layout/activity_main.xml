@@ -26,7 +26,7 @@
                 android:layout_width="38dp"
                 android:layout_height="38dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Menu"
+                android:contentDescription="@string/nav_menu"
                 android:src="@drawable/ic_drawer"
                 app:tint="@color/ds_text" />
 
@@ -36,7 +36,7 @@
                 android:layout_marginStart="4dp"
                 android:background="@color/brand_primary"
                 android:gravity="center"
-                android:text="AP"
+                android:text="@string/ui_ap"
                 android:textColor="@color/on_brand_primary"
                 android:textSize="13sp"
                 android:textStyle="bold" />
@@ -56,7 +56,7 @@
                     android:minHeight="28dp"
                     app:contentInsetStart="0dp"
                     app:contentInsetStartWithNavigation="0dp"
-                    app:title="Dera Shanwari Admin"
+                    app:title="@string/app_name"
                     app:titleMarginStart="0dp"
                     app:titleTextAppearance="@style/TextAppearance.MaterialComponents.Subtitle1"
                     app:titleTextColor="@color/ds_text" />
@@ -67,7 +67,7 @@
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="Executive Operations Portal"
+                    android:text="@string/ui_executive_operations_portal"
                     android:textColor="@color/ds_text_subtle"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -79,7 +79,7 @@
                 android:background="@color/status_success_bg"
                 android:paddingHorizontal="8dp"
                 android:paddingVertical="4dp"
-                android:text="● Online"
+                android:text="@string/ui_online"
                 android:textColor="@color/status_success"
                 android:textSize="11sp"
                 android:textStyle="bold" />

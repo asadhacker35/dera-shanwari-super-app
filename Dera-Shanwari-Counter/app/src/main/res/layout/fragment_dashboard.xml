@@ -26,7 +26,7 @@
                     android:id="@+id/tvDashGreeting"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="Counter Operations"
+                    android:text="@string/ui_counter_operations"
                     android:textColor="@color/text_primary"
                     android:textSize="17sp"
                     android:textStyle="bold" />
@@ -36,7 +36,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="Last sync: --"
+                    android:text="@string/ui_last_sync"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
 
@@ -45,7 +45,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="RawBT Printer: Checking..."
+                    android:text="@string/ui_rawbt_printer_checking"
                     android:textColor="@color/status_info"
                     android:textSize="12sp"
                     android:textStyle="bold" />
@@ -69,7 +69,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="New Online Orders"
+                        android:text="@string/ui_new_online_orders"
                         android:textColor="@color/text_secondary"
                         android:textSize="11sp" />
 
@@ -96,7 +96,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Preparing / Ready"
+                        android:text="@string/ui_preparing_ready"
                         android:textColor="@color/text_secondary"
                         android:textSize="11sp" />
 
@@ -129,7 +129,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Occupied Tables"
+                        android:text="@string/ui_occupied_tables"
                         android:textColor="@color/text_secondary"
                         android:textSize="11sp" />
 
@@ -156,7 +156,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Out for Delivery"
+                        android:text="@string/ui_out_for_delivery"
                         android:textColor="@color/text_secondary"
                         android:textSize="11sp" />
 
@@ -189,7 +189,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Pending Offline Sync"
+                        android:text="@string/ui_pending_offline_sync"
                         android:textColor="@color/text_secondary"
                         android:textSize="11sp" />
 
@@ -216,7 +216,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Pending Print Jobs"
+                        android:text="@string/ui_pending_print_jobs"
                         android:textColor="@color/text_secondary"
                         android:textSize="11sp" />
 
@@ -244,7 +244,7 @@
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="Quick Counter Actions"
+                    android:text="@string/ui_quick_counter_actions"
                     android:textColor="@color/text_primary"
                     android:textSize="14sp"
                     android:textStyle="bold" />
@@ -260,7 +260,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="New POS Order"
+                        android:text="@string/ui_new_pos_order"
                         android:textAllCaps="false"
                         android:textSize="12sp" />
 
@@ -271,7 +271,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
                         android:layout_weight="1"
-                        android:text="WhatsApp Import"
+                        android:text="@string/ui_whatsapp_import"
                         android:textAllCaps="false"
                         android:textSize="12sp" />
                 </LinearLayout>
@@ -288,7 +288,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="Open Tables"
+                        android:text="@string/ui_open_tables"
                         android:textAllCaps="false"
                         android:textSize="12sp" />
 
@@ -299,7 +299,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
                         android:layout_weight="1"
-                        android:text="Sync &amp; Conflicts"
+                        android:text="@string/ui_sync_conflicts"
                         android:textAllCaps="false"
                         android:textSize="12sp" />
                 </LinearLayout>

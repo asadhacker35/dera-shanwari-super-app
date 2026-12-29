@@ -18,7 +18,7 @@
             android:layout_width="56dp"
             android:layout_height="56dp"
             android:background="@color/ds_surface_alt"
-            android:contentDescription="Dish"
+            android:contentDescription="@string/ui_dish"
             android:scaleType="centerCrop"
             android:src="@drawable/brand_logo" />
 
