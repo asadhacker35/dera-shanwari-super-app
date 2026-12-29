@@ -550,7 +550,7 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
 
   const riderMetrics = useMemo(() => {
     return riders.map((r) => {
-      const assigned = riderAssignments.filter((a) => a.riderId === r.id);
+      const assigned = riderAssignments.filter((a) => a.riderId === r.id || (r.uid && a.riderId === r.uid) || a.riderDocId === r.id || (r.email && a.riderEmail && a.riderEmail.toLowerCase() === r.email.toLowerCase()));
       const delivered = assigned.filter((a) => a.status === 'delivered');
       const riderRevs: OrderReview[] = reviews.filter(
         (rev) =>

@@ -5635,7 +5635,7 @@ export const AdminDataProvider: React.FC<{
 
   // Auto-register Owner Admin FCM token when permission is already granted & subscribe to foreground dedup
   useEffect(() => {
-    if (!user || !isOwner || disableAutoPrint || notificationPermission !== 'granted') return;
+    if (!user || !isOwner || portal !== 'admin' || notificationPermission !== 'granted') return;
     let unsub: (() => void) | null = null;
     let cancelled = false;
     void (async () => {
@@ -5651,7 +5651,7 @@ export const AdminDataProvider: React.FC<{
       cancelled = true;
       unsub?.();
     };
-  }, [user, isOwner, disableAutoPrint, notificationPermission]);
+  }, [user, isOwner, portal, notificationPermission]);
 
   // Hydrate scoped IndexedDB order & workspace cache immediately after UID resolves (no empty flash on refresh)
   useEffect(() => {
@@ -9414,7 +9414,7 @@ export const AdminDataProvider: React.FC<{
     if (!authReady || !canAlertIncoming) return;
     if (orders.length === 0) return;
     const allowAutoPrint = !disableAutoPrint && isAuthorizedAdmin;
-    const alertPortalMode: 'admin' | 'counter' = isAuthorizedAdmin && !disableAutoPrint ? 'admin' : 'counter';
+    const alertPortalMode: 'admin' | 'counter' = portal === 'admin' ? 'admin' : 'counter';
 
     const persistAutoPrinted = () => {
       try {

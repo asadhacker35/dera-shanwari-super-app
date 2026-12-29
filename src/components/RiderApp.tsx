@@ -1126,9 +1126,10 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     if (activeRiderId) allowed.add(activeRiderId);
     if (user?.uid) allowed.add(user.uid);
     if (profile?.id) allowed.add(profile.id);
-    if (allowed.size === 0) return [];
-    return assignments.filter((a) => allowed.has(a.riderId) || (a.riderDocId ? allowed.has(a.riderDocId) : false));
-  }, [assignments, activeRiderId, user?.uid, profile?.id]);
+    const ownEmail = (user?.email || profile?.email || '').trim().toLowerCase();
+    if (allowed.size === 0 && !ownEmail) return [];
+    return assignments.filter((a) => allowed.has(a.riderId) || (a.riderDocId ? allowed.has(a.riderDocId) : false) || (ownEmail && a.riderEmail ? a.riderEmail.toLowerCase() === ownEmail : false));
+  }, [assignments, activeRiderId, user?.uid, user?.email, profile?.id, profile?.email]);
 
   const activeAssignments = useMemo(
     () => ownAssignments.filter((a) => !isTerminalStatus(a.status)),
