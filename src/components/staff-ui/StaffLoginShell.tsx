@@ -55,15 +55,21 @@ export const StaffLoginShell: React.FC<StaffLoginShellProps> = ({
     onSignIn();
   };
 
+  const isCounterPortal = portal === 'counter';
+
   return (
-    <div className="staff-portal-root ds-glass-canvas min-h-screen text-[var(--ds-text)] flex flex-col justify-between p-4 sm:p-6">
+    <div
+      className={`${
+        isCounterPortal ? 'ds-counter-pos' : 'staff-portal-root ds-glass-canvas'
+      } min-h-screen text-[var(--ds-text)] flex flex-col justify-between p-4 sm:p-6`}
+    >
       <div className="w-full max-w-sm mx-auto flex items-center justify-between gap-3 pt-1">
         {onBackToCustomer ? (
           <PortalExitButton onClick={onBackToCustomer} compact />
         ) : (
           <span className="text-xs font-semibold text-[var(--ds-text-muted)]">Dera Shanwari</span>
         )}
-        <ThemeSegmentedControl />
+        {!isCounterPortal && <ThemeSegmentedControl />}
       </div>
 
       <main className="w-full max-w-sm mx-auto my-auto py-8">

@@ -784,3 +784,375 @@ html.dark .ds-card-hover:hover {
   direction: ltr;
   display: inline-block;
 }
+
+/* ============================================================================
+   Dera Shanwari Counter POS — Royal Navy & Mint-Emerald Signature Theme
+   ============================================================================ */
+.ds-counter-pos {
+  --cpos-bg: #0b1d45;
+  --cpos-bg-gradient:
+    radial-gradient(880px 440px at 14% -10%, rgba(34, 224, 255, 0.10) 0%, rgba(34, 224, 255, 0) 60%),
+    radial-gradient(760px 420px at 90% 0%, rgba(69, 232, 172, 0.10) 0%, rgba(69, 232, 172, 0) 58%),
+    linear-gradient(180deg, #0b1d45 0%, #09183a 100%);
+  --cpos-s: #10285c;
+  --cpos-s-hover: #153373;
+  --cpos-card: #12306c;
+  --cpos-card-hover: #16397f;
+  --cpos-line: #2b4786;
+  --cpos-line-strong: #3d5fa8;
+  --cpos-g: #45e8ac;
+  --cpos-g-hover: #35daa0;
+  --cpos-g-soft: rgba(69, 232, 172, 0.14);
+  --cpos-g-border: rgba(69, 232, 172, 0.55);
+  --cpos-cyan: #22e0ff;
+  --cpos-cyan-hover: #13cdf0;
+  --cpos-l: #eaf1ff;
+  --cpos-ink-dark: #0b1d45;
+  --cpos-ink-pill: rgba(11, 29, 69, 0.15);
+  --cpos-badge-dark: rgba(11, 29, 69, 0.88);
+  --cpos-sheet: #0f3589;
+  --cpos-sheet-btn: #153e9e;
+  --cpos-sheet-line: #3d63b8;
+  --cpos-field-deep: #08205c;
+  --cpos-logo-ring: #c62828;
+  --cpos-logo-bg: #162f69;
+  --cpos-text: #ffffff;
+  --cpos-muted: #b6c8ee;
+  --cpos-danger: #ff6b5e;
+  --cpos-danger-soft: #ff8a7a;
+
+  /* Map staff-ui CSS variables inside Counter POS so embedded modals harmonize */
+  --ds-bg: #0b1d45;
+  --ds-canvas-gradient: var(--cpos-bg-gradient);
+  --ds-surface: rgba(16, 40, 92, 0.94);
+  --ds-surface-solid: #10285c;
+  --ds-surface-2: rgba(18, 48, 108, 0.90);
+  --ds-surface-elevated: rgba(21, 51, 115, 0.95);
+  --ds-glass-bg: rgba(16, 40, 92, 0.92);
+  --ds-glass-bg-strong: rgba(11, 29, 69, 0.94);
+  --ds-glass-border: #2b4786;
+  --ds-glass-btn-bg: linear-gradient(180deg, #153373 0%, #10285c 100%);
+  --ds-glass-btn-hover: linear-gradient(180deg, #1a3d88 0%, #14326f 100%);
+  --ds-border: #2b4786;
+  --ds-text: #ffffff;
+  --ds-text-muted: #b6c8ee;
+  --ds-primary: #45e8ac;
+  --ds-primary-text: #0b1d45;
+  --ds-accent: #45e8ac;
+  --ds-accent-ink: #0b1d45;
+  --ds-accent-soft: rgba(69, 232, 172, 0.16);
+  --ds-accent-text: #45e8ac;
+  --ds-success: #45e8ac;
+  --ds-success-bg: rgba(69, 232, 172, 0.18);
+  --ds-warning: #fbbf24;
+  --ds-warning-bg: rgba(251, 191, 36, 0.18);
+  --ds-danger: #ff6b5e;
+  --ds-danger-bg: rgba(255, 107, 94, 0.18);
+  --ds-shadow:
+    0 16px 38px -16px rgba(3, 10, 28, 0.72),
+    0 2px 10px -2px rgba(3, 10, 28, 0.50),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+  background-color: var(--cpos-bg);
+  background-image: var(--cpos-bg-gradient);
+  color: var(--cpos-text);
+  scroll-padding-bottom: calc(9rem + env(safe-area-inset-bottom, 0px));
+}
+
+.ds-counter-pos[data-theme="light"] {
+  --cpos-bg: #f2f5fb;
+  --cpos-bg-gradient: linear-gradient(180deg, #f6f8fd 0%, #ebf0fa 100%);
+  --cpos-s: #ffffff;
+  --cpos-s-hover: #f1f5fd;
+  --cpos-card: #ffffff;
+  --cpos-card-hover: #f8faff;
+  --cpos-line: #d4def0;
+  --cpos-line-strong: #b2c3e3;
+  --cpos-g: #10b981;
+  --cpos-g-hover: #059669;
+  --cpos-cyan: #0891b2;
+  --cpos-cyan-hover: #0e7490;
+  --cpos-l: #0b1d45;
+  --cpos-ink-dark: #ffffff;
+  --cpos-sheet: #0f3589;
+  --cpos-field-deep: #08205c;
+  --cpos-text: #0b1d45;
+  --cpos-muted: #4b5e82;
+
+  --ds-bg: #f2f5fb;
+  --ds-canvas-gradient: var(--cpos-bg-gradient);
+  --ds-surface: rgba(255, 255, 255, 0.96);
+  --ds-surface-solid: #ffffff;
+  --ds-surface-2: rgba(241, 245, 253, 0.95);
+  --ds-surface-elevated: #ffffff;
+  --ds-glass-bg: rgba(255, 255, 255, 0.94);
+  --ds-glass-bg-strong: rgba(255, 255, 255, 0.96);
+  --ds-glass-border: #d4def0;
+  --ds-glass-btn-bg: linear-gradient(180deg, #ffffff 0%, #f1f5fd 100%);
+  --ds-glass-btn-hover: linear-gradient(180deg, #ffffff 0%, #e5ecf9 100%);
+  --ds-border: #d4def0;
+  --ds-text: #0b1d45;
+  --ds-text-muted: #4b5e82;
+  --ds-primary: #0b1d45;
+  --ds-primary-text: #ffffff;
+  --ds-accent: #0f9f6e;
+  --ds-accent-ink: #ffffff;
+  --ds-accent-soft: rgba(16, 185, 129, 0.14);
+  --ds-accent-text: #047857;
+  --ds-success: #047857;
+  --ds-success-bg: rgba(16, 185, 129, 0.14);
+  --ds-warning: #b45309;
+  --ds-warning-bg: rgba(245, 158, 11, 0.16);
+  --ds-danger: #dc2626;
+  --ds-danger-bg: rgba(239, 68, 68, 0.13);
+  --ds-shadow:
+    0 10px 28px -14px rgba(11, 29, 69, 0.16),
+    0 2px 8px -2px rgba(11, 29, 69, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+.cpos-ib {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  border: 1px solid var(--cpos-line);
+  background: var(--cpos-s);
+  color: var(--cpos-text);
+  display: inline-grid;
+  place-items: center;
+  position: relative;
+  flex: none;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  transition: background 140ms ease, border-color 140ms ease, transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.cpos-ib:hover {
+  background: var(--cpos-s-hover);
+  border-color: var(--cpos-line-strong);
+}
+.cpos-ib:active {
+  transform: scale(0.95);
+}
+.cpos-ib.is-on {
+  background: #eaf1ff;
+  border-color: #eaf1ff;
+  color: #0b1d45;
+}
+.ds-counter-pos[data-theme="light"] .cpos-ib.is-on {
+  background: #0b1d45;
+  border-color: #0b1d45;
+  color: #ffffff;
+}
+.cpos-dot::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: #45e8ac;
+  box-shadow: 0 0 0 1.5px rgba(11, 29, 69, 0.65);
+}
+
+.cpos-seg {
+  display: flex;
+  align-items: center;
+  height: 44px;
+  padding: 4px;
+  border: 1px solid var(--cpos-line);
+  background: rgba(8, 24, 58, 0.45);
+  border-radius: 12px;
+  gap: 2px;
+}
+.ds-counter-pos[data-theme="light"] .cpos-seg {
+  background: #e6ecf8;
+}
+.cpos-seg button {
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--cpos-text);
+  border-radius: 9px;
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, color 140ms ease, transform 120ms ease;
+}
+.cpos-seg button.is-on {
+  background: #45e8ac;
+  color: #0b1d45;
+  font-weight: 800;
+  box-shadow: 0 2px 10px rgba(69, 232, 172, 0.28);
+}
+
+.cpos-tbl-picker {
+  display: inline-flex;
+  align-items: center;
+  height: 44px;
+  border: 1px solid var(--cpos-line);
+  background: var(--cpos-s);
+  border-radius: 12px;
+  overflow: hidden;
+  flex: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.cpos-search {
+  flex: 1;
+  min-width: 0;
+  height: 50px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 0 14px;
+  background: var(--cpos-s);
+  border: 1px solid var(--cpos-line);
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.cpos-search:focus-within {
+  border-color: #45e8ac;
+  box-shadow: 0 0 0 3px rgba(69, 232, 172, 0.16);
+}
+
+.cpos-cat-pill {
+  flex: none;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 9999px;
+  border: 1px solid var(--cpos-line);
+  background: var(--cpos-s);
+  color: var(--cpos-text);
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+.cpos-cat-pill:hover {
+  border-color: var(--cpos-line-strong);
+}
+.cpos-cat-pill.is-on {
+  background: #eaf1ff;
+  border-color: #eaf1ff;
+  color: #0b1d45;
+  font-weight: 800;
+  box-shadow: 0 4px 14px rgba(11, 29, 69, 0.25);
+}
+.ds-counter-pos[data-theme="light"] .cpos-cat-pill.is-on {
+  background: #0b1d45;
+  border-color: #0b1d45;
+  color: #ffffff;
+}
+
+.cpos-dish-card {
+  background: var(--cpos-card);
+  border: 1px solid var(--cpos-line);
+  border-radius: 16px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 10px 24px -14px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms ease, box-shadow 160ms ease;
+}
+.ds-counter-pos[data-theme="light"] .cpos-dish-card {
+  box-shadow: 0 8px 20px -12px rgba(11, 29, 69, 0.14);
+}
+.cpos-dish-card:hover {
+  transform: translateY(-2px);
+  border-color: #45e8ac;
+}
+.cpos-dish-card.in-cart {
+  border-color: #45e8ac;
+  box-shadow: 0 0 0 1px rgba(69, 232, 172, 0.45), 0 12px 26px -14px rgba(0, 0, 0, 0.6);
+}
+.cpos-dish-pic {
+  aspect-ratio: 1.24;
+  position: relative;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 45%, #f3d9a4 0%, #c47632 58%, #8f4714 100%);
+  display: grid;
+  place-items: center;
+}
+
+/* Royal Sapphire & White Floor Sheets */
+.cpos-sheet-navy {
+  background: linear-gradient(180deg, #113a96 0%, #0d2f7c 100%);
+  color: #ffffff;
+  border-top: 1px solid #385ca8;
+  box-shadow: 0 -18px 48px rgba(0, 0, 0, 0.62);
+  overscroll-behavior: contain;
+}
+.cpos-sheet-navy .cpos-deep-field {
+  background: #08205c;
+  border: 1px solid #2b4786;
+  color: #ffffff;
+  border-radius: 14px;
+}
+.cpos-sheet-navy .cpos-deep-field::placeholder {
+  color: rgba(214, 227, 255, 0.62);
+}
+.cpos-sheet-navy .cpos-deep-field:focus {
+  border-color: #22e0ff;
+  outline: none;
+}
+
+.cpos-sheet-white {
+  background: #f7f8fa;
+  color: #1d2538;
+  border-top: 1px solid #dde1e8;
+  box-shadow: 0 -18px 48px rgba(6, 15, 38, 0.48);
+  overscroll-behavior: contain;
+}
+.cpos-floor-table {
+  width: 108px;
+  height: 108px;
+  justify-self: center;
+  border: 2px solid #7ddc93;
+  background: #e3f8e8;
+  color: #14532d;
+  border-radius: 18px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 8px 18px -10px rgba(20, 83, 45, 0.35);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms ease;
+}
+.cpos-floor-table:hover {
+  transform: scale(1.04);
+}
+.cpos-floor-table:active {
+  transform: scale(0.96);
+}
+.cpos-floor-table.is-round {
+  border-radius: 9999px;
+}
+.cpos-floor-table.is-busy {
+  border-color: #f0a3a3;
+  background: #fde5e5;
+  color: #991b1b;
+  box-shadow: 0 8px 18px -10px rgba(153, 27, 27, 0.30);
+}
+.cpos-floor-table.is-selected {
+  outline: 3px solid #20a53a;
+  outline-offset: 3px;
+}
+.cpos-chair-dot {
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  border-radius: 9999px;
+  background: #9aa8a0;
+  pointer-events: none;
+}
+.cpos-floor-table.is-busy .cpos-chair-dot {
+  background: #d98a8a;
+}
+
