@@ -382,14 +382,54 @@ public class CounterRepository {
                 order.updatedAtMs = now;
                 dao.upsertOrder(order);
 
+                String serverOrderId = (order.serverOrderId != null && !order.serverOrderId.trim().isEmpty())
+                        ? order.serverOrderId.trim() : order.id;
+                String assignId = "assign_" + serverOrderId;
+                String riderEmailLower = rider.email != null ? rider.email.trim().toLowerCase(Locale.US) : "";
+                String nowIso = FormatUtils.nowIso();
+
+                String itemsSummary = "";
+                try {
+                    if (order.itemsJson != null && !order.itemsJson.trim().isEmpty()) {
+                        JSONArray arr = new JSONArray(order.itemsJson);
+                        StringBuilder sb = new StringBuilder();
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject item = arr.optJSONObject(i);
+                            if (item == null) continue;
+                            int qty = item.optInt("quantity", item.optInt("qty", 1));
+                            String nm = item.optString("name", "");
+                            if (nm.isEmpty()) continue;
+                            if (sb.length() > 0) sb.append(", ");
+                            sb.append(qty).append("x ").append(nm);
+                        }
+                        itemsSummary = sb.toString();
+                    }
+                } catch (Exception ignored) {
+                }
+
                 JSONObject payload = new JSONObject();
-                payload.put("orderId", order.serverOrderId != null ? order.serverOrderId : order.id);
+                payload.put("id", assignId);
+                payload.put("orderId", serverOrderId);
+                payload.put("orderNumber", order.orderNumber != null ? order.orderNumber : serverOrderId);
                 payload.put("riderId", rider.id);
-                payload.put("riderName", rider.name);
-                payload.put("riderPhone", rider.phone);
-                payload.put("riderEmail", rider.email);
+                payload.put("riderDocId", rider.id);
+                payload.put("riderName", rider.name != null ? rider.name : "");
+                payload.put("riderPhone", rider.phone != null ? rider.phone : "");
+                if (!riderEmailLower.isEmpty()) {
+                    payload.put("riderEmail", riderEmailLower);
+                }
+                payload.put("customerName", order.customerName != null ? order.customerName : "");
+                payload.put("customerPhone", order.customerPhone != null ? order.customerPhone : "");
+                payload.put("deliveryAddress", order.deliveryAddress != null ? order.deliveryAddress : "");
+                if (order.deliveryInstructions != null && !order.deliveryInstructions.trim().isEmpty()) {
+                    payload.put("deliveryInstructions", order.deliveryInstructions.trim());
+                }
+                if (!itemsSummary.isEmpty()) {
+                    payload.put("itemsSummary", itemsSummary);
+                }
                 payload.put("status", "assigned");
-                payload.put("assignedAt", now);
+                payload.put("assignedAt", nowIso);
+                payload.put("updatedAt", nowIso);
 
                 PendingOperationEntity op = new PendingOperationEntity();
                 op.operationId = FormatUtils.newUuid();
@@ -602,14 +642,83 @@ public class CounterRepository {
             }
             case "ASSIGN_RIDER": {
                 String orderId = payload.optString("orderId", op.localOrderId);
-                ApiClient.ApiResult assignRes = apiClient.upsertRiderAssignment(orderId, payload);
+                String assignId = payload.optString("id", "assign_" + orderId);
+                String riderId = payload.optString("riderId", "");
+                String riderEmail = payload.optString("riderEmail", "").trim().toLowerCase(Locale.US);
+                String riderName = payload.optString("riderName", "");
+                String riderPhone = payload.optString("riderPhone", "");
+                String orderNumber = payload.optString("orderNumber", orderId);
+                String nowIso = FormatUtils.nowIso();
+
+                ApiClient.ApiResult assignRes = apiClient.upsertRiderAssignment(assignId, payload);
                 JSONObject orderPatch = new JSONObject();
                 orderPatch.put("status", "on_the_way");
-                orderPatch.put("riderId", payload.optString("riderId"));
-                orderPatch.put("riderName", payload.optString("riderName"));
-                orderPatch.put("riderPhone", payload.optString("riderPhone"));
+                orderPatch.put("operationalState", "ASSIGNED_TO_RIDER");
+                orderPatch.put("riderId", riderId);
+                orderPatch.put("riderName", riderName);
+                orderPatch.put("riderPhone", riderPhone);
+                orderPatch.put("updatedAt", nowIso);
                 ApiClient.ApiResult patchRes = apiClient.patchOrder(orderId, orderPatch);
-                if (!assignRes.ok && !patchRes.ok) {
+
+                boolean firestoreOk = false;
+                if (firestore != null) {
+                    try {
+                        Map<String, Object> fsAssign = new HashMap<>();
+                        fsAssign.put("id", assignId);
+                        fsAssign.put("orderId", orderId);
+                        fsAssign.put("orderNumber", orderNumber);
+                        fsAssign.put("riderId", riderId);
+                        fsAssign.put("riderDocId", payload.optString("riderDocId", riderId));
+                        if (!riderEmail.isEmpty()) fsAssign.put("riderEmail", riderEmail);
+                        fsAssign.put("riderName", riderName);
+                        fsAssign.put("riderPhone", riderPhone);
+                        fsAssign.put("customerName", payload.optString("customerName", ""));
+                        fsAssign.put("customerPhone", payload.optString("customerPhone", ""));
+                        fsAssign.put("deliveryAddress", payload.optString("deliveryAddress", ""));
+                        if (payload.has("deliveryInstructions")) {
+                            fsAssign.put("deliveryInstructions", payload.optString("deliveryInstructions", ""));
+                        }
+                        if (payload.has("itemsSummary")) {
+                            fsAssign.put("itemsSummary", payload.optString("itemsSummary", ""));
+                        }
+                        fsAssign.put("status", "assigned");
+                        fsAssign.put("assignedAt", payload.optString("assignedAt", nowIso));
+                        fsAssign.put("updatedAt", nowIso);
+                        Tasks.await(firestore.collection("riderAssignments").document(assignId).set(fsAssign, SetOptions.merge()), 10, TimeUnit.SECONDS);
+
+                        Map<String, Object> fsOrderPatch = new HashMap<>();
+                        fsOrderPatch.put("status", "on_the_way");
+                        fsOrderPatch.put("operationalState", "ASSIGNED_TO_RIDER");
+                        fsOrderPatch.put("riderId", riderId);
+                        fsOrderPatch.put("riderName", riderName);
+                        fsOrderPatch.put("riderPhone", riderPhone);
+                        fsOrderPatch.put("updatedAt", nowIso);
+                        Tasks.await(firestore.collection("orders").document(orderId).set(fsOrderPatch, SetOptions.merge()), 10, TimeUnit.SECONDS);
+
+                        String notifId = "push_" + orderId + "_" + riderId;
+                        Map<String, Object> notif = new HashMap<>();
+                        notif.put("id", notifId);
+                        notif.put("type", "order_assigned");
+                        notif.put("title", "New Delivery Assigned");
+                        notif.put("message", "Order " + orderNumber + " assigned to " + riderName);
+                        notif.put("channel", "rider_app");
+                        notif.put("orderId", orderId);
+                        notif.put("riderId", riderId);
+                        if (!riderEmail.isEmpty()) notif.put("riderEmail", riderEmail);
+                        notif.put("recipientPhone", riderPhone);
+                        notif.put("targetAudience", "riders");
+                        notif.put("status", "sent");
+                        notif.put("deliveryMode", "realtime_fallback");
+                        notif.put("read", false);
+                        notif.put("createdAt", nowIso);
+                        notif.put("updatedAt", nowIso);
+                        Tasks.await(firestore.collection("notifications").document(notifId).set(notif, SetOptions.merge()), 10, TimeUnit.SECONDS);
+                        firestoreOk = true;
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                if (!assignRes.ok && !patchRes.ok && !firestoreOk) {
                     throw new IllegalStateException("Rider assignment sync failed: " + assignRes.errorMessage);
                 }
                 return true;

@@ -74,6 +74,62 @@ public class StaffRepository {
                 .addOnFailureListener(e -> cb.onError("Unable to load riders."));
     }
 
+    public void grantEmailAccess(Context context, String name, String phone, String emailRaw, String roleRaw, boolean active, ActionCallback cb) {
+        if (!RolePermissionHelper.canEditStaffPermissions(AuthSessionManager.isVerifiedOwner())) {
+            cb.onError("Only the Owner / Super Admin can grant Gmail role access.");
+            return;
+        }
+        String email = emailRaw == null ? "" : emailRaw.trim().toLowerCase(java.util.Locale.US);
+        if (email.isEmpty() || !email.contains("@")) {
+            cb.onError("Enter a valid Gmail address.");
+            return;
+        }
+        String cleanName = name == null || name.trim().isEmpty() ? email.split("@")[0] : name.trim();
+        String cleanPhone = phone == null ? "" : phone.trim();
+        String role = roleRaw == null || roleRaw.trim().isEmpty() ? "counter" : roleRaw.trim().toLowerCase(java.util.Locale.US);
+
+        FirebaseFirestore db = AdminApp.getInstance().getFirestore();
+        if (db == null) { cb.onError("Firebase not configured."); return; }
+
+        String nowIso = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).format(new java.util.Date());
+        List<String> rolesList = new ArrayList<>();
+        rolesList.add(role);
+
+        Map<String, Object> record = new HashMap<>();
+        record.put("id", email);
+        record.put("email", email);
+        record.put("name", cleanName);
+        record.put("phone", cleanPhone);
+        record.put("role", role);
+        record.put("roles", rolesList);
+        record.put("active", active);
+        record.put("status", active ? "active" : "suspended");
+        record.put("updatedAt", nowIso);
+        record.put("createdAt", nowIso);
+
+        db.collection("authorizedEmails").document(email)
+                .set(record, com.google.firebase.firestore.SetOptions.merge())
+                .addOnSuccessListener(v -> {
+                    // Also mirror waiter/rider directory entry with status='approved' so cross-device login unlocks immediately
+                    if ("waiter".equals(role) || "rider".equals(role)) {
+                        String mirrorCol = "rider".equals(role) ? "riders" : "waiters";
+                        String safeDocId = email.replaceAll("[^a-z0-9]", "_");
+                        Map<String, Object> mirror = new HashMap<>();
+                        mirror.put("id", safeDocId);
+                        mirror.put("email", email);
+                        mirror.put("name", cleanName);
+                        mirror.put("phone", cleanPhone);
+                        mirror.put("status", active ? "approved" : "suspended");
+                        mirror.put("isOnline", false);
+                        mirror.put("updatedAt", nowIso);
+                        db.collection(mirrorCol).document(safeDocId)
+                                .set(mirror, com.google.firebase.firestore.SetOptions.merge());
+                    }
+                    cb.onSuccess("Granted " + role.toUpperCase(java.util.Locale.US) + " access to " + email + ".");
+                })
+                .addOnFailureListener(e -> cb.onError("Failed to grant Gmail access: " + e.getMessage()));
+    }
+
     public void updateStaffPermissions(Context context, StaffMember member, Map<String, Boolean> newPerms, boolean active, ActionCallback cb) {
         if (!RolePermissionHelper.canEditStaffPermissions(AuthSessionManager.isVerifiedOwner())) {
             cb.onError("Only the Owner / Super Admin can modify staff permissions.");
@@ -82,14 +138,27 @@ public class StaffRepository {
         FirebaseFirestore db = AdminApp.getInstance().getFirestore();
         if (db == null) { cb.onError("Firebase not configured."); return; }
 
+        boolean isWaiterOrRider = "rider".equals(member.type) || "waiter".equals(member.type);
         String collection = "rider".equals(member.type) ? "riders" : "waiter".equals(member.type) ? "waiters" : "authorizedEmails";
         Map<String, Object> patch = new HashMap<>();
         patch.put("active", active);
-        patch.put("status", active ? "active" : "inactive");
+        // Waiter and Rider login gates check status == 'approved' (never 'active')
+        patch.put("status", isWaiterOrRider ? (active ? "approved" : "suspended") : (active ? "active" : "inactive"));
         patch.put("permissions", newPerms);
         db.collection(collection).document(member.id)
-                .update(patch)
+                .set(patch, com.google.firebase.firestore.SetOptions.merge())
                 .addOnSuccessListener(v -> {
+                    // Mirror to authorizedEmails so cross-device Gmail authorization stays consistent
+                    String emailLower = member.email == null ? "" : member.email.trim().toLowerCase(java.util.Locale.US);
+                    if (!"authorizedEmails".equals(collection) && emailLower.contains("@")) {
+                        Map<String, Object> authPatch = new HashMap<>();
+                        authPatch.put("email", emailLower);
+                        authPatch.put("active", active);
+                        authPatch.put("status", active ? "active" : "suspended");
+                        authPatch.put("permissions", newPerms);
+                        db.collection("authorizedEmails").document(emailLower)
+                                .set(authPatch, com.google.firebase.firestore.SetOptions.merge());
+                    }
                     // Sync with Supabase staff-permissions endpoint if firebase_uid is known
                     if (member.uid != null && !member.uid.trim().isEmpty()) {
                         try {

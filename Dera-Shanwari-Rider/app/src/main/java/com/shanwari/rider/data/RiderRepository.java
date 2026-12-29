@@ -393,10 +393,25 @@ public final class RiderRepository {
             } catch (Exception ignored) {
             }
 
-            // Fallback to Firestore riderAssignments collection if SQL endpoint was temporarily unreachable
-            if (fetched == null) {
-                fetched = fetchAssignmentsFromFirestoreBlocking(riderId);
+            // Always merge Firestore riderAssignments so Counter Firestore mirrors show up even when SQL is empty/unreachable
+            String profileEmail = (profile != null && profile.email != null)
+                    ? profile.email.trim().toLowerCase(Locale.US) : "";
+            List<DeliveryAssignmentEntity> fsFetched = fetchAssignmentsFromFirestoreBlocking(riderId, profileEmail);
+            if (fetched == null && fsFetched == null) {
+                return false;
             }
+            Map<String, DeliveryAssignmentEntity> mergedById = new HashMap<>();
+            if (fsFetched != null) {
+                for (DeliveryAssignmentEntity a : fsFetched) {
+                    if (a != null && a.id != null) mergedById.put(a.id, a);
+                }
+            }
+            if (fetched != null) {
+                for (DeliveryAssignmentEntity a : fetched) {
+                    if (a != null && a.id != null) mergedById.put(a.id, a);
+                }
+            }
+            fetched = new ArrayList<>(mergedById.values());
         }
 
         if (fetched == null) {
@@ -409,27 +424,45 @@ public final class RiderRepository {
         return true;
     }
 
-    private List<DeliveryAssignmentEntity> fetchAssignmentsFromFirestoreBlocking(String riderId) {
+    private List<DeliveryAssignmentEntity> fetchAssignmentsFromFirestoreBlocking(String riderId, String riderEmail) {
         FirebaseFirestore fs = RiderApp.getFirestore();
         if (fs == null) return null;
+        Map<String, DeliveryAssignmentEntity> byId = new HashMap<>();
+        boolean anyOk = false;
+        long nowMs = System.currentTimeMillis();
         try {
             QuerySnapshot qs = Tasks.await(
                     fs.collection("riderAssignments").whereEqualTo("riderId", riderId).get(),
                     10, TimeUnit.SECONDS
             );
-            List<DeliveryAssignmentEntity> list = new ArrayList<>();
-            long nowMs = System.currentTimeMillis();
+            anyOk = true;
             for (DocumentSnapshot doc : qs.getDocuments()) {
                 Map<String, Object> rawMap = doc.getData();
                 if (rawMap == null) continue;
                 JSONObject clean = RiderDataSanitizer.stripFinancialAndSecretFields(new JSONObject(rawMap));
                 DeliveryAssignmentEntity entity = mapJsonToEntity(clean, doc.getId(), riderId, nowMs);
-                if (entity != null) list.add(entity);
+                if (entity != null) byId.put(entity.id, entity);
             }
-            return list;
-        } catch (Exception e) {
-            return null;
+        } catch (Exception ignored) {
         }
+        if (riderEmail != null && !riderEmail.isEmpty()) {
+            try {
+                QuerySnapshot qsEmail = Tasks.await(
+                        fs.collection("riderAssignments").whereEqualTo("riderEmail", riderEmail).get(),
+                        10, TimeUnit.SECONDS
+                );
+                anyOk = true;
+                for (DocumentSnapshot doc : qsEmail.getDocuments()) {
+                    Map<String, Object> rawMap = doc.getData();
+                    if (rawMap == null) continue;
+                    JSONObject clean = RiderDataSanitizer.stripFinancialAndSecretFields(new JSONObject(rawMap));
+                    DeliveryAssignmentEntity entity = mapJsonToEntity(clean, doc.getId(), riderId, nowMs);
+                    if (entity != null) byId.put(entity.id, entity);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return anyOk ? new ArrayList<>(byId.values()) : null;
     }
 
     private void mergeFetchedAssignmentsIntoRoom(String riderId, List<DeliveryAssignmentEntity> serverList) {

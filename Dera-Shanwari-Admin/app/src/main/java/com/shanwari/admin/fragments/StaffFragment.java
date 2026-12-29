@@ -54,11 +54,70 @@ public class StaffFragment extends Fragment implements MainActivity.RefreshableF
                 openPermissionDialog((StaffMember) row.payload);
             }
         });
+        View fab = v.findViewById(R.id.fabAdd);
+        if (fab != null && AuthSessionManager.isVerifiedOwner()) {
+            fab.setVisibility(View.VISIBLE);
+            fab.setContentDescription("Grant Gmail Access");
+            fab.setOnClickListener(btn -> openGrantAccessDialog());
+        }
         rv.setLayoutManager(new LinearLayoutManager(requireContext()));
         rv.setAdapter(adapter);
         swipe.setOnRefreshListener(this::loadStaff);
         loadStaff();
         return v;
+    }
+
+    private void openGrantAccessDialog() {
+        if (!RolePermissionHelper.canEditStaffPermissions(AuthSessionManager.isVerifiedOwner())) {
+            Toast.makeText(getContext(), "Owner / Super Admin access required.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ScrollView sv = new ScrollView(requireContext());
+        LinearLayout box = new LinearLayout(requireContext());
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(48, 24, 48, 12);
+        sv.addView(box);
+
+        final android.widget.EditText etName = new android.widget.EditText(requireContext());
+        etName.setHint("Full Name");
+        box.addView(etName);
+
+        final android.widget.EditText etPhone = new android.widget.EditText(requireContext());
+        etPhone.setHint("Phone Number (e.g. 03001234567)");
+        etPhone.setInputType(android.text.InputType.TYPE_CLASS_PHONE);
+        box.addView(etPhone);
+
+        final android.widget.EditText etEmail = new android.widget.EditText(requireContext());
+        etEmail.setHint("Gmail Address (e.g. staff@gmail.com)");
+        etEmail.setInputType(android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        box.addView(etEmail);
+
+        final String[] roles = new String[]{"counter", "waiter", "rider", "kitchen", "manager", "admin"};
+        final android.widget.Spinner spRole = new android.widget.Spinner(requireContext());
+        spRole.setAdapter(new android.widget.ArrayAdapter<>(requireContext(), android.R.layout.simple_spinner_dropdown_item, roles));
+        box.addView(spRole);
+
+        new AlertDialog.Builder(requireContext())
+                .setTitle("Grant Gmail Role Access")
+                .setView(sv)
+                .setPositiveButton("Authorize", (d, w) -> {
+                    String name = etName.getText().toString().trim();
+                    String phone = etPhone.getText().toString().trim();
+                    String email = etEmail.getText().toString().trim();
+                    String role = roles[spRole.getSelectedItemPosition()];
+                    staffRepo.grantEmailAccess(requireContext(), name, phone, email, role, true,
+                            new StaffRepository.ActionCallback() {
+                                @Override public void onSuccess(String message) {
+                                    Toast.makeText(getContext(), message, Toast.LENGTH_LONG).show();
+                                    loadStaff();
+                                }
+                                @Override public void onError(String message) {
+                                    Toast.makeText(getContext(), message, Toast.LENGTH_LONG).show();
+                                }
+                            });
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     @Override

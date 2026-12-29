@@ -101,6 +101,16 @@
                 android:textColor="@color/status_free"
                 android:textSize="10sp"
                 android:textStyle="bold" />
+
+            <ImageButton
+                android:id="@+id/btnTopSync"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:layout_marginStart="2dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Sync Now"
+                android:src="@drawable/ic_sync"
+                app:tint="@color/text_primary" />
         </LinearLayout>
 
         <View

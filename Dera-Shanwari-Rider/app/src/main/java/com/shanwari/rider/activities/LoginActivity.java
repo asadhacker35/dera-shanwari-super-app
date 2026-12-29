@@ -48,6 +48,7 @@ public class LoginActivity extends AppCompatActivity {
 
     private TextInputEditText etPhoneName;
     private TextInputEditText etPhoneNumber;
+    private TextInputEditText etPhoneEmail;
     private TextInputEditText etPhonePlate;
 
     private TextInputEditText etRegName;
@@ -102,6 +103,7 @@ public class LoginActivity extends AppCompatActivity {
 
         etPhoneName = findViewById(R.id.etPhoneName);
         etPhoneNumber = findViewById(R.id.etPhoneNumber);
+        etPhoneEmail = findViewById(R.id.etPhoneEmail);
         etPhonePlate = findViewById(R.id.etPhonePlate);
 
         etRegName = findViewById(R.id.etRegName);
@@ -149,13 +151,14 @@ public class LoginActivity extends AppCompatActivity {
             hideBanner();
             String name = readText(etPhoneName);
             String phone = readText(etPhoneNumber);
+            String email = readText(etPhoneEmail);
             String plate = readText(etPhonePlate);
             if (name.length() < 2 || phone.length() < 10) {
                 showBanner("Enter Rider full name and a valid mobile number.");
                 return;
             }
             setLoading(true);
-            RiderAuthManager.getInstance(this).requestPhoneLogin(name, phone, "Bike", plate, this::onAuthResolved);
+            RiderAuthManager.getInstance(this).requestPhoneLogin(name, phone, email, "Bike", plate, this::onAuthResolved);
         });
 
         findViewById(R.id.btnSubmitRegistration).setOnClickListener(v -> {

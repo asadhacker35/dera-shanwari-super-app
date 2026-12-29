@@ -46,9 +46,9 @@ public class WaiterAuthManager {
     public WaiterAuthManager(Context context) {
         this.dao = WaiterDatabase.getInstance(context).waiterDao();
         this.firebaseAuth = FirebaseAuth.getInstance();
-        this.firestore = WaiterApp.getInstance() != null
+        this.firestore = WaiterApp.getInstance() != null && WaiterApp.getInstance().getFirestore() != null
                 ? WaiterApp.getInstance().getFirestore()
-                : FirebaseFirestore.getInstance();
+                : FirebaseFirestore.getInstance(com.derashanwari.waiter.BuildConfig.FIRESTORE_DATABASE_ID);
     }
 
     public void checkCachedSessionForInstantLaunch(AuthCallback callback) {

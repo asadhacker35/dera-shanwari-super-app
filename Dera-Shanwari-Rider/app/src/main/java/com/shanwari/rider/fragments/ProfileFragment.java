@@ -27,6 +27,7 @@ public class ProfileFragment extends Fragment {
     private TextView tvStats;
     private TextInputEditText etName;
     private TextInputEditText etPhone;
+    private TextInputEditText etEmail;
     private TextInputEditText etVehicle;
     private TextInputEditText etPlate;
 
@@ -47,6 +48,7 @@ public class ProfileFragment extends Fragment {
         tvStats = view.findViewById(R.id.tvProfileStats);
         etName = view.findViewById(R.id.etProfileName);
         etPhone = view.findViewById(R.id.etProfilePhone);
+        etEmail = view.findViewById(R.id.etProfileEmail);
         etVehicle = view.findViewById(R.id.etProfileVehicle);
         etPlate = view.findViewById(R.id.etProfilePlate);
 
@@ -54,8 +56,9 @@ public class ProfileFragment extends Fragment {
             if (profile == null) return;
             currentProfile = profile;
             tvHeaderName.setText(FormatUtils.safeText(profile.name, "Dera Shanwari Rider"));
-            String mode = "phone".equalsIgnoreCase(profile.authMethod) ? "Counter Phone Access" : "Google Rider Account";
-            tvAccountMeta.setText(mode + (profile.email.isEmpty() ? "" : " • " + profile.email));
+            String phoneLabel = FormatUtils.safeText(profile.phone, "No phone");
+            String emailLabel = FormatUtils.safeText(profile.email, "No Gmail linked");
+            tvAccountMeta.setText(phoneLabel + "  •  " + emailLabel);
             tvStats.setText("Account Status: " + profile.status.toUpperCase()
                     + " • Total Deliveries: " + profile.totalDeliveries);
 
@@ -63,6 +66,9 @@ public class ProfileFragment extends Fragment {
                 fieldsInitialized = true;
                 etName.setText(profile.name);
                 etPhone.setText(profile.phone);
+                if (etEmail != null) {
+                    etEmail.setText(emailLabel);
+                }
                 etVehicle.setText(FormatUtils.safeText(profile.vehicleType, "Bike"));
                 etPlate.setText(profile.plateNumber);
             }

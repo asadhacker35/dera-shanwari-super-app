@@ -504,13 +504,22 @@ service cloud.firestore {
     }
 
     match /riderAssignments/{assignmentId} {
-      allow get, list: if (isSignedIn() && resource.data.riderId == request.auth.uid)
+      allow get, list: if (
+          isSignedIn() && (
+            resource.data.riderId == request.auth.uid
+            || (isRider() && 'riderDocId' in resource.data && resource.data.riderDocId == request.auth.uid)
+            || (hasVerifiedEmail() && 'riderEmail' in resource.data && resource.data.riderEmail is string && resource.data.riderEmail.lower() == callerEmail())
+          )
+        )
         || isAdmin()
         || isCounter();
       allow create: if isAdmin() || isCounter();
       allow update: if (
-          isSignedIn()
-          && resource.data.riderId == request.auth.uid
+          isSignedIn() && (
+            resource.data.riderId == request.auth.uid
+            || (isRider() && 'riderDocId' in resource.data && resource.data.riderDocId == request.auth.uid)
+            || (hasVerifiedEmail() && 'riderEmail' in resource.data && resource.data.riderEmail is string && resource.data.riderEmail.lower() == callerEmail())
+          )
           && !('riderId' in request.resource.data.diff(resource.data).affectedKeys())
           && !('orderId' in request.resource.data.diff(resource.data).affectedKeys())
           && !('totalPkr' in request.resource.data.diff(resource.data).affectedKeys())
@@ -544,9 +553,22 @@ service cloud.firestore {
     }
 
     match /notifications/{notifId} {
-      allow get, list: if isAdmin() || isCounter() || isWaiter();
+      allow get, list: if isAdmin() || isCounter() || isWaiter()
+        || (
+          isRider() && (
+            ('riderId' in resource.data && resource.data.riderId == request.auth.uid)
+            || (hasVerifiedEmail() && 'riderEmail' in resource.data && resource.data.riderEmail is string && resource.data.riderEmail.lower() == callerEmail())
+            || ('targetAudience' in resource.data && resource.data.targetAudience == 'riders')
+          )
+        );
       allow create: if isStaff();
-      allow update: if isAdmin() || isCounter() || isWaiter();
+      allow update: if isAdmin() || isCounter() || isWaiter()
+        || (
+          isRider() && (
+            ('riderId' in resource.data && resource.data.riderId == request.auth.uid)
+            || (hasVerifiedEmail() && 'riderEmail' in resource.data && resource.data.riderEmail is string && resource.data.riderEmail.lower() == callerEmail())
+          )
+        );
       allow delete: if isAdmin();
     }
 

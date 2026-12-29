@@ -1190,6 +1190,7 @@ export interface RiderAssignment {
   orderNumber: string;
   riderId: string;
   riderDocId?: string;
+  riderEmail?: string;
   riderName: string;
   riderPhone: string;
   customerName?: string;

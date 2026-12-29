@@ -1327,7 +1327,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
   const hasWaiterAccess = embedded || isApprovedWaiter || isAuthorizedAdmin;
   const fastWaiterOk =
     typeof window !== 'undefined' &&
-    Boolean(user && readValidFastSessionMarker('waiter', user.uid));
+    Boolean(readValidFastSessionMarker('waiter', user?.uid || undefined));
 
   useEffect(() => {
     if (embedded || !authReady) return;

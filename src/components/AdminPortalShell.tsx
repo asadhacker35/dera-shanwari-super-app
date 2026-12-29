@@ -94,7 +94,7 @@ export const AdminPortalShell: React.FC<{
 }> = ({onOpenCustomerStorefront, onOpenRiderApp, onOpenCounterApp, onSwitchPortal}) => {
   const {authReady, isAuthorizedAdmin, user, adminProfile} = useAdminData();
   const [fastAdminOk] = useState<boolean>(() =>
-    Boolean(auth.currentUser && readValidFastSessionMarker('admin', auth.currentUser.uid)),
+    Boolean(readValidFastSessionMarker('admin', auth.currentUser?.uid || undefined)),
   );
   const [activeTab, setActiveTab] = useState<AdminTab>(() => {
     try {

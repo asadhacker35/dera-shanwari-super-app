@@ -108,10 +108,21 @@ public final class RiderAuthManager {
         // 1. Firebase Google-authenticated Rider
         if (fbUser != null) {
             RiderProfileEntity cached = db.riderProfileDao().getByIdSync(fbUser.getUid());
-            if (!online) {
-                if (cached != null && "approved".equalsIgnoreCase(cached.status)) {
-                    return new AuthResolution(SessionState.APPROVED, cached, "Offline cached session active", true);
+            if (cached == null && fbUser.getEmail() != null && !fbUser.getEmail().trim().isEmpty()) {
+                cached = db.riderProfileDao().getLatestSync();
+                if (cached != null && !fbUser.getEmail().trim().equalsIgnoreCase(cached.email)) {
+                    cached = null;
                 }
+            }
+            if (cached != null && "approved".equalsIgnoreCase(cached.status)) {
+                if (online) {
+                    final RiderProfileEntity cachedSnapshot = cached;
+                    RiderDatabase.IO_EXECUTOR.execute(() -> verifyFirebaseRiderOnlineBlocking(fbUser, cachedSnapshot));
+                }
+                return new AuthResolution(SessionState.APPROVED, cached,
+                        online ? "Verified cached session active" : "Offline cached session active", true);
+            }
+            if (!online) {
                 if (cached != null && "suspended".equalsIgnoreCase(cached.status)) {
                     return new AuthResolution(SessionState.SUSPENDED, cached, "Account suspended", true);
                 }
@@ -125,10 +136,15 @@ public final class RiderAuthManager {
         if (prefs.hasPhoneSession()) {
             String phoneRiderId = prefs.getPhoneRiderId();
             RiderProfileEntity cached = db.riderProfileDao().getByIdSync(phoneRiderId);
-            if (!online) {
-                if (cached != null && "approved".equalsIgnoreCase(cached.status)) {
-                    return new AuthResolution(SessionState.APPROVED, cached, "Offline phone session active", true);
+            if (cached != null && "approved".equalsIgnoreCase(cached.status)) {
+                if (online) {
+                    final RiderProfileEntity cachedSnapshot = cached;
+                    RiderDatabase.IO_EXECUTOR.execute(() -> verifyPhoneSessionOnlineBlocking(cachedSnapshot));
                 }
+                return new AuthResolution(SessionState.APPROVED, cached,
+                        online ? "Cached phone session active" : "Offline phone session active", true);
+            }
+            if (!online) {
                 return new AuthResolution(SessionState.PENDING_APPROVAL, cached, "Waiting for network to verify phone session", true);
             }
             return verifyPhoneSessionOnlineBlocking(cached);
@@ -403,11 +419,20 @@ public final class RiderAuthManager {
 
     public void requestPhoneLogin(String name, String phone, String vehicleType, String plateNumber,
                                   Callback<AuthResolution> cb) {
+        requestPhoneLogin(name, phone, "", vehicleType, plateNumber, cb);
+    }
+
+    public void requestPhoneLogin(String name, String phone, String email, String vehicleType, String plateNumber,
+                                  Callback<AuthResolution> cb) {
         RiderDatabase.IO_EXECUTOR.execute(() -> {
             try {
+                String cleanEmail = email != null ? email.trim().toLowerCase(Locale.US) : "";
                 JSONObject payload = new JSONObject();
                 payload.put("name", name.trim());
                 payload.put("phone", LocationNavigationUtils.normalizePkPhone(phone));
+                if (!cleanEmail.isEmpty()) {
+                    payload.put("email", cleanEmail);
+                }
                 payload.put("vehicleType", FormatUtils.safeText(vehicleType, "Bike"));
                 payload.put("plateNumber", safeStr(plateNumber).toUpperCase(Locale.US));
                 payload.put("deviceId", RiderPrefs.getInstance(appContext).getOrCreateDeviceId());
@@ -430,7 +455,17 @@ public final class RiderAuthManager {
                 }
 
                 RiderPrefs.getInstance(appContext).savePhoneSession(token, riderId, name.trim(), phone.trim());
-                AuthResolution res = verifyPhoneSessionOnlineBlocking(null);
+                RiderProfileEntity seed = null;
+                if (!cleanEmail.isEmpty()) {
+                    seed = new RiderProfileEntity();
+                    seed.riderId = riderId;
+                    seed.uid = riderId;
+                    seed.email = cleanEmail;
+                    seed.name = name.trim();
+                    seed.phone = LocationNavigationUtils.normalizePkPhone(phone);
+                    seed.authMethod = "phone";
+                }
+                AuthResolution res = verifyPhoneSessionOnlineBlocking(seed);
                 postToMain(() -> cb.onComplete(res));
             } catch (Exception e) {
                 postToMain(() -> cb.onComplete(new AuthResolution(SessionState.SIGNED_OUT, null,

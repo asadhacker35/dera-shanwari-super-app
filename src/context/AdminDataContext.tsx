@@ -1323,14 +1323,15 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             if (emailAuthSnap && emailAuthSnap.exists()) {
               const authData = {id: emailAuthSnap.id, ...(emailAuthSnap.data() as Omit<AuthorizedStaffEmail, 'id'>)};
               if (isRecordActive(authData)) {
-                if (authData.uid && authData.uid.trim() !== '' && authData.uid !== u.uid) {
+                const strictUidLock = Boolean((authData as unknown as Record<string, unknown>).strictUidLock);
+                if (strictUidLock && authData.uid && authData.uid.trim() !== '' && authData.uid !== u.uid) {
                   setCurrentAuthRecord(null);
                   setAdminProfile(null);
                   setWaiterProfile(null);
                   writeCachedAdminSession(null);
                   writeCachedWaiterSession(null);
                   setAuthError(
-                    `Access Denied: This Gmail authorization (${emailLower}) is bound to a different Firebase Auth UID.`,
+                    `Access Denied: This Gmail authorization (${emailLower}) is locked to a different Firebase Auth UID.`,
                   );
                   setAuthReady(true);
                   return;
@@ -1347,13 +1348,16 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                   updatedAt: nowIso,
                 };
                 setCurrentAuthRecord(boundRecord);
-                await updateDoc(emailAuthRef, {
-                  uid: u.uid,
-                  photoUrl: safePhotoUrl,
-                  lastLoginAt: nowIso,
-                  lastActivityAt: nowIso,
-                  updatedAt: nowIso,
-                }).catch(() => {});
+                // Only Owner may mutate authorizedEmails per firestore.rules (non-owner staff read-only)
+                if (ownerMatch) {
+                  await updateDoc(emailAuthRef, {
+                    uid: u.uid,
+                    photoUrl: safePhotoUrl,
+                    lastLoginAt: nowIso,
+                    lastActivityAt: nowIso,
+                    updatedAt: nowIso,
+                  }).catch(() => {});
+                }
 
                 if (effRoles.includes('waiter')) {
                   authorizedWaiterEmailRef.current = true;
@@ -5308,12 +5312,14 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         ? `https://www.google.com/maps?q=${rider.lastLat},${rider.lastLng}`
         : undefined;
 
+      const normalizedRiderEmail = rider.email ? rider.email.trim().toLowerCase() : '';
       const assignmentPayload: RiderAssignment = {
         id: assignId,
         orderId: orderDocId,
         orderNumber: order.orderNumber,
         riderId: targetRiderUid,
         ...(rider.id !== targetRiderUid ? {riderDocId: rider.id} : {}),
+        ...(normalizedRiderEmail ? {riderEmail: normalizedRiderEmail} : {}),
         riderName: rider.name,
         riderPhone: rider.phone,
         customerName: order.customerName,
@@ -5477,6 +5483,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             channel: 'rider_app',
             orderId: orderDocId,
             riderId: targetRiderUid,
+            ...(normalizedRiderEmail ? {riderEmail: normalizedRiderEmail} : {}),
             recipientPhone: rider.phone,
             targetAudience: 'riders',
             status: 'sent',

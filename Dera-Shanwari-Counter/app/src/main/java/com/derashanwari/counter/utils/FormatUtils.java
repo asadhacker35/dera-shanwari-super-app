@@ -17,6 +17,12 @@ public final class FormatUtils {
         return UUID.randomUUID().toString();
     }
 
+    public static String nowIso() {
+        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+        sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return sdf.format(new Date());
+    }
+
     public static String generateLocalOrderNumber(long timestampMs) {
         SimpleDateFormat sdf = new SimpleDateFormat("HHmmss", Locale.US);
         sdf.setTimeZone(PKT_ZONE);

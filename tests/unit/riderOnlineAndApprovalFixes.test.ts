@@ -157,7 +157,7 @@ test('RiderApp and AdminDataContext preserve Go Online and approval-state safegu
   assert.match(riderSrc, /authEntryLoaded/);
   assert.match(riderSrc, /data-testid="rider-online-toggle-btn"/);
   assert.match(riderSrc, /Check Status/);
-  assert.match(riderSrc, /Sign in with Google/);
+  assert.match(riderSrc, /Or sign in with Google/);
   assert.match(adminSrc, /currentStatus === 'pending'/);
   assert.match(adminSrc, /Could not update rider approval in Firestore/);
   assert.match(serverSrc, /formatRiderPhoneServerError/);

@@ -42,8 +42,12 @@ public class WaiterApp extends Application {
         applySavedTheme(prefs.getThemeMode());
 
         try {
-            FirebaseApp.initializeApp(this);
-            firestore = FirebaseFirestore.getInstance(BuildConfig.FIRESTORE_DATABASE_ID);
+            FirebaseApp app = FirebaseApp.initializeApp(this);
+            if (app != null) {
+                firestore = FirebaseFirestore.getInstance(app, BuildConfig.FIRESTORE_DATABASE_ID);
+            } else {
+                firestore = FirebaseFirestore.getInstance(BuildConfig.FIRESTORE_DATABASE_ID);
+            }
             FirebaseFirestoreSettings settings = new FirebaseFirestoreSettings.Builder()
                     .setLocalCacheSettings(PersistentCacheSettings.newBuilder()
                             .setSizeBytes(100L * 1024L * 1024L)
@@ -52,7 +56,7 @@ public class WaiterApp extends Application {
             firestore.setFirestoreSettings(settings);
         } catch (Throwable ignored) {
             try {
-                firestore = FirebaseFirestore.getInstance();
+                firestore = FirebaseFirestore.getInstance(BuildConfig.FIRESTORE_DATABASE_ID);
             } catch (Throwable ignored2) {
                 firestore = null;
             }

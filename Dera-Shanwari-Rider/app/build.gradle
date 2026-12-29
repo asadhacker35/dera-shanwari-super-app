@@ -68,6 +68,16 @@ android {
     }
 }
 
+configurations.all {
+    resolutionStrategy {
+        force 'androidx.room:room-common:2.6.1'
+        force 'androidx.room:room-runtime:2.6.1'
+        force 'androidx.room:room-compiler:2.6.1'
+        force 'androidx.room:room-ktx:2.6.1'
+        force 'androidx.room:room-migration:2.6.1'
+    }
+}
+
 dependencies {
     // Pure Java + XML AndroidX & Material Components
     implementation 'androidx.appcompat:appcompat:1.7.0'
@@ -85,7 +95,8 @@ dependencies {
     implementation 'androidx.lifecycle:lifecycle-livedata:2.8.7'
     implementation 'androidx.lifecycle:lifecycle-viewmodel:2.8.7'
 
-    // Room Database (Pure Java annotationProcessor — offline-first local cache & outbox)
+    // Room Database (Pure Java annotationProcessor — pinned to 2.6.1 for CodeAssist compatibility)
+    implementation 'androidx.room:room-common:2.6.1'
     implementation 'androidx.room:room-runtime:2.6.1'
     annotationProcessor 'androidx.room:room-compiler:2.6.1'
 

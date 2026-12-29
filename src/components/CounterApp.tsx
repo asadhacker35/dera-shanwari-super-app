@@ -316,7 +316,7 @@ export const CounterApp: React.FC<{
   const [shiftStarted, setShiftStarted] = useState<boolean>(false);
   const [counterScreen, setCounterScreen] = useState<'pos' | 'ai_chat'>('pos');
   const [fastCounterOk] = useState<boolean>(() =>
-    Boolean(auth.currentUser && readValidFastSessionMarker('counter', auth.currentUser.uid)),
+    Boolean(readValidFastSessionMarker('counter', auth.currentUser?.uid || undefined)),
   );
 
   useEffect(() => {

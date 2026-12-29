@@ -56,6 +56,14 @@ public class MainActivity extends AppCompatActivity {
         ImageButton btnMenu = findViewById(R.id.btnDrawerMenu);
         btnMenu.setOnClickListener(v -> drawerLayout.openDrawer(GravityCompat.START));
 
+        ImageButton btnTopSync = findViewById(R.id.btnTopSync);
+        if (btnTopSync != null) {
+            btnTopSync.setOnClickListener(v -> {
+                repository.triggerSilentSync();
+                Toast.makeText(this, "Syncing tables & orders...", Toast.LENGTH_SHORT).show();
+            });
+        }
+
         tvPendingSyncChip.setOnClickListener(v -> openFragment(new SyncHistoryFragment(), "Pending & Sync History"));
 
         setupObservers();

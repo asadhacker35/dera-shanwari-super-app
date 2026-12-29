@@ -270,7 +270,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   const [phoneError, setPhoneError] = useState('');
 
   const [fastRiderOk] = useState<boolean>(() =>
-    Boolean(auth.currentUser && readValidFastSessionMarker('rider', auth.currentUser.uid)),
+    Boolean(readValidFastSessionMarker('rider', auth.currentUser?.uid || undefined)),
   );
   const [assignments, setAssignments] = useState<RiderAssignment[]>([]);
 
@@ -881,6 +881,21 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     const candidateRiderIds = Array.from(
       new Set([user.uid, profile.id].filter((v): v is string => Boolean(v && v.trim()))),
     );
+    const riderEmailLower = (profile.email || user.email || '').trim().toLowerCase();
+    let fsByIdRows: RiderAssignment[] = [];
+    let fsByEmailRows: RiderAssignment[] = [];
+    const syncFsRows = () => {
+      const mergedFs = new Map<string, RiderAssignment>();
+      for (const item of fsByEmailRows) {
+        if (item.id) mergedFs.set(item.id, item);
+      }
+      for (const item of fsByIdRows) {
+        if (item.id) mergedFs.set(item.id, item);
+      }
+      fsRows = Array.from(mergedFs.values());
+      publishMerged();
+    };
+
     const fsQuery =
       candidateRiderIds.length > 1
         ? query(
@@ -898,16 +913,37 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       fsQuery,
       (snap) => {
         if (cancelled) return;
-        fsRows = snap.docs.map((d) => ({
+        fsByIdRows = snap.docs.map((d) => ({
           id: d.id,
           ...(d.data() as Omit<RiderAssignment, 'id'>),
         }));
-        publishMerged();
+        syncFsRows();
       },
       () => {
         // Ignore transient Firestore listener errors while SQL polling or cache is active
       },
     );
+
+    const fsEmailUnsub = riderEmailLower
+      ? onSnapshot(
+          query(
+            collection(db, 'riderAssignments'),
+            where('riderEmail', '==', riderEmailLower),
+            limit(80),
+          ),
+          (snap) => {
+            if (cancelled) return;
+            fsByEmailRows = snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<RiderAssignment, 'id'>),
+            }));
+            syncFsRows();
+          },
+          () => {
+            // Ignore transient Firestore listener errors while SQL polling or cache is active
+          },
+        )
+      : () => {};
 
     const pollSqlAssignments = async () => {
       const rows = await sqlFetchRiderAssignments(user.uid || profile.id);
@@ -940,8 +976,9 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       clearInterval(timer);
       unsubRealtime();
       fsUnsub();
+      fsEmailUnsub();
     };
-  }, [user, profile?.id, isEffectiveApproved]);
+  }, [user, profile?.id, profile?.email, isEffectiveApproved]);
 
   // Sync Web Push FCM token when approved via authenticated server registry
   const syncRiderFcmDevice = useCallback(async () => {
@@ -2416,16 +2453,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 <span>Check Status</span>
               </button>
             )}
-            {isPhoneMode && (
-              <button
-                type="button"
-                disabled={authBusy}
-                onClick={() => void handleGoogleLogin()}
-                className="px-4 h-10 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] text-xs font-semibold cursor-pointer disabled:opacity-60"
-              >
-                {authBusy ? 'Signing in...' : 'Sign in with Google'}
-              </button>
-            )}
             <button
               type="button"
               onClick={() => void handleManualSignOut()}
@@ -3460,7 +3487,9 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 </div>
                 <div>
                   <h3 className="text-base font-black">{activeProfile.name}</h3>
-                  <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300">{activeProfile.phone}</div>
+                  <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-300">
+                    {activeProfile.phone || 'No phone'} · {activeProfile.email || user?.email || 'No Gmail linked'}
+                  </div>
                 </div>
               </div>
               <button
@@ -3476,15 +3505,19 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             </div>
 
             <div className="rounded-2xl bg-[var(--ds-surface-2)] border border-[var(--ds-border)] p-3.5 space-y-2 text-xs">
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-3">
+                <span className="text-[var(--ds-text-muted)]">Phone</span>
+                <span className="font-mono font-bold text-right">{activeProfile.phone || '—'}</span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-[var(--ds-text-muted)]">Gmail</span>
+                <span className="font-medium truncate text-right">{activeProfile.email || user?.email || 'No Gmail linked'}</span>
+              </div>
+              <div className="flex justify-between gap-3">
                 <span className="text-[var(--ds-text-muted)]">Vehicle</span>
-                <span className="font-bold">
+                <span className="font-bold text-right">
                   {activeProfile.vehicleType || 'Bike'} · {activeProfile.plateNumber || '—'}
                 </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[var(--ds-text-muted)]">Account</span>
-                <span>{user?.email || 'Phone Login'}</span>
               </div>
               <div className="flex justify-between items-center">
                 <span className="text-[var(--ds-text-muted)]">Status</span>
