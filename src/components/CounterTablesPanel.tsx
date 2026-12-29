@@ -33,8 +33,6 @@ import {
   type OrderRecord,
 } from '../types';
 import {formatPkr} from '../lib/format';
-import {computeOrderPaymentSummary} from '../lib/paymentLedger';
-import {hasRevisedOrderSincePrint, isOrderSlipPrinted} from '../lib/printOnceGuard';
 import {
   buildOrphanRepairPlan,
   canPerformTableAction,
@@ -606,6 +604,9 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
     `${ord.firestoreDocId || ord.id}:${Math.max(1, Math.floor(Number(ord.orderRevision || 1)))}`;
 
   const derivePrintStatus = (ord: OrderRecord): 'idle' | 'printing' | 'printed' | 'sent' | 'failed' => {
+    if (printingOrderId && (printingOrderId === ord.id || printingOrderId === ord.firestoreDocId)) {
+      return 'printing';
+    }
     const local = printStates[printStateKey(ord)];
     if (local) return local.status;
     const rev = Math.max(1, Math.floor(Number(ord.orderRevision || 1)));

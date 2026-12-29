@@ -14,21 +14,6 @@ import {
 
 export const supabaseOrdersRouter = Router();
 
-const ALLOWED_ORDER_SOURCES = new Set([
-  'customer_web',
-  'counter_pos',
-  'waiter_app',
-  'whatsapp',
-  'admin',
-  'qr_dine_in',
-  'CUSTOMER_WEBSITE',
-  'CUSTOMER_AI_CHATBOT',
-  'ONLINE_TAKEAWAY',
-  'WALK_IN',
-  'DINE_IN',
-  'WAITER_ORDER',
-  'WHATSAPP_ORDER',
-]);
 const ALLOWED_STAFF_ROLES = new Set([
   'super_admin',
   'admin',

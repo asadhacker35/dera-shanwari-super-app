@@ -125,7 +125,6 @@ import {playConfiguredAlertSound} from '../lib/alertSounds';
 import {buildRiderAssignmentNotification} from '../lib/lifecycleNotifications';
 import {
   sqlFetchRiderAssignments,
-  sqlPatchOrder,
   sqlPatchRiderAssignment,
 } from '../lib/sqlOrdersClient';
 import {subscribeSupabaseOperationalChanges} from '../lib/supabaseRealtimeBridge';

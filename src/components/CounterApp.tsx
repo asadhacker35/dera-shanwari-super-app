@@ -146,7 +146,6 @@ import {
   type CounterPrintBillResult,
 } from './CounterTablesPanel';
 import {sqlMergeCustomerTableItems} from '../lib/sqlOrdersClient';
-import {resolveTableServingStatus, resolveTableState} from '../lib/tableOperations';
 import {WhatsAppOrderBotView} from './WhatsAppOrderBotView';
 import {AlertSoundPickerModal} from './AlertSoundPickerModal';
 import {NotificationSettingsPanel} from './NotificationSettingsPanel';

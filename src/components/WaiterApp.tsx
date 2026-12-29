@@ -1638,6 +1638,12 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                 </h1>
                 <div className="text-[11px] font-bold text-[var(--cpos-g)] truncate leading-tight">
                   Waiter · {waiterName} · T{selectedTableNumber} ({guestCount}g)
+                  <span
+                    data-testid="waiter-sync-badge"
+                    className={`ml-1.5 inline-flex items-center rounded-full border px-1.5 py-px text-[10px] font-black align-middle ${waiterSyncBadge.cls}`}
+                  >
+                    {waiterSyncBadge.label}
+                  </span>
                 </div>
               </div>
 
