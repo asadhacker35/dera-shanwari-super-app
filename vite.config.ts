@@ -57,7 +57,7 @@ export default defineConfig(({mode}) => {
                 const full = path.join(dir, dirent.name);
                 if (dirent.isDirectory()) {
                   collectAssets(full, acc);
-                } else if (/\.(js|css)$/i.test(dirent.name)) {
+                } else if (/\.(js|css|woff2?|svg|png)$/i.test(dirent.name)) {
                   const rel = path.relative(distDir, full).split(path.sep).join('/');
                   acc.push(`./${rel}`);
                 }

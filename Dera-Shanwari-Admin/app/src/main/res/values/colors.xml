@@ -2,6 +2,7 @@
 <resources>
     <!-- Unified Dera Shanwari Staff Portal Design System (Light) -->
     <color name="brand_primary">#0F172A</color>
+    <color name="on_brand_primary">#FFFFFF</color>
     <color name="brand_primary_dark">#020617</color>
     <color name="brand_primary_container">#1E293B</color>
     <color name="brand_primary_soft">#F1F5FC</color>

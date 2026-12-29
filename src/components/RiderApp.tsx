@@ -483,30 +483,85 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             await putOutboxItem({...item, syncState: 'syncing', syncStatus: 'syncing'});
             if (item.collectionName === 'riderAssignments' && typeof item.payload.status === 'string') {
               const nowIso = new Date().toISOString();
-                await updateDoc(doc(db, 'riderAssignments', item.entityId), {
-                  status: item.payload.status,
-                  ...(typeof item.payload.failureReason === 'string'
-                    ? {failureReason: item.payload.failureReason}
-                    : {}),
-                  updatedAt: nowIso,
-                });
-                const orderId =
-                  typeof item.payload.orderId === 'string' ? item.payload.orderId : '';
-                if (orderId) {
-                  const mappedOrderStatus =
-                    item.payload.status === 'delivered'
-                      ? 'delivered'
-                      : item.payload.status === 'picked_up' || item.payload.status === 'arrived_customer'
-                        ? 'dispatched'
-                        : undefined;
-                  if (mappedOrderStatus) {
-                    await sqlPatchOrder(orderId, {
-                      status: mappedOrderStatus,
-                      ...(mappedOrderStatus === 'delivered' ? {deliveredAt: nowIso} : {}),
-                      updatedAt: nowIso,
-                    }).catch(() => {});
-                  }
-                }
+              const statusVal = item.payload.status;
+              const orderId =
+                typeof item.payload.orderId === 'string' ? item.payload.orderId : '';
+              const isOnlinePaid =
+                String(item.payload.paymentStatus || '').toLowerCase() === 'paid' ||
+                (typeof item.payload.totalPkr === 'number' && item.payload.totalPkr <= 0);
+              const orderPatch: Record<string, unknown> | undefined = orderId
+                ? statusVal === 'accepted' || statusVal === 'arrived_restaurant'
+                  ? {riderAcceptedAt: nowIso, updatedAt: nowIso}
+                  : statusVal === 'picked_up' || statusVal === 'arrived_customer'
+                    ? {
+                        status: 'dispatched',
+                        operationalState: 'OUT_FOR_DELIVERY',
+                        dispatchedAt: nowIso,
+                        updatedAt: nowIso,
+                      }
+                    : statusVal === 'delivered'
+                      ? isOnlinePaid
+                        ? {
+                            status: 'completed',
+                            operationalState: 'COMPLETED',
+                            deliveredAt: nowIso,
+                            completedAt: nowIso,
+                            updatedAt: nowIso,
+                          }
+                        : {
+                            status: 'delivered',
+                            operationalState: 'DELIVERED_PENDING_HANDOVER',
+                            deliveredAt: nowIso,
+                            codCollectionStatus: 'collected_by_rider',
+                            updatedAt: nowIso,
+                          }
+                      : statusVal === 'failed' || statusVal === 'delivery_failed'
+                        ? {
+                            status: 'ready',
+                            operationalState: 'READY',
+                            ...(typeof item.payload.failureReason === 'string'
+                              ? {riderFailureReason: item.payload.failureReason}
+                              : {}),
+                            updatedAt: nowIso,
+                          }
+                        : statusVal === 'declined'
+                          ? {
+                              status: 'ready',
+                              operationalState: 'READY',
+                              riderId: '',
+                              riderName: '',
+                              riderPhone: '',
+                              updatedAt: nowIso,
+                            }
+                          : undefined
+                : undefined;
+
+              const sqlOk = await sqlPatchRiderAssignment(
+                item.entityId,
+                {...item.payload, updatedAt: nowIso},
+                orderPatch,
+              );
+              if (!sqlOk) {
+                throw new Error('Supabase rider assignment sync failed.');
+              }
+              await updateDoc(doc(db, 'riderAssignments', item.entityId), {
+                status: statusVal,
+                ...(typeof item.payload.failureReason === 'string'
+                  ? {failureReason: item.payload.failureReason}
+                  : {}),
+                ...(typeof item.payload.declineReason === 'string'
+                  ? {declineReason: item.payload.declineReason}
+                  : {}),
+                updatedAt: nowIso,
+              }).catch(() => {});
+            } else if (item.collectionName === 'orders' && item.entityId) {
+              const orderOk = await sqlPatchOrder(item.entityId, {
+                ...item.payload,
+                updatedAt: new Date().toISOString(),
+              });
+              if (!orderOk) {
+                throw new Error('Supabase order status sync failed.');
+              }
             }
             await removeOutboxItem(item.operationId);
             syncedAny = true;
@@ -598,6 +653,27 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       void flushRiderOutbox(false);
     }
   }, [flushRiderOutbox, isOnlineNet, riderPendingSyncCount, riderSyncing, user]);
+
+  useEffect(() => {
+    if (riderPendingSyncCount <= 0 || !user) return;
+    const onRecover = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        setIsOnlineNet(true);
+        void flushRiderOutbox(false);
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') onRecover();
+    };
+    window.addEventListener('focus', onRecover);
+    document.addEventListener('visibilitychange', onVisibility);
+    const retryId = window.setInterval(onRecover, 15_000);
+    return () => {
+      window.removeEventListener('focus', onRecover);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(retryId);
+    };
+  }, [flushRiderOutbox, riderPendingSyncCount, user]);
 
   useEffect(() => {
     if (!toast) return;
@@ -1695,7 +1771,14 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             collectionName: 'riderAssignments',
             entityId: assignment.id,
             type: 'update',
-            payload: acceptPatch,
+            payload: {
+              ...acceptPatch,
+              orderId: assignment.orderId,
+              riderId: assignment.riderId || user.uid,
+              riderName: assignment.riderName || profile.name,
+              paymentStatus: assignment.paymentStatus,
+              totalPkr: assignment.totalPkr,
+            },
             sourcePortal: 'rider',
             userId: user.uid,
             idempotencyKey: `rider_accept_${assignment.id}_${nowIso}`,
@@ -1745,7 +1828,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
     void (async () => {
       try {
-        await Promise.all([
+        const [sqlOk] = await Promise.all([
           sqlPatchRiderAssignment(
             assignment.id,
             {...assignment, ...declinePatch},
@@ -1753,6 +1836,9 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           ),
           setDoc(doc(db, 'riderAssignments', assignment.id), declinePatch, {merge: true}).catch(() => {}),
         ]);
+        if (!sqlOk) {
+          throw new Error('Queued for Supabase rider decline sync');
+        }
       } catch (err) {
         logFirestoreDiagnostic(OperationType.UPDATE, `riderAssignments/${assignment.id}`, err, {
           assignmentRiderId: assignment.riderId,
@@ -1760,7 +1846,23 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           action: 'declined',
         });
         recordOpsError('rider_decline_assignment', err);
-        showToast('error', formatStaffFriendlyError(err, 'Unable to sync decline update.'));
+        await putOutboxItem(
+          createOutboxRecord({
+            collectionName: 'riderAssignments',
+            entityId: assignment.id,
+            type: 'update',
+            payload: {
+              ...declinePatch,
+              orderId: assignment.orderId,
+              riderId: assignment.riderId || user.uid,
+            },
+            sourcePortal: 'rider',
+            userId: user.uid,
+            idempotencyKey: `rider_decline_${assignment.id}_${nowIso}`,
+          }),
+        ).catch(() => {});
+        await refreshRiderPendingCount().catch(() => {});
+        showToast('info', 'Decline saved locally — queued for automatic cloud sync.');
       }
     })();
   };
@@ -1840,7 +1942,15 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             collectionName: 'riderAssignments',
             entityId: assignment.id,
             type: 'update',
-            payload: assignPatch,
+            payload: {
+              ...assignPatch,
+              orderId: assignment.orderId,
+              riderId: assignment.riderId || user.uid,
+              riderName: assignment.riderName || profile.name,
+              paymentStatus: assignment.paymentStatus,
+              paymentMethod: assignment.paymentMethod,
+              totalPkr: assignment.totalPkr,
+            },
             sourcePortal: 'rider',
             userId: user.uid,
             idempotencyKey: `rider_assign_${assignment.id}_${eventId}`,

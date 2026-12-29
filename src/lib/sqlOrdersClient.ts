@@ -521,7 +521,7 @@ export async function sqlFetchRiderAssignments(
     if (sb) {
       try {
         let query = sb
-          .from('rider_delivery_assignments')
+          .from('rider_assignments')
           .select('*')
           .order('assigned_at', { ascending: false })
           .limit(100);

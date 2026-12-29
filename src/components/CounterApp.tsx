@@ -835,32 +835,42 @@ export const CounterApp: React.FC<{
     let claimedIdempotencyKey: string | null = null;
     try {
       if (slipType === 'bill') {
-        const claimRes = await sqlClaimBillPrintJob({
-          orderId: orderDocId,
-          orderNumber: order.orderNumber,
-          orderRevision: currentRev,
-          isTableBill: order.orderType === 'dine_in',
-          printerChannel: printMode,
-          allowReprint: explicitReprint,
-        });
-        claimedIdempotencyKey = claimRes.idempotencyKey;
-        if (!claimRes.claimed || claimRes.duplicateBlocked) {
-          if (!String(claimRes.message || '').toLowerCase().includes('progress')) {
-            markSlipPrintedOnce(printTarget);
-            setOptimisticOrderPatches((prev) => ({
-              ...prev,
-              [orderDocId]: {
-                ...(prev[orderDocId] || {}),
-                customerPrintedRevision: currentRev,
-                customerPrintCount: Math.max(1, Number(order.customerPrintCount || 0)),
-              },
-            }));
+        const offlineNow = !isOnline || (typeof navigator !== 'undefined' && !navigator.onLine);
+        if (!offlineNow) {
+          const claimRes = await sqlClaimBillPrintJob({
+            orderId: orderDocId,
+            orderNumber: order.orderNumber,
+            orderRevision: currentRev,
+            isTableBill: order.orderType === 'dine_in',
+            printerChannel: printMode,
+            allowReprint: explicitReprint,
+          }).catch(() => ({
+            claimed: true,
+            duplicateBlocked: false,
+            offlineFallback: true,
+            idempotencyKey: `${orderDocId}:bill:r${currentRev}`,
+            orderRevision: currentRev,
+            message: undefined as string | undefined,
+          }));
+          claimedIdempotencyKey = claimRes.offlineFallback ? null : claimRes.idempotencyKey;
+          if (!claimRes.claimed || claimRes.duplicateBlocked) {
+            if (!String(claimRes.message || '').toLowerCase().includes('progress')) {
+              markSlipPrintedOnce(printTarget);
+              setOptimisticOrderPatches((prev) => ({
+                ...prev,
+                [orderDocId]: {
+                  ...(prev[orderDocId] || {}),
+                  customerPrintedRevision: currentRev,
+                  customerPrintCount: Math.max(1, Number(order.customerPrintCount || 0)),
+                },
+              }));
+            }
+            pushToast(
+              'info',
+              claimRes.message || `Bill already printed for #${order.orderNumber} (Rev #${currentRev}).`,
+            );
+            return false;
           }
-          pushToast(
-            'info',
-            claimRes.message || `Bill already printed for #${order.orderNumber} (Rev #${currentRev}).`,
-          );
-          return false;
         }
       }
 
@@ -1431,19 +1441,12 @@ export const CounterApp: React.FC<{
         createdAt: nowIso,
       });
 
-      // Non-blocking save: instantaneous locally, syncs immediately to Firestore/Admin
+      // Non-blocking save: instantaneous locally, sync_history updates to synced_to_admin ONLY after server confirms
       void safeSetDoc('orders', orderId, newOrder as unknown as Record<string, unknown>, {
         awaitCloud: false,
-      })
-        .then(() => {
-          void patchSyncHistoryEntry(orderId, {
-            serverRecordId: orderId,
-            syncStatus: isOnline ? 'synced_to_admin' : 'waiting_for_internet',
-          });
-        })
-        .catch(() => {
-          void patchSyncHistoryEntry(orderId, {syncStatus: 'waiting_for_internet'});
-        });
+      }).catch(() => {
+        void patchSyncHistoryEntry(orderId, {syncStatus: 'waiting_for_internet'});
+      });
 
       if (targetTable) {
         void safeUpdateDoc('tables', targetTable.id, {

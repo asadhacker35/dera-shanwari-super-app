@@ -839,7 +839,17 @@ export async function upsertSupabaseOrderFromUiRecord(
     paid_pkr: Math.max(0, Number(orderDoc.paidPkr ?? existing?.paid_pkr ?? 0) || 0),
     payment_method: String(orderDoc.paymentMethod || existing?.payment_method || 'Cash').slice(0, 40),
     payment_status: normalizePaymentStatusForDb(orderDoc.paymentStatus ?? existing?.payment_status),
-    order_revision: Math.max(1, Number(orderDoc.orderRevision ?? existing?.order_revision ?? 1) || 1),
+    order_revision: Math.max(
+      1,
+      Number(orderDoc.orderRevision ?? existing?.order_revision ?? 1) || 1,
+      existing && String(existing.status || '') !== canonicalStatus
+        ? Math.max(1, Number(existing.order_revision ?? 1) || 1) + 1
+        : 1,
+    ),
+    updated_at:
+      typeof orderDoc.updatedAt === 'string' && orderDoc.updatedAt.trim()
+        ? orderDoc.updatedAt.trim()
+        : new Date().toISOString(),
     notes:
       orderDoc.notes !== undefined
         ? String(orderDoc.notes || '').trim().slice(0, 400) || null
@@ -1149,6 +1159,12 @@ export async function getSupabasePublicOrderTracking(orderId: string): Promise<R
     paymentVerificationStatus: ui.paymentVerificationStatus,
     paymentRejectedReason: ui.paymentRejectedReason,
     cancelReason: ui.cancelReason,
+    operationalState: ui.operationalState,
+    riderAcceptedAt: ui.riderAcceptedAt,
+    dispatchedAt: ui.dispatchedAt,
+    deliveredAt: ui.deliveredAt,
+    completedAt: ui.completedAt,
+    riderFailureReason: ui.riderFailureReason,
     items: ui.items,
     createdAt: ui.createdAt,
     updatedAt: ui.updatedAt,

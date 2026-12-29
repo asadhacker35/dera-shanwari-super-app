@@ -97,7 +97,12 @@ public final class ApiClient {
                 String respStr = resp.body() != null ? resp.body().string() : "";
                 int code = resp.code();
                 if (resp.isSuccessful()) {
-                    MAIN.post(() -> cb.onSuccess(code, respStr));
+                    String contentType = resp.header("Content-Type", "");
+                    if (isHtmlBody(contentType, respStr)) {
+                        MAIN.post(() -> cb.onError(code, "Server returned HTML instead of JSON. Check API URL in Settings."));
+                    } else {
+                        MAIN.post(() -> cb.onSuccess(code, respStr));
+                    }
                 } else {
                     String msg = extractErrorMessage(code, respStr);
                     MAIN.post(() -> cb.onError(code, msg));
@@ -110,9 +115,18 @@ public final class ApiClient {
         });
     }
 
+    private static boolean isHtmlBody(String contentType, String body) {
+        String ct = contentType == null ? "" : contentType.toLowerCase();
+        if (ct.contains("text/html")) return true;
+        if (body == null) return false;
+        String trimmed = body.trim().toLowerCase();
+        return trimmed.startsWith("<!doctype html") || trimmed.startsWith("<html");
+    }
+
     private static String extractErrorMessage(int code, String rawBody) {
         if (code == 401) return "Unauthorized session. Please sign in again.";
         if (code == 403) return "Forbidden: your account does not have permission for this action.";
+        if (isHtmlBody("", rawBody)) return "Server returned an HTML error page (HTTP " + code + "). Check API URL in Settings.";
         try {
             JSONObject obj = new JSONObject(rawBody);
             String err = obj.optString("error", "");

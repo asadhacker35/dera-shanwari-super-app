@@ -89,6 +89,7 @@ import {
   removeOfflineOp,
   resetOfflineOpForRetry,
   setOfflineOpStatus,
+  sortOfflineOpsByDependency,
   updateOfflineOpRetry,
 } from '../lib/offlineQueue';
 import {
@@ -97,7 +98,7 @@ import {
   mergePendingOfflineOpsIntoTables,
   resolveOfflineStaffProfile,
 } from '../lib/offlinePosSession';
-import {patchSyncHistoryEntry} from '../lib/offlineSyncEngine';
+import {checkServerConnectivity, patchSyncHistoryEntry} from '../lib/offlineSyncEngine';
 import {
   getLastSqlClientError,
   isSqlClientTransientError,
@@ -1978,17 +1979,13 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     }
   }, []);
 
-  const flushSyncQueue = useCallback(async (forceRetry = false) => {
-    if (!navigator.onLine || !isOnline || !canSyncCloud) return;
+  const flushSyncQueue = useCallback(async (forceRetry = false, ignoreNavigatorOffline = false) => {
+    if (!canSyncCloud || (!ignoreNavigatorOffline && (!navigator.onLine || !isOnline))) return;
     if (syncingRef.current) return;
     syncingRef.current = true;
     setIsSyncing(true);
     try {
-      const ops = (await getOfflineOps()).sort((a, b) => {
-        const tDiff = compareDateAsc(a.createdAt, b.createdAt);
-        if (tDiff !== 0) return tDiff;
-        return String(a.id || '').localeCompare(String(b.id || ''));
-      });
+      const ops = sortOfflineOpsByDependency(await getOfflineOps());
       setPendingSyncCount(ops.length);
       if (ops.length === 0) {
         setLastSyncError(null);
@@ -2327,10 +2324,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                     consecutiveSqlFailures++;
                   }
                   const errCode =
-                    sqlErr?.status && sqlErr.status >= 400 && sqlErr.status < 500
-                      ? 'invalid-argument'
-                      : sqlErr?.status === 403
+                    sqlErr?.status && sqlErr.status >= 400 && sqlErr.status < 500 && sqlErr.status !== 408 && sqlErr.status !== 429 && sqlErr.status !== 401
+                      ? sqlErr.status === 403
                         ? 'permission-denied'
+                        : 'invalid-argument'
+                      : sqlErr?.status === 401
+                        ? 'unauthenticated'
                         : 'unavailable';
                   throw Object.assign(
                     new Error(sqlErr?.message || 'Failed to sync order to Supabase.'),
@@ -2342,8 +2341,22 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             } else if (op.collectionName.startsWith('orders/') && op.collectionName.endsWith('/events')) {
               const eventOrderId = op.collectionName.split('/')[1] || '';
               if (eventOrderId) {
-                await sqlAddOrderEvent(eventOrderId, op.docId, cleanPayload);
+                const evtOk = await sqlAddOrderEvent(eventOrderId, op.docId, cleanPayload);
+                if (!evtOk) {
+                  throw Object.assign(new Error('Failed to sync order event.'), {code: 'unavailable'});
+                }
               }
+            } else if (op.collectionName === 'printJobs') {
+              const pjOk = await sqlUpsertPrintJob(op.docId, cleanPayload);
+              if (!pjOk) {
+                throw Object.assign(new Error('Failed to sync print job to Supabase.'), {code: 'unavailable'});
+              }
+            } else if (op.collectionName === 'riderAssignments') {
+              const raOk = await sqlUpsertRiderAssignment(op.docId, cleanPayload);
+              if (!raOk) {
+                throw Object.assign(new Error('Failed to sync rider assignment to Supabase.'), {code: 'unavailable'});
+              }
+              await withNetworkTimeout(setDoc(ref, cleanPayload, {merge: true}), 6000).catch(() => {});
             } else {
               await withNetworkTimeout(setDoc(ref, cleanPayload, {merge: true}), 8000);
             }
@@ -2395,10 +2408,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                     consecutiveSqlFailures++;
                   }
                   const errCode =
-                    sqlErr?.status && sqlErr.status >= 400 && sqlErr.status < 500
-                      ? 'invalid-argument'
-                      : sqlErr?.status === 403
+                    sqlErr?.status && sqlErr.status >= 400 && sqlErr.status < 500 && sqlErr.status !== 408 && sqlErr.status !== 429 && sqlErr.status !== 401
+                      ? sqlErr.status === 403
                         ? 'permission-denied'
+                        : 'invalid-argument'
+                      : sqlErr?.status === 401
+                        ? 'unauthenticated'
                         : 'unavailable';
                   throw Object.assign(
                     new Error(sqlErr?.message || 'Failed to sync order update to Supabase.'),
@@ -2407,6 +2422,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                 }
                 consecutiveSqlFailures = 0;
               }
+            } else if (op.collectionName === 'riderAssignments') {
+              const raOk = await sqlUpsertRiderAssignment(op.docId, cleanPayload);
+              if (!raOk) {
+                throw Object.assign(new Error('Failed to sync rider assignment update.'), {code: 'unavailable'});
+              }
+              await withNetworkTimeout(updateDoc(ref, cleanPayload), 6000).catch(() => {});
             } else {
               try {
                 await updateDoc(ref, cleanPayload);
@@ -2484,10 +2505,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             code === 'permission-denied' ||
             code === 'invalid-argument' ||
             code === 'not-found' ||
-            msgLower.includes('permission') ||
-            msgLower.includes('insufficient') ||
-            msgLower.includes('rejected') ||
-            msgLower.includes('validation');
+            msgLower.includes('insufficient permissions');
           if ((op.collectionName === 'orders' || op.action === 'khata_tx') && isPermanentRejection) {
             // NEVER delete server-rejected orders — keep in IndexedDB as Failed so user can Retry
             await setOfflineOpStatus(op.id, 'failed', msg);
@@ -2624,13 +2642,23 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   }, [flushSyncQueue]);
 
   useEffect(() => {
-    if (pendingSyncCount <= 0 || !isOnline || !canSyncCloud) return;
-    const immediateTimer = setTimeout(() => {
-      void flushSyncQueue();
-    }, 2500);
-    const retryId = setInterval(() => {
-      void flushSyncQueue();
-    }, 12_000);
+    if (pendingSyncCount <= 0 || !canSyncCloud) return;
+    const runProbeAndFlush = () => {
+      if (isOnline && navigator.onLine) {
+        void flushSyncQueue();
+        return;
+      }
+      // Recover even when navigator.onLine is stale on mobile Wi-Fi/hotspots
+      void checkServerConnectivity()
+        .then((res) => {
+          if (res.online) {
+            void flushSyncQueue(false, true);
+          }
+        })
+        .catch(() => {});
+    };
+    const immediateTimer = setTimeout(runProbeAndFlush, 2500);
+    const retryId = setInterval(runProbeAndFlush, 12_000);
     return () => {
       clearTimeout(immediateTimer);
       clearInterval(retryId);
@@ -2855,8 +2883,28 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
       if (collectionName.startsWith('orders/') && collectionName.endsWith('/events')) {
         const eventOrderId = collectionName.split('/')[1] || '';
-        if (eventOrderId && isOnline) {
-          void sqlAddOrderEvent(eventOrderId, docId, clean).catch(() => {});
+        if (!eventOrderId) return;
+        const enqueueEvent = () => {
+          queuedDocKeysRef.current.add(`${collectionName}:${docId}`);
+          void enqueueOfflineOp({
+            id: makeQueueOpId(collectionName, docId),
+            idempotencyKey: `${collectionName}:${docId}:${Date.now()}`,
+            collectionName,
+            docId,
+            action: 'set',
+            payload: clean,
+            status: 'pending',
+            createdAt: new Date().toISOString(),
+          }).then(() => refreshPendingCount());
+        };
+        if (isOnline && user) {
+          void sqlAddOrderEvent(eventOrderId, docId, clean)
+            .then((ok) => {
+              if (!ok) enqueueEvent();
+            })
+            .catch(() => enqueueEvent());
+        } else {
+          enqueueEvent();
         }
         return;
       }
@@ -2902,6 +2950,11 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                 pendingSync: false,
                 syncState: 'synced',
                 syncError: undefined,
+              });
+              void patchSyncHistoryEntry(docId, {
+                serverRecordId: docId,
+                syncStatus: 'synced_to_admin',
+                failureReason: undefined,
               });
               setLastSyncedAt(new Date().toISOString());
               return;
@@ -2955,14 +3008,56 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         return;
       }
 
-      if (collectionName === 'printJobs' && isOnline && user) {
-        void sqlUpsertPrintJob(docId, clean).catch(() => {});
+      if (collectionName === 'printJobs') {
+        const enqueuePrintJob = () => {
+          queuedDocKeysRef.current.add(`printJobs:${docId}`);
+          void enqueueOfflineOp({
+            id: makeQueueOpId('printJobs', docId),
+            idempotencyKey: `printJobs:${docId}:${Date.now()}`,
+            collectionName: 'printJobs',
+            docId,
+            action: 'set',
+            payload: clean,
+            status: 'pending',
+            createdAt: new Date().toISOString(),
+          }).then(() => refreshPendingCount());
+        };
+        if (isOnline && user) {
+          void sqlUpsertPrintJob(docId, clean)
+            .then((ok) => {
+              if (!ok) enqueuePrintJob();
+            })
+            .catch(() => enqueuePrintJob());
+        } else {
+          enqueuePrintJob();
+        }
         return;
       }
 
-      if (collectionName === 'riderAssignments' && isOnline && user) {
-        void sqlUpsertRiderAssignment(docId, clean).catch(() => {});
-        void setDoc(doc(db, collectionName, docId), clean, {merge: true}).catch(() => {});
+      if (collectionName === 'riderAssignments') {
+        const enqueueAssignment = () => {
+          queuedDocKeysRef.current.add(`riderAssignments:${docId}`);
+          void enqueueOfflineOp({
+            id: makeQueueOpId('riderAssignments', docId),
+            idempotencyKey: `riderAssignments:${docId}:${Date.now()}`,
+            collectionName: 'riderAssignments',
+            docId,
+            action: 'set',
+            payload: clean,
+            status: 'pending',
+            createdAt: new Date().toISOString(),
+          }).then(() => refreshPendingCount());
+        };
+        if (isOnline && user) {
+          void sqlUpsertRiderAssignment(docId, clean)
+            .then((ok) => {
+              if (!ok) enqueueAssignment();
+            })
+            .catch(() => enqueueAssignment());
+          void setDoc(doc(db, collectionName, docId), clean, {merge: true}).catch(() => {});
+        } else {
+          enqueueAssignment();
+        }
         return;
       }
 
@@ -3144,9 +3239,30 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         return;
       }
 
-      if (collectionName === 'riderAssignments' && isOnline && user) {
-        void sqlUpsertRiderAssignment(docId, clean).catch(() => {});
-        void updateDoc(doc(db, collectionName, docId), clean).catch(() => {});
+      if (collectionName === 'riderAssignments') {
+        const enqueueAssignmentUpd = () => {
+          queuedDocKeysRef.current.add(`riderAssignments:${docId}`);
+          void enqueueOfflineOp({
+            id: makeQueueOpId('riderAssignments', docId),
+            idempotencyKey: `riderAssignments:${docId}:upd:${Date.now()}`,
+            collectionName: 'riderAssignments',
+            docId,
+            action: 'update',
+            payload: clean,
+            status: 'pending',
+            createdAt: new Date().toISOString(),
+          }).then(() => refreshPendingCount());
+        };
+        if (isOnline && user) {
+          void sqlUpsertRiderAssignment(docId, clean)
+            .then((ok) => {
+              if (!ok) enqueueAssignmentUpd();
+            })
+            .catch(() => enqueueAssignmentUpd());
+          void updateDoc(doc(db, collectionName, docId), clean).catch(() => {});
+        } else {
+          enqueueAssignmentUpd();
+        }
         return;
       }
 
@@ -4542,6 +4658,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         void syncSqlOrders();
       },
       onOrderItemChange: () => {
+        void syncSqlOrders();
+      },
+      onRiderAssignmentChange: () => {
         void syncSqlOrders();
       },
       onPrintJobChange: () => {

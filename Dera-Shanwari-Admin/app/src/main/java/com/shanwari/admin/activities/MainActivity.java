@@ -184,7 +184,7 @@ public class MainActivity extends AppCompatActivity {
             boolean active = topTabKeys.get(i).equals(activeKey);
             b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
                     ContextCompat.getColor(this, active ? R.color.brand_primary : R.color.ds_surface)));
-            b.setTextColor(ContextCompat.getColor(this, active ? R.color.white : R.color.ds_text));
+            b.setTextColor(ContextCompat.getColor(this, active ? R.color.on_brand_primary : R.color.ds_text));
             b.setStrokeColor(android.content.res.ColorStateList.valueOf(
                     ContextCompat.getColor(this, active ? R.color.brand_primary : R.color.ds_border)));
         }

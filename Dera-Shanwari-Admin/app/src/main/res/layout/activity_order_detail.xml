@@ -12,9 +12,9 @@
         android:layout_height="?attr/actionBarSize"
         android:background="@color/brand_primary"
         app:navigationIcon="@drawable/ic_back"
-        app:navigationIconTint="@color/white"
+        app:navigationIconTint="@color/on_brand_primary"
         app:title="Order Details"
-        app:titleTextColor="@color/white" />
+        app:titleTextColor="@color/on_brand_primary" />
 
     <ScrollView
         android:layout_width="match_parent"

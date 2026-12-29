@@ -53,7 +53,7 @@ test('Rule 3: Service worker & Vite build precache ALL built JS and CSS assets',
   assert.match(swSrc, /caches\.open\(ASSET_CACHE_NAME\)/);
 
   const viteSrc = read('vite.config.ts');
-  assert.match(viteSrc, /\/\\\.\(js\|css\)\$\/i/);
+  assert.match(viteSrc, /\\.\(js\|css(?:\|woff2\?\|svg\|png)?\)\$\/i/);
   assert.match(viteSrc, /dist\/sw-notifications\.js|distSwPath/);
 });
 

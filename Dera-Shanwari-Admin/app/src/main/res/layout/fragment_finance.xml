@@ -27,13 +27,21 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:checked="true"
-                    android:text="Today" />
+                    android:text="Today"
+                    android:textColor="@color/chip_period_text"
+                    app:chipBackgroundColor="@color/chip_period_bg"
+                    app:chipStrokeColor="@color/ds_border"
+                    app:chipStrokeWidth="1dp" />
                 <com.google.android.material.chip.Chip
                     android:id="@+id/chipAll"
                     style="@style/Widget.MaterialComponents.Chip.Choice"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="All Recent" />
+                    android:text="All Recent"
+                    android:textColor="@color/chip_period_text"
+                    app:chipBackgroundColor="@color/chip_period_bg"
+                    app:chipStrokeColor="@color/ds_border"
+                    app:chipStrokeWidth="1dp" />
             </com.google.android.material.chip.ChipGroup>
 
             <com.google.android.material.card.MaterialCardView
@@ -44,7 +52,7 @@
                 app:contentPadding="16dp">
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Net Profit (Revenue − Expenses)" android:textColor="@color/ds_text_muted" android:textSize="12sp" />
-                    <TextView android:id="@+id/txtFinNet" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="PKR 0" android:textColor="@color/brand_primary" android:textSize="26sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/txtFinNet" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="PKR 0" android:textColor="@color/ds_text" android:textSize="26sp" android:textStyle="bold" />
                     <TextView android:id="@+id/txtFinBreakdown" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:textColor="@color/ds_text_muted" android:textSize="12sp" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>

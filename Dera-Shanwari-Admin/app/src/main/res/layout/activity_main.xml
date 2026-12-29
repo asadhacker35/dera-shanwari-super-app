@@ -37,7 +37,7 @@
                 android:background="@color/brand_primary"
                 android:gravity="center"
                 android:text="AP"
-                android:textColor="@color/white"
+                android:textColor="@color/on_brand_primary"
                 android:textSize="13sp"
                 android:textStyle="bold" />
 
@@ -138,8 +138,8 @@
             android:layout_height="wrap_content"
             android:background="@color/ds_surface"
             app:elevation="0dp"
-            app:itemIconTint="@color/brand_primary"
-            app:itemTextColor="@color/ds_text"
+            app:itemIconTint="@color/bottom_nav_tint"
+            app:itemTextColor="@color/bottom_nav_tint"
             app:labelVisibilityMode="labeled"
             app:menu="@menu/bottom_nav_menu" />
     </LinearLayout>

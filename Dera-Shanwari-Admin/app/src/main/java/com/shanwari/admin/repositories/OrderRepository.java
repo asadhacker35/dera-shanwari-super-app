@@ -39,18 +39,44 @@ public class OrderRepository {
             @Override
             public void onSuccess(int code, String body) {
                 try {
-                    JSONObject root = new JSONObject(body);
-                    JSONArray arr = root.optJSONArray("orders");
+                    String trimmed = body == null ? "" : body.trim();
+                    if (trimmed.isEmpty()) {
+                        cb.onSuccess(new ArrayList<>());
+                        return;
+                    }
+                    String lower = trimmed.toLowerCase();
+                    if (lower.startsWith("<!doctype") || lower.startsWith("<html")) {
+                        cb.onError("Server returned a web page instead of orders JSON. Check API URL in Settings.");
+                        return;
+                    }
+                    JSONArray arr;
+                    if (trimmed.startsWith("[")) {
+                        arr = new JSONArray(trimmed);
+                    } else {
+                        JSONObject root = new JSONObject(trimmed);
+                        if (root.has("ok") && !root.optBoolean("ok", true)) {
+                            cb.onError(root.optString("error", "Failed to load orders."));
+                            return;
+                        }
+                        arr = root.optJSONArray("orders");
+                        if (arr == null) arr = root.optJSONArray("data");
+                        if (arr == null) arr = root.optJSONArray("rows");
+                    }
                     List<Order> list = new ArrayList<>();
                     if (arr != null) {
                         for (int i = 0; i < arr.length(); i++) {
                             JSONObject o = arr.optJSONObject(i);
-                            if (o != null) list.add(parseOrder(o));
+                            if (o == null) continue;
+                            try {
+                                list.add(parseOrder(o));
+                            } catch (Throwable ignoredRow) {
+                                // Skip malformed single record without breaking entire list
+                            }
                         }
                     }
                     cb.onSuccess(list);
                 } catch (Throwable t) {
-                    cb.onError("Failed to parse orders response.");
+                    cb.onError("Unable to read orders from server. Please check API URL in Settings.");
                 }
             }
 

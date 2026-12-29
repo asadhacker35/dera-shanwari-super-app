@@ -381,9 +381,16 @@ export function buildOptimisticStagePatch(
   return {status: 'completed', operationalState: 'COMPLETED', completedAt: nowIso, updatedAt: nowIso};
 }
 
+function getOrderTimestampMs(iso?: string): number {
+  if (!iso) return 0;
+  const ms = Date.parse(String(iso));
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 /**
- * Merges optimistic local order updates and newly created local orders on top of live Firestore orders
- * so Counter cards move instantaneously (0ms) with zero "Updating..." delay.
+ * Merges optimistic local order updates and newly created local orders on top of live Firestore/Supabase orders
+ * so Counter cards move instantaneously (0ms) while letting newer server updates (e.g. Rider accepted,
+ * picked_up/dispatched, delivered, completed) supersede stale optimistic patches.
  */
 export function mergeOptimisticCounterOrders(
   liveOrders: readonly OrderRecord[],
@@ -396,7 +403,53 @@ export function mergeOptimisticCounterOrders(
     seen.add(key);
     seen.add(o.id);
     const patch = patches[key] || patches[o.id];
-    return patch ? {...o, ...patch} : o;
+    if (!patch) return o;
+
+    const liveRev = Number(o.orderRevision || 0);
+    const patchRev = Number(patch.orderRevision || 0);
+    if (liveRev > 0 && patchRev > 0 && liveRev > patchRev) {
+      return o;
+    }
+
+    const liveTs = getOrderTimestampMs(o.updatedAt || o.createdAt);
+    const patchTs = getOrderTimestampMs(patch.updatedAt);
+    if (liveTs > 0 && patchTs > 0 && liveTs > patchTs) {
+      return o;
+    }
+
+    // If a patch stayed behind while the server progressed to a later terminal/delivery stage, prefer server
+    const stageRank = (st?: string): number => {
+      switch (String(st || '').toLowerCase()) {
+        case 'pending':
+        case 'new':
+          return 1;
+        case 'accepted':
+          return 2;
+        case 'preparing':
+          return 3;
+        case 'ready':
+          return 4;
+        case 'dispatched':
+        case 'on_the_way':
+          return 5;
+        case 'delivered':
+          return 6;
+        case 'served':
+        case 'completed':
+          return 7;
+        case 'cancelled':
+          return 8;
+        default:
+          return 0;
+      }
+    };
+    const liveRank = stageRank(o.status);
+    const patchRank = stageRank(patch.status);
+    if (patch.status && liveRank > patchRank && liveTs >= patchTs) {
+      return o;
+    }
+
+    return {...o, ...patch};
   });
   const missingLocal = pendingNewOrders.filter((o) => {
     const key = o.firestoreDocId || o.id;

@@ -5181,8 +5181,17 @@ app.post('/api/rider/phone/assignment/:id', async (req: Request, res: Response) 
       return;
     }
     const nowIso = new Date().toISOString();
+    const orderId = String(assignment.orderId || '');
+    const existingOrder = orderId
+      ? isSupabaseAdminConfigured()
+        ? await getSupabaseOrderForUi(orderId).catch(() => null)
+        : isSqlConfigured()
+          ? await getSqlOrderById(orderId).catch(() => null)
+          : null
+      : null;
+
     const aPatch: Record<string, unknown> = {status: nextStatus, updatedAt: nowIso};
-    const oPatch: Record<string, unknown> = {updatedAt: nowIso};
+    const oPatch: Record<string, unknown> = {updatedAt: nowIso, updatedBy: verified.riderId};
 
     if (nextStatus === 'accepted') {
       aPatch.acceptedAt = nowIso;
@@ -5195,20 +5204,32 @@ app.post('/api/rider/phone/assignment/:id', async (req: Request, res: Response) 
     } else if (nextStatus === 'arrived_customer') {
       aPatch.arrivedAt = nowIso;
       oPatch.status = 'dispatched';
+      oPatch.operationalState = 'OUT_FOR_DELIVERY';
+      oPatch.arrivedCustomerAt = nowIso;
     } else if (nextStatus === 'delivered') {
       aPatch.deliveredAt = nowIso;
-      const isOnlinePaid =
-        String(assignment.paymentStatus || '').toLowerCase() === 'paid' ||
-        Number(req.body?.totalPkr ?? assignment.totalPkr ?? 0) <= 0;
+      const effPayStatus = String(existingOrder?.paymentStatus ?? assignment.paymentStatus ?? '').toLowerCase();
+      const effTotal = Number(existingOrder?.totalPkr ?? req.body?.totalPkr ?? assignment.totalPkr ?? 0);
+      const isOnlinePaid = effPayStatus === 'paid' || effTotal <= 0;
       oPatch.status = isOnlinePaid ? 'completed' : 'delivered';
-      oPatch.operationalState = isOnlinePaid ? 'COMPLETED' : 'DELIVERED';
+      oPatch.operationalState = isOnlinePaid ? 'COMPLETED' : 'DELIVERED_PENDING_HANDOVER';
       oPatch.deliveredAt = nowIso;
-      if (isOnlinePaid) oPatch.completedAt = nowIso;
-      else if (typeof req.body?.codCollectedPkr === 'number') {
-        aPatch.codCollectedPkr = req.body.codCollectedPkr;
-        aPatch.cashHandoverStatus = 'submitted_by_rider';
-        oPatch.codCollectedPkr = req.body.codCollectedPkr;
-        oPatch.codCollectionStatus = 'submitted_by_rider';
+      if (isOnlinePaid) {
+        oPatch.completedAt = nowIso;
+        oPatch.completedBy = verified.riderId;
+        aPatch.collectedCashPkr = 0;
+        aPatch.cashHandoverStatus = 'not_required';
+      } else {
+        const collected =
+          typeof req.body?.codCollectedPkr === 'number' && Number.isFinite(req.body.codCollectedPkr)
+            ? Math.max(0, Math.round(req.body.codCollectedPkr))
+            : Math.max(0, Math.round(effTotal));
+        aPatch.codCollectedPkr = collected;
+        aPatch.collectedCashPkr = collected;
+        aPatch.cashHandoverStatus = 'with_rider';
+        oPatch.codCollectedPkr = collected;
+        oPatch.codCollectedByRiderPkr = collected;
+        oPatch.codCollectionStatus = 'collected_by_rider';
       }
       const prevCount = Number(riderSnap.data()?.totalDeliveries || 0);
       await adminDb.collection('riders').doc(verified.riderId).set(
@@ -5218,25 +5239,68 @@ app.post('/api/rider/phone/assignment/:id', async (req: Request, res: Response) 
     } else if (nextStatus === 'delivery_failed') {
       const reason = String(req.body?.failureReason || 'Customer unreachable').trim().slice(0, 200);
       aPatch.failureReason = reason;
+      oPatch.status = 'ready';
+      oPatch.operationalState = 'READY';
       oPatch.riderFailureReason = reason;
       oPatch.needsAdminReview = true;
     }
 
     await assignmentRef.set(aPatch, {merge: true});
-    const orderId = String(assignment.orderId || '');
+    let sqlOrderSaved: Record<string, unknown> | null = null;
     if (orderId) {
-      if (isSupabaseAdminConfigured()) {
-        void upsertSupabaseOrderFromUiRecord(orderId, oPatch).catch(() => {});
-      } else if (isSqlConfigured()) {
-        void upsertSqlOrder(orderId, oPatch).catch(() => {});
+      try {
+        if (isSupabaseAdminConfigured()) {
+          sqlOrderSaved = await upsertSupabaseOrderFromUiRecord(orderId, oPatch);
+        } else if (isSqlConfigured()) {
+          sqlOrderSaved = await upsertSqlOrder(orderId, oPatch);
+        }
+      } catch (sqlErr) {
+        console.error(
+          'Rider phone mode SQL order update failed:',
+          sqlErr instanceof Error ? sqlErr.message : String(sqlErr),
+        );
       }
     }
-    if (isSupabaseAdminConfigured()) {
-      void upsertSupabaseRiderAssignmentFromUi(assignmentId, {...assignment, ...aPatch, id: assignmentId, orderId}).catch(() => {});
-    } else if (isSqlConfigured()) {
-      void upsertSqlRiderAssignment(assignmentId, {...assignment, ...aPatch, id: assignmentId, orderId}).catch(() => {});
+    try {
+      if (isSupabaseAdminConfigured()) {
+        await upsertSupabaseRiderAssignmentFromUi(assignmentId, {...assignment, ...aPatch, id: assignmentId, orderId});
+      } else if (isSqlConfigured()) {
+        await upsertSqlRiderAssignment(assignmentId, {...assignment, ...aPatch, id: assignmentId, orderId});
+      }
+    } catch (assignErr) {
+      console.error(
+        'Rider phone mode SQL assignment update failed:',
+        assignErr instanceof Error ? assignErr.message : String(assignErr),
+      );
     }
-    res.json({ok: true, status: nextStatus, updatedAt: nowIso});
+    if (orderId && (sqlOrderSaved || existingOrder)) {
+      const savedRef = sqlOrderSaved || existingOrder || {};
+      void dispatchOrderLifecycleNotifications({
+        orderId,
+        orderNumber: String(savedRef.orderNumber || assignment.orderNumber || orderId),
+        orderType: String(savedRef.orderType || 'delivery'),
+        previousStatus: existingOrder ? String(existingOrder.status || '') : null,
+        nextStatus: String(savedRef.status || oPatch.status || existingOrder?.status || ''),
+        customerUid: typeof savedRef.customerUid === 'string' ? savedRef.customerUid : null,
+        customerEmail: typeof savedRef.customerEmail === 'string' ? savedRef.customerEmail : null,
+        customerName: typeof savedRef.customerName === 'string' ? savedRef.customerName : null,
+        deliveryAddress: typeof savedRef.deliveryAddress === 'string' ? savedRef.deliveryAddress : null,
+        totalPkr: typeof savedRef.totalPkr === 'number' ? savedRef.totalPkr : null,
+        riderId: verified.riderId,
+        riderName: String(riderSnap.data()?.name || assignment.riderName || ''),
+        riderPhone: String(riderSnap.data()?.phone || assignment.riderPhone || ''),
+        riderAccepted: nextStatus === 'accepted',
+        fcmPushConfigured: isFcmPushConfigured(),
+        sendTransport: createFcmSendTransport(),
+        verifyUserStillAuthorized: verifyUserStillAuthorizedForPush,
+      }).catch(() => {});
+    }
+    res.json({
+      ok: true,
+      status: nextStatus,
+      orderStatus: String(sqlOrderSaved?.status || oPatch.status || existingOrder?.status || ''),
+      updatedAt: nowIso,
+    });
   } catch (err) {
     const formatted = formatRiderPhoneServerError(err, 'Unable to update delivery.');
     res.status(formatted.status).json({
@@ -5443,7 +5507,11 @@ async function resolveSqlEndpointAccess(req: AuthRequest): Promise<ResolvedSqlAp
   };
 }
 
-function sanitizeRiderOrderPatch(rawPatch: Record<string, unknown>, actor: string): Record<string, unknown> {
+function sanitizeRiderOrderPatch(
+  rawPatch: Record<string, unknown>,
+  actor: string,
+  assignmentStatus?: string,
+): Record<string, unknown> {
   const allowedKeys = new Set([
     'status',
     'operationalState',
@@ -5454,8 +5522,11 @@ function sanitizeRiderOrderPatch(rawPatch: Record<string, unknown>, actor: strin
     'arrivedCustomerAt',
     'deliveredAt',
     'completedAt',
+    'completedBy',
     'codCollectedPkr',
+    'codCollectedByRiderPkr',
     'codCollectionStatus',
+    'riderFailureReason',
     'deliveryNote',
     'deliveryLat',
     'deliveryLng',
@@ -5470,7 +5541,104 @@ function sanitizeRiderOrderPatch(rawPatch: Record<string, unknown>, actor: strin
       safe[k] = v;
     }
   }
+  const st = String(assignmentStatus || '').trim().toLowerCase();
+  if (st === 'declined' || st === 'failed' || st === 'delivery_failed') {
+    if (rawPatch.riderId === '') safe.riderId = '';
+    if (rawPatch.riderName === '') safe.riderName = '';
+    if (rawPatch.riderPhone === '') safe.riderPhone = '';
+  }
   return safe;
+}
+
+function deriveServerOrderPatchFromRiderAssignment(params: {
+  assignmentStatus: unknown;
+  explicitOrderStatus?: unknown;
+  body: Record<string, unknown>;
+  existingOrder: Record<string, unknown> | null;
+  actor: string;
+}): Record<string, unknown> | null {
+  const rawStatus = String(params.assignmentStatus || '').trim().toLowerCase();
+  const explicitOrderSt = String(params.explicitOrderStatus || '').trim().toLowerCase();
+  const nowIso = new Date().toISOString();
+  const patch: Record<string, unknown> = {
+    updatedAt: nowIso,
+    updatedBy: params.actor,
+  };
+
+  if (rawStatus === 'accepted' || rawStatus === 'arrived_restaurant') {
+    patch.riderAcceptedAt =
+      typeof params.body.acceptedAt === 'string' && params.body.acceptedAt.trim()
+        ? params.body.acceptedAt.trim()
+        : nowIso;
+    if (rawStatus === 'arrived_restaurant') {
+      patch.riderArrivedRestaurantAt = nowIso;
+    }
+    return patch;
+  }
+
+  if (
+    rawStatus === 'picked_up' ||
+    rawStatus === 'arrived_customer' ||
+    rawStatus === 'on_way' ||
+    rawStatus === 'out_for_delivery' ||
+    explicitOrderSt === 'dispatched' ||
+    explicitOrderSt === 'out_for_delivery'
+  ) {
+    patch.status = 'dispatched';
+    patch.operationalState = 'OUT_FOR_DELIVERY';
+    patch.dispatchedAt =
+      typeof params.body.pickedUpAt === 'string' && params.body.pickedUpAt.trim()
+        ? params.body.pickedUpAt.trim()
+        : nowIso;
+    if (rawStatus === 'arrived_customer') {
+      patch.arrivedCustomerAt = nowIso;
+    }
+    return patch;
+  }
+
+  if (rawStatus === 'delivered' || explicitOrderSt === 'delivered' || explicitOrderSt === 'completed') {
+    const payStatus = String(params.existingOrder?.paymentStatus ?? params.body.paymentStatus ?? '').toLowerCase();
+    const totalPkr = Number(params.existingOrder?.totalPkr ?? params.body.totalPkr ?? 0);
+    const isOnlinePaid = payStatus === 'paid' || totalPkr <= 0;
+    const deliveredAt =
+      typeof params.body.deliveredAt === 'string' && params.body.deliveredAt.trim()
+        ? params.body.deliveredAt.trim()
+        : nowIso;
+    patch.deliveredAt = deliveredAt;
+    if (isOnlinePaid) {
+      patch.status = 'completed';
+      patch.operationalState = 'COMPLETED';
+      patch.completedAt = deliveredAt;
+      patch.completedBy = params.actor;
+    } else {
+      const collected = Math.max(0, Math.round(Number(params.body.codCollectedPkr ?? totalPkr) || 0));
+      patch.status = 'delivered';
+      patch.operationalState = 'DELIVERED_PENDING_HANDOVER';
+      patch.codCollectedPkr = collected;
+      patch.codCollectedByRiderPkr = collected;
+      patch.codCollectionStatus = 'collected_by_rider';
+    }
+    return patch;
+  }
+
+  if (rawStatus === 'failed' || rawStatus === 'delivery_failed') {
+    const reason = String(params.body.failureReason || 'Customer unreachable').trim().slice(0, 240);
+    patch.status = 'ready';
+    patch.operationalState = 'READY';
+    patch.riderFailureReason = reason;
+    return patch;
+  }
+
+  if (rawStatus === 'declined') {
+    patch.status = 'ready';
+    patch.operationalState = 'READY';
+    patch.riderId = '';
+    patch.riderName = '';
+    patch.riderPhone = '';
+    return patch;
+  }
+
+  return null;
 }
 
 app.get('/api/sql/orders', requireAuth, async (req: AuthRequest, res: Response) => {
@@ -5865,17 +6033,67 @@ app.patch('/api/sql/rider-assignments/:id', requireAuth, async (req: AuthRequest
       ? await upsertSupabaseRiderAssignmentFromUi(assignmentId, body)
       : await upsertSqlRiderAssignment(assignmentId, body);
     const linkedOrderId = String(saved.orderId || body.orderId || '');
-    if (linkedOrderId && body.orderPatch && typeof body.orderPatch === 'object') {
-      const effectiveOrderPatch = access.isOperationalStaff
-        ? (body.orderPatch as Record<string, unknown>)
-        : sanitizeRiderOrderPatch(body.orderPatch as Record<string, unknown>, access.email || access.uid);
-      if (sbReady) {
-        await upsertSupabaseOrderFromUiRecord(linkedOrderId, effectiveOrderPatch);
-      } else {
-        await upsertSqlOrder(linkedOrderId, effectiveOrderPatch);
+    const assignStatusForSync = body.assignmentStatus ?? body.status ?? saved.status;
+    let updatedOrder: Record<string, unknown> | null = null;
+    if (linkedOrderId) {
+      const existingBefore = sbReady
+        ? await getSupabaseOrderForUi(linkedOrderId).catch(() => null)
+        : await getSqlOrderById(linkedOrderId).catch(() => null);
+      const derivedPatch = deriveServerOrderPatchFromRiderAssignment({
+        assignmentStatus: assignStatusForSync,
+        explicitOrderStatus: body.orderStatus,
+        body,
+        existingOrder: existingBefore,
+        actor: access.email || access.uid,
+      });
+      const rawClientPatch =
+        body.orderPatch && typeof body.orderPatch === 'object'
+          ? (body.orderPatch as Record<string, unknown>)
+          : null;
+      const sanitizedClientPatch = rawClientPatch
+        ? access.isOperationalStaff
+          ? rawClientPatch
+          : sanitizeRiderOrderPatch(rawClientPatch, access.email || access.uid, String(assignStatusForSync || ''))
+        : null;
+      const effectiveOrderPatch: Record<string, unknown> | null =
+        derivedPatch || sanitizedClientPatch
+          ? {
+              ...(derivedPatch || {}),
+              ...(sanitizedClientPatch || {}),
+              updatedAt: new Date().toISOString(),
+            }
+          : null;
+      if (effectiveOrderPatch) {
+        updatedOrder = sbReady
+          ? await upsertSupabaseOrderFromUiRecord(linkedOrderId, effectiveOrderPatch)
+          : await upsertSqlOrder(linkedOrderId, effectiveOrderPatch);
+        const savedOrderRef = updatedOrder || existingBefore || {};
+        void dispatchOrderLifecycleNotifications({
+          orderId: linkedOrderId,
+          orderNumber: String(savedOrderRef.orderNumber || saved.orderNumber || linkedOrderId),
+          orderType: String(savedOrderRef.orderType || 'delivery'),
+          previousStatus: existingBefore ? String(existingBefore.status || '') : null,
+          nextStatus: String(savedOrderRef.status || effectiveOrderPatch.status || existingBefore?.status || ''),
+          customerUid: typeof savedOrderRef.customerUid === 'string' ? savedOrderRef.customerUid : null,
+          customerEmail: typeof savedOrderRef.customerEmail === 'string' ? savedOrderRef.customerEmail : null,
+          customerName: typeof savedOrderRef.customerName === 'string' ? savedOrderRef.customerName : null,
+          deliveryAddress: typeof savedOrderRef.deliveryAddress === 'string' ? savedOrderRef.deliveryAddress : null,
+          totalPkr: typeof savedOrderRef.totalPkr === 'number' ? savedOrderRef.totalPkr : null,
+          riderId: typeof saved.riderId === 'string' ? saved.riderId : (typeof body.riderId === 'string' ? body.riderId : null),
+          riderName: typeof saved.riderName === 'string' ? saved.riderName : (typeof body.riderName === 'string' ? body.riderName : null),
+          riderPhone: typeof saved.riderPhone === 'string' ? saved.riderPhone : (typeof body.riderPhone === 'string' ? body.riderPhone : null),
+          riderAccepted: Boolean(!existingBefore?.riderAcceptedAt && (savedOrderRef.riderAcceptedAt || effectiveOrderPatch.riderAcceptedAt)),
+          fcmPushConfigured: isFcmPushConfigured(),
+          sendTransport: createFcmSendTransport(),
+          verifyUserStillAuthorized: verifyUserStillAuthorizedForPush,
+        }).catch(() => {});
       }
     }
-    res.json({ok: true, assignment: saved});
+    res.json({
+      ok: true,
+      assignment: saved,
+      ...(updatedOrder ? {orderStatus: updatedOrder.status, orderUpdatedAt: updatedOrder.updatedAt} : {}),
+    });
   } catch (error) {
     const errObj = error && typeof error === 'object' ? (error as { code?: unknown; message?: unknown; details?: unknown; hint?: unknown }) : null;
     console.error(

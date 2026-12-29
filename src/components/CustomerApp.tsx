@@ -1134,8 +1134,22 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
       }
     };
     void flush();
+    const onRecover = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        void flush();
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') onRecover();
+    };
+    window.addEventListener('focus', onRecover);
+    document.addEventListener('visibilitychange', onVisibility);
+    const retryId = window.setInterval(onRecover, 15_000);
     return () => {
       cancelled = true;
+      window.removeEventListener('focus', onRecover);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(retryId);
     };
   }, [isOnline, showToast, isOfflineLikeCheckoutError, refreshCustomerQueueCounts]);
 

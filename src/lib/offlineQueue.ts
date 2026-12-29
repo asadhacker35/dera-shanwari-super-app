@@ -53,6 +53,27 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
+export function getOfflineOpSyncPriority(op: OfflineQueuedOp): number {
+  if (op.action === 'delete') return 6;
+  if (op.collectionName === 'orders' && op.action === 'set') return 0;
+  if (op.collectionName === 'orders' && op.action === 'update') return 1;
+  if (op.action === 'payment_collect' || op.action === 'khata_tx') return 2;
+  if (op.collectionName === 'riderAssignments') return 3;
+  if (op.collectionName === 'tables' || op.collectionName === 'floors') return 4;
+  return 5;
+}
+
+export function sortOfflineOpsByDependency(ops: OfflineQueuedOp[]): OfflineQueuedOp[] {
+  return [...ops].sort((a, b) => {
+    const pDiff = getOfflineOpSyncPriority(a) - getOfflineOpSyncPriority(b);
+    if (pDiff !== 0) return pDiff;
+    const tA = Date.parse(a.createdAt || '') || 0;
+    const tB = Date.parse(b.createdAt || '') || 0;
+    if (tA !== tB) return tA - tB;
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
+}
+
 export async function enqueueOfflineOp(op: Omit<OfflineQueuedOp, 'attempts'>): Promise<void> {
   const fullOp: OfflineQueuedOp = {...op, status: op.status || 'pending', attempts: 0};
   const isCoalesceable = fullOp.action === 'set' || fullOp.action === 'update';
@@ -72,6 +93,9 @@ export async function enqueueOfflineOp(op: Omit<OfflineQueuedOp, 'attempts'>): P
         fullOp.payload = {...(item.payload || {}), ...(fullOp.payload || {})};
       } else if (fullOp.action === 'update' && item.action === 'update') {
         fullOp.payload = {...(item.payload || {}), ...(fullOp.payload || {})};
+      }
+      if (item.createdAt && (!fullOp.createdAt || Date.parse(item.createdAt) < Date.parse(fullOp.createdAt))) {
+        fullOp.createdAt = item.createdAt;
       }
       supersededIds.push(item.id);
       return false;

@@ -71,7 +71,7 @@ public class SyncMonitoringFragment extends Fragment implements MainActivity.Ref
         btnSyncNow.setAllCaps(false);
         btnSyncNow.setCornerRadius((int) (12 * getResources().getDisplayMetrics().density));
         btnSyncNow.setBackgroundColor(ContextCompat.getColor(requireContext(), R.color.brand_primary));
-        btnSyncNow.setTextColor(ContextCompat.getColor(requireContext(), R.color.white));
+        btnSyncNow.setTextColor(ContextCompat.getColor(requireContext(), R.color.on_brand_primary));
         btnSyncNow.setOnClickListener(v -> {
             SyncScheduler.enqueueImmediateSync(requireContext());
             loadState();

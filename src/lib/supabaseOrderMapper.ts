@@ -521,7 +521,14 @@ export function buildSupabaseOrderUpsertPayload(
     order_revision: Math.max(
       1,
       Number(orderDoc.orderRevision ?? existing?.order_revision ?? 1) || 1,
+      existing && String(existing.status || '') !== canonicalStatus
+        ? Math.max(1, Number(existing.order_revision ?? 1) || 1) + 1
+        : 1,
     ),
+    updated_at:
+      typeof orderDoc.updatedAt === 'string' && orderDoc.updatedAt.trim()
+        ? orderDoc.updatedAt.trim()
+        : new Date().toISOString(),
     notes:
       orderDoc.notes !== undefined
         ? String(orderDoc.notes || '').trim().slice(0, 400) || null

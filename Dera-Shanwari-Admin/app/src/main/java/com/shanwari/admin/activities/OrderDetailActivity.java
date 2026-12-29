@@ -136,7 +136,7 @@ public class OrderDetailActivity extends AppCompatActivity {
             } else {
                 btn.setBackgroundColor(ContextCompat.getColor(this, R.color.brand_primary));
             }
-            btn.setTextColor(ContextCompat.getColor(this, R.color.white));
+            btn.setTextColor(ContextCompat.getColor(this, R.color.on_brand_primary));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             lp.bottomMargin = 10;

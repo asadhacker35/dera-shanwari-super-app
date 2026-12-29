@@ -574,6 +574,36 @@ public final class RiderRepository {
             if (mappedOrderStatus != null) {
                 body.put("orderStatus", mappedOrderStatus);
             }
+            JSONObject orderPatch = new JSONObject();
+            orderPatch.put("updatedAt", nowIso);
+            if (DeliveryStateMachine.STATUS_ACCEPTED.equals(op.targetStatus)) {
+                orderPatch.put("riderAcceptedAt", nowIso);
+            } else if (DeliveryStateMachine.STATUS_PICKED_UP.equals(op.targetStatus)) {
+                orderPatch.put("status", "dispatched");
+                orderPatch.put("operationalState", "OUT_FOR_DELIVERY");
+                orderPatch.put("dispatchedAt", nowIso);
+            } else if (DeliveryStateMachine.STATUS_DELIVERED.equals(op.targetStatus)) {
+                // Server derives completed (online paid) vs delivered (COD pending handover)
+                // from the authoritative Supabase order row so Rider never holds financial fields.
+                orderPatch.put("deliveredAt", nowIso);
+            } else if (DeliveryStateMachine.STATUS_FAILED.equals(op.targetStatus)
+                    || "delivery_failed".equalsIgnoreCase(op.targetStatus)) {
+                orderPatch.put("status", "ready");
+                orderPatch.put("operationalState", "READY");
+                if (op.reason != null && !op.reason.isEmpty()) {
+                    orderPatch.put("riderFailureReason", op.reason);
+                }
+            } else if (DeliveryStateMachine.STATUS_DECLINED.equals(op.targetStatus)) {
+                orderPatch.put("status", "ready");
+                orderPatch.put("operationalState", "READY");
+                orderPatch.put("riderId", "");
+                orderPatch.put("riderName", "");
+                orderPatch.put("riderPhone", "");
+            }
+            if (latest != null && latest.orderId != null && !latest.orderId.isEmpty()) {
+                body.put("orderId", latest.orderId);
+            }
+            body.put("orderPatch", orderPatch);
             if (op.reason != null && !op.reason.isEmpty()) {
                 if (DeliveryStateMachine.STATUS_DECLINED.equals(op.targetStatus)) {
                     body.put("declineReason", op.reason);
