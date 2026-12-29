@@ -40,6 +40,7 @@ import {
 } from 'lucide-react';
 import {useAdminNavigate} from './AdminLayout';
 import {AlertSoundPickerModal} from './AlertSoundPickerModal';
+import {AdminDevicePairingPanel} from './DevicePairingPanel';
 import {useAdminData} from '../context/AdminDataContext';
 import {downloadPrintBridgeScript} from '../lib/apiClient';
 import {formatKarachiTime, sanitizeId} from '../lib/format';
@@ -176,7 +177,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
   const addressInputRef = useRef<HTMLInputElement | null>(null);
 
   const [activeSubScreen, setActiveSubScreen] = useState<
-    'home' | 'profile_form' | 'qr_codes' | 'printer' | 'tables_rbac' | 'system_status'
+    'home' | 'profile_form' | 'qr_codes' | 'printer' | 'tables_rbac' | 'system_status' | 'device_pairing'
   >('home');
   const [soundModalOpen, setSoundModalOpen] = useState(false);
 
@@ -260,9 +261,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
           }));
 
     const buildAll = async () => {
+      // K1: QR card signed token ke saath bane taake server table tasdeeq
+      // kar sakay. Token na mile to purana card chalega lekin verified nahi.
+      let qrTokens: Record<string, string> = {};
+      try {
+        const idToken = user ? await user.getIdToken().catch(() => null) : null;
+        if (idToken) {
+          const res = await fetch('/api/admin/tables/qr-tokens', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json', Authorization: `Bearer ${idToken}`},
+            body: JSON.stringify({tableIds: sourceList.map((item) => item.id)}),
+          });
+          const data = (await res.json().catch(() => ({}))) as {ok?: boolean; tokens?: Record<string, string>};
+          if (res.ok && data.ok && data.tokens) qrTokens = data.tokens;
+        }
+      } catch {
+        qrTokens = {};
+      }
       const built = await Promise.all(
         sourceList.map(async (item) => {
-          const targetUrl = buildTableQrUrl(effectiveQrBaseUrl, item.number, item.id);
+          const targetUrl = buildTableQrUrl(effectiveQrBaseUrl, item.number, item.id, qrTokens[item.id]);
           const qrDataUrl = await generateQrDataUrl(targetUrl);
           return {
             ...item,
@@ -280,7 +298,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
     return () => {
       cancelled = true;
     };
-  }, [sortedTables, effectiveQrBaseUrl]);
+  }, [sortedTables, effectiveQrBaseUrl, user]);
 
   // Live Custom Table QR preview generator
   useEffect(() => {
@@ -593,7 +611,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
   ];
 
   const settingsScreensList: {
-    id: 'profile_form' | 'qr_codes' | 'printer' | 'tables_rbac' | 'system_status' | 'bell_sounds';
+    id: 'profile_form' | 'qr_codes' | 'printer' | 'tables_rbac' | 'system_status' | 'bell_sounds' | 'device_pairing';
     label: string;
     sub: string;
     icon: React.ReactNode;
@@ -635,6 +653,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
       onClick: () => setActiveSubScreen('tables_rbac'),
     },
     {
+      id: 'device_pairing',
+      label: 'Counter Device Pairing',
+      sub: 'Pairing code, QR, approve or block devices',
+      icon: <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
+      onClick: () => setActiveSubScreen('device_pairing'),
+    },
+    {
       id: 'system_status',
       label: 'System Status & Cloud Sync',
       sub: isOnline ? `${syncHealthState.label} · ${pendingSyncCount} pending` : 'Offline · Cached locally',
@@ -649,6 +674,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
     printer: 'Parchi & Thermal Printer',
     tables_rbac: 'Dining Tables & Staff RBAC',
     system_status: 'System Status & Cloud Sync',
+    device_pairing: 'Counter Device Pairing',
   };
 
   return (
@@ -791,6 +817,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({onNavigate}) => {
       )}
 
       {/* SUB-SCREEN: SYSTEM STATUS & CLOUD SYNC */}
+      {activeSubScreen === 'device_pairing' && (
+        <AdminDevicePairingPanel storeName={settings.name || 'Dera Shanwari'} />
+      )}
+
       {activeSubScreen === 'system_status' && (
         <div className="bg-white dark:bg-[#0F1623] border border-stone-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">

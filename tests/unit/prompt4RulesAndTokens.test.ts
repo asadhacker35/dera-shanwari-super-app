@@ -60,14 +60,14 @@ describe('Prompt 4 Addendum — Firestore rules parity & safe diff', () => {
       false,
       'direct customer orders create must be closed in proposed rules',
     );
-    assert.match(ordersBlock[0], /allow create: if isStaff\(\)/);
+    assert.match(ordersBlock[0], /allow create: if \(isAdmin\(\) \|\| isOperationalRole\(\) \|\| isWaiterRole\(\)\)/);
 
     // 2. orderCounters (server-only) and pushLog (server-only write, owner read)
     assert.match(proposed, /match \/orderCounters\/\{dateKey\} \{\s*allow read, write: if false;\s*\}/);
     assert.match(proposed, /match \/pushLog\/\{logId\} \{\s*allow get, list: if isOwner\(\);\s*allow write: if false;\s*\}/);
 
     // 3. publicOrderTracking create/update tightened to staff/server only
-    assert.match(proposed, /match \/publicOrderTracking\/\{orderId\} \{[\s\S]*?allow create, update: if isStaff\(\);/);
+    assert.match(proposed, /match \/publicOrderTracking\/\{orderId\} \{[\s\S]*?allow create: if isStaff\(\) && trackingHasNoSensitiveFields\(request\.resource\.data\);/);
 
     // 4. Owner allowed to delete order event history during wipe
     assert.match(proposed, /match \/events\/\{eventId\} \{[\s\S]*?allow delete: if isOwner\(\);/);

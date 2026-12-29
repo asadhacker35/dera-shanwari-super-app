@@ -63,16 +63,30 @@ export function compareDateDesc(a: unknown, b: unknown): number {
   return toSafeIsoString(b).localeCompare(toSafeIsoString(a));
 }
 
+// J10 perf: Intl.DateTimeFormat banana mehnga hai aur ye function har order
+// row par chalta tha. Formatter aik dafa banao, hamesha wahi istemal karo.
+const karachiDateKeyFmt = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Karachi',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+const karachiDateTimeFmt = new Intl.DateTimeFormat('en-PK', {
+  timeZone: 'Asia/Karachi',
+  dateStyle: 'medium',
+  timeStyle: 'short',
+});
+const karachiTimeOnlyFmt = new Intl.DateTimeFormat('en-PK', {
+  timeZone: 'Asia/Karachi',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
 export function getKarachiDateKey(input?: unknown): string {
   const date = input === undefined ? new Date() : toSafeDate(input);
   if (!date) return '';
   try {
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Karachi',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(date);
+    const parts = karachiDateKeyFmt.formatToParts(date);
     const y = parts.find((p) => p.type === 'year')?.value ?? '2026';
     const m = parts.find((p) => p.type === 'month')?.value ?? '01';
     const d = parts.find((p) => p.type === 'day')?.value ?? '01';
@@ -86,11 +100,7 @@ export function formatKarachiTime(input?: unknown): string {
   const d = toSafeDate(input);
   if (!d) return '—';
   try {
-    return new Intl.DateTimeFormat('en-PK', {
-      timeZone: 'Asia/Karachi',
-      dateStyle: 'medium',
-      timeStyle: 'short',
-    }).format(d);
+    return karachiDateTimeFmt.format(d);
   } catch {
     return '—';
   }
@@ -100,11 +110,7 @@ export function formatTimeOnly(input?: unknown): string {
   const d = toSafeDate(input);
   if (!d) return '—';
   try {
-    return new Intl.DateTimeFormat('en-PK', {
-      timeZone: 'Asia/Karachi',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(d);
+    return karachiTimeOnlyFmt.format(d);
   } catch {
     return '—';
   }

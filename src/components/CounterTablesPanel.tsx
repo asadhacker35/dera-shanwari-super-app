@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   AlertTriangle,
   CalendarClock,
@@ -13,6 +13,9 @@ import {
   Users,
   Wrench,
   X,
+  Check,
+  ArrowRightLeft,
+  Scissors,
 } from 'lucide-react';
 import {
   StaffEmptyState,
@@ -21,11 +24,13 @@ import {TableFloorPlan} from './tables/TableFloorPlan';
 import {Table3DRenderer} from './tables/Table3DRenderer';
 import {TableCustomizerModal} from './tables/TableCustomizerModal';
 import {clampSeatCount, resolveFloorTablePosition} from './tables/TableSeatLayout';
-import type {
-  AuthorizedStaffEmail,
-  DiningTable,
-  Floor,
-  OrderRecord,
+import {
+  getSelectableDishOptions,
+  type AuthorizedStaffEmail,
+  type DiningTable,
+  type Floor,
+  type MenuItem,
+  type OrderRecord,
 } from '../types';
 import {formatPkr} from '../lib/format';
 import {computeOrderPaymentSummary} from '../lib/paymentLedger';
@@ -46,6 +51,19 @@ import {sqlAddOrderEvent, sqlPatchOrder, sqlUpsertOrder} from '../lib/sqlOrdersC
 import {recordOpsError, formatActionableOpsError} from '../lib/opsDiagnostics';
 
 type BusyPaymentMethod = 'Cash' | 'EasyPaisa' | 'JazzCash';
+
+export interface CounterAddItemSelection {
+  itemId: string;
+  variantId?: string;
+  variantLabel?: string;
+  quantity: number;
+}
+
+export interface CounterPrintBillResult {
+  status: 'printed' | 'sent' | 'failed';
+  message?: string;
+  printId?: string;
+}
 type StatusFilterKey = 'all' | TableVisualStatus | 'not_served' | 'ready_to_serve' | 'served';
 
 interface CounterTablesPanelProps {
@@ -60,10 +78,21 @@ interface CounterTablesPanelProps {
   isOwner: boolean;
   actorEmail: string;
   operatorName: string;
+  menuItems: MenuItem[];
   onStartOrderForTable: (table: DiningTable) => void;
-  onAddItemsToTable: (table: DiningTable, order: OrderRecord) => void;
+  onAddItemsToTableOrder: (
+    table: DiningTable,
+    order: OrderRecord,
+    selections: CounterAddItemSelection[],
+    idempotencyKey: string,
+  ) => Promise<{totalPkr: number; addedCount: number}>;
   onSendCartToTable: (table: DiningTable) => Promise<void>;
   onPrintSlip: (order: OrderRecord, type: 'kitchen' | 'bill', duplicate?: boolean) => Promise<void>;
+  onPrintBill: (
+    table: DiningTable,
+    order: OrderRecord,
+    action?: 'print' | 'confirm_sent_printed' | 'sent_failed_retry',
+  ) => Promise<CounterPrintBillResult>;
   onSettleTable: (table: DiningTable, order: OrderRecord, method: BusyPaymentMethod, discountPkr: number) => Promise<void>;
   onBumpTable: (table: DiningTable, order: OrderRecord) => void;
   onMarkServed?: (table: DiningTable, order: OrderRecord) => Promise<void>;
@@ -91,12 +120,15 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
   staffRecord,
   isOwner,
   actorEmail,
+  menuItems,
   onStartOrderForTable,
-  onAddItemsToTable,
+  onAddItemsToTableOrder,
   onSendCartToTable,
   onPrintSlip,
+  onPrintBill,
   onSettleTable,
   onBumpTable,
+  onMarkServed,
   onTransferTable,
   onLocalTableUpdate,
   onCreateTable,
@@ -117,7 +149,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
   const [busyAction, setBusyAction] = useState(false);
 
   // Sheet sub-views
-  const [subMode, setSubMode] = useState<'main' | 'reserve' | 'clear_confirm' | 'transfer' | 'merge' | 'split' | 'move_item' | 'force_free' | 'meta'>('main');
+  const [subMode, setSubMode] = useState<'main' | 'add_item' | 'clear_confirm' | 'reserve' | 'transfer' | 'merge' | 'split' | 'move_item' | 'force_free' | 'meta'>('main');
   const [payMethod, setPayMethod] = useState<BusyPaymentMethod>('Cash');
   const [discountInput, setDiscountInput] = useState('');
   const [reserveName, setReserveName] = useState('');
@@ -137,6 +169,21 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
   const [createTableOpen, setCreateTableOpen] = useState(false);
   const [confirmDeleteMeta, setConfirmDeleteMeta] = useState(false);
   const [showOrphanPreview, setShowOrphanPreview] = useState(false);
+  const [showMoreActions, setShowMoreActions] = useState(false);
+  // ADD ITEM selection state: key = itemId or itemId__variantId
+  const [addCategory, setAddCategory] = useState('All Menu');
+  const [addSearch, setAddSearch] = useState('');
+  const [addSelections, setAddSelections] = useState<Record<string, CounterAddItemSelection>>({});
+  const [addBusy, setAddBusy] = useState(false);
+  const [addError, setAddError] = useState('');
+  const [addSuccess, setAddSuccess] = useState('');
+  const addIdempotencyKeyRef = useRef('');
+  const clearBusyRef = useRef(false);
+  const printBusyRef = useRef(false);
+  // PRINT BILL state per order+revision: printed/sent band, failed par hi retry
+  const [printStates, setPrintStates] = useState<
+    Record<string, {status: 'printing' | 'printed' | 'sent' | 'failed'; message?: string}>
+  >({});
 
   // 8-second Undo toast state for freeing orphan table
   const [undoOrphan, setUndoOrphan] = useState<{
@@ -250,6 +297,13 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
     setAckUnpaid(false);
     setConfirmDeleteMeta(false);
     setTargetTableId('');
+    setShowMoreActions(false);
+    setAddCategory('All Menu');
+    setAddSearch('');
+    setAddSelections({});
+    setAddError('');
+    setAddSuccess('');
+    addIdempotencyKeyRef.current = '';
   };
 
   const isMissingOrderError = (err: unknown): boolean => {
@@ -451,12 +505,189 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
     );
   };
 
+
+  // ---- ADD ITEM: asal menu se category, variant, quantity, multiple selection ----
+  const addMenuCategories = useMemo(() => {
+    const seen = new Set<string>();
+    const list = ['All Menu'];
+    for (const item of menuItems) {
+      if (item.available === false) continue;
+      const cat = String(item.categoryName || 'Specials').trim();
+      if (cat && !seen.has(cat)) {
+        seen.add(cat);
+        list.push(cat);
+      }
+    }
+    return list;
+  }, [menuItems]);
+
+  const addMenuFiltered = useMemo(() => {
+    const q = addSearch.trim().toLowerCase();
+    return menuItems.filter((item) => {
+      if (item.available === false) return false;
+      const cat = String(item.categoryName || 'Specials').trim();
+      if (addCategory !== 'All Menu' && cat !== addCategory) return false;
+      if (!q) return true;
+      return item.name.toLowerCase().includes(q) || cat.toLowerCase().includes(q);
+    });
+  }, [menuItems, addCategory, addSearch]);
+
+  // Display price hamesha asal menu item/variant se; bheja sirf itemId/variantId/quantity jata hai.
+  const addSelectionRows = useMemo(() => {
+    return Object.entries(addSelections)
+      .filter(([, sel]) => sel.quantity > 0)
+      .map(([key, sel]) => {
+        const item = menuItems.find((m) => m.id === sel.itemId) || null;
+        const opt = item
+          ? getSelectableDishOptions(item).find(
+              (o) => (o.variant?.id || o.key) === sel.variantId || o.label === sel.variantLabel,
+            )
+          : undefined;
+        const unitPricePkr = opt ? opt.pricePkr : item ? Math.max(0, Math.round(item.pricePkr || 0)) : 0;
+        return {
+          key,
+          sel,
+          name: item ? (sel.variantLabel ? `${item.name} (${sel.variantLabel})` : item.name) : sel.itemId,
+          unitPricePkr,
+          lineTotalPkr: unitPricePkr * sel.quantity,
+        };
+      });
+  }, [addSelections, menuItems]);
+
+  const addSelectedCount = addSelectionRows.reduce((sum, r) => sum + r.sel.quantity, 0);
+  const addSelectedTotalPkr = addSelectionRows.reduce((sum, r) => sum + r.lineTotalPkr, 0);
+
+  const setAddQty = (sel: Omit<CounterAddItemSelection, 'quantity'>, delta: number) => {
+    const key = sel.variantId ? `${sel.itemId}__${sel.variantId}` : sel.itemId;
+    setAddError('');
+    setAddSelections((prev) => {
+      const nextQty = Math.max(0, Math.min(99, (prev[key]?.quantity || 0) + delta));
+      const next = {...prev};
+      if (nextQty === 0) delete next[key];
+      else next[key] = {...sel, quantity: nextQty};
+      return next;
+    });
+  };
+
+  const handleConfirmAddItems = async (tbl: DiningTable, ord: OrderRecord) => {
+    if (addBusy || addSelectionRows.length === 0) return;
+    if (addSelectionRows.some((r) => r.unitPricePkr <= 0)) {
+      setAddError('An item has no clear menu price. Adding is stopped. Ask the Admin to fix the price.');
+      return;
+    }
+    if (!addIdempotencyKeyRef.current) {
+      addIdempotencyKeyRef.current = `counter_add_${ord.firestoreDocId || ord.id}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    }
+    setAddBusy(true);
+    setAddError('');
+    try {
+      const result = await onAddItemsToTableOrder(
+        tbl,
+        ord,
+        addSelectionRows.map((r) => r.sel),
+        addIdempotencyKeyRef.current,
+      );
+      setAddSelections({});
+      addIdempotencyKeyRef.current = '';
+      setAddSuccess(
+        `${result.addedCount} item ${getTableDisplayLabel(tbl)} ke purane order #${ord.orderNumber} mein add ho gaye. Naya total ${formatPkr(result.totalPkr)}.`,
+      );
+      setSubMode('main');
+    } catch (err) {
+      // Wahi idempotencyKey retry par bhi chalegi, duplicate add nahi hoga.
+      setAddError(err instanceof Error ? err.message : 'The item could not be added. Please try again.');
+    } finally {
+      setAddBusy(false);
+    }
+  };
+
+  // ---- PRINT BILL: claim backend se CounterApp mein hota hai, yahan double click aur haalat ----
+  const printStateKey = (ord: OrderRecord) =>
+    `${ord.firestoreDocId || ord.id}:${Math.max(1, Math.floor(Number(ord.orderRevision || 1)))}`;
+
+  const derivePrintStatus = (ord: OrderRecord): 'idle' | 'printing' | 'printed' | 'sent' | 'failed' => {
+    const local = printStates[printStateKey(ord)];
+    if (local) return local.status;
+    const rev = Math.max(1, Math.floor(Number(ord.orderRevision || 1)));
+    if ((ord.customerPrintCount || 0) > 0 && (ord.customerPrintedRevision || 0) >= rev) return 'printed';
+    return 'idle';
+  };
+
+  const handlePrintBill = async (tbl: DiningTable, ord: OrderRecord) => {
+    const status = derivePrintStatus(ord);
+    if (printBusyRef.current || status === 'printing' || status === 'printed' || status === 'sent') return;
+    printBusyRef.current = true;
+    const key = printStateKey(ord);
+    setPrintStates((prev) => ({...prev, [key]: {status: 'printing'}}));
+    try {
+      const result = await onPrintBill(tbl, ord);
+      setPrintStates((prev) => ({
+        ...prev,
+        [key]: {status: result.status, message: result.message},
+      }));
+      if (result.status === 'failed') {
+        pushToast('error', result.message || 'The bill could not be printed. Check the printer and retry.');
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'The bill could not be printed.';
+      setPrintStates((prev) => ({...prev, [key]: {status: 'failed', message}}));
+      pushToast('error', message);
+    } finally {
+      printBusyRef.current = false;
+    }
+  };
+
+  const handleSentPrintResolution = async (
+    tbl: DiningTable,
+    ord: OrderRecord,
+    action: 'confirm_sent_printed' | 'sent_failed_retry',
+  ) => {
+    if (printBusyRef.current) return;
+    printBusyRef.current = true;
+    const key = printStateKey(ord);
+    setPrintStates((prev) => ({...prev, [key]: {status: 'printing'}}));
+    try {
+      const result = await onPrintBill(tbl, ord, action);
+      setPrintStates((prev) => ({...prev, [key]: {status: result.status, message: result.message}}));
+      if (result.status === 'failed' && result.message) pushToast('error', result.message);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'The print result could not be confirmed.';
+      setPrintStates((prev) => ({...prev, [key]: {status: 'failed', message}}));
+      pushToast('error', message);
+    } finally {
+      printBusyRef.current = false;
+    }
+  };
+
+  // ---- CLEAR TABLE: confirmation ke baad, history delete nahi, sirf settle permission ----
+  const handleConfirmClearTable = async (tbl: DiningTable, ord: OrderRecord) => {
+    if (clearBusyRef.current || busyAction) return;
+    clearBusyRef.current = true;
+    const method = payMethod;
+    const disc = discountInput.trim() ? Math.max(0, Math.round(Number(discountInput) || 0)) : 0;
+    try {
+      await runAction('table_clear', async () => {
+        await onSettleTable(tbl, ord, method, disc);
+        setActiveTableId(null);
+        setSubMode('main');
+        setShowMoreActions(false);
+      });
+    } finally {
+      clearBusyRef.current = false;
+    }
+  };
+
   if (!open) return null;
 
-  const surfaceCls = isDark ? 'bg-[#0f172a] text-slate-100 border-slate-800' : 'bg-white text-slate-900 border-stone-200';
-  const cardCls = isDark ? 'bg-[#172033] border-slate-800' : 'bg-stone-50 border-stone-200';
-  const mutedCls = isDark ? 'text-slate-400' : 'text-slate-500';
-  const btnNeutral = isDark ? 'bg-slate-800 hover:bg-slate-700 text-slate-100 border-slate-700' : 'bg-stone-100 hover:bg-stone-200 text-slate-900 border-stone-300';
+  // Halka glass: blur sirf modal satah par, card/button translucent rang se, kamzor phone mehfooz.
+  const surfaceCls = isDark
+    ? 'bg-slate-900/85 backdrop-blur-md text-slate-100 border-white/15'
+    : 'bg-white/85 backdrop-blur-md text-slate-900 border-white/60';
+  const cardCls = isDark ? 'bg-white/[0.06] border-white/10' : 'bg-white/60 border-stone-200/80';
+  const mutedCls = isDark ? 'text-slate-300' : 'text-slate-600';
+  const btnNeutral = isDark
+    ? 'bg-white/[0.08] hover:bg-white/[0.14] text-slate-100 border-white/15'
+    : 'bg-white/60 hover:bg-white/85 text-slate-900 border-stone-300/80';
 
   const statusBadgeMeta = (st: TableVisualStatus) => {
     switch (st) {
@@ -494,7 +725,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
         className={`w-full max-w-[960px] max-h-[92vh] rounded-t-[24px] sm:rounded-[24px] border flex flex-col overflow-hidden shadow-2xl ${surfaceCls}`}
       >
         {/* Header */}
-        <div className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${isDark ? 'border-slate-800 bg-[#0b1120]' : 'border-stone-200 bg-stone-50'}`}>
+        <div className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${isDark ? 'border-white/10 bg-white/[0.04]' : 'border-stone-200/70 bg-white/50'}`}>
           <div className="min-w-0">
             <h3 className="text-base font-extrabold flex items-center gap-2 truncate">
               <span>Tables Manager</span>
@@ -754,7 +985,7 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
             className={`w-full max-w-[540px] max-h-[88vh] rounded-t-[24px] sm:rounded-[24px] border flex flex-col overflow-hidden shadow-2xl ${surfaceCls}`}
           >
             {/* Sheet Header */}
-            <div className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${isDark ? 'border-slate-800 bg-[#0b1120]' : 'border-stone-200 bg-stone-50'}`}>
+            <div className={`px-4 py-3 border-b flex items-center justify-between gap-2 ${isDark ? 'border-white/10 bg-white/[0.04]' : 'border-stone-200/70 bg-white/50'}`}>
               <div>
                 <div className="flex items-center gap-2">
                   <h4 className="text-base font-black">{getTableDisplayLabel(activeState.table)}</h4>
@@ -937,281 +1168,471 @@ export const CounterTablesPanel: React.FC<CounterTablesPanelProps> = ({
                 </div>
               )}
 
-              {subMode === 'main' && activeState.visualStatus === 'occupied' && activeState.activeOrder && (() => {
-                const activeOrd = activeState.activeOrder!;
-                const ordDocId = activeOrd.firestoreDocId || activeOrd.id;
-                const billSummary = computeOrderPaymentSummary(activeOrd);
-                const billPrinted = isOrderSlipPrinted({
-                  orderId: ordDocId,
-                  slipType: 'bill',
-                  orderRevision: activeOrd.orderRevision,
-                  customerPrintCount: activeOrd.customerPrintCount,
-                  customerPrintedRevision: activeOrd.customerPrintedRevision,
-                });
-                const needsRevisedBill = !billPrinted && hasRevisedOrderSincePrint({
-                  orderRevision: activeOrd.orderRevision,
-                  customerPrintedRevision: activeOrd.customerPrintedRevision,
-                  customerPrintCount: activeOrd.customerPrintCount,
-                });
-                const isPrintingThisBill = printingOrderId === ordDocId;
-                return (
-                  <div className="space-y-3" data-testid="occupied-table-simple-sheet">
-                    {/* Compact Bill Overview */}
-                    <div className={`p-3.5 rounded-xl border border-orange-500/60 flex items-center justify-between gap-3 ${cardCls}`}>
+              {subMode === 'main' && activeState.visualStatus === 'occupied' && activeState.activeOrder && (
+                <div className="space-y-3 text-[13px]">
+                  {addSuccess && (
+                    <div className="p-3 rounded-xl border border-emerald-500/50 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200 font-bold flex items-start gap-2">
+                      <CheckCircle2 className="w-5 h-5 shrink-0" />
+                      <span>{addSuccess}</span>
+                    </div>
+                  )}
+
+                  {/* Bill summary: total, paid, baqi */}
+                  <div className={`p-3.5 rounded-xl border border-orange-500/60 ${cardCls}`}>
+                    <div className="flex items-end justify-between gap-2">
                       <div>
-                        <div className={`text-[11px] font-bold ${mutedCls}`}>
-                          Order #{activeOrd.orderNumber} · {(activeOrd.items || []).reduce((sum, x) => sum + Number(x.quantity || 1), 0)} Items
-                        </div>
-                        <div className="text-xl font-black text-orange-500 dark:text-orange-400 tabular-nums">
-                          {formatPkr(activeOrd.totalPkr)}
+                        <div className={`text-[13px] font-bold ${mutedCls}`}>Current Bill</div>
+                        <div className="text-2xl font-black text-orange-600 dark:text-orange-400">
+                          {formatPkr(activeState.activeOrder.totalPkr)}
                         </div>
                       </div>
-                      <div className="text-right">
-                        <div className={`text-[11px] font-bold tabular-nums ${billSummary.remainingBalancePkr === 0 ? 'text-emerald-600 dark:text-emerald-400' : mutedCls}`}>
-                          {billSummary.remainingBalancePkr === 0 ? 'Paid in full' : `Due ${formatPkr(billSummary.remainingBalancePkr)}`}
+                      <div className="text-right text-[13px]">
+                        <div className={mutedCls}>
+                          Paid <strong className="text-emerald-600 dark:text-emerald-400">{formatPkr(activeState.activeOrder.paidPkr || 0)}</strong>
                         </div>
-                        <div className={`text-[11px] font-semibold mt-0.5 ${
-                          billPrinted
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : needsRevisedBill
-                              ? 'text-amber-600 dark:text-amber-300'
-                              : mutedCls
-                        }`}>
-                          {billPrinted ? 'Bill Printed' : needsRevisedBill ? 'Modified · Revised Bill Ready' : 'Bill Not Printed'}
+                        <div className={mutedCls}>
+                          Baqi{' '}
+                          <strong className="text-red-600 dark:text-red-400">
+                            {formatPkr(
+                              Math.max(
+                                0,
+                                activeState.activeOrder.remainingBalancePkr ??
+                                  activeState.activeOrder.totalPkr - (activeState.activeOrder.paidPkr || 0),
+                              ),
+                            )}
+                          </strong>
                         </div>
                       </div>
-                    </div>
-
-                    {/* Itemized Order Bill Preview */}
-                    <div className={`rounded-xl border p-3 space-y-2 max-h-48 overflow-y-auto ${cardCls}`}>
-                      {(activeOrd.items || []).map((it) => (
-                        <div key={it.lineId} className="flex items-center justify-between gap-2 text-xs">
-                          <span className="truncate">
-                            <strong className="tabular-nums">{it.quantity}x</strong> {it.name}
-                          </span>
-                          <span className="font-bold text-orange-500 dark:text-orange-400 shrink-0 tabular-nums">
-                            {formatPkr(it.lineTotalPkr)}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* Strictly 3 Primary Actions */}
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
-                      <button
-                        type="button"
-                        data-testid="table-action-add-item"
-                        onClick={() => {
-                          onAddItemsToTable(activeState.table, activeOrd);
-                          setActiveTableId(null);
-                          onClose();
-                        }}
-                        className="min-h-[48px] px-4 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-[0.98] transition-transform text-slate-950 font-black text-sm flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <Plus className="w-4 h-4" />
-                        <span>ADD ITEM</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        data-testid="table-action-clear-table"
-                        onClick={() => {
-                          if (!can('settle')) {
-                            pushToast('warning', 'Only Counter staff can clear occupied tables.');
-                            return;
-                          }
-                          setPayMethod('Cash');
-                          setDiscountInput(activeOrd.discountPkr ? String(activeOrd.discountPkr) : '');
-                          setSubMode('clear_confirm');
-                        }}
-                        className="min-h-[48px] px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] transition-transform text-white font-black text-sm flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>CLEAR TABLE</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        data-testid="table-action-print-bill"
-                        disabled={billPrinted || isPrintingThisBill || busyAction}
-                        onClick={() => void onPrintSlip(activeOrd, 'bill', false)}
-                        className="min-h-[48px] px-4 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 active:scale-[0.98] transition-transform text-white font-black text-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
-                      >
-                        <Printer className="w-4 h-4" />
-                        <span>
-                          {isPrintingThisBill
-                            ? 'PRINTING...'
-                            : billPrinted
-                              ? 'BILL PRINTED'
-                              : needsRevisedBill
-                                ? 'PRINT REVISED BILL'
-                                : 'PRINT BILL'}
-                        </span>
-                      </button>
                     </div>
                   </div>
-                );
-              })()}
+
+                  {/* Line items, sirf parhne ke liye */}
+                  <div className={`rounded-xl border p-3 space-y-1.5 max-h-44 overflow-y-auto text-[13px] ${cardCls}`}>
+                    {(activeState.activeOrder.items || []).map((it) => (
+                      <div key={it.lineId} className="flex items-center justify-between gap-2">
+                        <span className="truncate">
+                          <strong>{it.quantity}x</strong> {it.name}
+                          {it.isAddOn && <span className="ml-1 text-[11px] text-amber-600 dark:text-amber-400 font-bold">ADD-ON</span>}
+                        </span>
+                        <span className="font-bold text-orange-600 dark:text-orange-400 shrink-0">{formatPkr(it.lineTotalPkr)}</span>
+                      </div>
+                    ))}
+                    {(activeState.activeOrder.items || []).length === 0 && (
+                      <div className={mutedCls}>Is order mein abhi koi item nahi hai.</div>
+                    )}
+                  </div>
+
+                  <div data-testid="occupied-table-simple-sheet">{/* Teen primary action, is ke ilawa kuch nahi */}
+                  {(() => {
+                    const ord = activeState.activeOrder!;
+                    const pStatus = derivePrintStatus(ord);
+                    const pMessage = printStates[printStateKey(ord)]?.message;
+                    const canClear = can('settle');
+                    return (
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          data-testid="table-action-add-item"
+                          disabled={!can('add_items')}
+                          onClick={() => {
+                            setAddSuccess('');
+                            setAddError('');
+                            setSubMode('add_item');
+                          }}
+                          className="w-full min-h-[54px] rounded-xl bg-gradient-to-b from-orange-500/95 to-orange-600/95 border border-white/30 shadow-[0_10px_24px_-10px_rgba(234,88,12,0.65)] text-white font-black text-base flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          <Plus className="w-5 h-5" />
+                          <span>ADD ITEM</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="table-action-print-bill"
+                          disabled={pStatus === 'printing' || pStatus === 'printed' || pStatus === 'sent' || !can('print')}
+                          onClick={() => void handlePrintBill(activeState.table, ord)}
+                          className="w-full min-h-[54px] rounded-xl bg-slate-900/90 hover:bg-slate-800/90 dark:bg-white/90 dark:hover:bg-white border border-white/25 shadow-[0_10px_24px_-12px_rgba(15,23,42,0.7)] text-white dark:text-slate-900 font-black text-base flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed"
+                        >
+                          <Printer className="w-5 h-5" />
+                          <span>
+                            {pStatus === 'printed'
+                              ? 'BILL PRINTED'
+                              : pStatus === 'sent'
+                                ? 'BILL SENT TO PRINTER'
+                                : pStatus === 'printing'
+                                  ? 'PRINTING...'
+                                  : pStatus === 'failed'
+                                    ? 'RETRY PRINT'
+                                    : 'PRINT BILL'}
+                          </span>
+                        </button>
+                        {pStatus === 'failed' && pMessage && (
+                          <p className="text-[13px] font-bold text-red-600 dark:text-red-400">{pMessage}</p>
+                        )}
+                        {pStatus === 'sent' && (
+                          <div className="space-y-2">
+                            <p className={`text-[13px] ${mutedCls}`}>
+                              Bill printer ko bhej diya gaya hai. Kagaz nikla ya nahi, yahan confirm karein.
+                            </p>
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void handleSentPrintResolution(activeState.table, ord, 'confirm_sent_printed')}
+                                className="min-h-[48px] rounded-xl bg-emerald-600/90 backdrop-blur-sm border border-white/30 text-white font-black text-[13px] cursor-pointer"
+                              >
+                                PRINT HO GAYA
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleSentPrintResolution(activeState.table, ord, 'sent_failed_retry')}
+                                className="min-h-[48px] rounded-xl bg-red-500/10 backdrop-blur-sm border border-red-500/50 text-red-600 dark:text-red-400 font-black text-[13px] cursor-pointer"
+                              >
+                                PRINT NAHI HUA, RETRY
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="table-action-clear-table"
+                          disabled={!canClear}
+                          onClick={() => setSubMode('clear_confirm')}
+                          className="w-full min-h-[54px] rounded-xl bg-red-500/[0.08] border-2 border-red-500/70 text-red-600 dark:text-red-400 hover:bg-red-500/15 font-black text-base flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          <Trash2 className="w-5 h-5" />
+                          <span>CLEAR TABLE</span>
+                        </button>
+                        {!canClear && (
+                          <p className={`text-[13px] ${mutedCls}`}>
+                            Only Counter staff have permission to clear tables. Table clear karne ki Counter permission is account ko nahi hai.
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
+                  </div>
+
+                  {/* Baqi feature ghayab nahi, collapsed Admin actions ke peeche */}
+                  <button
+                    type="button"
+                    onClick={() => setShowMoreActions((v) => !v)}
+                    className={`w-full min-h-[44px] rounded-xl border text-[13px] font-bold flex items-center justify-center gap-1.5 cursor-pointer ${btnNeutral}`}
+                  >
+                    <span>{showMoreActions ? 'Hide Admin Actions' : 'Admin Actions'}</span>
+                  </button>
+
+                  {showMoreActions && (
+                    <div className="space-y-2 pt-1 text-[13px]">
+                      <div className={`p-3 rounded-xl border flex items-center justify-between ${cardCls}`}>
+                        <span className="font-bold flex items-center gap-1.5">
+                          <Users className="w-4 h-4" /> Guests
+                        </span>
+                        <span className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            aria-label="Kam guests"
+                            disabled={busyAction}
+                            onClick={() =>
+                              void runAction('table_update_guests', async () => {
+                                const next = Math.max(1, (activeState.table.guestCount || activeState.activeOrder?.guestCount || 2) - 1);
+                                await onLocalTableUpdate(activeState.table.id, {guestCount: next});
+                              })
+                            }
+                            className={`w-11 h-11 rounded-lg border flex items-center justify-center cursor-pointer ${btnNeutral}`}
+                          >
+                            <Minus className="w-4 h-4" />
+                          </button>
+                          <span className="font-black w-6 text-center">
+                            {activeState.table.guestCount || activeState.activeOrder.guestCount || 2}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Zyada guests"
+                            disabled={busyAction}
+                            onClick={() =>
+                              void runAction('table_update_guests', async () => {
+                                const next = Math.min(60, (activeState.table.guestCount || activeState.activeOrder?.guestCount || 2) + 1);
+                                await onLocalTableUpdate(activeState.table.id, {guestCount: next});
+                              })
+                            }
+                            className={`w-11 h-11 rounded-lg border flex items-center justify-center cursor-pointer ${btnNeutral}`}
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => void onPrintSlip(activeState.activeOrder!, 'kitchen', false)}
+                          className={`min-h-[44px] py-2 rounded-xl border font-bold flex items-center justify-center gap-1.5 cursor-pointer ${btnNeutral}`}
+                        >
+                          <Printer className="w-4 h-4" />
+                          <span>Kitchen KOT</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() =>
+                            void runAction('table_mark_served', async () => { await onMarkServed?.(activeState.table, activeState.activeOrder!); })
+                          }
+                          className={`min-h-[44px] py-2 rounded-xl border font-bold flex items-center justify-center gap-1.5 cursor-pointer ${btnNeutral}`}
+                        >
+                          <Check className="w-4 h-4 text-emerald-500" />
+                          <span>{activeState.activeOrder.isServed ? 'Served' : 'Mark Served'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSubMode('transfer')}
+                          className={`min-h-[44px] py-2 rounded-xl border font-bold flex items-center justify-center gap-1.5 cursor-pointer ${btnNeutral}`}
+                        >
+                          <ArrowRightLeft className="w-4 h-4" />
+                          <span>Transfer</span>
+                        </button>
+                        {can('split_bill') && (
+                          <button
+                            type="button"
+                            onClick={() => setSubMode('split')}
+                            className={`min-h-[44px] py-2 rounded-xl border font-bold flex items-center justify-center gap-1.5 cursor-pointer ${btnNeutral}`}
+                          >
+                            <Scissors className="w-4 h-4" />
+                            <span>Split Bill</span>
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onBumpTable(activeState.table, activeState.activeOrder!);
+                          setActiveTableId(null);
+                        }}
+                        className="w-full min-h-[44px] py-2 rounded-xl border border-red-500/40 text-red-600 dark:text-red-400 hover:bg-red-500/10 font-bold cursor-pointer"
+                      >
+                        Bump Table
+                      </button>
+                      {can('force_free') && (
+                        <button
+                          type="button"
+                          onClick={() => setSubMode('force_free')}
+                          className="w-full min-h-[44px] py-2 rounded-xl border border-red-500/40 text-red-600 dark:text-red-400 hover:bg-red-500/10 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                          <span>Force Free Table (Requires Reason)</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Sub-mode: ADD ITEM, asal menu se */}
+              {subMode === 'add_item' && activeState.activeOrder && (
+                <div className="space-y-3 text-[13px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <strong className="text-base">Add Item, {getTableDisplayLabel(activeState.table)}</strong>
+                    <span className={mutedCls}>Order #{activeState.activeOrder.orderNumber}</span>
+                  </div>
+                  <div className="relative">
+                    <Search className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 ${mutedCls}`} />
+                    <input
+                      type="text"
+                      value={addSearch}
+                      onChange={(e) => setAddSearch(e.target.value)}
+                      placeholder="Dish dhoondhen..."
+                      className={`w-full h-11 pl-9 pr-3 rounded-xl border text-base outline-none ${cardCls}`}
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                    {addMenuCategories.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setAddCategory(cat)}
+                        className={`min-h-[44px] px-3 rounded-xl text-[13px] font-bold border cursor-pointer shrink-0 ${
+                          addCategory === cat ? 'bg-orange-600 text-white border-orange-600' : btnNeutral
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="space-y-2 max-h-[42vh] overflow-y-auto pr-0.5">
+                    {addMenuFiltered.map((item) => {
+                      const options = getSelectableDishOptions(item);
+                      const rows =
+                        options.length > 0
+                          ? options.map((opt) => ({
+                              variantId: opt.variant?.id || opt.key,
+                              variantLabel: opt.label,
+                              pricePkr: opt.pricePkr,
+                            }))
+                          : [{variantId: undefined as string | undefined, variantLabel: undefined as string | undefined, pricePkr: Math.max(0, Math.round(item.pricePkr || 0))}];
+                      return (
+                        <div key={item.id} className={`rounded-xl border p-3 space-y-2 ${cardCls}`}>
+                          <div className="font-bold text-[14px]">{item.name}</div>
+                          {rows.map((row) => {
+                            const key = row.variantId ? `${item.id}__${row.variantId}` : item.id;
+                            const qty = addSelections[key]?.quantity || 0;
+                            return (
+                              <div key={key} className="flex items-center justify-between gap-2">
+                                <span className={mutedCls}>
+                                  {row.variantLabel ? `${row.variantLabel} · ` : ''}
+                                  <strong className="text-orange-600 dark:text-orange-400">{formatPkr(row.pricePkr)}</strong>
+                                </span>
+                                <span className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    aria-label={`Decrease ${item.name}`}
+                                    disabled={qty === 0 || addBusy}
+                                    onClick={() =>
+                                      setAddQty({itemId: item.id, variantId: row.variantId, variantLabel: row.variantLabel}, -1)
+                                    }
+                                    className={`w-11 h-11 rounded-lg border flex items-center justify-center cursor-pointer disabled:opacity-40 ${btnNeutral}`}
+                                  >
+                                    <Minus className="w-4 h-4" />
+                                  </button>
+                                  <span className="font-black w-6 text-center">{qty}</span>
+                                  <button
+                                    type="button"
+                                    aria-label={`Add ${item.name}`}
+                                    disabled={addBusy}
+                                    onClick={() =>
+                                      setAddQty({itemId: item.id, variantId: row.variantId, variantLabel: row.variantLabel}, 1)
+                                    }
+                                    className="w-11 h-11 rounded-lg bg-orange-600 text-white flex items-center justify-center cursor-pointer disabled:opacity-40"
+                                  >
+                                    <Plus className="w-4 h-4" />
+                                  </button>
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
+                    {addMenuFiltered.length === 0 && (
+                      <p className={mutedCls}>Is category ya search mein koi dish nahi mili.</p>
+                    )}
+                  </div>
+
+                  {addSelectionRows.length > 0 && (
+                    <div className={`rounded-xl border border-orange-500/50 p-3 space-y-1 ${cardCls}`}>
+                      {addSelectionRows.map((r) => (
+                        <div key={r.key} className="flex justify-between gap-2">
+                          <span className="truncate">
+                            <strong>{r.sel.quantity}x</strong> {r.name}
+                          </span>
+                          <strong className="shrink-0">{formatPkr(r.lineTotalPkr)}</strong>
+                        </div>
+                      ))}
+                      <div className="flex justify-between gap-2 pt-1 border-t border-orange-500/30 font-black">
+                        <span>Add total</span>
+                        <span>{formatPkr(addSelectedTotalPkr)}</span>
+                      </div>
+                      <div className="flex justify-between gap-2 font-bold">
+                        <span>Naya bill total (andaza, asal server se)</span>
+                        <span className="text-orange-600 dark:text-orange-400">
+                          {formatPkr(activeState.activeOrder.totalPkr + addSelectedTotalPkr)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                  {addError && <p className="font-bold text-red-600 dark:text-red-400">{addError}</p>}
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={addBusy}
+                      onClick={() => setSubMode('main')}
+                      className={`flex-1 min-h-[52px] rounded-xl border font-bold cursor-pointer disabled:opacity-50 ${btnNeutral}`}
+                    >
+                      Wapas
+                    </button>
+                    <button
+                      type="button"
+                      disabled={addBusy || addSelectedCount === 0}
+                      onClick={() => void handleConfirmAddItems(activeState.table, activeState.activeOrder!)}
+                      className="flex-[2] min-h-[52px] rounded-xl bg-orange-600 hover:bg-orange-500 text-white font-black cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {addBusy
+                        ? 'ADDING...'
+                        : `CONFIRM ADD (${addSelectedCount} item, ${formatPkr(addSelectedTotalPkr)})`}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Sub-mode: Clear Table Confirmation Dialog */}
               {subMode === 'clear_confirm' && activeState.activeOrder && (() => {
-                const targetTbl = activeState.table;
-                const targetOrd = activeState.activeOrder!;
+                const ord = activeState.activeOrder;
                 const disc = discountInput.trim() ? Math.max(0, Math.round(Number(discountInput) || 0)) : 0;
-                const discountedTotal = Math.max(
+                const effectiveTotal = Math.max(
                   0,
-                  (targetOrd.subtotalPkr || 0) -
-                    disc +
-                    (targetOrd.taxPkr || 0) +
-                    (targetOrd.deliveryFeePkr || 0) +
-                    (targetOrd.extraChargesPkr || 0),
+                  (ord.subtotalPkr || 0) - disc + (ord.taxPkr || 0) + (ord.deliveryFeePkr || 0) + (ord.extraChargesPkr || 0),
                 );
-                const previewSummary = computeOrderPaymentSummary({
-                  ...targetOrd,
-                  totalPkr: discountedTotal,
-                });
-                const isBalanceCleared = previewSummary.remainingBalancePkr === 0;
-                const executeClearTable = () => {
-                  if (!can('settle')) {
-                    pushToast('error', 'Only Counter staff have permission to clear tables.');
-                    return;
-                  }
-                  const prevSnapshot: Partial<DiningTable> = {
-                    status: targetTbl.status,
-                    activeOrderId: targetTbl.activeOrderId,
-                    guestCount: targetTbl.guestCount,
-                    occupiedSince: targetTbl.occupiedSince,
-                    serverName: targetTbl.serverName,
-                    updatedAt: targetTbl.updatedAt,
-                  };
-                  const clearedPatch: Partial<DiningTable> = {
-                    status: 'free',
-                    guestCount: 0,
-                    activeOrderId: '',
-                    occupiedSince: '',
-                    serverName: '',
-                    updatedAt: new Date().toISOString(),
-                  };
-
-                  onPatchLocalTables?.([{tableId: targetTbl.id, patch: clearedPatch}]);
-                  setActiveTableId(null);
-                  setSubMode('main');
-
-                  void onSettleTable(targetTbl, targetOrd, payMethod, disc).catch((err) => {
-                    if (isMissingOrderError(err)) {
-                      pushToast('info', `${getTableDisplayLabel(targetTbl)} cleared — linked order was already closed.`);
-                      return;
-                    }
-                    onPatchLocalTables?.([{tableId: targetTbl.id, patch: prevSnapshot}]);
-                    recordOpsError('table_settle', err);
-                    pushToast('error', formatActionableOpsError('table_settle', err));
-                  });
-                };
-
+                const baqi = Math.max(0, effectiveTotal - (ord.paidPkr || 0));
                 return (
-                  <div className="space-y-3" data-testid="clear-table-confirm-dialog">
-                    <div className="p-3.5 rounded-xl border border-amber-500/50 bg-amber-500/12 text-amber-950 dark:text-amber-100 space-y-1">
-                      <div className="font-extrabold flex items-center gap-1.5 text-sm">
-                        <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                        <span>Clear {getTableDisplayLabel(targetTbl)}?</span>
-                      </div>
-                      <p className="text-xs leading-relaxed opacity-90">
-                        Clearing this table removes the active order (#{targetOrd.orderNumber}) from the table and makes it available for a new customer. Historical orders and Admin financial records are preserved.
-                      </p>
+                  <div data-testid="clear-table-confirm-dialog" className="space-y-3 text-[13px]">
+                    <strong className="text-base">Clear Table, {getTableDisplayLabel(activeState.table)}?</strong>
+                    <div className={`rounded-xl border p-3.5 space-y-1.5 ${cardCls}`}>
+                      <div className="flex justify-between"><span className={mutedCls}>Bill total</span><strong>{formatPkr(effectiveTotal)}</strong></div>
+                      <div className="flex justify-between"><span className={mutedCls}>Paid</span><strong className="text-emerald-600 dark:text-emerald-400">{formatPkr(ord.paidPkr || 0)}</strong></div>
+                      <div className="flex justify-between text-[15px]"><span className="font-bold">Baqi lena hai</span><strong className="text-red-600 dark:text-red-400">{formatPkr(baqi)}</strong></div>
                     </div>
-
-                    <div className={`p-3 rounded-xl border space-y-1.5 ${cardCls}`}>
-                      <div className="flex items-center justify-between text-xs">
-                        <span className={mutedCls}>Order Status</span>
-                        <span className="font-bold uppercase">{String(targetOrd.status || 'preparing')}</span>
+                    {baqi > 0 && (
+                      <div className="grid grid-cols-3 gap-2">
+                        {(['Cash', 'EasyPaisa', 'JazzCash'] as BusyPaymentMethod[]).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setPayMethod(m)}
+                            className={`min-h-[48px] rounded-xl border font-bold cursor-pointer ${
+                              payMethod === m ? 'bg-orange-600 border-orange-600 text-white' : btnNeutral
+                            }`}
+                          >
+                            {m}
+                          </button>
+                        ))}
                       </div>
-                      <div className="flex items-center justify-between text-xs">
-                        <span className={mutedCls}>Total Bill</span>
-                        <span className="font-extrabold tabular-nums">{formatPkr(discountedTotal)}</span>
-                      </div>
-                      <div className="flex items-center justify-between text-xs">
-                        <span className={mutedCls}>Remaining Balance</span>
-                        <span className={`font-black tabular-nums ${isBalanceCleared ? 'text-emerald-600 dark:text-emerald-400' : 'text-orange-500 dark:text-orange-400'}`}>
-                          {formatPkr(previewSummary.remainingBalancePkr)}
-                        </span>
-                      </div>
-                    </div>
-
-                    {!can('settle') ? (
-                      <div className="p-3 rounded-xl border border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300 text-xs font-bold">
-                        Only Counter staff with settlement permission can free occupied tables.
-                      </div>
-                    ) : !isBalanceCleared ? (
-                      <div className="space-y-2">
-                        <div className={`text-[11px] font-bold ${mutedCls}`}>Collect balance before clearing:</div>
-                        <div className="grid grid-cols-3 gap-1.5">
-                          {(['Cash', 'EasyPaisa', 'JazzCash'] as BusyPaymentMethod[]).map((m) => (
-                            <button
-                              key={m}
-                              type="button"
-                              onClick={() => setPayMethod(m)}
-                              className={`py-2 rounded-xl border font-bold cursor-pointer ${
-                                payMethod === m ? 'bg-orange-500 border-orange-500 text-white' : btnNeutral
-                              }`}
-                            >
-                              {m}
-                            </button>
-                          ))}
-                        </div>
-                        {can('discount') && (
-                          <input
-                            type="number"
-                            min={0}
-                            value={discountInput}
-                            onChange={(e) => setDiscountInput(e.target.value)}
-                            placeholder="Discount PKR (optional)"
-                            className={`w-full h-9 px-3 rounded-xl border text-xs outline-none ${cardCls}`}
-                          />
-                        )}
-                      </div>
-                    ) : null}
-
-                    <div className="flex flex-col gap-2 pt-1">
-                      {can('settle') && (
-                        <button
-                          type="button"
-                          data-testid="confirm-clear-table-btn"
-                          disabled={busyAction}
-                          onClick={executeClearTable}
-                          className="w-full min-h-[46px] py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm cursor-pointer disabled:opacity-50"
-                        >
-                          {isBalanceCleared
-                            ? 'Confirm Clear Table'
-                            : `Settle (${payMethod} ${formatPkr(previewSummary.remainingBalancePkr)}) & Clear Table`}
-                        </button>
-                      )}
-                      {can('settle') && !isBalanceCleared && (
-                        <button
-                          type="button"
-                          data-testid="cancel-and-clear-table-btn"
-                          disabled={busyAction}
-                          onClick={() => {
-                            onBumpTable(targetTbl, targetOrd);
-                            setActiveTableId(null);
-                            setSubMode('main');
-                          }}
-                          className="w-full py-2.5 rounded-xl border border-red-500/45 text-red-700 dark:text-red-300 hover:bg-red-500/10 font-bold cursor-pointer"
-                        >
-                          Cancel Order &amp; Clear Table
-                        </button>
-                      )}
+                    )}
+                    {can('discount') && (
+                      <input
+                        type="number"
+                        min={0}
+                        value={discountInput}
+                        onChange={(e) => setDiscountInput(e.target.value)}
+                        placeholder="Discount PKR (optional)"
+                        className={`w-full h-12 px-3 rounded-xl border text-base outline-none ${cardCls}`}
+                      />
+                    )}
+                    <p className={mutedCls}>
+                      {baqi > 0
+                        ? `Collect ${formatPkr(baqi)} by ${payMethod} and the table will be freed. `
+                        : 'No balance is due. The table will be freed. '}
+                      Historical orders and Admin financial records are preserved. Order ki history aur paisa record delete nahi hoga.
+                    </p>
+                    <div className="flex gap-2">
                       <button
                         type="button"
+                        data-testid="cancel-and-clear-table-btn"
+                        disabled={busyAction}
                         onClick={() => setSubMode('main')}
-                        className={`w-full py-2.5 rounded-xl border font-bold cursor-pointer ${btnNeutral}`}
+                        className={`flex-1 min-h-[52px] rounded-xl border font-bold cursor-pointer disabled:opacity-50 ${btnNeutral}`}
                       >
-                        Back
+                        Wapas
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="confirm-clear-table-btn"
+                        disabled={busyAction || !can('settle')}
+                        onClick={() => void handleConfirmClearTable(activeState.table, ord)}
+                        className="flex-[2] min-h-[52px] rounded-xl bg-red-600 hover:bg-red-500 text-white font-black cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {busyAction ? 'CLEARING...' : 'CONFIRM CLEAR TABLE'}
                       </button>
                     </div>
                   </div>
                 );
               })()}
-
               {/* Sub-mode: Reserve */}
               {subMode === 'reserve' && (
                 <div className="space-y-2.5">

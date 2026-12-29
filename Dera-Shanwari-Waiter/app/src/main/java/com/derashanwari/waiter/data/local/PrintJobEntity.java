@@ -25,7 +25,7 @@ public class PrintJobEntity {
     public String localOrderId;
     public String serverOrderId;
     public String orderNumber;
-    public String documentType; // kitchen_ticket | kitchen_addon_ticket | updated_order_ticket | table_bill | duplicate_ticket
+    public String documentType; // kitchen_ticket | kitchen_addon_ticket | updated_order_ticket | duplicate_ticket (table bill Waiter par hai hi nahi)
     public String paperWidth;   // 58mm | 80mm
     public String plainText;
     public String escPosBase64;

@@ -25,9 +25,24 @@ import {
   WifiOff,
   XCircle,
 } from 'lucide-react';
-import {auth} from '../firebase';
-import {useAdminData} from '../context/AdminDataContext';
+import {auth, db} from '../firebase';
+import {doc, onSnapshot, runTransaction} from 'firebase/firestore';
 import {
+  canAccessInventoryRecords,
+  isOrderAlreadyDeducted,
+  isOrderAlreadyReversed,
+  mergeRecipeTraining,
+  planCancelledOrderRecipeReversal,
+  planOrderRecipeDeduction,
+  type InventoryAddLine,
+  type MenuRecipe,
+  type MenuRecipesMapDoc,
+} from '../lib/inventoryRecipeEngine';
+import type {StockMovement} from '../types';
+import {useAdminData} from '../context/AdminDataContext';
+import {aiReplyLanguageInstruction, readStoredLanguage} from '../lib/i18n';
+import {
+  answerAdminDailyQuestion,
   answerRestaurantQuestionLocally,
   classifyRiderLiveStatuses,
   CommandIdempotencyGuard,
@@ -105,20 +120,23 @@ interface AiChatMessage {
 type AiSubScreen = 'chat' | 'live' | 'verify_payment' | 'commands' | 'reports' | 'audit' | 'settings';
 
 const DEFAULT_OWNER_INSTRUCTIONS =
-  'Always reply concisely in the operator language (Urdu, Roman Urdu, or English). You have full live access to restaurant visitors, sales, staff access, orders, riders, customers, expenses, tables, and menu. Always require confirmation before granting/removing access or deleting any record.';
+  'Reply concisely only in English or Urdu script, matching the selected app language. Never reply in Roman Urdu. You have full live access to restaurant visitors, sales, staff access, orders, riders, customers, expenses, tables, and menu. Always require confirmation before granting/removing access or deleting any record.';
 
 const EXAMPLE_COMMANDS = [
-  'Opening time hai daraz cash 5000 add karo.',
-  'Aaj kitne log visit kiye aur total orders kitne hain?',
-  'ali@gmail.com ko counter aur rider ka access de do.',
-  'Staff member ali@gmail.com ka access remove kar do.',
-  'Table 2 par 3 bande hain, 1 zinger burger laga do aur kitchen parchi print kar do.',
-  'Kaun sa rider abhi free hai aur kaun delivery par gaya hua hai?',
-  'Pending EasyPaisa aur JazzCash payments dikhao.',
-  'Gas bill 3500 expense add kar do.',
-  'Aaj ki total sale kitni hui? Daily PDF report bana do.',
-  'Order #1024 ka record delete kar do.',
-  'Saare purane expenses delete kar do.',
+  'Add 5000 opening cash to the drawer.',
+  'How many visitors and total orders today?',
+  'Give ali@gmail.com counter and rider access.',
+  'Remove access for staff member ali@gmail.com.',
+  'Table 2 has 3 guests. Add 1 zinger burger and print the kitchen ticket.',
+  'Which rider is free and which rider is out on delivery?',
+  'Show pending EasyPaisa and JazzCash payments.',
+  'Add a gas bill expense of 3500.',
+  'What is today total sale? Make the daily PDF report.',
+  'Delete the record for order #1024.',
+  'Delete all old expenses.',
+  'Chicken Pizza uses 200 gram cheese and 50 ml ketchup. Remember this recipe.',
+  'Add 5 kilo cheese to inventory.',
+  'Show the daily low-stock purchase list.',
 ];
 
 export const AiAgentView: React.FC = () => {
@@ -207,8 +225,8 @@ export const AiAgentView: React.FC = () => {
   }, [serialPrinterConnected, serialPrinterName, bridgeOnline]);
 
   const storagePort = useMemo(
-    () =>
-      createFirestoreAgentStorage({
+    () => ({
+      ...createFirestoreAgentStorage({
         printerStatus,
         ordersSnapshot: orders,
         authorizedEmailsSnapshot: authorizedEmails,
@@ -227,6 +245,85 @@ export const AiAgentView: React.FC = () => {
         executeDirectPrint,
         printOrderReceipts,
       }),
+      // Recipe training save: maujooda menuRecipes doc transaction mein
+      // parh kar merge, purani recipe overwrite nahi hoti.
+      saveMenuRecipeTx: async ({
+        dish,
+        lines,
+        actorEmail,
+      }: {
+        dish: {id: string; name: string};
+        lines: MenuRecipe['ingredients'];
+        actorEmail: string;
+      }) => {
+        try {
+          const nowIso = new Date().toISOString();
+          const recipe = await runTransaction(db, async (tx) => {
+            const ref = doc(db, 'restaurantSettings', 'menuRecipes');
+            const snap = await tx.get(ref);
+            const data = (snap.exists() ? snap.data() : {}) as Partial<MenuRecipesMapDoc>;
+            const recipes = data.recipes && typeof data.recipes === 'object' ? data.recipes : {};
+            const merged = mergeRecipeTraining(recipes[dish.id], dish, lines, actorEmail, nowIso);
+            tx.set(ref, {
+              recipes: {...recipes, [dish.id]: merged},
+              updatedAt: nowIso,
+              updatedBy: actorEmail,
+            });
+            return merged;
+          });
+          return {ok: true, recipe};
+        } catch (err) {
+          return {ok: false, error: err instanceof Error ? err.message : 'The recipe could not be saved.'};
+        }
+      },
+      // Inventory add: movement ID pehle se ho to duplicate, stock fresh
+      // parh kar delta lagta hai, purana snapshot overwrite nahi karta.
+      addInventoryStockTx: async ({
+        lines,
+        movements,
+        actorEmail,
+      }: {
+        lines: InventoryAddLine[];
+        movements: StockMovement[];
+        actorEmail: string;
+      }) => {
+        try {
+          const nowIso = new Date().toISOString();
+          let duplicate = false;
+          await runTransaction(db, async (tx) => {
+            const movementRefs = movements.map((m) => doc(db, 'stockMovements', m.id));
+            const movementSnaps = await Promise.all(movementRefs.map((r) => tx.get(r)));
+            if (movementSnaps.some((snap) => snap.exists())) {
+              duplicate = true;
+              return;
+            }
+            const deltaByItem = new Map<string, number>();
+            for (const l of lines) {
+              deltaByItem.set(l.inventoryItemId, (deltaByItem.get(l.inventoryItemId) || 0) + l.deltaInStockUnit);
+            }
+            const itemIds = Array.from(deltaByItem.keys());
+            const itemRefs = itemIds.map((id) => doc(db, 'inventoryItems', id));
+            const itemSnaps = await Promise.all(itemRefs.map((r) => tx.get(r)));
+            for (let i = 0; i < itemIds.length; i += 1) {
+              if (!itemSnaps[i].exists()) {
+                throw new Error('The inventory item no longer exists, so nothing was added.');
+              }
+              const current = Number((itemSnaps[i].data() as {currentStock?: number}).currentStock) || 0;
+              tx.update(itemRefs[i], {
+                currentStock: Number((current + (deltaByItem.get(itemIds[i]) || 0)).toFixed(3)),
+                updatedAt: nowIso,
+              });
+            }
+            for (let i = 0; i < movements.length; i += 1) {
+              tx.set(movementRefs[i], {...(movements[i] as unknown as Record<string, unknown>), actorEmail});
+            }
+          });
+          return {ok: true, duplicate};
+        } catch (err) {
+          return {ok: false, error: err instanceof Error ? err.message : 'The inventory could not be added.'};
+        }
+      },
+    }),
     [
       printerStatus,
       orders,
@@ -247,6 +344,103 @@ export const AiAgentView: React.FC = () => {
       printOrderReceipts,
     ],
   );
+
+  // Recipe minus automatic: order tayyar/complete ho to recipe quantity
+  // inventory se aik dafa minus, cancel ho to aik dafa wapas. Sirf Admin
+  // screen par chalta hai, Counter/Waiter ko record nahi milta. Unique
+  // order ID marker aur deterministic movement ID duplicate rokta hai.
+  const recipeAutoRef = useRef<Set<string>>(new Set());
+  const [menuRecipes, setMenuRecipes] = useState<Record<string, MenuRecipe>>({});
+  useEffect(() => {
+    if (!canAccessInventoryRecords(effectiveRole, isOwner)) return;
+    return onSnapshot(
+      doc(db, 'restaurantSettings', 'menuRecipes'),
+      (snap) => {
+        const data = (snap.exists() ? snap.data() : {}) as Partial<MenuRecipesMapDoc>;
+        if (data.recipes && typeof data.recipes === 'object') setMenuRecipes(data.recipes);
+      },
+      () => {},
+    );
+  }, [effectiveRole, isOwner]);
+
+  useEffect(() => {
+    if (!canAccessInventoryRecords(effectiveRole, isOwner)) return;
+    if (Object.keys(menuRecipes).length === 0 || inventoryItems.length === 0) return;
+    const actorEmail = user?.email || adminProfile?.email || 'admin';
+    const nowIso = new Date().toISOString();
+    const candidates = orders
+      .filter((o) => {
+        const st = String(o.status || '').toLowerCase();
+        if (!['ready', 'dispatched', 'delivered', 'completed', 'cancelled', 'rejected'].includes(st)) return false;
+        // Pehle se minus/wapas ho chuka order slot na khaye, warna 30 se
+        // zyada order walay din purana actionable order reh jata tha.
+        if (st === 'cancelled' || st === 'rejected') {
+          return isOrderAlreadyDeducted(o.id, stockMovements) && !isOrderAlreadyReversed(o.id, stockMovements);
+        }
+        return !isOrderAlreadyDeducted(o.id, stockMovements);
+      })
+      .slice(0, 30);
+    for (const order of candidates) {
+      const key = `${order.id}:${order.status}`;
+      if (recipeAutoRef.current.has(key)) continue;
+      const status = String(order.status || '').toLowerCase();
+      const plan =
+        status === 'cancelled' || status === 'rejected'
+          ? planCancelledOrderRecipeReversal({
+              order,
+              inventoryItems,
+              stockMovements,
+              actorEmail,
+              nowIso,
+            })
+          : planOrderRecipeDeduction({
+              order,
+              recipes: menuRecipes,
+              inventoryItems,
+              stockMovements,
+              actorEmail,
+              nowIso,
+            });
+      if (plan.movements.length === 0) {
+        // Recipe abhi train nahi, unit galat, ya reversal ka deduction
+        // snapshot abhi nahi aaya: key band na karo, data badle to dobara
+        // koshish hogi. Sirf duplicate pakka band hai.
+        if (plan.status === 'duplicate_blocked') recipeAutoRef.current.add(key);
+        continue;
+      }
+      recipeAutoRef.current.add(key);
+      void (async () => {
+        try {
+          await runTransaction(db, async (tx) => {
+            const movementRefs = plan.movements.map((m) => doc(db, 'stockMovements', m.id));
+            const movementSnaps = await Promise.all(movementRefs.map((r) => tx.get(r)));
+            if (movementSnaps.some((snap) => snap.exists())) {
+              throw new Error('Recipe movement already exists.');
+            }
+            const itemRefs = plan.movements.map((m) => doc(db, 'inventoryItems', m.inventoryItemId));
+            const itemSnaps = await Promise.all(itemRefs.map((r) => tx.get(r)));
+            for (let i = 0; i < plan.movements.length; i += 1) {
+              if (!itemSnaps[i].exists()) {
+                throw new Error('Inventory item missing, recipe stock not changed.');
+              }
+              const current =
+                Number((itemSnaps[i].data() as {currentStock?: number}).currentStock) || 0;
+              tx.update(itemRefs[i], {
+                currentStock: Number((current + plan.movements[i].quantityDelta).toFixed(3)),
+                updatedAt: nowIso,
+              });
+              tx.set(
+                movementRefs[i],
+                plan.movements[i] as unknown as Record<string, unknown>,
+              );
+            }
+          });
+        } catch {
+          recipeAutoRef.current.delete(key);
+        }
+      })();
+    }
+  }, [orders, menuRecipes, inventoryItems, stockMovements, effectiveRole, isOwner, user, adminProfile]);
 
   const todayKey = getKarachiDateKey();
   const weekCutoffKey = useMemo(
@@ -666,6 +860,7 @@ export const AiAgentView: React.FC = () => {
         authorizedEmails,
         customers,
         settings,
+        inventoryItems,
       });
 
       const readyPlan: AgentPlan =
@@ -779,7 +974,31 @@ export const AiAgentView: React.FC = () => {
     setMessages((prev) => [...prev, {id: userMsgId, role: 'user', text: prompt}]);
     setLoading(true);
 
-    const localParsedAction = parseLocalPosCommand(prompt, menuItems, tables, orders);
+    const dailyAnswer = answerAdminDailyQuestion({
+      prompt,
+      role: effectiveRole,
+      isOwner,
+      orders,
+      inventoryItems,
+      todayKey,
+    });
+    if (dailyAnswer) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `msg_${Date.now()}_daily`,
+          role: 'model',
+          text: dailyAnswer.text,
+          interpretedIntent: `Admin daily (${dailyAnswer.kind}, local hisaab)`,
+        },
+      ]);
+      speakReply(dailyAnswer.text);
+      setLoading(false);
+      setTimeout(() => chatEndRef.current?.scrollIntoView({behavior: 'smooth'}), 80);
+      return;
+    }
+
+    const localParsedAction = parseLocalPosCommand(prompt, menuItems, tables, orders, inventoryItems);
 
     try {
       let aiReply = '';
@@ -837,8 +1056,9 @@ export const AiAgentView: React.FC = () => {
                       unitPkr: li.unitPricePkr,
                       lineTotalPkr: li.lineTotalPkr,
                     })),
-                    totalPkr: activeOrder.totalPkr,
-                    paymentStatus: activeOrder.paymentStatus,
+                    ...(roleCaps.canViewSalesAndReports
+                      ? {totalPkr: activeOrder.totalPkr, paymentStatus: activeOrder.paymentStatus}
+                      : {}),
                   }
                 : null,
             };
@@ -884,8 +1104,6 @@ export const AiAgentView: React.FC = () => {
             riders: riderStatuses.map((rs) => ({
               id: rs.rider.id,
               name: rs.rider.name,
-              phone: rs.rider.phone,
-              email: rs.rider.email || null,
               status: rs.rider.status,
               liveState: rs.state,
               liveStateLabel: rs.stateLabel,
@@ -895,7 +1113,6 @@ export const AiAgentView: React.FC = () => {
             waiters: waiters.slice(0, 30).map((w) => ({
               id: w.id,
               name: w.name,
-              email: w.email || null,
               status: w.status,
             })),
             riderAssignmentsSummary: {
@@ -909,10 +1126,8 @@ export const AiAgentView: React.FC = () => {
               id: o.id,
               orderNumber: o.orderNumber,
               paymentMethod: o.paymentMethod,
-              totalPkr: o.totalPkr,
-              tid: o.transactionId || null,
+              ...(roleCaps.canViewSalesAndReports ? {totalPkr: o.totalPkr} : {}),
               hasProof: Boolean(o.paymentProofDataUrl),
-              customerName: o.customerName,
             })),
             activeQueue: orders
               .filter((o) => ['new', 'pending', 'accepted', 'preparing', 'ready', 'dispatched'].includes(o.status))
@@ -925,8 +1140,9 @@ export const AiAgentView: React.FC = () => {
                 tableLabel: o.tableLabel,
                 riderId: o.riderId || null,
                 riderName: o.riderName || null,
-                totalPkr: o.totalPkr,
-                paymentStatus: o.paymentStatus,
+                ...(roleCaps.canViewSalesAndReports
+                  ? {totalPkr: o.totalPkr, paymentStatus: o.paymentStatus}
+                  : {}),
                 itemsSummary: o.items.map((i) => `${i.quantity}x ${i.name}`).join(', '),
                 createdAt: formatKarachiTime(o.createdAt),
               })),
@@ -936,18 +1152,15 @@ export const AiAgentView: React.FC = () => {
               orderType: o.orderType,
               status: o.status,
               tableLabel: o.tableLabel || null,
-              customerName: o.customerName,
-              customerPhone: o.customerPhone || null,
               riderName: o.riderName || null,
-              totalPkr: o.totalPkr,
-              paymentStatus: o.paymentStatus,
-              paymentMethod: o.paymentMethod,
+              ...(roleCaps.canViewSalesAndReports
+                ? {totalPkr: o.totalPkr, paymentStatus: o.paymentStatus, paymentMethod: o.paymentMethod}
+                : {}),
               dateKey: getKarachiDateKey(o.createdAt ?? ''),
             })),
             ...(roleCaps.canViewSalesAndReports
               ? {
                   authorizedEmails: authorizedEmails.slice(0, 50).map((acc) => ({
-                    email: acc.email,
                     name: acc.name,
                     role: acc.role,
                     roles: acc.roles || [acc.role],
@@ -956,8 +1169,6 @@ export const AiAgentView: React.FC = () => {
                   })),
                   customers: customers.slice(0, 40).map((c) => ({
                     id: c.id,
-                    name: c.name,
-                    phone: c.phone,
                     totalOrders: c.totalOrders,
                     khataBalancePkr: c.khataBalancePkr || 0,
                     websiteLoggedIn: Boolean(c.websiteLoggedIn),
@@ -993,9 +1204,13 @@ export const AiAgentView: React.FC = () => {
                   },
                 }
               : {}),
-            lowStockItems: inventoryItems
-              .filter((i) => i.currentStock <= i.minThreshold)
-              .map((i) => ({name: i.name, current: i.currentStock, min: i.minThreshold, unit: i.unit})),
+            ...(roleCaps.canViewSalesAndReports
+              ? {
+                  lowStockItems: inventoryItems
+                    .filter((i) => i.currentStock <= i.minThreshold)
+                    .map((i) => ({name: i.name, current: i.currentStock, min: i.minThreshold, unit: i.unit})),
+                }
+              : {}),
           };
 
           const result = await safeApiJsonFetch<{
@@ -1013,7 +1228,7 @@ export const AiAgentView: React.FC = () => {
             },
             body: JSON.stringify({
               prompt,
-              ownerInstructions,
+              ownerInstructions: `${ownerInstructions}\n${aiReplyLanguageInstruction(readStoredLanguage())}`,
               restaurantContext: contextSnapshot,
               history: messages.slice(-6).map((m) => ({role: m.role, text: m.text})),
             }),
@@ -1091,6 +1306,7 @@ export const AiAgentView: React.FC = () => {
         authorizedEmails,
         customers,
         settings,
+        inventoryItems,
       });
 
       if (interpretedIntent && !plan.interpretedIntent) {
@@ -1296,8 +1512,8 @@ export const AiAgentView: React.FC = () => {
                       onClick={() => {
                         setInput(
                           isOcc
-                            ? `Table ${tb.number} ka status batao`
-                            : `Table ${tb.number} par 2 bande hain, `,
+                            ? `Show the status of table ${tb.number}`
+                            : `Table ${tb.number} has 2 guests, `,
                         );
                         setSubScreen('chat');
                       }}
@@ -1400,7 +1616,7 @@ export const AiAgentView: React.FC = () => {
         {subScreen === 'commands' && (
           <div className="bg-[var(--ds-surface)] border border-[var(--ds-border)] rounded-xl p-4 space-y-2">
             <p className="text-xs text-[var(--ds-muted)] mb-2">
-              Tap any Urdu, Roman Urdu, or English command to run it immediately:
+              Tap any English or Urdu command to run it immediately:
             </p>
             {EXAMPLE_COMMANDS.map((cmd) => (
               <button
@@ -1503,7 +1719,7 @@ export const AiAgentView: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--ds-border)]">
               <div>
                 <div className="text-xs font-bold text-[var(--ds-text)]">Voice Language &amp; Spoken Reply</div>
-                <div className="text-[11px] text-[var(--ds-muted)]">Urdu / Roman Urdu / English</div>
+                <div className="text-[11px] text-[var(--ds-muted)]">Urdu / English</div>
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -1511,7 +1727,7 @@ export const AiAgentView: React.FC = () => {
                   onClick={() => setVoiceLang((v) => (v === 'ur-PK' ? 'en-US' : 'ur-PK'))}
                   className="h-9 px-3 rounded-lg bg-[var(--ds-surface-2)] border border-[var(--ds-border)] text-xs font-bold text-[var(--ds-text)] cursor-pointer"
                 >
-                  {voiceLang === 'ur-PK' ? 'Urdu / Roman' : 'English'}
+                  {voiceLang === 'ur-PK' ? 'اردو' : 'English'}
                 </button>
                 <button
                   type="button"
@@ -1703,18 +1919,25 @@ export const AiAgentView: React.FC = () => {
             <div>
               <h3 className="text-base font-bold text-[var(--ds-text)]">Dera Shanwari AI Assistant</h3>
               <p className="text-xs text-[var(--ds-muted)] mt-1">
-                Speak or type in Urdu, Roman Urdu, or English — ask anything about live visitors, sales, staff access, orders, riders, expenses, or give direct commands to grant/remove access and delete records safely.
+                Speak or type in Urdu or English. Ask anything about live visitors, sales, staff access, orders, riders, expenses, or give direct commands to grant/remove access and delete records safely.
               </p>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full">
-              {[
-                'Aaj kitne log visit kiye aur total orders kitne hain?',
-                'Kaun sa rider abhi free hai?',
-                'Pending EasyPaisa payments dikhao',
-                roleCaps.canManageAdminRecords
-                  ? 'Aaj ki total sale aur staff access list dikhao'
-                  : 'Kitchen queue dikhao',
-              ].map((starter) => (
+              {(roleCaps.canManageAdminRecords
+                ? [
+                    'What is today sale?',
+                    'Which order is late?',
+                    'Which order was ready fastest?',
+                    'What is in inventory?',
+                    'What needs to be bought today?',
+                    'Show today account summary',
+                  ]
+                : [
+                    'How many visitors and total orders today?',
+                    'Which rider is free right now?',
+                    'Show the kitchen queue',
+                  ]
+              ).map((starter) => (
                 <button
                   key={starter}
                   type="button"
@@ -1813,6 +2036,10 @@ export const AiAgentView: React.FC = () => {
                             {ch.sublabel && <div className="text-[11px] text-[var(--ds-muted)]">{ch.sublabel}</div>}
                           </button>
                         ))}
+                      </div>
+                    ) : m.plan.status === 'needs_clarification' ? (
+                      <div className="text-[11px] font-semibold text-[var(--ds-muted)]">
+                        Upar wale sawal ka jawab likho ya bolo, adhoori quantity par save nahi hoga.
                       </div>
                     ) : (
                       <div className="flex items-center gap-2">
@@ -1987,7 +2214,7 @@ export const AiAgentView: React.FC = () => {
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Urdu, Roman Urdu, or English command..."
+          placeholder="English or Urdu command..."
           className="flex-1 min-w-0 h-10 rounded-xl bg-[var(--ds-surface-2)] border border-[var(--ds-border)] px-3 text-xs text-[var(--ds-text)] placeholder:text-[var(--ds-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--ds-accent)]/30"
         />
 

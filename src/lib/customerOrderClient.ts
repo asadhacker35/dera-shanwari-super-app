@@ -28,6 +28,7 @@ export interface ServerOrderCreatePayload {
   tableLabel?: string;
   guestCount?: number;
   qrVerifiedTable?: boolean;
+  qrTableToken?: string;
   paymentMethod: string;
   transactionId?: string;
   paymentProofDataUrl?: string;
@@ -81,6 +82,7 @@ export function buildServerOrderCreatePayload(params: {
   tableLabel?: string;
   guestCount?: number;
   qrVerifiedTable?: boolean;
+  qrTableToken?: string;
   paymentMethod: string;
   transactionId?: string;
   paymentProofDataUrl?: string;
@@ -127,7 +129,8 @@ export function buildServerOrderCreatePayload(params: {
     ...(params.tableId ? {tableId: params.tableId} : {}),
     ...(params.tableLabel ? {tableLabel: params.tableLabel} : {}),
     ...(typeof params.guestCount === 'number' ? {guestCount: params.guestCount} : {}),
-    ...(params.qrVerifiedTable ? {qrVerifiedTable: true} : {}),
+    // K1: client boolean saboot nahi, signed QR token hi server ko jayega.
+    ...(params.qrTableToken ? {qrTableToken: params.qrTableToken} : {}),
     paymentMethod: params.paymentMethod,
     ...(params.transactionId ? {transactionId: params.transactionId} : {}),
     ...(params.paymentProofDataUrl ? {paymentProofDataUrl: params.paymentProofDataUrl} : {}),
@@ -181,12 +184,14 @@ export async function submitCustomerOrderToServer(
 
     const contentType = (resp.headers.get('content-type') || '').toLowerCase();
     if (!contentType.includes('application/json')) {
-      // Static host (e.g., GitHub Pages without VITE_API_BASE_URL configured yet) returned HTML 404/200
+      // Static host (e.g., GitHub Pages without VITE_API_BASE_URL configured yet) returned HTML 404/200.
+      // ORDERING-TRUTH: client price par seedha Firestore order kabhi nahi,
+      // server na mile to saaf error, fallbackAllowed hamesha false.
       return {
         ok: false,
         statusCode: resp.status,
-        fallbackAllowed: true,
-        error: 'Order API endpoint is unavailable on this static host.',
+        fallbackAllowed: false,
+        error: 'Online ordering is not available right now. Please call the restaurant to place your order.',
       };
     }
 
@@ -290,8 +295,8 @@ export async function cancelCustomerOrderOnServer(params: {
       return {
         ok: false,
         statusCode: resp.status,
-        fallbackAllowed: true,
-        error: 'Order cancel endpoint is unavailable on this static host.',
+        fallbackAllowed: false,
+        error: 'Order cancel is not available right now. Please call the restaurant.',
       };
     }
 

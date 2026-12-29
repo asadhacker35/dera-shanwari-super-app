@@ -68,8 +68,15 @@ public class PrintQueueFragment extends Fragment {
         rv.setAdapter(adapter);
 
         repository.observePrintJobs().observe(getViewLifecycleOwner(), jobs -> {
-            adapter.submitList(jobs);
-            tvEmpty.setVisibility((jobs == null || jobs.isEmpty()) ? View.VISIBLE : View.GONE);
+            // Purani table_bill job list mein bhi nahi dikhegi, View Bill Waiter par band hai.
+            java.util.List<PrintJobEntity> kitchenOnly = new java.util.ArrayList<>();
+            if (jobs != null) {
+                for (PrintJobEntity job : jobs) {
+                    if (EscPosFormatter.isKitchenDocument(job.documentType)) kitchenOnly.add(job);
+                }
+            }
+            adapter.submitList(kitchenOnly);
+            tvEmpty.setVisibility(kitchenOnly.isEmpty() ? View.VISIBLE : View.GONE);
         });
     }
 
@@ -107,6 +114,11 @@ public class PrintQueueFragment extends Fragment {
     }
 
     private void showTicketPreview(PrintJobEntity job) {
+        if (!EscPosFormatter.isKitchenDocument(job.documentType)) {
+            Toast.makeText(requireContext(),
+                    "Print Bill / View Bill sirf Counter/Admin ka hai.", Toast.LENGTH_LONG).show();
+            return;
+        }
         TextView tv = new TextView(requireContext());
         tv.setTypeface(Typeface.MONOSPACE);
         tv.setTextSize(12f);

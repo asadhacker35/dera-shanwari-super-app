@@ -8,8 +8,9 @@ import androidx.room.PrimaryKey;
 /**
  * Delivery-only Room entity strictly scoped to the authenticated Rider.
  *
- * SECURITY INVARIANT: Intentionally contains ZERO financial, monetary, payment,
- * price, COD, cash collection, tax, discount, or payment-proof columns.
+ * SECURITY INVARIANT: Total sale, bill, price, tax, discount, payment-proof
+ * columns kabhi nahi. Sirf baqi COD (codDuePkr) hai jo rider ne customer se
+ * lena hai (Zahid hukum 27/29 Dec, web riderNextStep jaisa).
  */
 @Entity(
         tableName = "delivery_assignments",
@@ -60,6 +61,9 @@ public class DeliveryAssignmentEntity {
      */
     public String pendingLocalStatus = "";
     public boolean hasPendingSync = false;
+
+    /** Sirf baqi paisa jo customer se lena hai. Paid online ho to 0. Total sale kabhi nahi. */
+    public long codDuePkr = 0;
 
     public String declineReason = "";
     public String failureReason = "";

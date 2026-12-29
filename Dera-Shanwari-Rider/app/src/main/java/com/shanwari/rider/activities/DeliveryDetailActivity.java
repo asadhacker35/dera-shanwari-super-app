@@ -20,12 +20,14 @@ import com.shanwari.rider.utils.DeliveryStateMachine;
 import com.shanwari.rider.utils.FormatUtils;
 import com.shanwari.rider.utils.LocationNavigationUtils;
 
+import java.util.Locale;
+
 /**
  * Full native Delivery Detail screen:
  * - 4-step live delivery timeline
  * - Privacy-gated Customer name, phone, address, instructions, and GPS coordinates (unlocked after Accept)
  * - Native Call, WhatsApp, and Google Maps navigation intents
- * - Strict delivery-only view (ZERO bill, total, COD, or payment data)
+ * - Sirf baqi COD dikhta hai, bill/total sale/payment data kabhi nahi
  * - Offline-safe Accept, Arrived at Restaurant, Picked Up (On Way), Arrived at Customer,
  *   Mark Delivered, Decline, and Report Delivery Issue actions
  */
@@ -47,6 +49,7 @@ public class DeliveryDetailActivity extends AppCompatActivity {
     private TextView tvAddress;
     private TextView tvInstructions;
     private TextView tvCoords;
+    private TextView tvCodDue;
     private TextView tvItems;
     private TextView tvTimestamps;
 
@@ -95,6 +98,7 @@ public class DeliveryDetailActivity extends AppCompatActivity {
         tvAddress = findViewById(R.id.tvDetailAddress);
         tvInstructions = findViewById(R.id.tvDetailInstructions);
         tvCoords = findViewById(R.id.tvDetailCoords);
+        tvCodDue = findViewById(R.id.tvDetailCodDue);
         tvItems = findViewById(R.id.tvDetailItems);
         tvTimestamps = findViewById(R.id.tvDetailTimestamps);
 
@@ -111,6 +115,10 @@ public class DeliveryDetailActivity extends AppCompatActivity {
         boolean unlocked = DeliveryStateMachine.isAuthorizedForCustomerDetails(effective);
 
         tvOrderNumber.setText("Order " + FormatUtils.safeText(d.orderNumber, d.orderId));
+        // Sirf baqi paisa jo customer se lena hai, total sale kabhi nahi.
+        tvCodDue.setText(d.codDuePkr > 0
+                ? getString(R.string.cod_collect_cash, String.format(Locale.US, "%,d", d.codDuePkr))
+                : getString(R.string.cod_paid_online));
         tvStatusBadge.setText(DeliveryStateMachine.humanLabel(effective));
         tvPendingBadge.setVisibility(d.hasPendingSync ? View.VISIBLE : View.GONE);
 

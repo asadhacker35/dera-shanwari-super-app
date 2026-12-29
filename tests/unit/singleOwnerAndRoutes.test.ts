@@ -54,22 +54,54 @@ async function withServer(fn: (baseUrl: string) => Promise<void>) {
 }
 
 test('single-owner scan: no duplicate assign, transition, COD confirm, or print actions outside owners', () => {
+  // Team E, 27 Dec: purana test exact 'Open in Counter' label maangta tha.
+  // Naya hukum (Counter 3 button, print aik dafa, total sale sirf Admin) ke
+  // baad ye Admin oversight screens read-only hain aur action Counter ke
+  // paas hai, label badal gaya hai. Test ab label ki jagah asal single-owner
+  // substance pin karta hai: koi duplicate action nahi, delegation saaf likhi hai.
   const kdsSource = fs.readFileSync(path.resolve('src/components/KdsAndPrintView.tsx'), 'utf8');
   assert.equal(kdsSource.includes('assignRiderToOrder('), false);
   assert.equal(kdsSource.includes('transitionOrderStage('), false);
   assert.equal(kdsSource.includes('printOrderReceipts('), false);
+  assert.equal(kdsSource.includes('Read-only Oversight Footer'), true, 'KDS oversight must stay read-only');
+  assert.equal(kdsSource.includes('Managed in Counter'), true, 'KDS must delegate order actions to Counter');
+  assert.equal(kdsSource.includes('Awaiting rider in Counter'), true, 'KDS must delegate rider assignment to Counter');
   assert.equal(kdsSource.includes('Managed in Counter'), true);
 
   const ridersAdminSource = fs.readFileSync(path.resolve('src/components/StaffAndRidersView.tsx'), 'utf8');
   assert.equal(ridersAdminSource.includes('confirmRiderCashAtCounter'), false, 'COD cash confirm belongs only to Counter');
   assert.equal(ridersAdminSource.includes('Confirm Cash'), false);
-  assert.equal(ridersAdminSource.includes('received_at_counter'), true);
+  assert.equal(
+    ridersAdminSource.includes('COD Cash Handover Ledger'),
+    true,
+    'Admin riders view keeps the read-only COD ledger, confirm stays at Counter',
+  );
+  assert.equal(ridersAdminSource.includes('received_at_counter'), true, 'Ledger only reports Counter-confirmed cash');
 
   const waBotSource = fs.readFileSync(path.resolve('src/components/WhatsAppOrderBotView.tsx'), 'utf8');
   assert.equal(waBotSource.includes('printOrderReceipts'), false, 'WhatsApp bot must delegate printing to Counter');
+  assert.equal(waBotSource.includes('embeddedInCounter'), true, 'WhatsApp import runs embedded in Counter for printing');
   assert.equal(waBotSource.includes('Back to Counter'), true);
+  assert.equal(waBotSource.includes("printStatus: 'not_printed'"), true, 'Imported order starts unprinted, Counter prints once');
+  assert.equal(ridersAdminSource.includes('received_at_counter'), true);
 
+  const waBotSource2 = fs.readFileSync(path.resolve('src/components/WhatsAppOrderBotView.tsx'), 'utf8');
+  assert.equal(waBotSource2.includes('printOrderReceipts'), false, 'WhatsApp bot must delegate printing to Counter');
+  assert.equal(waBotSource2.includes('Back to Counter'), true);
+
+  // AdminLayout Admin AI ka kitchen_print action chalata hai (server prompt
+  // mein allowed admin action). Print aik dafa hukum ke mutabiq ye seedha
+  // printer nahi chalata: printOrderReceipts sirf preview kholta hai aur
+  // asal print executeDirectPrint (claim/guard wala raasta) se confirm hota hai.
   const adminLayoutSource = fs.readFileSync(path.resolve('src/components/AdminLayout.tsx'), 'utf8');
+  assert.equal(
+    adminLayoutSource.split('printOrderReceipts(matched').length - 1,
+    1,
+    'AdminLayout may request print only from the single Admin AI kitchen_print action',
+  );
+  assert.equal(adminLayoutSource.includes("act.type === 'kitchen_print'"), true);
+  assert.equal(adminLayoutSource.includes('onConfirmPrint={executeDirectPrint}'), true, 'Admin print confirms via guarded executeDirectPrint');
+  assert.equal(adminLayoutSource.includes('dispatchRawBt'), false, 'AdminLayout must not bypass the print-once guard to RawBT');
   assert.equal(adminLayoutSource.includes('kitchen_print'), true);
 
   const aiViewSource = fs.readFileSync(path.resolve('src/components/AiAgentView.tsx'), 'utf8');

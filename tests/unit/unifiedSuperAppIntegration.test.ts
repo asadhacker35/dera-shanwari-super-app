@@ -213,7 +213,12 @@ test('Unified portals preserve strict security invariants and avoid competing SW
   // Counter top table bump strip removed per user request; no rendered "Bump All" button; tables live in bottom navigation
   assert.doesNotMatch(counterSrc, />\s*Bump All\s*</i);
   assert.doesNotMatch(counterSrc, /Active table bump strip/);
-  assert.match(counterSrc, /Today&apos;s Item Counts/);
+  // Team E, 27 Dec: purana test Counter par "Today's Item Counts" maangta tha.
+  // Naya hukum total sale sirf Admin hai, item-count report bhi sale hisaab hai,
+  // is liye Counter se hata diya gaya. Test ab ulta pin karta hai: Counter par
+  // item-count/total-sale report bilkul nahi, sirf chal raha order.
+  assert.doesNotMatch(counterSrc, /Today(?:&apos;|')s Item Counts/);
+  assert.doesNotMatch(counterSrc, /computeDailyItemCounts/);
 
   // Counter POS Command Desk theme & Busy Table actions (unified in CounterTablesPanel)
   const tablesPanelSrc = readProjectFile('src/components/CounterTablesPanel.tsx');
@@ -222,9 +227,14 @@ test('Unified portals preserve strict security invariants and avoid competing SW
   assert.match(counterSrc, /Light(?: Glass)?/);
   assert.match(counterCombined, /\+ Add Items|Add Items|ADD ITEM/);
   assert.match(counterCombined, /Kitchen Print|Kitchen KOT/);
-  assert.match(counterCombined, /Print Bill|PRINT BILL/);
-  assert.match(counterCombined, /Paid (?:&|&amp;) Clear|CLEAR TABLE/);
-  assert.match(counterCombined, /Bump Table|Bump|Cancel Order/);
+  assert.match(counterCombined, /Print Bill/);
+  // Team E, 27 Dec: purana 'Paid & Clear' label Counter 3-button hukum
+  // (ADD ITEM, CLEAR TABLE, PRINT BILL) se badal gaya hai. Test ab teeno
+  // asal button pin karta hai.
+  assert.match(tablesPanelSrc, /<span>ADD ITEM<\/span>/);
+  assert.match(tablesPanelSrc, /CLEAR TABLE/);
+  assert.match(tablesPanelSrc, /PRINT BILL/);
+  assert.match(counterCombined, /Bump Table|Bump/);
   assert.match(counterSrc, /classifyCounterPipelineStage|getActiveOrdersByStage/);
   assert.doesNotMatch(counterSrc, /\bwindow\.open\s*\(/);
 });

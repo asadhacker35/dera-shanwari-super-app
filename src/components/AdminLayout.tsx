@@ -1,4 +1,4 @@
-import React, {createContext, useContext, useEffect, useMemo, useState} from 'react';
+import React, {createContext, useContext, useEffect, useMemo, useState, lazy, Suspense} from 'react';
 import {AnimatePresence, motion} from 'framer-motion';
 import {DS_EASE, DS_SPRING_SNAPPY} from './ui';
 import {
@@ -37,7 +37,23 @@ import {ReceiptPrintPreviewModal} from './ReceiptPrintPreviewModal';
 import {ReceiptScannerModal} from './ReceiptScannerModal';
 import {PortalSwitcherModal} from './PortalSwitcherModal';
 import {PortalExitButton} from './PortalExitButton';
-import {PortalAiChatBot} from './PortalAiChatBot';
+import type {PortalAiChatBotProps} from './PortalAiChatBot';
+// J10 perf: chatbot sirf ai_chat tab par khulta hai, is liye 232KB chunk
+// portal ke pehle load ke saath nahi, tab khulne par aata hai.
+const LazyPortalAiChatBot = lazy(() =>
+  import('./PortalAiChatBot').then((m) => ({default: m.PortalAiChatBot})),
+);
+const PortalAiChatBot = (props: PortalAiChatBotProps) => (
+  <Suspense
+    fallback={
+      <div className="flex min-h-[300px] items-center justify-center text-sm font-semibold opacity-70">
+        Loading… / لوڈ ہو رہا ہے
+      </div>
+    }
+  >
+    <LazyPortalAiChatBot {...props} />
+  </Suspense>
+);
 import {
   addNoteToMemory,
   applyPortalUiEditAction,
@@ -139,6 +155,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     dismissToast,
     riderSOS,
     waiters,
+    riders,
+    authorizedEmails,
+    notifications,
     attendance,
     orders,
     menuItems,
@@ -500,7 +519,27 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     return Array.from(byId.values()).slice(0, 6);
   })();
   const openSosCount = riderSOS.filter((s) => s.status === 'open').length;
-  const pendingWaiterApprovalsCount = waiters.filter((w) => w.status === 'pending').length;
+  // Chaaron apps ki pending darkhwast Admin badge mein nazar aaye.
+  const pendingApprovalsCount = (() => {
+    const keys = new Set<string>();
+    for (const entry of authorizedEmails) {
+      if (entry.status === 'pending') keys.add((entry.email || entry.id).toLowerCase());
+    }
+    for (const w of waiters) {
+      if (w.status === 'pending') keys.add((w.email || w.id).toLowerCase());
+    }
+    for (const r of riders) {
+      if (r.status === 'pending') keys.add((r.email || r.id).toLowerCase());
+    }
+    return keys.size;
+  })();
+  const unreadStaffApprovalNotifications = notifications.filter(
+    (n) => n.type === 'staff_approval_request' && !n.read,
+  ).length;
+  const pendingWaiterApprovalsCount = Math.max(
+    pendingApprovalsCount,
+    unreadStaffApprovalNotifications,
+  );
   const activeAlarms = overdueKitchenOrders.filter((o) => !dismissedAlarmIds.includes(o.id));
   const logoSrc = safeExternalUrl(settings.logoUrl);
 
@@ -1427,7 +1466,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                   <motion.span
                     layoutId="admin-mobile-nav-active"
                     transition={DS_SPRING_SNAPPY}
-                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-orange-600 dark:bg-orange-500"
+                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-orange-700 dark:bg-orange-500"
                   />
                 )}
                 <span className="relative">
@@ -1464,7 +1503,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               <motion.span
                 layoutId="admin-mobile-nav-active"
                 transition={DS_SPRING_SNAPPY}
-                className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-orange-600 dark:bg-orange-500"
+                className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-orange-700 dark:bg-orange-500"
               />
             )}
             <Sparkles className="w-5 h-5" />
@@ -1491,7 +1530,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                   <motion.span
                     layoutId="admin-mobile-nav-active"
                     transition={DS_SPRING_SNAPPY}
-                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-orange-600 dark:bg-orange-500"
+                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-orange-700 dark:bg-orange-500"
                   />
                 )}
                 <span className="relative">

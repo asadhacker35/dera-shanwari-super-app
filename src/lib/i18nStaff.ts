@@ -1,4 +1,5 @@
 import type {LanguageMode} from '../types';
+import {applyLanguageToDocument} from './i18n';
 
 /**
  * Single-language EN / UR dictionary for internal staff apps.
@@ -148,9 +149,7 @@ export function staffText(key: StaffCopyKey, language: LanguageMode = 'en'): str
 }
 
 export function applyLanguageDirection(language: LanguageMode): void {
-  if (typeof document === 'undefined') return;
-  document.documentElement.lang = language === 'ur' ? 'ur' : 'en';
-  document.documentElement.dir = language === 'ur' ? 'rtl' : 'ltr';
+  applyLanguageToDocument(language);
 }
 
 export function formatRs(amount: number | string | null | undefined): string {

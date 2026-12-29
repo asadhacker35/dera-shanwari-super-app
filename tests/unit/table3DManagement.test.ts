@@ -323,9 +323,90 @@ test('Dedicated Tables section separation and safe Delete Table controls are wir
   assert.match(settings, /handleDeleteSettingsTable/);
   assert.match(settings, /onDelete=\{handleDeleteSettingsTable\}/);
 
-  // Firestore rules must keep delete strictly restricted to Admin
-  const rules = read('firestore.rules');
-  const tableMatch = rules.match(/match \/tables\/\{tableId\}[\s\S]*?\}/);
-  assert.ok(tableMatch, 'tables rule block must exist');
-  assert.match(tableMatch[0], /allow delete:\s*if isAdmin\(\);/);
+  // Firestore rules must keep table delete strictly restricted to Admin.
+  // Team G 29 Dec: purana non-greedy regex pehle band brace par ruk jata
+  // tha, Team B ki tableHasPrivateReservation function beech mein aane se
+  // asal allow delete line match se bahir reh gayi. Ab poora tables block
+  // brace balance se nikalo, nested private reservation block alag karo,
+  // phir table doc par delete dene wali HAR allow line gin kar pin karo:
+  // sirf aik, sirf delete, sirf isAdmin(). allow write bhi delete deta
+  // hai, woh bhi ginti mein hai. Bandish dheeli nahi, aur sakht hai.
+  const bracedRange = (src: string, openBraceIdx: number) => {
+    assert.ok(openBraceIdx >= 0, 'opening brace must exist');
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let inLineComment = false;
+    for (let i = openBraceIdx; i < src.length; i += 1) {
+      const ch = src[i];
+      const next = src[i + 1] || '';
+      if (inLineComment) {
+        if (ch === '\n') inLineComment = false;
+        continue;
+      }
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === "'") inString = false;
+        continue;
+      }
+      if (ch === '/' && next === '/') { inLineComment = true; continue; }
+      if (ch === "'") { inString = true; continue; }
+      if (ch === '{') depth += 1;
+      if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) return {inner: src.slice(openBraceIdx + 1, i), endIdx: i};
+      }
+    }
+    assert.fail('unbalanced braces in firestore rules');
+  };
+  const deleteAllows = (block: string) => [...block.matchAll(/allow\s+([^:;]+):\s*if\s+([^;]+);/g)]
+    .map((m) => ({
+      ops: m[1].replace(/\s+/g, ' ').trim(),
+      condition: m[2].replace(/\s+/g, ' ').trim(),
+    }))
+    .filter(({ops}) => ops.split(',').map((op) => op.trim()).some((op) => op === 'delete' || op === 'write'));
+
+  for (const rulesFile of ['firestore.rules', 'firestore.rules.proposed']) {
+    const rules = read(rulesFile);
+
+    // isAdmin ka matlab sirf owner/admin hai, counter/manager/cashier/
+    // waiter/kitchen/rider is mein ghus nahi sakte.
+    const isAdminIdx = rules.indexOf('function isAdmin()');
+    assert.ok(isAdminIdx >= 0, `${rulesFile}: isAdmin function must exist`);
+    const isAdminBody = bracedRange(rules, rules.indexOf('{', isAdminIdx)).inner;
+    assert.match(isAdminBody, /staffHasRole\('admin'\)/, `${rulesFile}: isAdmin must include admin role`);
+    assert.doesNotMatch(
+      isAdminBody,
+      /staffHasRole\('(counter|manager|cashier|waiter|kitchen|rider)'\)/,
+      `${rulesFile}: isAdmin must not include non-admin staff roles`,
+    );
+
+    const tablesIdx = rules.indexOf('match /tables/{tableId}');
+    assert.ok(tablesIdx >= 0, `${rulesFile}: tables rule block must exist`);
+    const tablesOpen = rules.indexOf('} {', tablesIdx);
+    assert.ok(tablesOpen >= 0, `${rulesFile}: tables block opening brace must exist`);
+    let tablesBlock = bracedRange(rules, tablesOpen + 2).inner;
+
+    // Team B private reservation subdoc alag pin hai: us ka delete
+    // Admin/Counter hai, lekin woh table doc ka delete nahi hai.
+    const privateIdx = tablesBlock.indexOf('match /private/{privateId}');
+    assert.ok(privateIdx >= 0, `${rulesFile}: private reservation block must exist`);
+    const privateOpen = tablesBlock.indexOf('} {', privateIdx);
+    const privateRange = bracedRange(tablesBlock, privateOpen + 2);
+    assert.deepEqual(
+      deleteAllows(privateRange.inner),
+      [{ops: 'create, update, delete', condition: 'isAdmin() || isCounter()'}],
+      `${rulesFile}: private reservation delete pin`,
+    );
+    tablesBlock = tablesBlock.slice(0, privateIdx) + tablesBlock.slice(privateRange.endIdx + 1);
+    assert.doesNotMatch(tablesBlock, /\bmatch\s+\//, `${rulesFile}: no other nested match may hide a table delete`);
+
+    // Table doc par delete dene wali sirf aik allow line, sirf Admin.
+    assert.deepEqual(
+      deleteAllows(tablesBlock),
+      [{ops: 'delete', condition: 'isAdmin()'}],
+      `${rulesFile}: table delete must be Admin only`,
+    );
+  }
 });

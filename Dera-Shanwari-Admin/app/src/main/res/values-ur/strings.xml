@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ڈیرہ شنواری ایڈمن</string>
+    <string name="brand_subtitle">انتظامی کنٹرول</string>
+    <string name="notif_channel_orders_name">آرڈر اور عملے کے الرٹ</string>
+    <string name="notif_channel_orders_desc">نئے آرڈر، منسوخی اور رائیڈر کے ہنگامی الرٹ</string>
+    <string name="sign_in_google">گوگل سے سائن ان کریں</string>
+    <string name="sign_in_subtitle">صرف مجاز ایڈمن اور عملہ</string>
+    <string name="unauthorized_title">رسائی نہیں ملی</string>
+    <string name="unauthorized_body">اس گوگل اکاؤنٹ کو ڈیرہ شنواری ایڈمن کی اجازت نہیں۔ مالک سے رابطہ کریں۔</string>
+    <string name="sign_out">سائن آؤٹ</string>
+    <string name="nav_dashboard">ہوم</string>
+    <string name="nav_orders">آرڈر</string>
+    <string name="nav_menu">مینیو</string>
+    <string name="nav_finance">حساب</string>
+    <string name="nav_more">مزید</string>
+    <string name="nav_tables">میز</string>
+    <string name="nav_staff">عملہ اور رسائی</string>
+    <string name="nav_customers">گاہک</string>
+    <string name="nav_offers">آفرز</string>
+    <string name="nav_inventory">اسٹاک</string>
+    <string name="nav_notifications">اطلاعات</string>
+    <string name="nav_settings">ترتیبات</string>
+    <string name="action_refresh">تازہ کریں</string>
+    <string name="drawer_open">مینیو کھولیں</string>
+    <string name="drawer_close">مینیو بند کریں</string>
+</resources>

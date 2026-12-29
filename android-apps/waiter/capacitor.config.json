@@ -1,0 +1,1 @@
+{"appId":"pk.derashanwari.waiter","appName":"Dera Shanwari waiter","webDir":"../../dist","server":{"androidScheme":"https"},"plugins":{"PushNotifications":{"presentationOptions":["badge","sound","alert"]}}}

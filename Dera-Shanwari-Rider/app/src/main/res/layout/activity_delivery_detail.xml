@@ -84,6 +84,18 @@
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
+            <!-- Sirf baqi COD, total sale kabhi nahi -->
+            <TextView
+                android:id="@+id/tvDetailCodDue"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_input_outline"
+                android:padding="12dp"
+                android:textColor="@color/brand_gold"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
             <!-- 4-Step Delivery Progress Timeline -->
             <com.google.android.material.card.MaterialCardView
                 style="@style/RiderCard"

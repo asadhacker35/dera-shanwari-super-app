@@ -105,8 +105,13 @@ public final class WaiterPermissions {
         return sessionActive;
     }
 
+    /**
+     * STRICT RULE (Zahid hukum 29 Dec): Waiter ko Print Bill / View Bill kabhi nahi,
+     * sirf Counter/Admin. Koi flag (canPrintBills), role ya owner session isay nahi khol sakta.
+     * Parameter sirf purani call-site signature ke liye hain, dono ignore hote hain.
+     */
     public static boolean canPrintTableBill(boolean sessionActive, boolean explicitCanPrintBills) {
-        return sessionActive && explicitCanPrintBills;
+        return false;
     }
 
     public static boolean canWaiterAccessFinancialData() {

@@ -1,0 +1,28 @@
+# Dera Shanwari Admin module pehchan file (Zahid screenshot structure, 29 Dec 2026).
+# Asal build config app/build.gradle hai, ye file Gradle nahi parhta,
+# sirf structure aur pehchan ke liye hai. Compile Zahid khud karega.
+
+[module]
+name = "app"
+app_name = "Dera Shanwari Admin"
+package = "com.shanwari.admin"
+type = "android-application"
+language = "java"
+
+[source]
+main = "src/main"
+java = "src/main/java/com/shanwari/admin"
+res = "src/main/res"
+manifest = "src/main/AndroidManifest.xml"
+
+[sdk]
+compile_sdk = 35
+target_sdk = 35
+min_sdk = 24
+
+[firebase]
+# Asal google-services.json Zahid khud Firebase se download karke
+# app/google-services.json par lagayega, SHA fingerprint bhi wahi lagayega.
+# Namuna: app/google-services.json.example (placeholder, asal secret nahi)
+google_services = "google-services.json"
+google_services_example = "google-services.json.example"

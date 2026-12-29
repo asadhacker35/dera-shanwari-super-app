@@ -2,8 +2,6 @@ package com.shanwari.admin.activities;
 
 import android.content.Intent;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.view.View;
 
 import androidx.appcompat.app.AppCompatActivity;
@@ -35,7 +33,8 @@ public class SplashActivity extends AppCompatActivity {
             title.animate().alpha(1f).setStartDelay(120).setDuration(240).start();
         }
 
-        new Handler(Looper.getMainLooper()).postDelayed(this::routeNext, 350);
+        // Zahid hukum: cached session ho to direct open, loading delay nahi.
+        routeNext();
     }
 
     private void routeNext() {

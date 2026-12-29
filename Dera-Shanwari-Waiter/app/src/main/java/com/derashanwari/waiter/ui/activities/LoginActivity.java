@@ -30,6 +30,7 @@ public class LoginActivity extends AppCompatActivity {
     private MaterialButton btnGoogleSignIn;
     private ProgressBar progressLogin;
     private TextView tvLoginError;
+    private boolean pendingApproval = false;
 
     private final ActivityResultLauncher<Intent> signInLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -55,8 +56,15 @@ public class LoginActivity extends AppCompatActivity {
                         @Override
                         public void onError(String message) {
                             setLoading(false);
+                            pendingApproval = false;
                             googleSignInClient.signOut();
                             showError(message);
+                        }
+
+                        @Override
+                        public void onPendingApproval(String message) {
+                            setLoading(false);
+                            showPending(message);
                         }
                     });
                 } catch (ApiException e) {
@@ -85,6 +93,31 @@ public class LoginActivity extends AppCompatActivity {
         btnGoogleSignIn.setOnClickListener(v -> {
             tvLoginError.setVisibility(View.GONE);
             setLoading(true);
+            if (pendingApproval) {
+                authManager.revalidateOnlineQuietly(new WaiterAuthManager.AuthCallback() {
+                    @Override
+                    public void onSuccess(WaiterSessionEntity session) {
+                        setLoading(false);
+                        startActivity(new Intent(LoginActivity.this, MainActivity.class));
+                        finish();
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        setLoading(false);
+                        pendingApproval = false;
+                        googleSignInClient.signOut();
+                        showError(message);
+                    }
+
+                    @Override
+                    public void onPendingApproval(String message) {
+                        setLoading(false);
+                        showPending(message);
+                    }
+                });
+                return;
+            }
             googleSignInClient.signOut().addOnCompleteListener(task -> {
                 Intent intent = googleSignInClient.getSignInIntent();
                 signInLauncher.launch(intent);
@@ -95,6 +128,13 @@ public class LoginActivity extends AppCompatActivity {
     private void setLoading(boolean loading) {
         progressLogin.setVisibility(loading ? View.VISIBLE : View.GONE);
         btnGoogleSignIn.setEnabled(!loading);
+    }
+
+    private void showPending(String msg) {
+        pendingApproval = true;
+        btnGoogleSignIn.setText("Check Approval Again / منظوری دوبارہ چیک کریں");
+        tvLoginError.setVisibility(View.VISIBLE);
+        tvLoginError.setText(msg);
     }
 
     private void showError(String msg) {

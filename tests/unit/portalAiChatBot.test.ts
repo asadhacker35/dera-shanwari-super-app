@@ -65,8 +65,19 @@ test('all five portals mount PortalAiChatBot in dedicated full-screen board mode
   assert.doesNotMatch(waiter, /launcherClassName=/);
   assert.doesNotMatch(rider, /launcherClassName=/);
 
-  // Waiter portal must strictly preserve admin-only occupied table release guard
-  assert.match(waiter, /const canReleaseOccupiedTables = Boolean\(isAuthorizedAdmin\);/);
+  // Zahid hukum 27 Dec (naya): Waiter table clear/release bilkul nahi karega,
+  // ye sirf Counter/Admin ka kaam hai. Purana admin-in-waiter guard
+  // (canReleaseOccupiedTables = isAuthorizedAdmin) is hukum se takrata tha,
+  // is liye test ab sakht tar haalat check karta hai: release button hamesha
+  // disabled, saaf wajah ke saath, aur koi release guard/handler Waiter mein nahi.
+  assert.doesNotMatch(waiter, /canReleaseOccupiedTables/);
+  assert.match(waiter, /title="Only Counter\/Admin can release occupied tables"/);
+  assert.match(waiter, /<span>Only Counter\/Admin can release<\/span>/);
+  const releaseBtn = waiter.slice(
+    waiter.indexOf('title="Only Counter/Admin can release occupied tables"') - 400,
+    waiter.indexOf('title="Only Counter/Admin can release occupied tables"'),
+  );
+  assert.match(releaseBtn, /disabled/, 'Waiter release button must stay disabled for every role');
 
   // Rider chatbot context must not leak money or COD keys
   const riderBlock = rider.slice(rider.indexOf('<PortalAiChatBot'));

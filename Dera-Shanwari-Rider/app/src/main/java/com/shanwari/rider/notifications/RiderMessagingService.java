@@ -144,6 +144,7 @@ public class RiderMessagingService extends FirebaseMessagingService {
                 this, reqCode, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, RiderApp.CHANNEL_DELIVERIES)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setSmallIcon(R.drawable.ic_delivery)
                 .setContentTitle(title)
                 .setContentText(body)

@@ -272,8 +272,17 @@ test('Admin Portal chunk stability, Counter Paid & Clear authoritative resolutio
   assert.match(rules, /staffHasRole\('manager'\)/);
   assert.match(rules, /request\.resource\.data\.status != 'completed'[\s\S]*?resource\.data\.paymentStatus == 'paid'/);
 
-  // 6. AdminDataContext resolves authoritative orders via Supabase in collectOrderPayment and updates optimistic state in transitionOrderStage
+  // 6. Ordering sach (ORDERING-TRUTH.md): Supabase operational asal malik,
+  // Firestore sirf mirror. collectOrderPayment authoritative order Supabase
+  // se parhta hai, wahi resolved id par patch karta hai, Firestore
+  // authoritative ref wala purana raasta ab nahi chalega.
   const ctxSrc = fs.readFileSync(path.join(ROOT, 'src/context/AdminDataContext.tsx'), 'utf8');
-  assert.match(ctxSrc, /resolveOrderDocId\(params\.order\)/);
-  assert.match(ctxSrc, /applyOptimisticMutation\('orders', verifiedDocId, 'update'/);
+  assert.match(ctxSrc, /let rawLiveOrder = await sqlGetOrder\(orderDocId\);/);
+  assert.match(ctxSrc, /const resolvedDocId = resolveOrderDocId\(rawLiveOrder\) \|\| orderDocId;/);
+  assert.match(ctxSrc, /await sqlPatchOrder\(resolvedDocId, patch\)/);
+  assert.doesNotMatch(ctxSrc, /resolveAuthoritativeOrderRef\(db, params\.order\)/);
+  // 6. AdminDataContext resolves authoritative orders via Supabase in collectOrderPayment and updates optimistic state in transitionOrderStage
+  const ctxSrc2 = fs.readFileSync(path.join(ROOT, 'src/context/AdminDataContext.tsx'), 'utf8');
+  assert.match(ctxSrc2, /resolveOrderDocId\(params\.order\)/);
+  assert.match(ctxSrc2, /applyOptimisticMutation\('orders', verifiedDocId, 'update'/);
 });

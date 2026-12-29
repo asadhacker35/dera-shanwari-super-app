@@ -179,6 +179,12 @@ if (
           updateViaCache: 'none',
         });
         void registration.update().catch(() => {});
+        // Offline order cache Chrome saaf na kare, band app par bhi sync try ho.
+        try { await navigator.storage.persist(); } catch { /* purana browser */ }
+        try {
+          const SyncManager = (registration as unknown as {sync?: {register: (tag: string) => Promise<void>}}).sync;
+          await SyncManager?.register('dera-offline-sync');
+        } catch { /* Background Sync har browser mein nahi hota */ }
       })
       .catch(() => {});
   });

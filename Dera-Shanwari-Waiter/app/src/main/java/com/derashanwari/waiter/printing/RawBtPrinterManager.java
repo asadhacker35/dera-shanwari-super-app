@@ -109,6 +109,12 @@ public class RawBtPrinterManager {
             PrintCallback callback
     ) {
         executor.execute(() -> {
+            // Zahid hukum 29 Dec: Waiter sirf kitchen ticket, bill job banta hi nahi.
+            if (!EscPosFormatter.isKitchenDocument(documentType)) {
+                postCallback(callback, false, STATUS_FAILED,
+                        "Waiter sirf Kitchen Ticket (KOT) print kar sakta hai. Print Bill sirf Counter/Admin ka hai.", null);
+                return;
+            }
             String paperWidth = prefs.getPaperWidth();
             slipData.isReprint = isReprint;
             EscPosFormatter.FormattedPayload payload = EscPosFormatter.buildPayload(slipData, documentType, paperWidth);
@@ -152,6 +158,12 @@ public class RawBtPrinterManager {
     public void retryPrintJob(PrintJobEntity job, PrintCallback callback) {
         if (job == null) return;
         executor.execute(() -> {
+            // Purani queue mein table_bill job reh gaya ho to woh bhi dobara nahi chalega.
+            if (!EscPosFormatter.isKitchenDocument(job.documentType)) {
+                markFailed(job, STATUS_FAILED,
+                        "Print Bill sirf Counter/Admin ka hai, Waiter queue se bill nahi chalega.", callback);
+                return;
+            }
             byte[] bytes = android.util.Base64.decode(job.escPosBase64 == null ? "" : job.escPosBase64, android.util.Base64.DEFAULT);
             job.retryCount += 1;
             job.channel = prefs.getPrinterChannel();

@@ -1393,7 +1393,7 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                 </p>
                 <div className="flex items-center gap-2 text-stone-600 pt-1">
                   <Clock className="w-3.5 h-3.5 text-stone-500 shrink-0" />
-                  <span>Hours: {settings.openingHours || '12:00 PM – 2:00 AM'}</span>
+                  <span>Hours: {settings.openingHours || '10:00 AM – 12:00 AM'}</span>
                 </div>
                 {settings.address && (
                   <div className="flex items-start gap-2 text-stone-600">

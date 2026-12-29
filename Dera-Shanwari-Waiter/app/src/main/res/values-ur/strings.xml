@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ڈیرہ شنواری ویٹر</string>
+    <string name="brand_subtitle">ریستوراں اور فاسٹ فوڈ، فلور سروس</string>
+    <string name="login_title">ویٹر پورٹل</string>
+    <string name="login_subtitle">اپنے مجاز گوگل اکاؤنٹ سے سائن ان کریں اور میز و کچن ٹکٹ سنبھالیں۔</string>
+    <string name="btn_google_signin">گوگل سے سائن ان کریں</string>
+    <string name="offline_banner_text">آف لائن موڈ، آرڈر یہیں محفوظ ہوں گے</string>
+    <string name="counter_table_policy_note">میز صرف کاؤنٹر یا ایڈمن بند کرتا ہے۔</string>
+    <string name="nav_home">ہوم</string>
+    <string name="nav_tables">میز</string>
+    <string name="nav_orders">آرڈر</string>
+    <string name="nav_print">پرنٹ</string>
+    <string name="nav_sync">ہم وقت سازی</string>
+    <string name="nav_settings">ترتیبات</string>
+</resources>

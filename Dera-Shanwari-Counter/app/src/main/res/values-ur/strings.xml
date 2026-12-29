@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ڈیرہ شنواری کاؤنٹر</string>
+    <string name="app_tagline">آف لائن کاؤنٹر، میز اور پرنٹنگ</string>
+    <string name="nav_dashboard">ہوم</string>
+    <string name="nav_pos">مینیو</string>
+    <string name="nav_orders">آرڈر</string>
+    <string name="nav_tables">میز</string>
+    <string name="nav_whatsapp">واٹس ایپ</string>
+    <string name="nav_print_queue">پرنٹ قطار</string>
+    <string name="nav_sync">ہم وقت سازی</string>
+    <string name="nav_settings">ترتیبات</string>
+    <string name="sign_in_google">گوگل سے سائن ان کریں</string>
+    <string name="sync_now">ابھی ہم وقت کریں</string>
+    <string name="offline_mode_banner">آف لائن موڈ، کاؤنٹر اور میز چل رہے ہیں</string>
+</resources>

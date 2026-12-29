@@ -186,7 +186,14 @@ self.addEventListener('fetch', (event) => {
         const indexUrl = getScopeUrl('./index.html');
 
         try {
-          const fresh = await fetch(req, {cache: 'no-cache'});
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 3500);
+          let fresh;
+          try {
+            fresh = await fetch(req, {cache: 'no-cache', signal: controller.signal});
+          } finally {
+            clearTimeout(timeoutId);
+          }
           if (fresh && fresh.ok && fresh.type === 'basic' && cache) {
             await cache.put(scopeUrl, fresh.clone());
             await cache.put(indexUrl, fresh.clone());

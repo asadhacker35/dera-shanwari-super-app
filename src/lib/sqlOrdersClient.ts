@@ -257,6 +257,8 @@ export async function sqlMergeCustomerTableItems(payload: {
   tableId?: string;
   guestCount?: number;
   notes?: string;
+  qrTableToken?: string;
+  idempotencyKey?: string;
   items: Array<Record<string, unknown>>;
 }): Promise<{
   ok: boolean;

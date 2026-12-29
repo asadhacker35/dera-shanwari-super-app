@@ -763,9 +763,7 @@ export const DemoWaiterWorkspace: React.FC<{
                     )}
                     <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs tabular-nums">
                       <span className="text-slate-500">{order.guestCount || 2} guests</span>
-                      <span className="font-bold text-slate-900 dark:text-white">
-                        {formatPkr(order.totalPkr)}
-                      </span>
+                      <span className="text-slate-500">Bill sirf Counter/Admin</span>
                     </div>
                   </StaffSurfaceCard>
                 ))}
@@ -811,9 +809,8 @@ export const DemoWaiterWorkspace: React.FC<{
               </span>
             </div>
             <p className="text-slate-600 dark:text-slate-300">
-              Total: <strong className="tabular-nums">{formatPkr(confirmedOrder.totalPkr)}</strong> ·{' '}
               {confirmedOrder.items.length} item(s). Switch to Demo Counter to accept, prepare, and
-              bill this order.
+              bill this order. Waiter Print Bill / View Bill nahi karta.
             </p>
           </div>
         )}

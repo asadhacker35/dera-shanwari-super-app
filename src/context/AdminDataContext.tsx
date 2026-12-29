@@ -10,6 +10,7 @@ import {
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -38,6 +39,7 @@ import {
   OperationType,
 } from '../firebase';
 import {useOnlineStatus} from '../hooks/usePWA';
+import {LANGUAGE_CHANGE_EVENT, readStoredLanguage, setAppLanguage} from '../lib/i18n';
 import {playConfiguredAlertSound, type StaffAlertPortal} from '../lib/alertSounds';
 import {apiUrl} from '../lib/apiClient';
 import {
@@ -86,11 +88,15 @@ import {clearAllFastSessionMarkers} from '../lib/fastAuthSession';
 import {
   enqueueOfflineOp,
   getOfflineOps,
+  isPermanentSyncError,
+  markOfflineOpDeadLetter,
   removeOfflineOp,
+  setOfflineQueueOwner,
   resetOfflineOpForRetry,
   setOfflineOpStatus,
   sortOfflineOpsByDependency,
   updateOfflineOpRetry,
+  type OfflineQueuedOp,
 } from '../lib/offlineQueue';
 import {
   hasCachedCounterAccess,
@@ -98,7 +104,8 @@ import {
   mergePendingOfflineOpsIntoTables,
   resolveOfflineStaffProfile,
 } from '../lib/offlinePosSession';
-import {checkServerConnectivity, patchSyncHistoryEntry} from '../lib/offlineSyncEngine';
+import {checkServerConnectivity, patchSyncHistoryEntry, planOfflineFlush} from '../lib/offlineSyncEngine';
+import {assertPairingAllowsSync} from '../lib/devicePairing';
 import {
   getLastSqlClientError,
   isSqlClientTransientError,
@@ -107,6 +114,7 @@ import {
   sqlFetchOrders,
   sqlFetchPrintJobs,
   sqlGetOrder,
+  sqlMergeCustomerTableItems,
   sqlPatchOrder,
   sqlPatchRiderAssignment,
   sqlUpsertOrder,
@@ -177,6 +185,13 @@ import {
   toAdminRoleOrNull,
 } from '../lib/staffRoles';
 import {
+  buildPendingStaffRecord,
+  buildStaffApprovalNotification,
+  pendingApprovalMessage,
+  staffApprovalNotificationId,
+  type StaffApprovalPortal,
+} from '../lib/staffApproval';
+import {
   clearAdminOrderCache,
   loadAdminOrderCache,
   saveAdminOrderCache,
@@ -198,6 +213,16 @@ import {
   readScopedCache,
   writeScopedCache,
 } from '../lib/persistentCache';
+import {
+  mergeTablesWithPrivateReservations,
+  normalizeTableReservation,
+  privateReservationDocData,
+  reservationFromPrivateDoc,
+  splitTableReservationWrite,
+  stripTableReservation,
+  TABLE_PRIVATE_RESERVATION_DOC_ID,
+  tablePrivateReservationPath,
+} from '../lib/tableReservationPrivate';
 import type {
   AdminUser,
   AiActionLog,
@@ -211,6 +236,7 @@ import type {
   DailyReportRecord,
   DeviceSyncRecord,
   DiningTable,
+  DiningTableReservation,
   ExpenseRecord,
   Floor,
   HeldSale,
@@ -293,6 +319,49 @@ const DEFAULT_SETTINGS: RestaurantSettings = {
   openingCashPkr: 0,
   customerWebUrl: 'https://derashanwariss.cc.cd',
 };
+
+// Zahid sakht hukum (27 Dec 2026): total sale, payment record aur
+// complete/clear order sirf Admin. Ye filter backend (server endpoint,
+// Firestore rules, Supabase RLS) ke saath aakhri hifazat hai taake cache,
+// snapshot ya direct fallback se bhi purana hisaab ghair-Admin ko na mile.
+const SALES_HISTORY_ADMIN_ONLY_STATUSES = ['completed', 'cancelled', 'delivered'];
+const RUNNING_ORDER_STATUSES = ['new', 'pending', 'accepted', 'preparing', 'ready', 'dispatched'];
+const KITCHEN_TICKET_STATUSES = ['new', 'pending', 'accepted', 'preparing', 'ready'];
+
+interface OrderRoleScope {
+  isAdmin: boolean;
+  isWaiterOnly: boolean;
+  waiterName: string;
+  isKitchenOnly: boolean;
+  isOperational: boolean;
+}
+
+function filterOrdersForRoleScope(list: OrderRecord[], scope: OrderRoleScope): OrderRecord[] {
+  if (scope.isAdmin) return list;
+  return list.filter((order) => {
+    const status = String(order.status || '').toLowerCase();
+    const codStillDue =
+      status === 'delivered' &&
+      scope.isOperational &&
+      !scope.isWaiterOnly &&
+      !scope.isKitchenOnly &&
+      order.paymentStatus !== 'paid' &&
+      Number(order.remainingBalancePkr ?? (order.totalPkr || 0) - (order.paidPkr || 0)) > 0;
+    if (!codStillDue && SALES_HISTORY_ADMIN_ONLY_STATUSES.includes(status)) return false;
+    if (codStillDue) return true;
+    if (scope.isWaiterOnly) {
+      return (
+        order.orderType === 'dine_in' &&
+        RUNNING_ORDER_STATUSES.includes(status) &&
+        Boolean(scope.waiterName) &&
+        String(order.serverName || '').trim() === scope.waiterName
+      );
+    }
+    if (scope.isKitchenOnly) return KITCHEN_TICKET_STATUSES.includes(status);
+    if (scope.isOperational) return RUNNING_ORDER_STATUSES.includes(status);
+    return false;
+  });
+}
 
 interface AdminDataContextValue {
   authReady: boolean;
@@ -575,6 +644,50 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<strin
   return out;
 }
 
+// Zahid 29 Dec approval flow: naya sign-in pending record + Admin
+// notification record + Admin push request. Teeno idempotent hain,
+// deterministic notification id aur server push dedupe se dohra nahi banta.
+const staffApprovalPushRequested = new Set<string>();
+
+async function notifyAdminOfPendingStaffRequest(params: {
+  user: User;
+  email: string;
+  portal: StaffApprovalPortal;
+}): Promise<void> {
+  const {user, email, portal} = params;
+  const notification = buildStaffApprovalNotification({
+    uid: user.uid,
+    email,
+    name: user.displayName,
+    portal,
+  });
+  // Pehli dafa create hoga. Dobara sign-in par ye update banega jo rules
+  // pending user ko nahi dete, is liye khamoshi se ruk jayega, dohra nahi banega.
+  await setDoc(
+    doc(db, 'notifications', staffApprovalNotificationId(user.uid, portal)),
+    notification,
+  ).catch(() => {});
+
+  const pushKey = `${user.uid}:${portal}`;
+  if (staffApprovalPushRequested.has(pushKey)) return;
+  staffApprovalPushRequested.add(pushKey);
+  try {
+    const idToken = await user.getIdToken();
+    await fetch(apiUrl('/api/notifications/staff-approval-request'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({portal}),
+    });
+  } catch {
+    // Push na jaye to bhi pending record aur Admin notification record
+    // Staff Access mein maujood hai. Agli sign-in par push dobara try hoga.
+    staffApprovalPushRequested.delete(pushKey);
+  }
+}
+
 function normalizeOrderDoc(id: string, raw: Record<string, unknown>): OrderRecord {
   return attachFirestoreDocIdentity(id, normalizeOrderFields(id, raw));
 }
@@ -753,10 +866,12 @@ function toPublicSettingsDoc(raw: Partial<RestaurantSettings> & Record<string, u
   });
 }
 
-export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAutoPrint?: boolean}> = ({
-  children,
-  disableAutoPrint = false,
-}) => {
+export const AdminDataProvider: React.FC<{
+  children: React.ReactNode;
+  disableAutoPrint?: boolean;
+  // Kis app se sign-in hua, pending darkhwast isi portal ki banti hai.
+  portal?: StaffApprovalPortal;
+}> = ({children, disableAutoPrint = false, portal = 'counter'}) => {
   const isOnline = useOnlineStatus();
   const initialCachedSession = useMemo(() => readCachedAdminSession(), []);
   const initialCachedWaiterSession = useMemo(() => readCachedWaiterSession(), []);
@@ -872,7 +987,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   const [serialPrinterConnected, setSerialPrinterConnected] = useState(false);
   const [serialPrinterName, setSerialPrinterName] = useState<string | null>(null);
   const [bridgeOnline, setBridgeOnline] = useState(false);
-  const [language, setLanguageState] = useState<LanguageMode>('en');
+  const [language, setLanguageState] = useState<LanguageMode>(() => readStoredLanguage());
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [incomingWebAlerts, setIncomingWebAlerts] = useState<OrderRecord[]>([]);
   const [pendingPrintPreview, setPendingPrintPreview] = useState<{
@@ -900,8 +1015,20 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     initialSnapshot?.floors?.length ? initialSnapshot.floors : fallbackLayout.floors,
   );
   const [tables, setTables] = useState<DiningTable[]>(() =>
-    initialSnapshot?.tables?.length ? initialSnapshot.tables : fallbackLayout.tables,
+    (initialSnapshot?.tables?.length ? initialSnapshot.tables : fallbackLayout.tables).map(
+      (tbl) => stripTableReservation(tbl),
+    ),
   );
+  // Fix Team E: reservation naam/phone sirf tables/{id}/private/reservation
+  // mein hai. Staff listener yahan jama karke mergedTables mein merge karta
+  // hai, table doc aur QR customer ko naam/phone kabhi nahi milta.
+  const [privateTableReservations, setPrivateTableReservations] = useState<
+    Record<string, DiningTableReservation | null>
+  >({});
+  const legacyReservationMigrationRef = useRef<Map<string, number>>(new Map());
+  const privateTableReservationsRef = useRef(privateTableReservations);
+  privateTableReservationsRef.current = privateTableReservations;
+  const canWritePrivateReservationRef = useRef(false);
   const [heldSales, setHeldSales] = useState<HeldSale[]>(() => initialSnapshot?.heldSales || []);
   const [orders, setOrders] = useState<OrderRecord[]>(() =>
     (initialSnapshot?.orders || []).map((o, idx) =>
@@ -1122,6 +1249,32 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       (isOwner || hasPortalAccess(currentAuthRecord, 'rider', isOwner) || assignedRoles.includes('rider')),
   );
   const isAuthorizedAdmin = isOwner;
+  // Sales history sirf Admin (owner). Manager/cashier/kitchen/waiter ko
+  // context se bhi sirf chal raha order milega, completed kabhi nahi.
+  const orderRoleScope = useMemo<OrderRoleScope>(
+    () => ({
+      isAdmin: isAuthorizedAdmin,
+      isWaiterOnly: Boolean(
+        !isAuthorizedAdmin &&
+          !isCounterStaff &&
+          (assignedRoles.includes('waiter') || waiterProfile?.status === 'approved'),
+      ),
+      waiterName: String(waiterProfile?.name || currentAuthRecord?.name || '').trim(),
+      isKitchenOnly: Boolean(
+        assignedRoles.includes('kitchen') &&
+          !assignedRoles.some((r) => ['manager', 'counter', 'cashier'].includes(r)),
+      ),
+      isOperational: Boolean(
+        isCounterStaff ||
+          assignedRoles.some((r) => ['manager', 'counter', 'cashier', 'kitchen'].includes(r)),
+      ),
+    }),
+    [isAuthorizedAdmin, isCounterStaff, assignedRoles, waiterProfile, currentAuthRecord],
+  );
+  const visibleOrders = useMemo(
+    () => filterOrdersForRoleScope(orders, orderRoleScope),
+    [orders, orderRoleScope],
+  );
   const isCounterAuthorized = Boolean(
     isAuthorizedAdmin ||
       isCounterStaff ||
@@ -1151,6 +1304,93 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         waiterProfile?.status === 'approved'),
   );
 
+  // Fix Team E: private reservation parhne ka haq rules ke mutabiq sirf
+  // Admin/Counter/Waiter ko hai, likhne ka sirf Admin/Counter ko. Kitchen
+  // aur Rider ko naam/phone nahi milega.
+  const canReadPrivateReservation = Boolean(
+    !loggedOutExplicitly &&
+      user &&
+      user.emailVerified &&
+      assignedRoles.some((r) =>
+        ['owner', 'manager', 'cashier', 'counter', 'waiter'].includes(r),
+      ),
+  );
+  const canWritePrivateReservation = Boolean(
+    !loggedOutExplicitly &&
+      user &&
+      user.emailVerified &&
+      assignedRoles.some((r) => ['owner', 'manager', 'cashier', 'counter'].includes(r)),
+  );
+  canWritePrivateReservationRef.current = canWritePrivateReservation;
+  const mergedTables = useMemo(
+    () =>
+      canReadPrivateReservation
+        ? mergeTablesWithPrivateReservations(tables, privateTableReservations)
+        : tables.map((tbl) => stripTableReservation(tbl)),
+    [tables, privateTableReservations, canReadPrivateReservation],
+  );
+  const tableIdsKey = tables.map((tbl) => tbl.id).join('|');
+
+  // Staff listener: har table ki private reservation alag doc se suno aur
+  // mergedTables mein merge karo. CollectionGroup rules mein band hai,
+  // is liye per-table doc listener hi sahi raasta hai.
+  useEffect(() => {
+    if (!canReadPrivateReservation || !tableIdsKey) {
+      setPrivateTableReservations((prev) => (Object.keys(prev).length ? {} : prev));
+      return;
+    }
+    const unsubs = tableIdsKey.split('|').filter(Boolean).map((tableId) =>
+      onSnapshot(
+        doc(db, 'tables', tableId, 'private', TABLE_PRIVATE_RESERVATION_DOC_ID),
+        (snap) => {
+          const reservation = snap.exists()
+            ? reservationFromPrivateDoc(snap.data() as Record<string, unknown>)
+            : null;
+          setPrivateTableReservations((prev) =>
+            JSON.stringify(prev[tableId] || null) === JSON.stringify(reservation)
+              ? prev
+              : {...prev, [tableId]: reservation},
+          );
+        },
+        () => {
+          // Permission ya network masla ho to naam/phone guess nahi hoga,
+          // table reserved hi dikhegi, QR raasta mehfooz rahega.
+          setPrivateTableReservations((prev) =>
+            tableId in prev && prev[tableId] === null ? prev : {...prev, [tableId]: null},
+          );
+        },
+      ),
+    );
+    return () => unsubs.forEach((stop) => stop());
+  }, [canReadPrivateReservation, tableIdsKey]);
+
+  // Purani reservation jo abhi table doc mein hai: Admin/Counter listener
+  // usay pehle private doc mein likhe, phir table doc se reservedFor
+  // delete kare. Is ke baad reserved table par QR verified chalega aur
+  // activeOrderId milega. Waiter ye migration nahi karega, rules band hain.
+  useEffect(() => {
+    if (!canWritePrivateReservation || !isOnline) return;
+    for (const tbl of tables) {
+      const legacy = normalizeTableReservation(tbl.reservedFor);
+      if (!legacy) continue;
+      const guardKey = `${tbl.id}:${legacy.guestName}:${legacy.phone || ''}`;
+      const lastTry = legacyReservationMigrationRef.current.get(guardKey) || 0;
+      if (Date.now() - lastTry < 60_000) continue;
+      legacyReservationMigrationRef.current.set(guardKey, Date.now());
+      const nowIso = new Date().toISOString();
+      const batch = writeBatch(db);
+      batch.set(
+        doc(db, 'tables', tbl.id, 'private', TABLE_PRIVATE_RESERVATION_DOC_ID),
+        privateReservationDocData(privateTableReservations[tbl.id] || legacy, nowIso),
+      );
+      batch.update(doc(db, 'tables', tbl.id), {reservedFor: deleteField(), updatedAt: nowIso});
+      void batch.commit().catch(() => {
+        // Agli table snapshot par dobara koshish hogi, naam/phone tab tak
+        // rules ki wajah se public ko nahi milega.
+      });
+    }
+  }, [tables, privateTableReservations, canWritePrivateReservation, isOnline]);
+
   // Real-time subscription to centralized Daily Offers (scoped to published-only until Admin/Counter auth resolves)
   useEffect(() => {
     if (!authReady) return;
@@ -1170,7 +1410,14 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   }, [language]);
 
   const setLanguage = useCallback((lang: LanguageMode) => {
-    setLanguageState(lang);
+    // Team G: choice localStorage mein yaad, har portal wahi parhega.
+    setLanguageState(setAppLanguage(lang));
+  }, []);
+
+  useEffect(() => {
+    const onLanguageChange = () => setLanguageState(readStoredLanguage());
+    window.addEventListener(LANGUAGE_CHANGE_EVENT, onLanguageChange);
+    return () => window.removeEventListener(LANGUAGE_CHANGE_EVENT, onLanguageChange);
   }, []);
 
   useEffect(() => {
@@ -1406,27 +1653,33 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                   return;
                 }
               } else if (authData.status === 'pending') {
+                // Pending page hi rahega. Waiter profile waiter watcher sambhalta
+                // hai taake purana approved waiter kisi aur portal ki pending
+                // darkhwast se na toote.
                 setCurrentAuthRecord(authData);
                 setAdminProfile(null);
-                setWaiterProfile(null);
                 writeCachedAdminSession(null);
-                writeCachedWaiterSession(null);
-                if (!isDisableAutoPrint) {
-                  setAuthError(
-                    `Access Pending: Your Gmail account (${emailLower}) is waiting for Owner/Admin approval in Staff Access Control.`,
-                  );
-                }
+                setAuthError(
+                  pendingApprovalMessage(authData.requestedPortal || portal, emailLower),
+                );
+                void notifyAdminOfPendingStaffRequest({
+                  user: u,
+                  email: emailLower,
+                  portal: authData.requestedPortal || portal,
+                });
                 setAuthReady(true);
                 return;
               } else {
-                // Explicitly suspended or revoked — immediately deny access & clear cached session
+                // Explicitly suspended or revoked (reject bhi yahi hai):
+                // access band, khud se nayi pending darkhwast nahi banegi.
                 setCurrentAuthRecord(authData);
                 setAdminProfile(null);
                 setWaiterProfile(null);
                 writeCachedAdminSession(null);
                 writeCachedWaiterSession(null);
                 setAuthError(
-                  `Access ${authData.status || 'revoked'}: This Gmail account (${emailLower}) has been deactivated by the Dera Shanwari Admin.`,
+                  `Access Not Approved: This Gmail account (${emailLower}) has been deactivated by the Dera Shanwari Admin. ` +
+                    'رسائی منظور نہیں ہوئی۔ ایڈمن نے اس اکاؤنٹ کی منظوری نہیں دی، اس لیے پورٹل تک رسائی بند ہے۔',
                 );
                 setAuthReady(true);
                 return;
@@ -1510,14 +1763,74 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             ).catch(() => {});
             setAdminProfile(ownerDoc);
             writeCachedAdminSession({...ownerDoc, cachedAt: nowIso});
+          } else if (
+            emailLower &&
+            u.emailVerified &&
+            isValidStaffEmailFormat(emailLower) &&
+            !isPrimaryOwnerEmail(emailLower)
+          ) {
+            // Zahid 29 Dec: naya profile sign in pending mein Admin ke paas
+            // jayega. Purana approved waiter/rider record ho to woh na toote,
+            // us ke liye nayi pending darkhwast nahi banti.
+            const [legacyWaiterSnap, legacyRiderSnap] = await Promise.all([
+              getDoc(doc(db, 'waiters', u.uid)).catch(() => null),
+              getDoc(doc(db, 'riders', u.uid)).catch(() => null),
+            ]);
+            const legacyApproved =
+              legacyWaiterSnap?.data()?.status === 'approved' ||
+              legacyRiderSnap?.data()?.status === 'approved';
+            setAdminProfile(null);
+            writeCachedAdminSession(null);
+            if (legacyApproved) {
+              setAuthError(
+                'This Google account is approved for its own portal only. Ask Admin to grant this portal in Staff Access. ' +
+                  'یہ اکاؤنٹ صرف اپنے پورٹل کے لیے منظور ہے۔ اس پورٹل کے لیے ایڈمن سے منظوری لیں۔',
+              );
+            } else {
+              const pendingRecord = buildPendingStaffRecord({
+                uid: u.uid,
+                email: emailLower,
+                name: u.displayName,
+                photoUrl: u.photoURL,
+                portal,
+              });
+              // Transaction: record pehle se ho to kabhi overwrite nahi,
+              // purana approved staff pending mein nahi girega.
+              const effectiveRecord = await runTransaction(db, async (tx) => {
+                const ref = doc(db, 'authorizedEmails', emailLower);
+                const existingSnap = await tx.get(ref);
+                if (existingSnap.exists()) {
+                  return {
+                    id: existingSnap.id,
+                    ...(existingSnap.data() as Omit<AuthorizedStaffEmail, 'id'>),
+                  } as AuthorizedStaffEmail;
+                }
+                tx.set(
+                  ref,
+                  stripUndefined(pendingRecord as unknown as Record<string, unknown>),
+                );
+                return pendingRecord;
+              });
+              setCurrentAuthRecord(effectiveRecord);
+              if (effectiveRecord.status !== 'pending') {
+                setAuthError(
+                  effectiveRecord.status === 'active' && effectiveRecord.active
+                    ? 'Your access is approved. Please sign in again. آپ کی رسائی منظور ہے، دوبارہ سائن اِن کریں۔'
+                    : 'Access Not Approved: Admin has not approved this account. رسائی منظور نہیں ہوئی۔',
+                );
+                setAuthReady(true);
+                return;
+              }
+              setAuthError(pendingApprovalMessage(portal, emailLower));
+              await notifyAdminOfPendingStaffRequest({user: u, email: emailLower, portal});
+            }
           } else {
             setAdminProfile(null);
             writeCachedAdminSession(null);
-            if (!isDisableAutoPrint) {
-              setAuthError(
-                'This Google account is not authorized for Dera Shanwari Admin or Counter access. Ask the Owner to add your Gmail address in Staff Access Control.',
-              );
-            }
+            setAuthError(
+              'This Google account is not authorized for Dera Shanwari staff access. ' +
+                'یہ گوگل اکاؤنٹ ڈیرہ شنواری اسٹاف رسائی کے لیے منظور نہیں ہے۔',
+            );
           }
         } catch (err) {
           if (ownerMatch) {
@@ -1557,7 +1870,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       clearTimeout(fastFallbackTimer);
       if (unsubAuth) unsubAuth();
     };
-  }, []);
+  }, [portal]);
 
   // Real-time session revalidation watcher: if Admin suspends/revokes a Gmail account, kick out immediately!
   useEffect(() => {
@@ -1596,14 +1909,14 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           return;
         }
         if (authData.status === 'pending') {
+          // Pending ko portal data bilkul nahi. Waiter profile waiter
+          // watcher ke paas hai taake purana approved waiter na toote.
           setCurrentAuthRecord(authData);
           setAdminProfile(null);
-          setWaiterProfile(null);
           writeCachedAdminSession(null);
-          writeCachedWaiterSession(null);
           clearWorkspaceSnapshot();
           setOrders([]);
-          setAuthError(`Access Pending: Your Gmail (${emailLower}) is waiting for Admin approval.`);
+          setAuthError(pendingApprovalMessage(authData.requestedPortal || portal, emailLower));
           return;
         }
         if (!isRecordActive(authData)) {
@@ -1661,7 +1974,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       },
     );
     return unsub;
-  }, [user?.uid, user?.email, user?.emailVerified, isOnline, pushToast]);
+  }, [portal, user, user?.uid, user?.email, user?.emailVerified, isOnline, pushToast]);
 
   // Real-time Waiter approval watcher & auto-request creation for standalone Waiter App
   useEffect(() => {
@@ -1725,8 +2038,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           return;
         }
 
-        // No waiter doc yet — if Owner/Admin, no approval request needed
-        if (isOwner || adminProfile?.active) {
+        // No waiter doc yet — if Owner/Admin, no approval request needed.
+        // Waiter darkhwast sirf Waiter app se banti hai, Counter/Admin
+        // sign-in se waiter pending record nahi banta.
+        if (isOwner || adminProfile?.active || portal !== 'waiter') {
           setWaiterProfileLoaded(true);
           return;
         }
@@ -1773,7 +2088,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     );
 
     return unsub;
-  }, [disableAutoPrint, user?.uid, user?.email, user?.emailVerified, isOnline, isOwner, adminProfile?.active, loggedOutExplicitly]);
+  }, [disableAutoPrint, portal, user?.uid, user?.email, user?.emailVerified, isOnline, isOwner, adminProfile?.active, loggedOutExplicitly]);
 
   const submitWaiterProfileUpdate = useCallback(
     async (name: string, phone?: string) => {
@@ -1960,6 +2275,58 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     await signOut(auth);
   }, []);
 
+  // Offline queue staff uid se bandhi hai: har nayi op isi uid se stamp hogi,
+  // shared phone par purane staff ki op naya staff automatic nahi bhejega.
+  useEffect(() => {
+    setOfflineQueueOwner(user?.uid || null, adminProfile?.name || user?.displayName || undefined);
+  }, [user?.uid, user?.displayName, adminProfile?.name]);
+
+  // Dead-letter par Admin ko alert record sync hota hai, order delete nahi hota.
+  const enqueueDeadLetterAdminAlert = useCallback(
+    async (op: OfflineQueuedOp, reason: string) => {
+      if (op.id.startsWith('offline_dead_')) return;
+      const alertId = `offline_dead_${op.id}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 180);
+      const payloadItems = Array.isArray(
+        (op.payload as {items?: unknown} | undefined)?.items,
+      )
+        ? ((op.payload as {items: Array<Record<string, unknown>>}).items || []).map((line) => ({
+            name: String(line.name || line.itemId || ''),
+            quantity: Number(line.quantity || 1),
+            unitPricePkr: Number(line.unitPricePkr || 0),
+          }))
+        : undefined;
+      await enqueueOfflineOp({
+        id: alertId,
+        idempotencyKey: `offline_dead_letter:${op.id}`,
+        collectionName: 'notifications',
+        docId: alertId,
+        action: 'set',
+        payload: {
+          id: alertId,
+          idempotencyKey: `offline_dead_letter:${op.id}`,
+          type: 'offline_dead_letter',
+          title: 'Offline order sync stopped',
+          message: `Offline ${op.action} (${op.collectionName}/${op.docId}) by ${op.staffName || 'Staff'}, created ${op.createdAt}, could not sync. Reason: ${reason.slice(0, 200)}. The record is safe on the phone and was not deleted.`,
+          channel: 'admin_app',
+          orderId: op.collectionName === 'orders' ? op.docId : undefined,
+          targetAudience: 'admin',
+          status: 'logged',
+          read: false,
+          offlineOpId: op.id,
+          offlineCreatedAt: op.createdAt,
+          staffName: op.staffName,
+          ...(payloadItems ? {items: payloadItems} : {}),
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        createdAt: new Date().toISOString(),
+        ownerUid: user?.uid,
+        staffName: adminProfile?.name || user?.displayName || undefined,
+      }).catch(() => {});
+    },
+    [user?.uid, user?.displayName, adminProfile?.name],
+  );
+
   const refreshPendingCount = useCallback(async () => {
     try {
       const ops = await getOfflineOps();
@@ -1976,6 +2343,27 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         }
         if (ops.some((op) => op.collectionName === 'tables')) {
           setTables((prev) => mergePendingOfflineOpsIntoTables(prev, ops));
+        }
+        // Offline reservation reload ke baad bhi staff ko dikhe: private
+        // doc wali queued op aur purani tables op mein phansi reservation
+        // dono private map mein wapas lao, table doc mein kabhi nahi.
+        const queuedReservations: Record<string, DiningTableReservation | null> = {};
+        for (const op of ops) {
+          const privateMatch = /^tables\/([^/]+)\/private$/.exec(op.collectionName);
+          if (privateMatch && op.docId === TABLE_PRIVATE_RESERVATION_DOC_ID) {
+            queuedReservations[privateMatch[1]] =
+              op.action === 'delete'
+                ? null
+                : reservationFromPrivateDoc(op.payload as Record<string, unknown> | undefined);
+          } else if (op.collectionName === 'tables' && op.payload) {
+            const split = splitTableReservationWrite(op.payload as Record<string, unknown>);
+            if (split.hasReservationField && split.reservation) {
+              queuedReservations[op.docId] = split.reservation;
+            }
+          }
+        }
+        if (Object.keys(queuedReservations).length > 0) {
+          setPrivateTableReservations((prev) => ({...prev, ...queuedReservations}));
         }
       }
     } catch {
@@ -1996,22 +2384,49 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         return;
       }
 
+      // Pairing gate: band (revoked) ya Admin approval ke intezar wala
+      // device sync nahi karega. Ops cache mein mehfooz rahen gi,
+      // dead-letter nahi hongi aur delete bilkul nahi. Kabhi pair na
+      // hua device abhi sync kar sakta hai taake counter na ruke.
+      const pairingGate = assertPairingAllowsSync();
+      if (!pairingGate.canSync) {
+        setLastSyncError(
+          pairingGate.reason === 'revoked'
+            ? 'This device is blocked by the Admin. Offline records are safe in the cache and were not deleted. / یہ ڈیوائس ایڈمن نے بند کی ہے۔ آف لائن ریکارڈ محفوظ ہے، حذف نہیں ہوا۔'
+            : 'This device is waiting for Admin approval. Offline records are safe in the cache and will sync after approval. / یہ ڈیوائس ایڈمن کی منظوری کے انتظار میں ہے۔ آف لائن ریکارڈ محفوظ ہے۔',
+        );
+        return;
+      }
+
       let syncedCount = 0;
       let droppedCount = 0;
+      let deadLetterCount = 0;
       let firstRetryError: string | null = null;
       let consecutiveSqlFailures = 0;
       const nowMs = Date.now();
       const tombstones = getDeletedOrderTombstoneIds();
 
-      for (const op of ops) {
+      // Sirf apni uid ki op automatic jayegi. Doosre staff ya bina uid wali
+      // purani op delete nahi hogi, dead-letter mein ruk kar Admin alert degi.
+      // Backoff wali op plan mein nextRetryAt tak rukti hai, forceRetry par jati hai.
+      const plan = planOfflineFlush(ops, user?.uid, nowMs, forceRetry);
+      for (const op of plan.otherOwner) {
+        const reason = op.ownerUid
+          ? 'This offline record belongs to another staff member and will not sync from this login. Tell the Admin.'
+          : 'This old offline record has no staff identity, so automatic sync is stopped. Tell the Admin.';
+        await markOfflineOpDeadLetter(op.id, reason);
+        await enqueueDeadLetterAdminAlert(op, reason);
+        deadLetterCount++;
+      }
+      if (plan.deadLetter.length > 0 || deadLetterCount > 0) {
+        setLastSyncError(
+          `${plan.deadLetter.length + deadLetterCount} offline record(s) could not sync and are safe on the phone. Tell the Admin. Nothing was deleted.`,
+        );
+      }
+
+      for (const op of plan.ready) {
         if (!forceRetry && op.status === 'failed') {
           continue;
-        }
-        if (!forceRetry && op.nextRetryAt) {
-          const retryAtMs = Date.parse(op.nextRetryAt);
-          if (Number.isFinite(retryAtMs) && retryAtMs > nowMs) {
-            continue;
-          }
         }
         // Instantly drop queued writes for orders that were already deleted locally/remotely
         if (op.collectionName === 'orders' && op.action !== 'delete' && tombstones.has(op.docId)) {
@@ -2030,6 +2445,46 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         }
         const ref = doc(db, op.collectionName, op.docId);
         try {
+          if (op.action === 'table_add_items' && op.payload) {
+            // Offline ADD ITEM: sync par server catalog se asal price lagegi,
+            // wahi idempotencyKey jayegi taake retry par item do dafa na lage.
+            const p = op.payload as {
+              orderId: string;
+              tableId: string;
+              items: Array<{
+                itemId: string;
+                variantId?: string;
+                variantLabel?: string;
+                quantity: number;
+              }>;
+            };
+            const mergeRes = await sqlMergeCustomerTableItems({
+              orderId: p.orderId || op.docId,
+              tableId: p.tableId,
+              idempotencyKey: op.idempotencyKey,
+              items: (p.items || []).map((line) => ({
+                itemId: line.itemId,
+                variantId: line.variantId,
+                variantLabel: line.variantLabel,
+                quantity: line.quantity,
+              })),
+            } as Parameters<typeof sqlMergeCustomerTableItems>[0]);
+            if (!mergeRes.ok) {
+              throw Object.assign(
+                new Error(mergeRes.error || 'Offline add item could not sync.'),
+                {code: mergeRes.fallbackAllowed ? 'unavailable' : 'invalid-argument'},
+              );
+            }
+            await removeOfflineOp(op.id);
+            queuedDocKeysRef.current.delete(`${op.collectionName}:${op.docId}`);
+            syncedCount++;
+            void patchSyncHistoryEntry(op.docId, {
+              serverRecordId: op.docId,
+              syncStatus: 'synced_to_admin',
+              failureReason: undefined,
+            });
+            continue;
+          }
           if (op.action === 'payment_collect' && op.payload) {
             const p = op.payload as {
               orderDocId: string;
@@ -2044,7 +2499,49 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               nowIso: string;
             };
             const rawLiveOrder = await sqlGetOrder(p.orderDocId);
-            if (!rawLiveOrder) {
+            if (!rawLiveOrder && getLastSqlClientError()?.status === 403) {
+              // Order complete ho chuka hai, record sirf Admin ka hai, Counter
+              // ko wapas nahi milega. Offline payment phir bhi Admin tak jaye:
+              // server paymentLedger unique id/idempotencyKey se merge karta
+              // hai, dobara sync par duplicate paisa nahi lagta.
+              const offlinePatch = stripUndefined({
+                paymentLedger: p.newEntries || [],
+                __offlinePaymentSync: true,
+                discountPkr: p.discountPkr,
+                updatedBy: p.actor,
+                updatedAt: p.nowIso,
+                ...(p.completeOrderAfter
+                  ? {
+                      status: 'completed',
+                      operationalState: 'COMPLETED',
+                      completedAt: p.nowIso,
+                      completedBy: p.actor,
+                    }
+                  : {}),
+              });
+              const offlineOk = await sqlPatchOrder(p.orderDocId, offlinePatch);
+              if (!offlineOk) {
+                const sqlErr = getLastSqlClientError();
+                throw Object.assign(
+                  new Error(sqlErr?.message || 'Failed to sync offline payment to Admin.'),
+                  {code: sqlErr?.status === 404 ? 'not-found' : 'unavailable'},
+                );
+              }
+              if (p.completeOrderAfter && p.tableId) {
+                await updateDoc(doc(db, 'tables', p.tableId), {
+                  status: 'free',
+                  guestCount: 0,
+                  activeOrderId: '',
+                  occupiedSince: '',
+                  serverName: '',
+                  updatedAt: p.nowIso,
+                }).catch(() => {});
+              }
+              // Sync ho gaya, purana record Counter par nahi rakho
+              setOrders((prev) =>
+                prev.filter((o) => o.id !== p.orderDocId && o.firestoreDocId !== p.orderDocId),
+              );
+            } else if (!rawLiveOrder) {
               const sqlErr = getLastSqlClientError();
               if (sqlErr?.status === 404) {
                 const fallbackTableId = String(p.tableId || '').trim();
@@ -2066,6 +2563,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               );
             }
 
+            if (rawLiveOrder) {
             const cleanDisc =
               typeof p.discountPkr === 'number' && Number.isFinite(p.discountPkr)
                 ? Math.max(0, Math.round(p.discountPkr))
@@ -2253,6 +2751,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             } catch {
               // Non-blocking mirror error
             }
+            }
           } else if (op.action === 'khata_tx' && op.payload) {
             const p = op.payload as {
               txDoc: KhataTransaction;
@@ -2361,6 +2860,39 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                 throw Object.assign(new Error('Failed to sync rider assignment to Supabase.'), {code: 'unavailable'});
               }
               await withNetworkTimeout(setDoc(ref, cleanPayload, {merge: true}), 6000).catch(() => {});
+            } else if (op.collectionName === 'tables') {
+              // Purani queued op mein reservedFor ho to bhi table doc mein
+              // naam/phone nahi jayega, private doc mein jayega.
+              const split = splitTableReservationWrite(cleanPayload);
+              const batch = writeBatch(db);
+              batch.set(
+                ref,
+                split.hasReservationField
+                  ? {...split.tableData, reservedFor: deleteField()}
+                  : split.tableData,
+                {merge: true},
+              );
+              if (split.hasReservationField) {
+                const privateRef = doc(
+                  db,
+                  'tables',
+                  op.docId,
+                  'private',
+                  TABLE_PRIVATE_RESERVATION_DOC_ID,
+                );
+                if (split.reservation) {
+                  batch.set(
+                    privateRef,
+                    privateReservationDocData(
+                      split.reservation,
+                      String(cleanPayload.updatedAt || new Date().toISOString()),
+                    ),
+                  );
+                } else {
+                  batch.delete(privateRef);
+                }
+              }
+              await withNetworkTimeout(batch.commit(), 8000);
             } else {
               await withNetworkTimeout(setDoc(ref, cleanPayload, {merge: true}), 8000);
             }
@@ -2432,6 +2964,65 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                 throw Object.assign(new Error('Failed to sync rider assignment update.'), {code: 'unavailable'});
               }
               await withNetworkTimeout(updateDoc(ref, cleanPayload), 6000).catch(() => {});
+            } else if (op.collectionName === 'tables') {
+              const split = splitTableReservationWrite(cleanPayload);
+              const tablePatch = split.hasReservationField
+                ? {...split.tableData, reservedFor: deleteField()}
+                : split.tableData;
+              const writePrivate = async () => {
+                if (!split.hasReservationField) return;
+                const privateRef = doc(
+                  db,
+                  'tables',
+                  op.docId,
+                  'private',
+                  TABLE_PRIVATE_RESERVATION_DOC_ID,
+                );
+                if (split.reservation) {
+                  await setDoc(
+                    privateRef,
+                    privateReservationDocData(
+                      split.reservation,
+                      String(cleanPayload.updatedAt || new Date().toISOString()),
+                    ),
+                  );
+                } else {
+                  await deleteDoc(privateRef);
+                }
+              };
+              try {
+                const batch = writeBatch(db);
+                batch.update(ref, tablePatch);
+                if (split.hasReservationField) {
+                  const privateRef = doc(
+                    db,
+                    'tables',
+                    op.docId,
+                    'private',
+                    TABLE_PRIVATE_RESERVATION_DOC_ID,
+                  );
+                  if (split.reservation) {
+                    batch.set(
+                      privateRef,
+                      privateReservationDocData(
+                        split.reservation,
+                        String(cleanPayload.updatedAt || new Date().toISOString()),
+                      ),
+                    );
+                  } else {
+                    batch.delete(privateRef);
+                  }
+                }
+                await batch.commit();
+              } catch (updErr) {
+                const updCode = (updErr as {code?: string})?.code || '';
+                if (updCode === 'not-found') {
+                  await setDoc(ref, split.tableData, {merge: true});
+                  await writePrivate();
+                } else {
+                  throw updErr;
+                }
+              }
             } else {
               try {
                 await updateDoc(ref, cleanPayload);
@@ -2504,34 +3095,48 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         } catch (opErr) {
           const code = (opErr as {code?: string})?.code || '';
           const msg = opErr instanceof Error ? opErr.message : String(opErr);
-          const msgLower = msg.toLowerCase();
-          const isPermanentRejection =
-            code === 'permission-denied' ||
-            code === 'invalid-argument' ||
-            code === 'not-found' ||
-            msgLower.includes('insufficient permissions');
+          const isPermanentRejection = isPermanentSyncError(code, msg);
           if ((op.collectionName === 'orders' || op.action === 'khata_tx') && isPermanentRejection) {
-            // NEVER delete server-rejected orders — keep in IndexedDB as Failed so user can Retry
             await setOfflineOpStatus(op.id, 'failed', msg);
-            setOrders((prev) =>
-              prev.map((o) =>
-                o.id === op.docId || o.firestoreDocId === op.docId
-                  ? {...o, pendingSync: true, syncState: 'failed', syncError: msg.slice(0, 240)}
-                  : o,
-              ),
-            );
-            void patchSyncHistoryEntry(op.docId, {
-              syncStatus: 'sync_failed',
-              failureReason: msg.slice(0, 200),
-            });
-            if (!firstRetryError) firstRetryError = msg;
-          } else if (isPermanentRejection) {
-            await removeOfflineOp(op.id);
-            queuedDocKeysRef.current.delete(`${op.collectionName}:${op.docId}`);
-            droppedCount++;
-          } else {
-            await updateOfflineOpRetry(op.id, msg, false);
             if (op.collectionName === 'orders') {
+              setOrders((prev) => prev.map((o) => (o.id === op.docId ? {...o, pendingSync: true} : o)));
+              void patchSyncHistoryEntry(op.docId, {syncStatus: 'sync_failed', failureReason: msg.slice(0, 200)});
+            }
+            setLastSyncError('One offline record was rejected by the server and is kept as Failed. Press Retry after fixing it. Nothing was deleted.');
+          } else if (isPermanentRejection) {
+            // Khamoshi se delete bilkul nahi: dead-letter, Admin alert,
+            // staff ko saaf error, order screen par pendingSync ke saath rahega.
+            const reason = `Sync ruk gaya (${code || 'error'}): ${msg.slice(0, 180)}`;
+            await markOfflineOpDeadLetter(op.id, reason);
+            await enqueueDeadLetterAdminAlert(op, reason);
+            deadLetterCount++;
+            if (op.collectionName === 'orders') {
+              setOrders((prev) =>
+                prev.map((o) => (o.id === op.docId ? {...o, pendingSync: true} : o)),
+              );
+              void patchSyncHistoryEntry(op.docId, {
+                syncStatus: 'dead_letter',
+                failureReason: reason.slice(0, 200),
+              });
+            }
+            setLastSyncError(
+              'One offline record could not sync and is safe on the phone. Tell the Admin. Nothing was deleted.',
+            );
+          } else {
+            const retried = await updateOfflineOpRetry(op.id, msg);
+            if (retried?.status === 'dead_letter') {
+              await enqueueDeadLetterAdminAlert(op, retried.deadLetterReason || msg);
+              deadLetterCount++;
+              if (op.collectionName === 'orders') {
+                void patchSyncHistoryEntry(op.docId, {
+                  syncStatus: 'dead_letter',
+                  failureReason: (retried.deadLetterReason || msg).slice(0, 200),
+                });
+              }
+              setLastSyncError(
+                'The offline record still did not sync after repeated tries and is safe on the phone. Tell the Admin.',
+              );
+            } else if (op.collectionName === 'orders') {
               void patchSyncHistoryEntry(op.docId, {
                 syncStatus: 'waiting_for_internet',
                 failureReason: msg.slice(0, 200),
@@ -2563,7 +3168,13 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       if (syncedCount > 0) {
         setLastSyncedAt(new Date().toISOString());
         pushToast('success', `Synced ${syncedCount} offline operation(s) to cloud!`);
-      } else if (droppedCount > 0) {
+      }
+      if (deadLetterCount > 0) {
+        pushToast(
+          'error',
+          `${deadLetterCount} offline record(s) could not sync and are safe on the phone. Tell the Admin. Nothing was deleted.`,
+        );
+      } else if (droppedCount > 0 && syncedCount === 0) {
         pushToast('info', `Cleared ${droppedCount} outdated offline queue item(s).`);
       }
     } catch (outerErr) {
@@ -2573,7 +3184,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       syncingRef.current = false;
       setIsSyncing(false);
     }
-  }, [isOnline, canSyncCloud, pushToast]);
+  }, [isOnline, canSyncCloud, pushToast, user?.uid, enqueueDeadLetterAdminAlert]);
 
   const retryFailedOrderSync = useCallback(
     async (orderId?: string) => {
@@ -2848,6 +3459,50 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       ),
     ]);
 
+  // Fix Team E: table write ke saath reservation hamesha private doc mein.
+  // Offline ho to table op aur private op alag queue hongi, sync par table
+  // doc mein reservedFor delete hoga aur naam/phone private doc mein jayega.
+  const enqueueTableWriteWithReservation = useCallback(async (
+    action: 'set' | 'update',
+    tableId: string,
+    tablePayload: Record<string, unknown>,
+    split: ReturnType<typeof splitTableReservationWrite>,
+  ) => {
+    queuedDocKeysRef.current.add(`tables:${tableId}`);
+    await enqueueOfflineOp({
+      id: makeQueueOpId('tables', tableId),
+      idempotencyKey: `tables:${tableId}:${Date.now()}`,
+      collectionName: 'tables',
+      docId: tableId,
+      action,
+      payload: split.hasReservationField
+        ? {...tablePayload, reservedFor: null}
+        : tablePayload,
+      createdAt: new Date().toISOString(),
+    });
+    if (split.hasReservationField) {
+      const privateCollection = tablePrivateReservationPath(tableId);
+      queuedDocKeysRef.current.add(
+        `${privateCollection}:${TABLE_PRIVATE_RESERVATION_DOC_ID}`,
+      );
+      await enqueueOfflineOp({
+        id: makeQueueOpId(privateCollection, TABLE_PRIVATE_RESERVATION_DOC_ID),
+        idempotencyKey: `${privateCollection}:${TABLE_PRIVATE_RESERVATION_DOC_ID}:${Date.now()}`,
+        collectionName: privateCollection,
+        docId: TABLE_PRIVATE_RESERVATION_DOC_ID,
+        action: split.reservation ? 'set' : 'delete',
+        payload: split.reservation
+          ? privateReservationDocData(
+              split.reservation,
+              String(tablePayload.updatedAt || new Date().toISOString()),
+            )
+          : undefined,
+        createdAt: new Date().toISOString(),
+      });
+    }
+    await refreshPendingCount();
+  }, [refreshPendingCount]);
+
   const safeSetDoc = useCallback(
     async (
       collectionName: string,
@@ -2856,22 +3511,44 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       options?: {awaitCloud?: boolean},
     ) => {
       const isMainSettingsSave = collectionName === 'restaurantSettings' && docId === 'default';
-      const rawClean = stripUndefined(data);
+      const tableSplit =
+        collectionName === 'tables' ? splitTableReservationWrite(data) : null;
+      const rawClean = stripUndefined(tableSplit ? tableSplit.tableData : data);
       const clean = isMainSettingsSave
         ? stripUndefined(toOperationalSettingsDoc(rawClean, settings.name || DEFAULT_SETTINGS.name))
         : rawClean;
       const privateSettingsPayload = isMainSettingsSave
         ? toPrivateSettingsDoc(rawClean, user?.email)
         : null;
+      if (
+        tableSplit &&
+        !tableSplit.hasReservationField &&
+        (clean.status === 'free' || clean.status === 'cleaning') &&
+        canWritePrivateReservationRef.current &&
+        privateTableReservationsRef.current[docId]
+      ) {
+        tableSplit.hasReservationField = true;
+        tableSplit.reservation = null;
+      }
       const offline = !isOnline || !canSyncCloud;
+      if (tableSplit?.hasReservationField) {
+        setPrivateTableReservations((prev) => ({...prev, [docId]: tableSplit.reservation}));
+      }
       // 0ms optimistic state update — every table, order, customer & rider change is instant
       applyOptimisticMutation(collectionName, docId, 'set', {
         ...(isMainSettingsSave ? rawClean : clean),
+        ...(tableSplit?.hasReservationField
+          ? {reservedFor: tableSplit.reservation || undefined}
+          : {}),
         ...(collectionName === 'orders' ? {firestoreDocId: docId} : {}),
         pendingSync: offline,
       });
 
       if (offline) {
+        if (tableSplit) {
+          await enqueueTableWriteWithReservation('set', docId, clean, tableSplit);
+          return;
+        }
         queuedDocKeysRef.current.add(`${collectionName}:${docId}`);
         await enqueueOfflineOp({
           id: makeQueueOpId(collectionName, docId),
@@ -3065,6 +3742,47 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         return;
       }
 
+      if (tableSplit?.hasReservationField) {
+        // Table doc aur private reservation aik batch mein, aadhi
+        // reservation kabhi nahi banegi. Fail ho to caller ko saaf error.
+        try {
+          const batch = writeBatch(db);
+          batch.set(
+            doc(db, 'tables', docId),
+            {...clean, reservedFor: deleteField()},
+            {merge: true},
+          );
+          const privateRef = doc(
+            db,
+            'tables',
+            docId,
+            'private',
+            TABLE_PRIVATE_RESERVATION_DOC_ID,
+          );
+          if (tableSplit.reservation) {
+            batch.set(
+              privateRef,
+              privateReservationDocData(
+                tableSplit.reservation,
+                String(clean.updatedAt || new Date().toISOString()),
+              ),
+            );
+          } else {
+            batch.delete(privateRef);
+          }
+          await withNetworkTimeout(batch.commit(), 12000);
+          setLastSyncedAt(new Date().toISOString());
+        } catch (err) {
+          if (isTransientNetworkError(err)) {
+            await enqueueTableWriteWithReservation('set', docId, clean, tableSplit);
+            applyOptimisticMutation(collectionName, docId, 'update', {pendingSync: true});
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
       const writePromise = withNetworkTimeout(
         setDoc(doc(db, collectionName, docId), clean, {merge: true}),
         12000,
@@ -3125,20 +3843,42 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         await writePromise;
       }
     },
-    [isOnline, canSyncCloud, applyOptimisticMutation, refreshPendingCount, pushToast, settings, user, isAuthorizedAdmin],
+    [isOnline, canSyncCloud, applyOptimisticMutation, refreshPendingCount, pushToast, settings, user, isAuthorizedAdmin, enqueueTableWriteWithReservation],
   );
 
   const safeUpdateDoc = useCallback(
     async (collectionName: string, docId: string, data: Record<string, unknown>) => {
-      const clean = stripUndefined(data);
+      const tableSplit =
+        collectionName === 'tables' ? splitTableReservationWrite(data) : null;
+      const clean = stripUndefined(tableSplit ? tableSplit.tableData : data);
+      if (
+        tableSplit &&
+        !tableSplit.hasReservationField &&
+        (clean.status === 'free' || clean.status === 'cleaning') &&
+        canWritePrivateReservationRef.current &&
+        privateTableReservationsRef.current[docId]
+      ) {
+        tableSplit.hasReservationField = true;
+        tableSplit.reservation = null;
+      }
       const offline = !isOnline || !canSyncCloud;
+      if (tableSplit?.hasReservationField) {
+        setPrivateTableReservations((prev) => ({...prev, [docId]: tableSplit.reservation}));
+      }
       // 0ms optimistic state update
       applyOptimisticMutation(collectionName, docId, 'update', {
         ...clean,
+        ...(tableSplit?.hasReservationField
+          ? {reservedFor: tableSplit.reservation || undefined}
+          : {}),
         pendingSync: offline,
       });
 
       if (offline) {
+        if (tableSplit) {
+          await enqueueTableWriteWithReservation('update', docId, clean, tableSplit);
+          return;
+        }
         queuedDocKeysRef.current.add(`${collectionName}:${docId}`);
         await enqueueOfflineOp({
           id: makeQueueOpId(collectionName, docId),
@@ -3270,6 +4010,43 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         return;
       }
 
+      if (tableSplit?.hasReservationField) {
+        // Reserve save / cancel: table doc se reservedFor delete aur
+        // private doc set/delete aik batch mein. Fail caller ko milega.
+        try {
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'tables', docId), {...clean, reservedFor: deleteField()});
+          const privateRef = doc(
+            db,
+            'tables',
+            docId,
+            'private',
+            TABLE_PRIVATE_RESERVATION_DOC_ID,
+          );
+          if (tableSplit.reservation) {
+            batch.set(
+              privateRef,
+              privateReservationDocData(
+                tableSplit.reservation,
+                String(clean.updatedAt || new Date().toISOString()),
+              ),
+            );
+          } else {
+            batch.delete(privateRef);
+          }
+          await withNetworkTimeout(batch.commit(), 12000);
+          setLastSyncedAt(new Date().toISOString());
+        } catch (err) {
+          if (isTransientNetworkError(err)) {
+            await enqueueTableWriteWithReservation('update', docId, clean, tableSplit);
+            applyOptimisticMutation(collectionName, docId, 'update', {pendingSync: true});
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
       // Non-blocking background cloud sync (non-order collections only; orders returned above)
       void withNetworkTimeout(updateDoc(doc(db, collectionName, docId), clean), 12000)
         .then(() => {
@@ -3298,7 +4075,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           pushToast('error', `${formatStaffFriendlyError(err, 'Cloud update failed.')} (Ref: ${traceId})`);
         });
     },
-    [isOnline, canSyncCloud, applyOptimisticMutation, refreshPendingCount, orders, pushToast, isOwner, isCounterStaff, currentAuthRecord],
+    [isOnline, canSyncCloud, applyOptimisticMutation, refreshPendingCount, pushToast, isOwner, isCounterStaff, currentAuthRecord, enqueueTableWriteWithReservation, user],
   );
 
   const safeDeleteDoc = useCallback(
@@ -3337,8 +4114,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         setLastSyncedAt(new Date().toISOString());
         return;
       }
-      if (!isOnline || !user || !user.emailVerified) {
-        applyOptimisticMutation(collectionName, docId, 'delete');
+      const enqueueDeleteOps = async () => {
         await enqueueOfflineOp({
           id: makeQueueOpId(collectionName, docId, '_del'),
           idempotencyKey: `${collectionName}:${docId}:del:${Date.now()}`,
@@ -3347,26 +4123,46 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           action: 'delete',
           createdAt: new Date().toISOString(),
         });
+        if (collectionName === 'tables') {
+          // Table delete se subcollection khud nahi marti, private
+          // reservation ka phone orphan nahi chhorna.
+          const privateCollection = tablePrivateReservationPath(docId);
+          await enqueueOfflineOp({
+            id: makeQueueOpId(privateCollection, TABLE_PRIVATE_RESERVATION_DOC_ID, '_del'),
+            idempotencyKey: `${privateCollection}:${TABLE_PRIVATE_RESERVATION_DOC_ID}:del:${Date.now()}`,
+            collectionName: privateCollection,
+            docId: TABLE_PRIVATE_RESERVATION_DOC_ID,
+            action: 'delete',
+            createdAt: new Date().toISOString(),
+          });
+        }
         await refreshPendingCount();
+      };
+      if (!isOnline || !user || !user.emailVerified) {
+        applyOptimisticMutation(collectionName, docId, 'delete');
+        if (collectionName === 'tables') {
+          setPrivateTableReservations((prev) => ({...prev, [docId]: null}));
+        }
+        await enqueueDeleteOps();
         return;
       }
 
       try {
-        await withNetworkTimeout(deleteDoc(doc(db, collectionName, docId)), 8000);
+        if (collectionName === 'tables') {
+          const batch = writeBatch(db);
+          batch.delete(doc(db, 'tables', docId));
+          batch.delete(doc(db, 'tables', docId, 'private', TABLE_PRIVATE_RESERVATION_DOC_ID));
+          await withNetworkTimeout(batch.commit(), 8000);
+          setPrivateTableReservations((prev) => ({...prev, [docId]: null}));
+        } else {
+          await withNetworkTimeout(deleteDoc(doc(db, collectionName, docId)), 8000);
+        }
         applyOptimisticMutation(collectionName, docId, 'delete');
         setLastSyncedAt(new Date().toISOString());
       } catch (err) {
         if (isTransientNetworkError(err)) {
           applyOptimisticMutation(collectionName, docId, 'delete');
-          await enqueueOfflineOp({
-            id: makeQueueOpId(collectionName, docId, '_del'),
-            idempotencyKey: `${collectionName}:${docId}:del:${Date.now()}`,
-            collectionName,
-            docId,
-            action: 'delete',
-            createdAt: new Date().toISOString(),
-          });
-          await refreshPendingCount();
+          await enqueueDeleteOps();
           return;
         }
         const traceId = logFirestoreDiagnostic(OperationType.DELETE, `${collectionName}/${docId}`, err);
@@ -4395,6 +5191,16 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
     // Always attach SQL live orders & printJobs polling first + Firestore live dual-channel fallback/merge
     const isWaiterOnlyListener = canAttachWaiter && !canAttachAdmin && !canAttachCounter;
+    const listenerRoleScope: OrderRoleScope = {
+      isAdmin: canAttachAdmin,
+      isWaiterOnly: isWaiterOnlyListener,
+      waiterName: String(waiterProfile?.name || currentAuthRecord?.name || '').trim(),
+      isKitchenOnly: Boolean(
+        assignedRoles.includes('kitchen') &&
+          !assignedRoles.some((r) => ['manager', 'counter', 'cashier'].includes(r)),
+      ),
+      isOperational: canAttachCounter,
+    };
     const backfillMissingFirestoreOrdersToSupabase = (
       sbOrders: OrderRecord[],
       fsOrders: OrderRecord[],
@@ -4441,12 +5247,15 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             (queuedDocKeysRef.current.has(`orders:${o.id}`) ||
               inFlightOrderWritesRef.current.has(o.id)),
         );
-        return mergeUnifiedOrderLists({
-          supabaseOrders: sbOrders,
-          firestoreOrders: firestoreFallbackOrdersRef.current,
-          pendingLocalOrders: pendingLocal,
-          deletedOrderIds: tombstones,
-        });
+        return filterOrdersForRoleScope(
+          mergeUnifiedOrderLists({
+            supabaseOrders: sbOrders,
+            firestoreOrders: firestoreFallbackOrdersRef.current,
+            pendingLocalOrders: pendingLocal,
+            deletedOrderIds: tombstones,
+          }),
+          listenerRoleScope,
+        );
       });
     };
 
@@ -4492,14 +5301,30 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
     // Live Firestore orders stream (picks up mobile fallback orders & offline-resilient Counter Table orders immediately)
     if (canAttachAdmin || canAttachCounter || isWaiterOnlyListener) {
-      const fsOrdersQuery = isWaiterOnlyListener
-        ? query(
-            collection(db, 'orders'),
-            where('orderType', '==', 'dine_in'),
-            orderBy('createdAt', 'desc'),
-            limit(80),
-          )
-        : query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(150));
+      // Firestore rules filter nahi hote: ghair-Admin query ko chal rahe
+      // status par bandhna lazmi hai warna poori list rok di jayegi aur
+      // completed order kabhi client tak nahi aayega. Waiter query par
+      // composite index (orderType, serverName, status, createdAt) chahiye.
+      const fsOrdersQuery = canAttachAdmin
+        ? query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(150))
+        : isWaiterOnlyListener
+          ? query(
+              collection(db, 'orders'),
+              where('orderType', '==', 'dine_in'),
+              where('serverName', '==', listenerRoleScope.waiterName),
+              where('status', 'in', RUNNING_ORDER_STATUSES),
+              orderBy('createdAt', 'desc'),
+              limit(80),
+            )
+          : query(
+              collection(db, 'orders'),
+              where(
+                'status',
+                'in',
+                listenerRoleScope.isKitchenOnly ? KITCHEN_TICKET_STATUSES : RUNNING_ORDER_STATUSES,
+              ),
+              limit(150),
+            );
 
       fsUnsubs.push(
         onSnapshot(
@@ -4657,6 +5482,11 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     };
     void syncSqlOrders();
     void syncSqlPrintJobs();
+    // J10 perf: realtime SUBSCRIBED ho to naya order foran aata hai, polling
+    // sirf safety hai is liye 20s. Realtime na ho/error ho to 4s waisa hi,
+    // order late nahi hoga. Shared hosting par bojh 30 req/min se 6 req/min.
+    let realtimeLive = false;
+    let lastSqlPollAt = Date.now();
     const realtimeUnsub = subscribeSupabaseOperationalChanges({
       onOrderChange: () => {
         void syncSqlOrders();
@@ -4671,6 +5501,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         void syncSqlPrintJobs();
       },
       onStatusChange: (status) => {
+        realtimeLive = status === 'SUBSCRIBED';
         if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
           console.warn('[SupabaseRealtime] Operational channel status:', status);
         }
@@ -4690,6 +5521,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     }
     const sqlPollTimer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (realtimeLive && Date.now() - lastSqlPollAt < 20_000) return;
+      lastSqlPollAt = Date.now();
       void syncSqlOrders();
       void syncSqlPrintJobs();
     }, 4000);
@@ -4712,7 +5545,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       if (wave2Timer) clearTimeout(wave2Timer);
       stopAllListeners();
     };
-  }, [authReady, isAuthorizedAdmin, isCounterStaff, isApprovedWaiter, disableAutoPrint, waiterProfile?.status, userUid, userEmailVerified, pushToast]);
+  }, [authReady, isAuthorizedAdmin, isCounterStaff, isApprovedWaiter, disableAutoPrint, waiterProfile?.status, waiterProfile?.name, currentAuthRecord?.name, assignedRoles, userUid, userEmailVerified, pushToast]);
 
   // 20-minute server-timestamp kitchen preparation alarm monitor
   useEffect(() => {
@@ -4862,7 +5695,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         !firestoreOrdersActiveRef.current &&
         lastSupabaseOrdersRef.current === null
       ) {
-        const filteredIdb = filterOutTombstonedOrders(idbOrders.orders);
+        const filteredIdb = filterOrdersForRoleScope(
+          filterOutTombstonedOrders(idbOrders.orders),
+          orderRoleScope,
+        );
         if (filteredIdb.length > 0) {
           setOrders((prev) => mergeOrdersMonotonic(prev, filteredIdb));
         }
@@ -4888,7 +5724,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     return () => {
       cancelled = true;
     };
-  }, [user?.uid, isAuthorizedAdmin, isCounterAuthorized, isApprovedWaiter, disableAutoPrint]);
+  }, [user?.uid, isAuthorizedAdmin, isCounterAuthorized, isApprovedWaiter, disableAutoPrint, orderRoleScope]);
 
   // Persist UID + portal-scoped workspace snapshot (L1 memory + IndexedDB + compact localStorage mirror)
   useEffect(() => {
@@ -4909,9 +5745,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         categories,
         menuItems,
         floors,
-        tables,
+        // Snapshot cache mein reservation naam/phone nahi rakho.
+        tables: tables.map((tbl) => stripTableReservation(tbl)),
         heldSales,
-        orders,
+        orders: visibleOrders,
         printJobs,
         customers: isAuthorizedAdmin || isCounterAuthorized ? customers : undefined,
         khataTransactions: isAuthorizedAdmin ? khataTransactions : undefined,
@@ -4923,8 +5760,8 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         stockMovements: isAuthorizedAdmin ? stockMovements : undefined,
         suppliers: isAuthorizedAdmin ? suppliers : undefined,
         expenses: isAuthorizedAdmin ? expenses : undefined,
-        cashSessions: isAuthorizedAdmin || isCounterAuthorized ? cashSessions : undefined,
-        customSales: isAuthorizedAdmin || isCounterAuthorized ? customSales : undefined,
+        cashSessions: isAuthorizedAdmin ? cashSessions : undefined,
+        customSales: isAuthorizedAdmin ? customSales : undefined,
         staff: isAuthorizedAdmin ? staff : undefined,
         attendance: isAuthorizedAdmin ? attendance : undefined,
         notifications,
@@ -4947,7 +5784,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         firestoreOrdersActiveRef.current ||
         lastSupabaseOrdersRef.current !== null
       ) {
-        const cleanOrders = filterOutTombstonedOrders(orders);
+        const cleanOrders = filterOutTombstonedOrders(visibleOrders);
         void saveAdminOrderCache(`${portalScope}_${uid}`, {
           orders: cleanOrders,
           pagination: {
@@ -4979,6 +5816,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     tables,
     heldSales,
     orders,
+    visibleOrders,
     printJobs,
     customers,
     khataTransactions,
@@ -5260,6 +6098,40 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         pushToast('warning', `Rider ${rider.name} is not approved for dispatch.`);
         return;
       }
+      // Missing-rider guard: never create assignment/order partial docs for a
+      // rider that is not in the known rider list, and when online verify the
+      // live Firestore rider doc exists and is still approved before any write.
+      const knownRider = riders.find(
+        (r) => r.id === rider.id || Boolean(rider.uid && r.uid === rider.uid),
+      );
+      if (!knownRider || knownRider.status !== 'approved') {
+        pushToast(
+          'error',
+          `Rider ${rider.name} does not exist in Firestore and cannot be assigned.`,
+        );
+        return;
+      }
+      if (isOnline && canSyncCloud) {
+        try {
+          const riderSnap = await getDoc(doc(db, 'riders', rider.id));
+          if (!riderSnap.exists()) {
+            pushToast(
+              'error',
+              `Rider ${rider.name} does not exist in Firestore and cannot be assigned.`,
+            );
+            return;
+          }
+          const liveRider = riderSnap.data() as RiderRecord;
+          if (liveRider.status !== 'approved') {
+            pushToast('warning', `Rider ${rider.name} is not approved for dispatch.`);
+            return;
+          }
+        } catch {
+          // Firestore read unavailable (quota/cache): local approved-rider
+          // guard above already passed; queued sync still applies tx.update
+          // below, which fails instead of creating a partial rider doc.
+        }
+      }
 
       const targetRiderUid = (rider.uid && rider.uid.trim()) || rider.id;
       if (
@@ -5322,6 +6194,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         ...(normalizedRiderEmail ? {riderEmail: normalizedRiderEmail} : {}),
         riderName: rider.name,
         riderPhone: rider.phone,
+        riderEmail: (rider.email || '').trim().toLowerCase(),
         customerName: order.customerName,
         customerPhone: order.customerPhone || '',
         deliveryAddress: order.deliveryAddress || 'Address not provided',
@@ -5335,7 +6208,20 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
         paymentMethod: order.paymentMethod,
         paymentStatus: order.paymentStatus === 'refunded' ? 'unpaid' : order.paymentStatus,
         totalPkr: order.totalPkr,
+        // Rider ko sirf baqi paisa, total sale nahi (Zahid hukum 27 Dec raat).
+        codDuePkr:
+          order.paymentStatus === 'paid'
+            ? 0
+            : Math.max(
+                0,
+                Math.round(
+                  Number(order.remainingBalancePkr ?? order.totalPkr - (order.paidPkr || 0)) || 0,
+                ),
+              ),
+        remainingBalancePkr: order.remainingBalancePkr,
+        paidPkr: order.paidPkr,
         status: 'assigned',
+        automationException: '',
         cashHandoverStatus: isCod ? 'pending_collection' : 'not_applicable',
         assignedAt: nowIso,
         updatedAt: nowIso,
@@ -5449,7 +6335,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                 stripUndefined(assignmentPayload as unknown as Record<string, unknown>),
                 {merge: true},
               ),
-              updateDoc(doc(db, 'riders', rider.id), {activeOrderId: orderDocId, updatedAt: nowIso}),
+              runTransaction(db, async (tx) => {
+                const riderRef = doc(db, 'riders', rider.id);
+                tx.update(riderRef, {activeOrderId: orderDocId, updatedAt: nowIso});
+              }),
               previousRiderId && previousRiderObj?.activeOrderId === orderDocId
                 ? updateDoc(doc(db, 'riders', previousRiderId), {activeOrderId: '', updatedAt: nowIso})
                 : Promise.resolve(),
@@ -5522,7 +6411,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
                 paymentLine:
                   String(liveOrderForPush.paymentStatus || '').toLowerCase() === 'paid'
                     ? 'ONLINE PAID — do not collect cash'
-                    : `COD Rs ${Math.max(0, Math.round(Number(liveOrderForPush.totalPkr) || 0)).toLocaleString('en-PK')}`,
+                    : `COD Rs ${Math.max(0, Math.round(Number(assignmentPayload.codDuePkr) || 0)).toLocaleString('en-PK')}`,
                 title: safePush.title,
                 body: safePush.body,
               }),
@@ -6771,6 +7660,14 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       if (!patches || patches.length === 0) return;
       const nowMs = Date.now();
       const byId = new Map(patches.map((p) => [String(p.tableId), p.patch]));
+      for (const p of patches) {
+        if (Object.prototype.hasOwnProperty.call(p.patch, 'reservedFor')) {
+          setPrivateTableReservations((prev) => ({
+            ...prev,
+            [String(p.tableId)]: normalizeTableReservation(p.patch.reservedFor),
+          }));
+        }
+      }
       setTables((prev) =>
         prev.map((tbl) => {
           const patch = byId.get(String(tbl.id));
@@ -6805,6 +7702,16 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       return ordersRef.current;
     }
     const isWaiterOnly = Boolean(waiterProfile?.status === 'approved' && !isAuthorizedAdmin && !isCounterStaff);
+    const refreshRoleScope: OrderRoleScope = {
+      isAdmin: isAuthorizedAdmin,
+      isWaiterOnly,
+      waiterName: String(waiterProfile?.name || currentAuthRecord?.name || '').trim(),
+      isKitchenOnly: Boolean(
+        assignedRoles.includes('kitchen') &&
+          !assignedRoles.some((r) => ['manager', 'counter', 'cashier'].includes(r)),
+      ),
+      isOperational: isCounterStaff,
+    };
     const rows = await sqlFetchOrders({
       ...(isWaiterOnly ? {orderType: 'dine_in', limit: 80} : {limit: 200}),
     });
@@ -6812,14 +7719,28 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       // Also try direct one-shot Firestore orders read if listener hasn't warmed yet
       if (!firestoreOrdersActiveRef.current) {
         try {
-          const fsQ = isWaiterOnly
-            ? query(
-                collection(db, 'orders'),
-                where('orderType', '==', 'dine_in'),
-                orderBy('createdAt', 'desc'),
-                limit(80),
-              )
-            : query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(150));
+          const fsQ = isAuthorizedAdmin
+            ? query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(150))
+            : isWaiterOnly
+              ? query(
+                  collection(db, 'orders'),
+                  where('orderType', '==', 'dine_in'),
+                  where('serverName', '==', refreshRoleScope.waiterName),
+                  where('status', 'in', RUNNING_ORDER_STATUSES),
+                  orderBy('createdAt', 'desc'),
+                  limit(80),
+                )
+              : query(
+                  collection(db, 'orders'),
+                  where(
+                    'status',
+                    'in',
+                    refreshRoleScope.isKitchenOnly
+                      ? KITCHEN_TICKET_STATUSES
+                      : RUNNING_ORDER_STATUSES,
+                  ),
+                  limit(150),
+                );
           const snap = await getDocs(fsQ);
           const mappedFs = snap.docs.map((docSnap) =>
             normalizeOrderDoc(docSnap.id, docSnap.data() as Record<string, unknown>),
@@ -6841,12 +7762,15 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
               (queuedDocKeysRef.current.has(`orders:${o.id}`) ||
                 inFlightOrderWritesRef.current.has(o.id)),
           );
-          mergedList = mergeUnifiedOrderLists({
-            supabaseOrders: lastSupabaseOrdersRef.current,
-            firestoreOrders: firestoreFallbackOrdersRef.current,
-            pendingLocalOrders: pendingLocal,
-            deletedOrderIds: tombstones,
-          });
+          mergedList = filterOrdersForRoleScope(
+            mergeUnifiedOrderLists({
+              supabaseOrders: lastSupabaseOrdersRef.current,
+              firestoreOrders: firestoreFallbackOrdersRef.current,
+              pendingLocalOrders: pendingLocal,
+              deletedOrderIds: tombstones,
+            }),
+            refreshRoleScope,
+          );
           return mergedList;
         });
         setOrdersCacheStatus('synced');
@@ -6860,9 +7784,12 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       return ordersRef.current;
     }
     const tombstones = getDeletedOrderTombstoneIds();
-    const liveOrders = filterOutTombstonedOrders(
-      rows.map((r) => normalizeOrderDoc(String(r.id || ''), r as unknown as Record<string, unknown>)),
-      tombstones,
+    const liveOrders = filterOrdersForRoleScope(
+      filterOutTombstonedOrders(
+        rows.map((r) => normalizeOrderDoc(String(r.id || ''), r as unknown as Record<string, unknown>)),
+        tombstones,
+      ),
+      refreshRoleScope,
     );
     lastSupabaseOrdersRef.current = liveOrders;
     let mergedList: OrderRecord[] = liveOrders;
@@ -6873,19 +7800,22 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           !isOrderTombstoned(o, tombstones) &&
           (queuedDocKeysRef.current.has(`orders:${o.id}`) || inFlightOrderWritesRef.current.has(o.id)),
       );
-      mergedList = mergeUnifiedOrderLists({
-        supabaseOrders: liveOrders,
-        firestoreOrders: firestoreFallbackOrdersRef.current,
-        pendingLocalOrders: pendingLocal,
-        deletedOrderIds: tombstones,
-      });
+      mergedList = filterOrdersForRoleScope(
+        mergeUnifiedOrderLists({
+          supabaseOrders: liveOrders,
+          firestoreOrders: firestoreFallbackOrdersRef.current,
+          pendingLocalOrders: pendingLocal,
+          deletedOrderIds: tombstones,
+        }),
+        refreshRoleScope,
+      );
       return mergedList;
     });
     setOrdersCacheStatus('synced');
     setLastSyncError(null);
     setLastSyncedAt(new Date().toISOString());
     return mergedList;
-  }, [isOnline, canSyncCloud, waiterProfile?.status, isAuthorizedAdmin, isCounterStaff]);
+  }, [isOnline, canSyncCloud, waiterProfile?.status, waiterProfile?.name, currentAuthRecord?.name, assignedRoles, isAuthorizedAdmin, isCounterStaff]);
 
   const transitionOrderStage = useCallback(
     async (
@@ -9093,29 +10023,29 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     categories,
     menuItems,
     floors,
-    tables,
+    tables: mergedTables,
     heldSales,
-    orders,
+    orders: visibleOrders,
     printJobs,
     customers,
-    khataTransactions,
+    khataTransactions: isAuthorizedAdmin ? khataTransactions : [],
     waiters,
     riders,
     riderAssignments,
     riderSOS,
     inventoryItems,
     stockMovements,
-    suppliers,
-    expenses,
-    cashSessions,
-    customSales,
+    suppliers: isAuthorizedAdmin ? suppliers : [],
+    expenses: isAuthorizedAdmin ? expenses : [],
+    cashSessions: isAuthorizedAdmin ? cashSessions : [],
+    customSales: isAuthorizedAdmin ? customSales : [],
     staff,
     attendance,
     notifications,
     backupLogs,
     aiActionLogs,
     reviews,
-    dailyReports,
+    dailyReports: isAuthorizedAdmin ? dailyReports : [],
     deviceSyncStates,
     businessCycle,
     overdueKitchenOrders,

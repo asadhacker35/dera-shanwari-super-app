@@ -108,6 +108,7 @@ public class CounterMessagingService extends FirebaseMessagingService {
         );
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CounterApp.CHANNEL_NEW_ORDERS)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setSmallIcon(R.drawable.ic_orders_queue)
                 .setContentTitle(title)
                 .setContentText(body)

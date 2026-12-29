@@ -34,8 +34,8 @@
     <string name="btn_phone_request">Request Counter Phone Access</string>
     <string name="btn_submit_registration">Submit Rider Registration</string>
     <string name="btn_check_approval">Refresh Approval Status</string>
-    <string name="waiting_approval_title">Waiting for Admin / Counter Approval</string>
-    <string name="waiting_approval_desc">Your Rider profile has been submitted. Once Admin or Counter approves your account, tap Refresh to enter the delivery dashboard.</string>
+    <string name="waiting_approval_title">Waiting for Admin Approval / ایڈمن کی منظوری باقی ہے</string>
+    <string name="waiting_approval_desc">Your Rider sign-in request has been sent to Admin. You cannot open this app, see orders, or see total sale until Admin approves you. Tap Refresh after approval. آپ کی رائیڈر سائن اِن درخواست ایڈمن کو بھیج دی گئی ہے۔ منظوری تک آپ یہ ایپ نہیں کھول سکتے، آرڈر یا کل فروخت نہیں دیکھ سکتے۔ منظوری کے بعد تازہ کریں دبائیں۔</string>
     <string name="suspended_title">Rider Access Suspended</string>
     <string name="suspended_desc">Your Rider account is currently suspended. Contact Dera Shanwari Admin or Counter for assistance.</string>
 
@@ -67,4 +67,6 @@
     <string name="empty_history">No completed or past deliveries yet.</string>
     <string name="empty_notifications">No delivery alerts yet.</string>
     <string name="empty_sync_queue">All changes are synced with Dera Shanwari backend.</string>
+    <string name="cod_collect_cash">Collect Rs %1$s cash</string>
+    <string name="cod_paid_online">Paid online. Do not collect cash.</string>
 </resources>

@@ -1,6 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {AlertTriangle, Delete, Lock, ShieldAlert, Trash2, X} from 'lucide-react';
-import {formatStaffFriendlyError} from '../firebase';
+import {formatStaffFriendlyError} from '../lib/friendlyError';
 import {formatPkr} from '../lib/format';
 import type {OrderRecord} from '../types';
 

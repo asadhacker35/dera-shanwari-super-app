@@ -126,6 +126,138 @@ export function isOrderSlipPrinted(params: {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Bill print backend ke saath local guard (doosri hifazat, asal rok backend hai)
+// Backend claim/confirm ka contract src/lib/billPrintClient.ts mein hai.
+// Local guard sirf aik hi tab/device par double click aur backend band honay
+// ki haalat mein kaam aata hai. Cross-device duplicate ye nahi rok sakta.
+// ---------------------------------------------------------------------------
+
+export type BillPrintUiState =
+  | 'not_printed'
+  | 'printing'
+  | 'printed'
+  | 'revised_pending'
+  | 'failed';
+
+export function buildBillPrintOnceKey(orderId: string, billHash: string): string {
+  return `${String(orderId || '').trim()}:bill:hash:${String(billHash || '').trim()}`;
+}
+
+export function hasBillPrintedOnce(
+  orderId: string,
+  billHash: string,
+  storage?: Pick<Storage, 'getItem'> | null,
+): boolean {
+  if (!orderId || !billHash) return false;
+  return readPrintedKeyList(storage).includes(buildBillPrintOnceKey(orderId, billHash));
+}
+
+/** Sirf backend confirm ya staff ke pakke jawab ke baad bulao, print se pehle kabhi nahi. */
+export function markBillPrintedOnce(
+  orderId: string,
+  billHash: string,
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null,
+): string {
+  const key = buildBillPrintOnceKey(orderId, billHash);
+  if (!orderId || !billHash) return key;
+  const existing = readPrintedKeyList(storage);
+  if (!existing.includes(key)) {
+    existing.push(key);
+    writePrintedKeyList(existing, storage);
+  }
+  return key;
+}
+
+/** Print fail ho jaye to local nishan hatao taake controlled retry rukay nahi. */
+export function clearSlipPrintedOnce(
+  target: PrintOnceTarget,
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null,
+): void {
+  const key = buildPrintOnceKey(target);
+  const existing = readPrintedKeyList(storage);
+  if (existing.includes(key)) {
+    writePrintedKeyList(
+      existing.filter((k) => k !== key),
+      storage,
+    );
+  }
+}
+
+export function clearBillPrintedOnce(
+  orderId: string,
+  billHash: string,
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null,
+): void {
+  const key = buildBillPrintOnceKey(orderId, billHash);
+  const existing = readPrintedKeyList(storage);
+  if (existing.includes(key)) {
+    writePrintedKeyList(
+      existing.filter((k) => k !== key),
+      storage,
+    );
+  }
+}
+
+/**
+ * Order par likhe billPrintStatus/hash se UI haalat nikalo.
+ * currentBillHash backend status endpoint se aata hai. Hash badla ho aur
+ * purana bill printed ho to revised_pending, BILL PRINTED nahi.
+ */
+export function deriveBillPrintUiState(params: {
+  billPrintStatus?: string | null;
+  billPrintHash?: string | null;
+  currentBillHash?: string | null;
+}): BillPrintUiState {
+  const status = String(params.billPrintStatus || '').trim().toLowerCase();
+  const printedHash = String(params.billPrintHash || '').trim();
+  const currentHash = String(params.currentBillHash || '').trim();
+  if (status === 'printing') return 'printing';
+  if (status === 'failed') return 'failed';
+  if (status === 'revised_pending') return 'revised_pending';
+  if (status === 'printed') {
+    if (currentHash && printedHash && currentHash !== printedHash) return 'revised_pending';
+    return 'printed';
+  }
+  return 'not_printed';
+}
+
+export function billPrintUiLabel(state: BillPrintUiState): string {
+  switch (state) {
+    case 'printed':
+      return 'BILL PRINTED';
+    case 'printing':
+      return 'BILL PRINT HO RAHA HAI';
+    case 'revised_pending':
+      return 'REVISED BILL PRINT KARO';
+    case 'failed':
+      return 'PRINT FAIL, RETRY KARO';
+    default:
+      return 'PRINT BILL';
+  }
+}
+
+const billPrintInFlight = new Set<string>();
+
+/**
+ * Aik tab mein double click rok. Lock mile to release function, na mile to null.
+ * Hamesha finally mein release bulao.
+ */
+export function acquireBillPrintLock(orderId: string): (() => void) | null {
+  const key = String(orderId || '').trim();
+  if (!key || billPrintInFlight.has(key)) return null;
+  billPrintInFlight.add(key);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    billPrintInFlight.delete(key);
+  };
+}
+
+export function isBillPrintInFlight(orderId: string): boolean {
+  return billPrintInFlight.has(String(orderId || '').trim());
+}
 const inFlightPrintLocks = new Set<string>();
 
 export function acquireInFlightPrintLock(key: string): boolean {

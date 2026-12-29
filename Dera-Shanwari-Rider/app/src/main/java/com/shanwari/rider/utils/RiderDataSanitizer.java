@@ -11,8 +11,8 @@ import java.util.regex.Pattern;
  * Enforces strict financial data restriction for the Rider application at the data-ingestion
  * and notification layer — mirroring `stripFinancialFieldsForRider` in `src/lib/persistentCache.ts`.
  *
- * Riders must NEVER store or display bills, payment amounts, revenue, profit, payment proofs,
- * COD totals, or cash collection figures.
+ * Riders must NEVER store or display bills, total sale, revenue, profit, payment proofs.
+ * Sirf baqi COD (codDuePkr / remainingBalancePkr) guzarta hai, jo customer se lena hai.
  */
 public final class RiderDataSanitizer {
     private static final Pattern FINANCIAL_KEY_PATTERN = Pattern.compile(
@@ -40,6 +40,12 @@ public final class RiderDataSanitizer {
     public static boolean isRestrictedKey(String key) {
         if (key == null) return false;
         String k = key.trim();
+        // Sirf baqi COD allow hai, total/paid/bill phir bhi band hain.
+        String lower = k.toLowerCase(Locale.US);
+        if (lower.equals("codduepkr") || lower.equals("cod_due_pkr")
+                || lower.equals("remainingbalancepkr") || lower.equals("remaining_balance_pkr")) {
+            return false;
+        }
         return FINANCIAL_KEY_PATTERN.matcher(k).find() || SECRET_KEY_PATTERN.matcher(k).find();
     }
 

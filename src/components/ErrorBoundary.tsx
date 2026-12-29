@@ -1,5 +1,5 @@
 import React from 'react';
-import {formatStaffFriendlyError} from '../firebase';
+import {formatStaffFriendlyError} from '../lib/friendlyError';
 
 interface State {
   hasError: boolean;

@@ -14,6 +14,7 @@ import {safeExternalUrl} from '../lib/format';
 import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
 import {StaffActionButton} from './staff-ui/StaffDesignSystem';
 import {StaffLoginShell} from './staff-ui/StaffLoginShell';
+import {StaffApprovalPendingScreen} from './StaffApprovalPendingScreen';
 
 const LIVE_ADMIN_URL = 'https://gen-lang-client-0720723059-d0609.web.app/?mode=admin';
 const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
@@ -29,6 +30,7 @@ export const LoginScreen: React.FC<{
     user,
     logout,
     settings,
+    currentAuthRecord,
   } = useAdminData();
   const logoSrc = safeExternalUrl(settings.logoUrl) || './branding/admin/admin-icon-192.png';
 
@@ -86,13 +88,15 @@ export const LoginScreen: React.FC<{
 
   useEffect(() => {
     if (!user || isOwner || !user.emailVerified || !user.email) return;
+    // Pending darkhwast asal approval flow hai, security alert nahi.
+    if (currentAuthRecord?.status === 'pending') return;
     void reportUnauthorizedAccessAttempt({
       user,
       portal: 'admin',
       reason: `Unauthorized Gmail (${user.email}) attempted to enter the Admin Portal.`,
       source: 'admin_login_screen',
     });
-  }, [user, isOwner]);
+  }, [user, isOwner, currentAuthRecord?.status]);
 
   const copyValue = async (val: string, label: string) => {
     try {
@@ -234,6 +238,33 @@ export const LoginScreen: React.FC<{
         </div>
     </div>
   );
+
+  // Naya Admin sign-in pending page par hi rahega jab tak Owner approve na kare.
+  if (user && !isOwner && currentAuthRecord?.status === 'pending') {
+    return (
+      <StaffApprovalPendingScreen
+        portal="admin"
+        email={user.email}
+        name={currentAuthRecord.name || user.displayName}
+        onSignOut={() => void logout()}
+      />
+    );
+  }
+  if (
+    user &&
+    !isOwner &&
+    (currentAuthRecord?.status === 'revoked' || currentAuthRecord?.status === 'suspended')
+  ) {
+    return (
+      <StaffApprovalPendingScreen
+        portal="admin"
+        email={user.email}
+        name={currentAuthRecord.name || user.displayName}
+        rejected
+        onSignOut={() => void logout()}
+      />
+    );
+  }
 
   return (
     <StaffLoginShell

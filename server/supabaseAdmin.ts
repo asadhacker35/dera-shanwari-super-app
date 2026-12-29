@@ -261,8 +261,11 @@ export interface VerifiedStaffAccess {
 export async function resolveSupabaseStaffAccess(
   uid: string,
   email?: string | null,
+  emailVerified = false,
 ): Promise<VerifiedStaffAccess> {
-  const normalizedEmail = String(email || '').trim().toLowerCase();
+  // Cyber audit 29 Dec: owner pehchan sirf verified email par. Unverified
+  // email wala account owner email likh kar Super Admin nahi ban sakta.
+  const normalizedEmail = emailVerified ? String(email || '').trim().toLowerCase() : '';
   const isSuperAdmin = normalizedEmail === SUPER_ADMIN_EMAIL;
   const base: VerifiedStaffAccess = {
     uid,

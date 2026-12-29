@@ -6,7 +6,7 @@
     <color name="brand_primary_soft">#F1F5FC</color>
     <color name="brand_gold">#D9480F</color>
     <color name="brand_gold_soft">#FFFBEB</color>
-    <color name="ds_accent">#E64A19</color>
+    <color name="ds_accent">#D9480F</color>
     <color name="ds_accent_text">#B43403</color>
 
     <color name="bg_screen">#EEF3FA</color>

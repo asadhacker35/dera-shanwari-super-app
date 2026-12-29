@@ -1016,7 +1016,7 @@ test('20. Service Worker uses Network-First navigation & mobile notifications us
   const swSrc = fs.readFileSync(path.resolve(process.cwd(), 'public/sw-notifications.js'), 'utf8');
   assert.match(swSrc, /dera-offline-app-v\d+/);
   assert.match(swSrc, /path\.startsWith\('\/api\/'\)/);
-  assert.match(swSrc, /if\s*\(req\.mode\s*===\s*'navigate'\)[\s\S]*?fetch\(req,\s*\{cache:\s*'no-cache'\}\)/);
+  assert.match(swSrc, /if\s*\(req\.mode\s*===\s*'navigate'\)[\s\S]*?fetch\(req,\s*\{cache:\s*'no-cache'/);
 
   const notifSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/notifications.ts'), 'utf8');
   assert.match(notifSrc, /showNotification\(/);
@@ -1055,9 +1055,11 @@ test('22. Express server /health CORS, OPTIONS preflight, and unauthenticated /a
     });
     assert.equal(healthRes.status, 200);
     assert.equal(healthRes.headers.get('access-control-allow-origin'), 'https://dhacker35.github.io');
-    const healthJson = (await healthRes.json()) as {ok: boolean; service?: string};
+    // Team H naya hukum: health sirf ok/status, service/project pehchan nahi.
+    const healthJson = (await healthRes.json()) as {ok: boolean; status?: string};
     assert.equal(healthJson.ok, true);
-    assert.equal(healthJson.service, 'dera-shanwari-admin');
+    assert.equal(healthJson.status, 'ok');
+    assert.deepEqual(Object.keys(healthJson).sort(), ['ok', 'status']);
 
     const preflightRes = await fetch(`${base}/api/ai/manager`, {
       method: 'OPTIONS',

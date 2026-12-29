@@ -210,10 +210,10 @@ test('WaiterApp uses Counter POS theme, printing controls, excludes online deliv
   const waiterSrc = fs.readFileSync(path.join(ROOT, 'src/components/WaiterApp.tsx'), 'utf8');
   assert.ok(waiterSrc.includes('ds-counter-pos'));
   assert.ok(waiterSrc.includes('data-theme={themeMode}'));
-  assert.ok(waiterSrc.includes('Print Bill'));
-  assert.ok(waiterSrc.includes('View Bill'));
+  assert.ok(!waiterSrc.includes('Print Bill'), 'Waiter bill print hukum band');
+  assert.ok(!waiterSrc.includes('View Bill'), 'Waiter bill view hukum band');
   assert.ok(waiterSrc.includes('Reprint KOT'));
-  assert.ok(waiterSrc.includes('canReleaseOccupiedTables = Boolean(isAuthorizedAdmin)'));
+  assert.ok(!waiterSrc.includes('canReleaseOccupiedTables'), 'Waiter table release hukum band');
   assert.ok(!waiterSrc.includes('COD Collect'));
   assert.ok(!waiterSrc.includes('cpos-pipe'));
 });

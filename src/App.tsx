@@ -4,10 +4,13 @@
  */
 import React, {Suspense, lazy, useEffect, useState} from 'react';
 import {ErrorBoundary} from './components/ErrorBoundary';
+import {LanguageToggle} from './components/LanguageToggle';
+import {applyLanguageToDocument, readStoredLanguage} from './lib/i18n';
 import {OfflineBanner, Skeleton} from './design';
 import {applyRoleManifest, type ManifestRole} from './lib/roleManifest';
 import {prefetchPortalOnIdle} from './lib/portalPrefetch';
 import {readLastUsedPortal, saveLastUsedPortal} from './lib/fastAuthSession';
+import {isTestMode, setTestMode} from './lib/testMode';
 import type {AdminTab, PortalKey} from './types';
 
 // Lazy-loaded portals for fast initial load & isolated chunks (< 500 kB entry)
@@ -124,6 +127,19 @@ const PortalLoadingFallback: React.FC<{label?: string}> = ({label = 'Loading Der
   </div>
 );
 
+
+const TestModeBanner: React.FC = () => {
+  if (!isTestMode()) return null;
+  return (
+    <div role="alert" className="sticky top-0 z-[90] flex flex-wrap items-center justify-center gap-2 bg-amber-400 px-3 py-2 text-center text-sm font-bold text-black">
+      <span>TEST MODE · Lock is off · ٹیسٹ موڈ، تالا بند ہے</span>
+      <button type="button" onClick={() => setTestMode(false)} className="min-h-[36px] rounded-lg bg-black px-3 text-white cursor-pointer">
+        Turn lock on · تالا لگائیں
+      </button>
+    </div>
+  );
+};
+
 export type {AdminTab};
 
 export default function App() {
@@ -161,10 +177,9 @@ export default function App() {
   useEffect(() => {
     const activeDisplayMode = appMode as ManifestRole;
     applyRoleManifest(activeDisplayMode, '');
-    if (activeDisplayMode === 'customer') {
-      document.documentElement.dir = 'ltr';
-      document.documentElement.lang = 'en';
-    } else {
+    // Team G: har portal mein wahi yaad rakhi hui language, Urdu par RTL.
+    applyLanguageToDocument(readStoredLanguage());
+    if (activeDisplayMode !== 'customer') {
       saveLastUsedPortal(activeDisplayMode);
     }
   }, [appMode]);
@@ -291,12 +306,14 @@ export default function App() {
   if (appMode === 'kitchen') {
     return (
       <ErrorBoundary>
+        <LanguageToggle portal="kitchen" floating />
         <OfflineBanner />
+      <TestModeBanner />
         <Suspense fallback={<PortalLoadingFallback label="Opening kitchen screen..." />}>
-          <AdminDataProvider disableAutoPrint>
+          <AdminDataProvider disableAutoPrint portal="kitchen">
             <KitchenDisplayView
-              onBackToCustomer={exitToStaffPortalSettings}
-              onSwitchPortal={(portal) => switchMode(portal)}
+              onBackToCustomer={ENV_APP_MODE === 'dual' ? exitToStaffPortalSettings : undefined}
+              onSwitchPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
             />
           </AdminDataProvider>
         </Suspense>
@@ -307,13 +324,15 @@ export default function App() {
   if (appMode === 'rider') {
     return (
       <ErrorBoundary>
+        <LanguageToggle portal="rider" floating />
         <OfflineBanner />
+      <TestModeBanner />
         {quotaBanner}
         <Suspense fallback={<PortalLoadingFallback label="Opening Rider app..." />}>
           <RiderApp
-            onBackToCustomer={exitToStaffPortalSettings}
-            onOpenCustomerMenu={exitToStaffPortalSettings}
-            onSwitchPortal={(portal) => switchMode(portal)}
+            onBackToCustomer={ENV_APP_MODE === 'dual' ? exitToStaffPortalSettings : undefined}
+            onOpenCustomerMenu={ENV_APP_MODE === 'dual' ? exitToStaffPortalSettings : undefined}
+            onSwitchPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
           />
         </Suspense>
       </ErrorBoundary>
@@ -323,13 +342,15 @@ export default function App() {
   if (appMode === 'counter') {
     return (
       <ErrorBoundary>
+        <LanguageToggle portal="counter" floating />
         <OfflineBanner />
+      <TestModeBanner />
         {quotaBanner}
         <Suspense fallback={<PortalLoadingFallback label="Opening Counter POS..." />}>
-          <AdminDataProvider disableAutoPrint>
+          <AdminDataProvider disableAutoPrint portal="counter">
             <CounterApp
-              onOpenCustomerMenu={exitToStaffPortalSettings}
-              onSwitchPortal={(portal) => switchMode(portal)}
+              onOpenCustomerMenu={ENV_APP_MODE === 'dual' ? exitToStaffPortalSettings : undefined}
+              onSwitchPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
             />
           </AdminDataProvider>
         </Suspense>
@@ -340,14 +361,16 @@ export default function App() {
   if (appMode === 'waiter') {
     return (
       <ErrorBoundary>
+        <LanguageToggle portal="waiter" floating />
         <OfflineBanner />
+      <TestModeBanner />
         {quotaBanner}
         <Suspense fallback={<PortalLoadingFallback label="Opening Waiter terminal..." />}>
-          <AdminDataProvider disableAutoPrint>
+          <AdminDataProvider disableAutoPrint portal="waiter">
             <WaiterApp
-              onBackToCustomer={exitToStaffPortalSettings}
-              onOpenCustomerMenu={exitToStaffPortalSettings}
-              onSwitchPortal={(portal) => switchMode(portal)}
+              onBackToCustomer={ENV_APP_MODE === 'dual' ? exitToStaffPortalSettings : undefined}
+              onOpenCustomerMenu={ENV_APP_MODE === 'dual' ? exitToStaffPortalSettings : undefined}
+              onSwitchPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
             />
           </AdminDataProvider>
         </Suspense>
@@ -358,7 +381,9 @@ export default function App() {
   if (appMode === 'customer') {
     return (
       <ErrorBoundary>
+        <LanguageToggle portal="customer" floating />
         <OfflineBanner />
+      <TestModeBanner />
         {quotaBanner}
         <Suspense fallback={<PortalLoadingFallback label="Loading menu..." />}>
           <CustomerApp
@@ -372,15 +397,17 @@ export default function App() {
 
   return (
     <ErrorBoundary>
+      <LanguageToggle portal="admin" floating />
       <OfflineBanner />
+      <TestModeBanner />
       {quotaBanner}
       <Suspense fallback={<PortalLoadingFallback label="Opening Admin Center..." />}>
-        <AdminDataProvider disableAutoPrint>
+        <AdminDataProvider disableAutoPrint portal="admin">
           <AdminAppShell
-            onOpenCustomerStorefront={exitToStaffPortalSettings}
-            onOpenCounterApp={() => switchMode('counter')}
-            onOpenRiderApp={() => switchMode('rider')}
-            onSwitchPortal={(portal) => switchMode(portal)}
+            onOpenCustomerStorefront={ENV_APP_MODE === 'dual' ? exitToStaffPortalSettings : undefined}
+            onOpenCounterApp={ENV_APP_MODE === 'dual' ? () => switchMode('counter') : undefined}
+            onOpenRiderApp={ENV_APP_MODE === 'dual' ? () => switchMode('rider') : undefined}
+            onSwitchPortal={ENV_APP_MODE === 'dual' ? (portal) => switchMode(portal) : undefined}
           />
         </AdminDataProvider>
       </Suspense>

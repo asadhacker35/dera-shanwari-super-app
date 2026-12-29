@@ -27,7 +27,6 @@ import com.derashanwari.waiter.data.local.WaiterSessionEntity;
 import com.derashanwari.waiter.data.repository.WaiterRepository;
 import com.derashanwari.waiter.ui.adapters.MenuGridAdapter;
 import com.derashanwari.waiter.ui.adapters.OrderLineAdapter;
-import com.derashanwari.waiter.utils.EscPosFormatter;
 import com.derashanwari.waiter.utils.FormatUtils;
 import com.derashanwari.waiter.utils.WaiterPermissions;
 import com.derashanwari.waiter.utils.WaiterTableResolver;
@@ -47,7 +46,7 @@ import java.util.Locale;
  * - Opens free or occupied dining tables immediately from Room cache (100% offline-ready).
  * - Adds dishes (with Half/Full/KG variant picker), adjusts quantities, edits cooking notes.
  * - Saves locally FIRST, prints Kitchen KOT / Add-On KOT via RawBT immediately, queues background sync.
- * - Allows Mark Served, Bump Kitchen, and Permitted Table Bill printing.
+ * - Allows Mark Served and Bump Kitchen only. Print Bill / View Bill hai hi nahi, sirf Counter/Admin.
  * - STRICT BUSINESS RULE: ZERO button or mechanism to free, close, or release a dining table.
  */
 public class TableOrderActivity extends AppCompatActivity {
@@ -67,7 +66,7 @@ public class TableOrderActivity extends AppCompatActivity {
     private EditText etOrderNotes, etMenuSearch;
     private ChipGroup chipGroupCategories;
     private LinearLayout layoutActiveOrderActions;
-    private MaterialButton btnMarkServed, btnBumpKitchen, btnPrintTableBill, btnSaveOnly, btnSaveAndPrintKot;
+    private MaterialButton btnMarkServed, btnBumpKitchen, btnSaveOnly, btnSaveAndPrintKot;
 
     private OrderLineAdapter orderLineAdapter;
     private MenuGridAdapter menuGridAdapter;
@@ -112,7 +111,6 @@ public class TableOrderActivity extends AppCompatActivity {
         layoutActiveOrderActions = findViewById(R.id.layoutActiveOrderActions);
         btnMarkServed = findViewById(R.id.btnMarkServed);
         btnBumpKitchen = findViewById(R.id.btnBumpKitchen);
-        btnPrintTableBill = findViewById(R.id.btnPrintTableBill);
         btnSaveOnly = findViewById(R.id.btnSaveOnly);
         btnSaveAndPrintKot = findViewById(R.id.btnSaveAndPrintKot);
 
@@ -229,11 +227,6 @@ public class TableOrderActivity extends AppCompatActivity {
             });
         });
 
-        btnPrintTableBill.setOnClickListener(v -> {
-            if (currentOrder == null) return;
-            repository.printOrderTicketOrBill(currentOrder, EscPosFormatter.DOC_TABLE_BILL, false,
-                    (dispatched, status, msg, job) -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show());
-        });
     }
 
     private void loadTableData() {
@@ -285,11 +278,6 @@ public class TableOrderActivity extends AppCompatActivity {
             btnMarkServed.setEnabled(!currentOrder.isServed);
             btnMarkServed.setText(currentOrder.isServed ? "Served" : "Mark Served");
 
-            boolean canBill = WaiterPermissions.canPrintTableBill(
-                    currentSession == null || currentSession.active,
-                    currentSession != null && currentSession.canPrintBills
-            );
-            btnPrintTableBill.setVisibility(canBill ? View.VISIBLE : View.GONE);
             btnSaveAndPrintKot.setText(hasUnsentDraftItems() ? "Add-On & Print KOT" : "Update & Print KOT");
         }
     }

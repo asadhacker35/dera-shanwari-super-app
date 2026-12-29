@@ -206,7 +206,12 @@ test('WaiterApp, CounterApp, and AdminDataContext preserve verified auth, UID tr
   assert.match(waiterSrc, /createdByUid:\s*user\?\.uid/);
   assert.match(waiterSrc, /actorEmail:\s*verifiedActorEmail/);
   assert.doesNotMatch(waiterSrc, /actorEmail:\s*cleanWaiter/);
-  assert.match(waiterSrc, /'Print Table Bill via RawBT'/);
+  // Naya hukum 27 Dec: Waiter bill print nahi karega, bill sirf Counter
+  // teen action PRINT BILL se aik dafa. Waiter sirf Kitchen Ticket.
+  assert.match(waiterSrc, /Print Kitchen Ticket via RawBT/);
+  assert.match(waiterSrc, /jobType: 'kitchen_ticket'/);
+  assert.doesNotMatch(waiterSrc, /customer_receipt/);
+  assert.doesNotMatch(waiterSrc, /Print Table Bill/);
   assert.doesNotMatch(waiterSrc, /putOutboxItem\(/);
 
   const counterSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CounterApp.tsx'), 'utf8');

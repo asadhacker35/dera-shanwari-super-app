@@ -7,6 +7,28 @@ const ROOT = process.cwd();
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 describe('Repository Repair Verification (Findings A–H)', () => {
+  it('A/C: CustomerApp checkout is server-authoritative Supabase (ORDERING-TRUTH), Firestore is mirror/tracking only', () => {
+    const src = read('src/components/CustomerApp.tsx');
+
+    // ORDERING-TRUTH.md (naya hukum): chal raha order Supabase operational DB
+    // ka hai jab server configured ho, Firestore order copy sirf mirror hai,
+    // client price qabool nahi. Purana 'zero Supabase, Firestore checkout'
+    // test is sach se seedha takrata tha, is liye test naye hukum par hai aur
+    // pehle se sakht hai: server checkout pehle, aur J1 fix ke baad
+    // fallbackAllowed par bhi client price se seedha Firestore order
+    // kabhi nahi, saaf error. Validation rejection bhi surface hota hai.
+    assert.match(src, /submitCustomerOrderToServer\(serverOrderPayload/);
+    assert.match(src, /sqlFetchPublicOrderTracking/);
+    assert.doesNotMatch(src, /setDoc\(doc\(db, 'publicOrderTracking'/);
+    const serverIdx = src.indexOf('await submitCustomerOrderToServer(serverOrderPayload');
+    const fallbackIdx = src.indexOf('} else if (serverRes.fallbackAllowed) {');
+    assert.ok(serverIdx > 0 && fallbackIdx > serverIdx, 'server checkout must run before any fallback branch');
+    const fallbackBlock = src.slice(fallbackIdx, fallbackIdx + 600);
+    assert.doesNotMatch(fallbackBlock, /setDoc\(doc\(db, 'orders'/, 'client-price direct Firestore order band hai');
+    assert.match(fallbackBlock, /Online ordering is not available right now/);
+    assert.match(src, /order rejected by backend/, 'server validation rejection must surface, not fall back');
+  });
+
   it('A/C: CustomerApp routes checkout and tracking through server/Supabase with zero direct Firestore order writes', () => {
     const src = read('src/components/CustomerApp.tsx');
 
@@ -162,7 +184,9 @@ describe('Repository Repair Verification (Findings A–H)', () => {
     const ctx = read('src/context/AdminDataContext.tsx');
     const start = ctx.indexOf('const assignRiderToOrder = useCallback(');
     assert.ok(start > 0, 'assignRiderToOrder must exist');
-    const body = ctx.slice(start, start + 9000);
+    const end = ctx.indexOf('const confirmRiderCashAtCounter', start);
+    assert.ok(end > start, 'assignRiderToOrder body boundary must exist');
+    const body = ctx.slice(start, end);
 
     assert.match(body, /if \(!isCounterAuthorized && !isAuthorizedAdmin\)/);
     assert.match(body, /if \(rider\.status !== 'approved'\)/);
@@ -177,7 +201,7 @@ describe('Repository Repair Verification (Findings A–H)', () => {
     assert.match(offersLib, /dailyOffers\/\$\{offerId\}\/\$\{Date\.now\(\)\}_\$\{safeName\}/);
     assert.match(storageRules, /match \/dailyOffers\/\{offerId\}\/\{fileName\}/);
     assert.match(storageRules, /5 \* 1024 \* 1024/);
-    assert.match(storageRules, /image\/\.\*/);
+    assert.match(storageRules, /image\/\(png\|jpeg\|webp\)/);
     assert.match(storageRules, /allow read, write: if false;/);
   });
 });

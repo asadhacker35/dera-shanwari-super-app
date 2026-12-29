@@ -6,7 +6,10 @@ import com.derashanwari.counter.CounterApp;
 import com.derashanwari.counter.data.local.CounterDao;
 import com.derashanwari.counter.data.local.CounterDatabase;
 import com.derashanwari.counter.data.local.CounterSessionEntity;
+import com.derashanwari.counter.network.ApiClient;
 import com.derashanwari.counter.utils.CounterPermissions;
+
+import org.json.JSONObject;
 import com.google.firebase.auth.AuthCredential;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.FirebaseUser;
@@ -32,6 +35,10 @@ public class CounterAuthManager {
     public interface AuthCallback {
         void onSuccess(CounterSessionEntity session, boolean verifiedOnline);
         void onDenied(String reason);
+        // Pending page hi rahega jab tak Admin approve na kare.
+        default void onPendingApproval(String reason) {
+            onDenied(reason);
+        }
     }
 
     private final FirebaseAuth firebaseAuth;
@@ -119,15 +126,35 @@ public class CounterAuthManager {
     @SuppressWarnings("unchecked")
     private void handleStaffDoc(FirebaseUser user, String emailLower, DocumentSnapshot doc, AuthCallback callback) {
         if (doc == null || !doc.exists()) {
-            clearLocalAndSignOut();
-            callback.onDenied("Account " + emailLower + " is not authorized for the Counter Portal. Contact Owner/Admin.");
+            // Naya profile pending mein Admin ke paas jayega.
+            String state = StaffApprovalRequest.ensurePendingBlocking(firestore, user);
+            dao.clearSession();
+            if ("pending".equals(state)) {
+                requestAdminPush();
+                callback.onPendingApproval(StaffApprovalRequest.pendingMessage());
+            } else if ("rejected".equals(state)) {
+                clearLocalAndSignOut();
+                callback.onDenied(StaffApprovalRequest.rejectedMessage());
+            } else {
+                callback.onDenied("Could not send approval request. Check internet and sign in again.\n"
+                        + "منظوری کی درخواست نہیں جا سکی۔ انٹرنیٹ چیک کر کے دوبارہ سائن اِن کریں۔");
+            }
             return;
         }
 
         boolean active = !Boolean.FALSE.equals(doc.getBoolean("active"));
         String status = doc.getString("status");
+        if ("pending".equalsIgnoreCase(status)) {
+            dao.clearSession();
+            StaffApprovalRequest.ensurePendingBlocking(firestore, user);
+            requestAdminPush();
+            callback.onPendingApproval(StaffApprovalRequest.pendingMessage());
+            return;
+        }
         if (status != null && ("revoked".equalsIgnoreCase(status) || "suspended".equalsIgnoreCase(status) || "inactive".equalsIgnoreCase(status))) {
-            active = false;
+            clearLocalAndSignOut();
+            callback.onDenied(StaffApprovalRequest.rejectedMessage());
+            return;
         }
 
         String primaryRole = doc.getString("role");
@@ -200,6 +227,16 @@ public class CounterAuthManager {
 
         dao.upsertSession(session);
         callback.onSuccess(session, true);
+    }
+
+    private void requestAdminPush() {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("portal", "counter");
+            new ApiClient().executeRequest("POST", "/api/notifications/staff-approval-request", body);
+        } catch (Exception ignored) {
+            // Notification record Staff Access mein maujood hai.
+        }
     }
 
     private CounterSessionEntity buildOwnerSession(FirebaseUser user, String emailLower) {

@@ -22,6 +22,8 @@ import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
 import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.tasks.Task;
 import com.google.android.material.button.MaterialButton;
+import com.google.firebase.auth.FirebaseAuth;
+import com.google.firebase.auth.FirebaseUser;
 
 public class LoginActivity extends AppCompatActivity {
 
@@ -30,6 +32,7 @@ public class LoginActivity extends AppCompatActivity {
     private MaterialButton btnSignIn;
     private ProgressBar progressBar;
     private TextView tvError;
+    private boolean pendingApproval = false;
 
     private final ActivityResultLauncher<Intent> signInLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -54,9 +57,15 @@ public class LoginActivity extends AppCompatActivity {
                         @Override
                         public void onDenied(String reason) {
                             runOnUiThread(() -> {
+                                pendingApproval = false;
                                 googleSignInClient.signOut();
                                 showError(reason);
                             });
+                        }
+
+                        @Override
+                        public void onPendingApproval(String reason) {
+                            runOnUiThread(() -> showPending(reason));
                         }
                     });
                 } catch (ApiException e) {
@@ -83,13 +92,58 @@ public class LoginActivity extends AppCompatActivity {
         btnSignIn.setOnClickListener(v -> {
             tvError.setVisibility(View.GONE);
             setLoading(true);
-            signInLauncher.launch(googleSignInClient.getSignInIntent());
+            if (pendingApproval) {
+                checkApprovalAgain();
+            } else {
+                signInLauncher.launch(googleSignInClient.getSignInIntent());
+            }
         });
     }
 
     private void setLoading(boolean loading) {
         btnSignIn.setEnabled(!loading);
         progressBar.setVisibility(loading ? View.VISIBLE : View.GONE);
+    }
+
+    private void showPending(String msg) {
+        pendingApproval = true;
+        setLoading(false);
+        btnSignIn.setText("Check Approval Again / منظوری دوبارہ چیک کریں");
+        tvError.setText(msg);
+        tvError.setVisibility(View.VISIBLE);
+    }
+
+    private void checkApprovalAgain() {
+        FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
+        if (user == null) {
+            pendingApproval = false;
+            signInLauncher.launch(googleSignInClient.getSignInIntent());
+            return;
+        }
+        authManager.verifyCounterRoleOnline(user, new CounterAuthManager.AuthCallback() {
+            @Override
+            public void onSuccess(CounterSessionEntity session, boolean verifiedOnline) {
+                runOnUiThread(() -> {
+                    CounterApp.getInstance().getRepository().refreshAllFromServerAsync(null);
+                    startActivity(new Intent(LoginActivity.this, MainActivity.class));
+                    finish();
+                });
+            }
+
+            @Override
+            public void onDenied(String reason) {
+                runOnUiThread(() -> {
+                    pendingApproval = false;
+                    googleSignInClient.signOut();
+                    showError(reason);
+                });
+            }
+
+            @Override
+            public void onPendingApproval(String reason) {
+                runOnUiThread(() -> showPending(reason));
+            }
+        });
     }
 
     private void showError(String msg) {

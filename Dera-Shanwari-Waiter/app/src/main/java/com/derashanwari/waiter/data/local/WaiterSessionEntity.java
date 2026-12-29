@@ -6,7 +6,9 @@ import androidx.room.PrimaryKey;
 
 /**
  * Cached Waiter staff session persisted in Room for instant offline app launch.
- * Notice: canFreeTable is intentionally omitted / NEVER granted to Waiter app sessions.
+ * Notice: canFreeTable aur canPrintBills dono intentionally omitted hain.
+ * Table release aur Print Bill sirf Counter/Admin ka hai (Zahid hukum 29 Dec),
+ * koi flag Waiter session mein bill print nahi khol sakta.
  */
 @Entity(tableName = "waiter_session")
 public class WaiterSessionEntity {
@@ -22,7 +24,6 @@ public class WaiterSessionEntity {
     public String primaryRole;
     public String rolesCsv;
     public boolean active;
-    public boolean canPrintBills;
     public boolean canRemoveSyncedItems;
     public long lastVerifiedAtMs;
     public long updatedAtMs;

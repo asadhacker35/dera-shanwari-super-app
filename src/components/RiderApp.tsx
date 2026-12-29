@@ -1,7 +1,23 @@
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense} from 'react';
 import {AnimatePresence, motion} from 'framer-motion';
 import {DS_SPRING_SNAPPY, OrderTimeline} from './ui';
-import {PortalAiChatBot} from './PortalAiChatBot';
+import type {PortalAiChatBotProps} from './PortalAiChatBot';
+// J10 perf: chatbot sirf ai_chat tab par khulta hai, is liye 232KB chunk
+// portal ke pehle load ke saath nahi, tab khulne par aata hai.
+const LazyPortalAiChatBot = lazy(() =>
+  import('./PortalAiChatBot').then((m) => ({default: m.PortalAiChatBot})),
+);
+const PortalAiChatBot = (props: PortalAiChatBotProps) => (
+  <Suspense
+    fallback={
+      <div className="flex min-h-[300px] items-center justify-center text-sm font-semibold opacity-70">
+        Loading… / لوڈ ہو رہا ہے
+      </div>
+    }
+  >
+    <LazyPortalAiChatBot {...props} />
+  </Suspense>
+);
 import type {AgentActionPayload, AgentActionResult} from '../lib/portalAiAgent';
 import {
   deleteUser,
@@ -48,6 +64,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   setDoc,
   updateDoc,
   where,
@@ -70,7 +87,13 @@ import {
 } from '../lib/format';
 import {apiUrl} from '../lib/apiClient';
 import {checkServerConnectivity} from '../lib/offlineSyncEngine';
+import {isTestMode} from '../lib/testMode';
 import {resolveEffectiveRoles} from '../lib/staffRoles';
+import {
+  buildPendingStaffRecord,
+  buildStaffApprovalNotification,
+  staffApprovalNotificationId,
+} from '../lib/staffApproval';
 import {
   buildGoogleRiderOnlineWrite,
   formatRiderClientError,
@@ -92,6 +115,10 @@ import {
   buildRiderTransitionPatches,
   getRiderPaymentDisplay,
 } from '../lib/riderDeliveryFlow';
+import {riderNextStep} from '../lib/riderNextStep';
+import {planRiderOutboxReplay, riderReplayWrite} from '../lib/riderOutboxReplay';
+import {speakRiderAddress} from '../lib/riderAddressSpeech';
+import type {LanguageMode} from '../types';
 import {NotificationSettingsPanel} from './NotificationSettingsPanel';
 import {AlertSoundPickerModal} from './AlertSoundPickerModal';
 import {playConfiguredAlertSound} from '../lib/alertSounds';
@@ -156,7 +183,8 @@ interface RiderAppProps {
   onSwitchPortal?: (portal: PortalKey | 'kitchen') => void;
 }
 
-type RiderTab = 'orders' | 'history' | 'ai_chat';
+// Zahid hukum 27 Dec: Rider par delivery history nahi, sirf apni chal rahi delivery aur baqi COD.
+type RiderTab = 'orders' | 'ai_chat';
 
 function isTerminalStatus(status: RiderAssignment['status']): boolean {
   return (
@@ -245,6 +273,45 @@ function saveStoredRiderPhoneSession(session: RiderPhoneSession | null): void {
   }
 }
 
+
+// Zahid 29 Dec: Rider naya sign-in bhi pending mein Admin ke paas jayega,
+// notification record aur Admin push request ke saath.
+async function ensureRiderPendingApprovalRequest(user: User, displayName: string): Promise<void> {
+  const email = (user.email || '').trim().toLowerCase();
+  if (!email || !user.emailVerified || isPrimaryOwnerEmail(email)) return;
+  const pendingRecord = buildPendingStaffRecord({
+    uid: user.uid,
+    email,
+    name: displayName || user.displayName,
+    photoUrl: user.photoURL,
+    portal: 'rider',
+  });
+  await runTransaction(db, async (tx) => {
+    const ref = doc(db, 'authorizedEmails', email);
+    const existing = await tx.get(ref);
+    if (!existing.exists()) {
+      const clean = Object.fromEntries(
+        Object.entries(pendingRecord).filter(([, v]) => v !== undefined),
+      );
+      tx.set(ref, clean);
+    }
+  }).catch(() => {});
+  await setDoc(
+    doc(db, 'notifications', staffApprovalNotificationId(user.uid, 'rider')),
+    buildStaffApprovalNotification({uid: user.uid, email, name: displayName, portal: 'rider'}),
+  ).catch(() => {});
+  try {
+    const idToken = await user.getIdToken();
+    await fetch(apiUrl('/api/notifications/staff-approval-request'), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', Authorization: `Bearer ${idToken}`},
+      body: JSON.stringify({portal: 'rider'}),
+    });
+  } catch {
+    // Notification record Staff Access mein maujood hai, push agli dafa try hoga.
+  }
+}
+
 export const RiderApp: React.FC<RiderAppProps> = ({
   onBackToCustomer,
   onOpenCustomerMenu,
@@ -266,6 +333,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   const [phoneFormNumber, setPhoneFormNumber] = useState('');
   const [phoneFormVehicle, setPhoneFormVehicle] = useState('Bike');
   const [phoneFormPlate, setPhoneFormPlate] = useState('');
+  const [phoneFormPin, setPhoneFormPin] = useState('');
   const [phoneBusy, setPhoneBusy] = useState(false);
   const [phoneError, setPhoneError] = useState('');
 
@@ -279,6 +347,22 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   const effectiveProfile = user ? profile : (phoneSession?.rider || null);
 
   const [activeTab, setActiveTab] = useState<RiderTab>('orders');
+  // Rider zaban: sirf English ya Urdu script, Roman Urdu nahi.
+  const [riderLanguage, setRiderLanguage] = useState<LanguageMode>(() => {
+    try {
+      return window.localStorage.getItem('dera_rider_language_v1') === 'ur' ? 'ur' : 'en';
+    } catch {
+      return 'en';
+    }
+  });
+  const setRiderLanguageSaved = (language: LanguageMode) => {
+    setRiderLanguage(language);
+    try {
+      window.localStorage.setItem('dera_rider_language_v1', language);
+    } catch {
+      // ignore storage errors
+    }
+  };
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [toast, setToast] = useState<{type: 'success' | 'error' | 'info'; text: string} | null>(null);
@@ -342,6 +426,17 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     [effectiveProfile, gmailAuthEntry, isOwnerEmail, user],
   );
   const {isEffectiveApproved, canSelfHealStatus} = approvalState;
+  const riderApprovalNotifyRef = useRef<string | null>(null);
+
+  // Purana pending rider profile bhi Admin notification se jud jaye.
+  useEffect(() => {
+    if (!user || !profileLoaded || !authEntryLoaded || isEffectiveApproved) return;
+    if (effectiveProfile?.status !== 'pending') return;
+    if (gmailAuthEntry && gmailAuthEntry.status !== 'pending') return;
+    if (riderApprovalNotifyRef.current === user.uid) return;
+    riderApprovalNotifyRef.current = user.uid;
+    void ensureRiderPendingApprovalRequest(user, effectiveProfile.name || '');
+  }, [authEntryLoaded, effectiveProfile?.name, effectiveProfile?.status, gmailAuthEntry, isEffectiveApproved, profileLoaded, user]);
 
   // Persist fast session marker & self-heal stale rider status doc for Owner/Admin (permitted by firestore.rules)
   useEffect(() => {
@@ -449,17 +544,19 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   }, [isPhoneMode, phoneSession?.token, phoneSession?.rider?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const refreshRiderPendingCount = useCallback(async () => {
-    const items = await listOutboxItems('rider');
-    setRiderPendingSyncCount(items.length);
-  }, []);
+    const items = await listOutboxItems('rider', user?.uid);
+    setRiderPendingSyncCount(items.filter((i) => i.syncState !== 'dead_letter').length);
+  }, [user?.uid]);
 
   const flushRiderOutbox = useCallback(
-    async (forceRetry = false) => {
+    async (forceRetry = false, includeDeadLetter = false) => {
       if (flushingOutboxRef.current) return;
       const online = typeof navigator === 'undefined' ? isOnlineNet : navigator.onLine;
       if (!online || !user) return;
-      const queued = await listOutboxItems('rider');
-      setRiderPendingSyncCount(queued.length);
+      const queuedAll = await listOutboxItems('rider', user.uid);
+      const plan = planRiderOutboxReplay(queuedAll, user.uid, {forceRetry, includeDeadLetter});
+      const queued = plan.ready;
+      setRiderPendingSyncCount(queuedAll.length);
       if (queued.length === 0) {
         setRiderLastSyncError(null);
         return;
@@ -472,95 +569,33 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       setRiderSyncing(true);
       let firstErr: string | null = null;
       let syncedAny = false;
-      const nowMs = Date.now();
 
       try {
         for (const item of queued) {
-          if (!forceRetry && item.nextRetryAt && Date.parse(item.nextRetryAt) > nowMs) {
-            continue;
-          }
           try {
             await putOutboxItem({...item, syncState: 'syncing', syncStatus: 'syncing'});
-            if (item.collectionName === 'riderAssignments' && typeof item.payload.status === 'string') {
-              const nowIso = new Date().toISOString();
-              const statusVal = item.payload.status;
+            // Har collection poora payload ke saath replay hoti hai.
+            // Fail ho to error upar jata hai, item delete nahi hota.
+            const write = riderReplayWrite(item);
+            await setDoc(doc(db, write.collectionName, write.entityId), write.payload, {
+              merge: true,
+            });
+            if (write.collectionName === 'riderAssignments') {
               const orderId =
-                typeof item.payload.orderId === 'string' ? item.payload.orderId : '';
-              const isOnlinePaid =
-                String(item.payload.paymentStatus || '').toLowerCase() === 'paid';
-              const orderPatch: Record<string, unknown> | undefined = orderId
-                ? statusVal === 'accepted' || statusVal === 'arrived_restaurant'
-                  ? {riderAcceptedAt: nowIso, updatedAt: nowIso}
-                  : statusVal === 'picked_up' || statusVal === 'arrived_customer'
-                    ? {
-                        status: 'dispatched',
-                        operationalState: 'OUT_FOR_DELIVERY',
-                        dispatchedAt: nowIso,
-                        updatedAt: nowIso,
-                      }
-                    : statusVal === 'delivered'
-                      ? isOnlinePaid
-                        ? {
-                            status: 'completed',
-                            operationalState: 'COMPLETED',
-                            deliveredAt: nowIso,
-                            completedAt: nowIso,
-                            updatedAt: nowIso,
-                          }
-                        : {
-                            status: 'delivered',
-                            operationalState: 'DELIVERED_PENDING_HANDOVER',
-                            deliveredAt: nowIso,
-                            codCollectionStatus: 'collected_by_rider',
-                            updatedAt: nowIso,
-                          }
-                      : statusVal === 'failed' || statusVal === 'delivery_failed'
-                        ? {
-                            status: 'ready',
-                            operationalState: 'READY',
-                            ...(typeof item.payload.failureReason === 'string'
-                              ? {riderFailureReason: item.payload.failureReason}
-                              : {}),
-                            updatedAt: nowIso,
-                          }
-                        : statusVal === 'declined'
-                          ? {
-                              status: 'ready',
-                              operationalState: 'READY',
-                              riderId: '',
-                              riderName: '',
-                              riderPhone: '',
-                              updatedAt: nowIso,
-                            }
-                          : undefined
-                : undefined;
-
+                typeof write.payload.orderId === 'string' ? write.payload.orderId : '';
+              const orderPatch =
+                write.payload.orderPatch && typeof write.payload.orderPatch === 'object'
+                  ? (write.payload.orderPatch as Record<string, unknown>)
+                  : undefined;
               const sqlOk = await sqlPatchRiderAssignment(
-                item.entityId,
-                {...item.payload, updatedAt: nowIso},
+                write.entityId,
+                write.payload,
                 orderPatch,
               );
               if (!sqlOk) {
-                throw new Error('Supabase rider assignment sync failed.');
+                throw new Error('Rider status SQL sync fail, queue mein dobara try hoga.');
               }
-              await updateDoc(doc(db, 'riderAssignments', item.entityId), {
-                status: statusVal,
-                ...(typeof item.payload.failureReason === 'string'
-                  ? {failureReason: item.payload.failureReason}
-                  : {}),
-                ...(typeof item.payload.declineReason === 'string'
-                  ? {declineReason: item.payload.declineReason}
-                  : {}),
-                updatedAt: nowIso,
-              }).catch(() => {});
-            } else if (item.collectionName === 'orders' && item.entityId) {
-              const orderOk = await sqlPatchOrder(item.entityId, {
-                ...item.payload,
-                updatedAt: new Date().toISOString(),
-              });
-              if (!orderOk) {
-                throw new Error('Supabase order status sync failed.');
-              }
+              void orderId;
             }
             await removeOutboxItem(item.operationId);
             syncedAny = true;
@@ -574,7 +609,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
       } finally {
         flushingOutboxRef.current = false;
         setRiderSyncing(false);
-        const remaining = await listOutboxItems('rider');
+        const remaining = await listOutboxItems('rider', user.uid);
         setRiderPendingSyncCount(remaining.length);
         setRiderLastSyncError(firstErr);
         if (syncedAny && remaining.length === 0) {
@@ -790,6 +825,16 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                     id: found.id,
                     ...(found.data() as Omit<RiderRecord, 'id'>),
                   };
+                  // Admin ne rider profile phone/doc id se banayi ho to uid khali hoti hai,
+                  // assignment riderId doc id par banta hai aur rider apne account se
+                  // order dekh hi nahi pata. Pehli sign in par uid isi doc mein jod do.
+                  if (!existing.uid) {
+                    existing.uid = user.uid;
+                    void updateDoc(doc(db, 'riders', found.id), {
+                      uid: user.uid,
+                      updatedAt: new Date().toISOString(),
+                    }).catch(() => {});
+                  }
                   setProfile(existing);
                   saveCachedGoogleRiderProfile(emailLower, existing);
                   setRegName((prev) => prev || existing.name || '');
@@ -1091,11 +1136,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     [ownAssignments],
   );
 
-  const recentHistory = useMemo(
-    () => ownAssignments.filter((a) => isTerminalStatus(a.status)).slice(0, 12),
-    [ownAssignments],
-  );
-
   useEffect(() => {
     activeAssignmentsRef.current = activeAssignments;
     // Deep-link ?orderId=... from FCM / SW notification click
@@ -1150,12 +1190,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   const selectedAssignment = useMemo(
     () => assignments.find((a) => a.id === selectedId) || null,
     [assignments, selectedId],
-  );
-
-  // Completed & past delivery records only (no financial totals)
-  const completedDeliveryCount = useMemo(
-    () => assignments.filter((a) => a.status === 'delivered').length,
-    [assignments],
   );
 
   // Push GPS coordinates to rider profile, own active assignments, and publicOrderTracking (only when explicitly shared)
@@ -1439,6 +1473,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           phone: cleanPhone,
           vehicleType: phoneFormVehicle.trim() || 'Bike',
           plateNumber: phoneFormPlate.trim().toUpperCase(),
+          pin: phoneFormPin.trim() || undefined,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -1552,6 +1587,9 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         updatedAt: nowIso,
       };
       await setDoc(doc(db, 'riders', user.uid), riderPayload, {merge: true});
+      if (initialStatus === 'pending') {
+        await ensureRiderPendingApprovalRequest(user, cleanName);
+      }
       setProfile(riderPayload);
       if (riderPayload.email) saveCachedGoogleRiderProfile(riderPayload.email, riderPayload);
       showToast(
@@ -1760,41 +1798,23 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     setAssignments((prev) =>
       prev.map((a) => (a.id === assignment.id ? {...a, ...acceptPatch} : a)),
     );
-    showToast('success', 'Order accepted! Customer phone, address & GPS navigation unlocked.');
-    setBusyAction(null);
-
-    // Push a fresh GPS fix immediately so the customer can see the rider's live pin
-    void requestCurrentLocation({
-      enableHighAccuracy: true,
-      timeout: 10_000,
-      maximumAge: 15_000,
-      mode: 'live_tracking',
-    }).then((loc) => {
-      if (loc.ok) {
-        void pushLiveGpsCoords(
-          loc.location.lat,
-          loc.location.lng,
-          loc.location.accuracy,
-          true,
-          'live_tracking',
-          loc.location.timestamp,
-        );
-      }
-    });
-
-    void (async () => {
-      try {
-        const [sqlOk] = await Promise.all([
-          sqlPatchRiderAssignment(
+    void requestCurrentLocation({enableHighAccuracy: true, timeout: 10_000, maximumAge: 15_000, mode: 'live_tracking'})
+      .then((loc) => { if (loc.ok) void pushLiveGpsCoords(loc.location.lat, loc.location.lng, loc.location.accuracy, true, 'live_tracking', loc.location.timestamp); }, () => undefined);
+    try {
+        const results = await Promise.allSettled([          sqlPatchRiderAssignment(
             assignment.id,
             {...assignment, ...acceptPatch},
             acceptOrderPatch,
           ),
-          setDoc(doc(db, 'riderAssignments', assignment.id), acceptPatch, {merge: true}).catch(() => {}),
-        ]);
-        if (!sqlOk) {
-          throw new Error('Queued for Supabase rider accept sync');
+          setDoc(doc(db, 'riderAssignments', assignment.id), acceptPatch, {merge: true}),        ]);
+        const sqlOk = results[0].status === 'fulfilled' && results[0].value === true;
+        const mirrorFail = results.slice(1).find((r) => r.status === 'rejected');
+        if (!sqlOk || mirrorFail) {
+          throw mirrorFail && mirrorFail.status === 'rejected'
+            ? mirrorFail.reason
+            : new Error('Queued for Supabase rider accept sync');
         }
+        showToast('success', 'Order accepted! Customer phone, address & GPS navigation unlocked.');
       } catch (err) {
         logFirestoreDiagnostic(OperationType.UPDATE, `riderAssignments/${assignment.id}`, err, {
           assignmentRiderId: assignment.riderId,
@@ -1807,22 +1827,16 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             collectionName: 'riderAssignments',
             entityId: assignment.id,
             type: 'update',
-            payload: {
-              ...acceptPatch,
-              orderId: assignment.orderId,
-              riderId: assignment.riderId || user.uid,
-              riderName: assignment.riderName || profile.name,
-              paymentStatus: assignment.paymentStatus,
-            },
-            sourcePortal: 'rider',
+            payload: {...acceptPatch, orderId: assignment.orderId, orderPatch: acceptOrderPatch, riderId: assignment.riderId || user.uid, riderName: assignment.riderName || profile.name, paymentStatus: assignment.paymentStatus},            sourcePortal: 'rider',
             userId: user.uid,
             idempotencyKey: `rider_accept_${assignment.id}_${nowIso}`,
           }),
-        ).catch(() => {});
-        await refreshRiderPendingCount().catch(() => {});
-        showToast('info', 'Accepted offline — queued for automatic cloud sync.');
+        );
+        await refreshRiderPendingCount();
+        showToast('info', 'Accepted on this phone — queued for automatic cloud sync. Admin update pending.');
+      } finally {
+        setBusyAction(null);
       }
-    })();
   };
 
   const handleDeclineAssignment = async (assignment: RiderAssignment, reason: string) => {
@@ -1858,23 +1872,21 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     setDecliningTarget(null);
     setDeclineReason('');
     setSelectedId(null);
-    setBusyAction(null);
-    showToast('info', `Order ${assignment.orderNumber} declined and returned to Counter READY queue.`);
-
-    void (async () => {
-      try {
-        const [sqlOk] = await Promise.all([
+    try {
+        const results = await Promise.allSettled([
           sqlPatchRiderAssignment(
             assignment.id,
             {...assignment, ...declinePatch},
             declineOrderPatch,
           ),
-          setDoc(doc(db, 'riderAssignments', assignment.id), declinePatch, {merge: true}).catch(() => {}),
+          setDoc(doc(db, 'riderAssignments', assignment.id), declinePatch, {merge: true}),
         ]);
-        if (!sqlOk) {
-          throw new Error('Queued for Supabase rider decline sync');
+        const sqlOk = results[0].status === 'fulfilled' && results[0].value === true;
+        const mirrorFail = results.slice(1).find((r) => r.status === 'rejected');
+        if (!sqlOk || mirrorFail) {
+          throw mirrorFail && mirrorFail.status === 'rejected' ? mirrorFail.reason : new Error('Decline SQL sync fail');
         }
-      } catch (err) {
+        showToast('info', `Order ${assignment.orderNumber} declined and returned to Counter READY queue.`);      } catch (err) {
         logFirestoreDiagnostic(OperationType.UPDATE, `riderAssignments/${assignment.id}`, err, {
           assignmentRiderId: assignment.riderId,
           currentUid: user.uid,
@@ -1886,20 +1898,27 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             collectionName: 'riderAssignments',
             entityId: assignment.id,
             type: 'update',
-            payload: {
-              ...declinePatch,
-              orderId: assignment.orderId,
-              riderId: assignment.riderId || user.uid,
-            },
-            sourcePortal: 'rider',
+            payload: {...declinePatch, orderId: assignment.orderId, orderPatch: declineOrderPatch, riderId: assignment.riderId || user.uid},            sourcePortal: 'rider',
             userId: user.uid,
             idempotencyKey: `rider_decline_${assignment.id}_${nowIso}`,
           }),
-        ).catch(() => {});
-        await refreshRiderPendingCount().catch(() => {});
-        showToast('info', 'Decline saved locally — queued for automatic cloud sync.');
+        );
+        await putOutboxItem(
+          createOutboxRecord({
+            collectionName: 'orders',
+            entityId: assignment.orderId,
+            type: 'update',
+            payload: declineOrderPatch,
+            sourcePortal: 'rider',
+            userId: user.uid,
+            idempotencyKey: `rider_decline_order_${assignment.orderId}_${nowIso}`,
+          }),
+        );
+        await refreshRiderPendingCount();
+        showToast('info', 'Decline saved on this phone — queued for sync. Counter update pending.');
+      } finally {
+        setBusyAction(null);
       }
-    })();
   };
 
   const handleTransitionStatus = async (
@@ -1940,6 +1959,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     });
     const assignPatch = built.assignmentPatch;
     const orderPatch = assignment.orderId ? built.orderPatch : null;
+    const trackingPatch = assignment.orderId ? built.trackingPatch : null;
     const clearActiveOrderOnRider = built.clearActiveOrderOnRider;
 
     const notifTypeMap: Record<Exclude<typeof nextStatus, 'accepted'>, string> = {
@@ -1977,15 +1997,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             collectionName: 'riderAssignments',
             entityId: assignment.id,
             type: 'update',
-            payload: {
-              ...assignPatch,
-              orderId: assignment.orderId,
-              riderId: assignment.riderId || user.uid,
-              riderName: assignment.riderName || profile.name,
-              paymentStatus: assignment.paymentStatus,
-              paymentMethod: assignment.paymentMethod,
-            },
-            sourcePortal: 'rider',
+            payload: {...assignPatch, orderId: assignment.orderId, ...(orderPatch ? {orderPatch} : {}), riderId: assignment.riderId || user.uid, riderName: assignment.riderName || profile.name, paymentStatus: assignment.paymentStatus, paymentMethod: assignment.paymentMethod},            sourcePortal: 'rider',
             userId: user.uid,
             idempotencyKey: `rider_assign_${assignment.id}_${eventId}`,
           }),
@@ -2017,6 +2029,21 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           ),
         );
       }
+      if (trackingPatch && assignment.orderId) {
+        queueJobs.push(
+          putOutboxItem(
+            createOutboxRecord({
+              collectionName: 'publicOrderTracking',
+              entityId: assignment.orderId,
+              type: 'update',
+              payload: trackingPatch,
+              sourcePortal: 'rider',
+              userId: user.uid,
+              idempotencyKey: `rider_tracking_${assignment.orderId}_${eventId}`,
+            }),
+          ),
+        );
+      }
       if (clearActiveOrderOnRider) {
         queueJobs.push(
           putOutboxItem(
@@ -2032,8 +2059,10 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           ),
         );
       }
-      await Promise.allSettled(queueJobs);
-      await refreshRiderPendingCount().catch(() => {});
+      const queuedResults = await Promise.allSettled(queueJobs);
+      await refreshRiderPendingCount();
+      const queueFail = queuedResults.find((r) => r.status === 'rejected');
+      if (queueFail && queueFail.status === 'rejected') throw queueFail.reason;
     };
 
     // 0ms optimistic local update + modal close
@@ -2068,38 +2097,33 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
     const currentlyOnline = typeof navigator === 'undefined' ? isOnlineNet : navigator.onLine;
     if (!currentlyOnline) {
-      setBusyAction(null);
-      showToast(
-        'info',
-        `Saved offline (${nextStatus.replace(/_/g, ' ')}) — queued and will auto-sync on reconnect.`,
-      );
-      void queueOfflineTransition();
+      try {
+        await queueOfflineTransition();
+        showToast(
+          'info',
+          `Saved offline (${nextStatus.replace(/_/g, ' ')}) — queued and will auto-sync on reconnect.`,
+        );
+      } catch (err) {
+        recordOpsError('rider_offline_queue', err);
+        showToast('error', 'Offline record save nahi ho saka. Dobara try karo, Admin ko batao.');
+      } finally {
+        setBusyAction(null);
+      }
       return;
     }
 
-    showToast(
-      'success',
-      nextStatus === 'delivered'
-        ? 'Delivery completed! Status updated in Admin.'
-        : nextStatus === 'picked_up'
-          ? 'Order picked up — now On The Way!'
-          : `Delivery status updated: ${nextStatus.replace(/_/g, ' ')}`,
-    );
-    setBusyAction(null);
-
-    void (async () => {
-      try {
+    try {
         const mirrorJobs: Promise<unknown>[] = [
-          setDoc(doc(db, 'riderAssignments', assignment.id), assignPatch, {merge: true}).catch(() => {}),
-          setDoc(doc(db, 'notifications', notifId), notifPayload, {merge: true}).catch(() => {}),
+          setDoc(doc(db, 'riderAssignments', assignment.id), assignPatch, {merge: true}),
+          setDoc(doc(db, 'notifications', notifId), notifPayload, {merge: true}),
         ];
         // Order & public tracking updates go strictly to Supabase via sqlPatchRiderAssignment above
         if (clearActiveOrderOnRider) {
           mirrorJobs.push(
-            updateDoc(doc(db, 'riders', user.uid), {activeOrderId: '', updatedAt: nowIso}).catch(() => {}),
+            updateDoc(doc(db, 'riders', user.uid), {activeOrderId: '', updatedAt: nowIso}),
           );
         }
-        const [sqlOk] = await Promise.all([
+        const results = await Promise.allSettled([
           sqlPatchRiderAssignment(
             assignment.id,
             {...assignment, ...assignPatch},
@@ -2107,20 +2131,174 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           ),
           ...mirrorJobs,
         ]);
-        if (!sqlOk) {
-          await queueOfflineTransition();
+        const sqlOk = results[0].status === 'fulfilled' && results[0].value === true;
+        const mirrorFail = results.slice(1).find((r) => r.status === 'rejected');
+        if (!sqlOk || mirrorFail) {
+          throw mirrorFail && mirrorFail.status === 'rejected'
+            ? mirrorFail.reason
+            : new Error('Rider status SQL sync fail');
         }
+        showToast(
+          'success',
+          nextStatus === 'delivered'
+            ? 'Delivery completed! Status updated in Admin.'
+            : nextStatus === 'picked_up'
+              ? 'Order picked up — now On The Way!'
+              : `Delivery status updated: ${nextStatus.replace(/_/g, ' ')}`,
+        );
       } catch (err) {
         logFirestoreDiagnostic(OperationType.UPDATE, `riderAssignments/${assignment.id}`, err, {
           assignmentRiderId: assignment.riderId,
           currentUid: user.uid,
           nextStatus,
         });
-        console.error('Status transition background sync error:', err);
-        await queueOfflineTransition();
-        showToast('info', 'Saved locally — queued for automatic cloud sync.');
+        recordOpsError('rider_transition_sync', err);
+        try {
+          await queueOfflineTransition();
+          showToast('info', 'Saved on this phone — queued for automatic cloud sync. Admin update pending.');
+        } catch (queueErr) {
+          recordOpsError('rider_offline_queue', queueErr);
+          showToast('error', 'Status save nahi ho saka. Dobara try karo, Admin ko batao.');
+        }
+      } finally {
+        setBusyAction(null);
       }
-    })();
+  };
+
+
+  // Rider-easy: sirf agla kaam bara, aik bara button, pata, call, raasta,
+  // baqi COD sirf baqi paisa. Baqi tafseel is ke neeche rehti hai.
+  const renderRiderNextStep = (assignment: RiderAssignment) => {
+    const step = riderNextStep(assignment, riderLanguage);
+    if (step.action === 'done') return null;
+    const unlocked = step.detailsUnlocked;
+    return (
+      <section
+        data-testid="rider-next-step"
+        dir={riderLanguage === 'ur' ? 'rtl' : 'ltr'}
+        lang={riderLanguage}
+        className="ds-glass-card rounded-3xl p-4 sm:p-5 space-y-4 border-2 border-emerald-500/50"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-sm font-black text-[var(--ds-text-muted)] tabular-nums">
+            {assignment.orderNumber || assignment.orderId}
+          </div>
+          <div className="flex gap-1.5" role="group" aria-label="Language">
+            <button
+              type="button"
+              onClick={() => setRiderLanguageSaved('en')}
+              className={`min-h-[44px] px-3.5 rounded-xl text-sm font-black cursor-pointer ${
+                riderLanguage === 'en'
+                  ? 'bg-emerald-600 text-white'
+                  : 'ds-glass-btn text-[var(--ds-text)]'
+              }`}
+            >
+              English
+            </button>
+            <button
+              type="button"
+              onClick={() => setRiderLanguageSaved('ur')}
+              className={`min-h-[44px] px-3.5 rounded-xl text-base font-black cursor-pointer ${
+                riderLanguage === 'ur'
+                  ? 'bg-emerald-600 text-white'
+                  : 'ds-glass-btn text-[var(--ds-text)]'
+              }`}
+            >
+              اردو
+            </button>
+          </div>
+        </div>
+
+        <h2 className="text-3xl font-black leading-tight text-[var(--ds-text)]">{step.headline}</h2>
+
+        {unlocked && assignment.deliveryAddress && (
+          <div className="flex items-start gap-2.5">
+            <MapPin className="w-6 h-6 text-[var(--ds-accent-text)] shrink-0 mt-0.5" />
+            <div>
+              <div className="text-sm font-bold text-[var(--ds-text-muted)]">{step.addressLabel}</div>
+              <div className="text-xl font-black leading-snug text-[var(--ds-text)]">
+                {assignment.deliveryAddress}
+              </div>
+              {assignment.customerName && (
+                <div className="text-base font-bold text-[var(--ds-text-muted)]">
+                  {assignment.customerName}
+                </div>
+              )}
+              <button
+                type="button"
+                data-testid="rider-listen-address"
+                onClick={() =>
+                  speakRiderAddress({
+                    address: assignment.deliveryAddress,
+                    customerName: assignment.customerName,
+                    codDuePkr: step.codDuePkr,
+                    language: riderLanguage === 'ur' ? 'ur' : 'en',
+                  })
+                }
+                className="mt-2 min-h-[56px] px-5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-black text-lg inline-flex items-center gap-2 cursor-pointer active:scale-[0.98]"
+              >
+                <Volume2 className="w-6 h-6" />
+                <span>{riderLanguage === 'ur' ? 'پتہ سنیں' : 'Listen to address'}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div
+          data-testid="rider-cod-due"
+          className="rounded-2xl border border-sky-300 dark:border-blue-500/40 bg-sky-50 dark:bg-blue-950/30 px-4 py-3 text-center text-2xl font-black text-sky-950 dark:text-blue-100"
+        >
+          {step.codLabel}
+        </div>
+
+        {unlocked && (assignment.customerPhone || isValidLatLng(assignment.deliveryLat, assignment.deliveryLng)) && (
+          <div className="grid grid-cols-2 gap-2.5">
+            {assignment.customerPhone && (
+              <a
+                href={`tel:${normalizePkPhone(assignment.customerPhone)}`}
+                className="min-h-[60px] rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-lg flex items-center justify-center gap-2"
+              >
+                <Phone className="w-6 h-6" />
+                <span>{step.callLabel}</span>
+              </a>
+            )}
+            {isValidLatLng(assignment.deliveryLat, assignment.deliveryLng) && (
+              <a
+                href={buildGoogleMapsUrl(
+                  assignment.deliveryLat as number,
+                  assignment.deliveryLng as number,
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[60px] rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-black text-lg flex items-center justify-center gap-2"
+              >
+                <Navigation className="w-6 h-6" />
+                <span>{step.routeLabel}</span>
+              </a>
+            )}
+          </div>
+        )}
+
+        <button
+          type="button"
+          data-testid="rider-next-step-button"
+          disabled={Boolean(busyAction)}
+          onClick={() =>
+            step.action === 'delivered'
+              ? setDeliveringTarget(assignment)
+              : void handleTransitionStatus(assignment, 'picked_up')
+          }
+          className="w-full min-h-[72px] rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-2xl flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 active:scale-[0.98]"
+        >
+          {step.action === 'delivered' ? (
+            <CheckCircle2 className="w-7 h-7" />
+          ) : (
+            <Truck className="w-7 h-7" />
+          )}
+          <span>{step.buttonLabel}</span>
+        </button>
+      </section>
+    );
   };
 
   // Instant layout shell for returning approved Riders while role re-verifies in background
@@ -2135,12 +2313,12 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   }
 
   // Loading state (first login only, unless phone session already restored)
-  if (!authReady && !phoneSession) {
+  if (!authReady && !phoneSession && !isTestMode()) {
     return <StaffLoadingScreen label="Connecting Dera Shanwari Rider App..." />;
   }
 
   // Phone-Only Primary Rider Login / Request Screen (NO Google Sign-In Required!)
-  if (!user && !phoneSession) {
+  if (!user && !phoneSession && !isTestMode()) {
     return (
       <div className="staff-portal-root ds-glass-canvas min-h-screen text-[var(--ds-text)] flex flex-col justify-between p-4 sm:p-6">
         <div className="w-full max-w-md mx-auto flex items-center justify-between gap-3 pt-1">
@@ -2200,7 +2378,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3">
               <div>
                 <label htmlFor="rider-phone-vehicle" className="text-xs font-semibold text-[var(--ds-text)] block mb-1">
                   Vehicle
@@ -2233,6 +2411,25 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               </div>
             </div>
 
+            <div>
+              <label htmlFor="rider-phone-pin" className="text-xs font-semibold text-[var(--ds-text)] block mb-1">
+                Rider PIN / رائڈر پن
+              </label>
+              <input
+                id="rider-phone-pin"
+                type="password"
+                inputMode="numeric"
+                autoComplete="off"
+                value={phoneFormPin}
+                onChange={(e) => setPhoneFormPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="Admin PIN / ایڈمن کا دیا پن"
+                className="w-full h-11 px-3.5 rounded-xl bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] text-sm font-mono text-[var(--ds-text)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--ds-accent)]"
+              />
+              <p className="text-[11px] text-[var(--ds-text-muted)] mt-1">
+                Approved rider: PIN is required. New rider: leave empty, Admin will give your PIN. / منظور شدہ رائڈر کے لیے پن لازم ہے، نیا رائڈر خالی چھوڑ دے۔
+              </p>
+            </div>
+
             {phoneError && (
               <p role="alert" className="rounded-xl border border-[var(--ds-danger)]/40 bg-[var(--ds-danger-bg)] px-3 py-2 text-xs font-medium text-[var(--ds-danger)]">
                 {phoneError}
@@ -2248,7 +2445,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               {phoneBusy ? 'Sending Request...' : 'Send Admin Request'}
             </button>
             <p className="text-[11px] text-center text-[var(--ds-text-muted)]">
-              Already approved by Admin? Enter the same phone number to sign right in.
+              Already approved by Admin? Enter phone number and your Rider PIN to sign in.
             </p>
           </form>
 
@@ -2284,7 +2481,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   }
 
   // Wait for Google profile & Gmail authorization fetch (prevents false "Account Paused" flash)
-  if (!isPhoneMode && (!profileLoaded || !authEntryLoaded)) {
+  if (!isPhoneMode && !isTestMode() && (!profileLoaded || !authEntryLoaded)) {
     return <StaffLoadingScreen label="Loading your Rider profile..." />;
   }
 
@@ -2416,7 +2613,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   };
 
   // Pending / Suspended screen (high contrast in both light & dark modes)
-  if (!isEffectiveApproved) {
+  if (!isEffectiveApproved && !isTestMode()) {
     const isSuspended = approvalState.isSuspended;
     return (
       <div className="min-h-screen bg-[var(--ds-bg)] text-[var(--ds-text)] flex items-center justify-center p-4">
@@ -2427,10 +2624,18 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           <h1 className="text-xl font-extrabold text-[var(--ds-text)]">
             {isSuspended ? 'Account Paused' : 'Waiting for Admin Approval'}
           </h1>
+          <p dir="rtl" lang="ur" className="text-lg font-bold leading-relaxed">
+            {isSuspended ? 'رسائی منظور نہیں ہوئی' : 'ایڈمن کی منظوری باقی ہے'}
+          </p>
           <p className="text-sm text-[var(--ds-text-muted)] leading-relaxed">
             {isSuspended
               ? `Your rider access (${activeProfile.name}${activeProfile.phone ? ` · ${activeProfile.phone}` : activeProfile.email ? ` · ${activeProfile.email}` : ''}) is currently paused. Ask Admin to tap "Reinstate & Approve" in Riders, then tap Check Status.`
               : `Assalam-o-Alaikum ${activeProfile.name}! Your request (${activeProfile.phone || activeProfile.email || 'Rider'}${activeProfile.plateNumber ? ` · ${activeProfile.plateNumber}` : ''}) has been sent. Once Admin taps Approve in Staff Access or Riders, this screen unlocks automatically.`}
+          </p>
+          <p dir="rtl" lang="ur" className="text-sm text-[var(--ds-text-muted)] leading-loose">
+            {isSuspended
+              ? 'ایڈمن نے آپ کی رائیڈر رسائی بند کر دی ہے۔ رسائی کے لیے ایڈمن سے رابطہ کریں۔'
+              : 'آپ کی درخواست ایڈمن کو بھیج دی گئی ہے۔ جب تک منظوری نہیں ملتی، آپ ڈیلیوری یا کل فروخت نہیں دیکھ سکتے۔ منظوری کے بعد یہ صفحہ خود کھل جائے گا۔'}
           </p>
           {riderLastSyncError && isPhoneMode && (
             <p role="alert" className="rounded-xl border border-[var(--ds-danger)]/40 bg-[var(--ds-danger-bg)] px-3 py-2 text-xs font-medium text-[var(--ds-danger)] text-left">
@@ -2576,7 +2781,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           <StaffFriendlyErrorBanner
             title={`Sync paused (${riderPendingSyncCount} pending)`}
             error={riderLastSyncError}
-            onRetry={() => void flushRiderOutbox(true)}
+            onRetry={() => void flushRiderOutbox(true, true)}
             retryLabel="Retry Sync"
           />
         </div>
@@ -2590,7 +2795,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             </span>
             <button
               type="button"
-              onClick={() => void flushRiderOutbox(true)}
+              onClick={() => void flushRiderOutbox(true, true)}
               className="min-h-[36px] px-3 py-1 rounded-xl bg-amber-400 text-slate-950 text-xs font-black shrink-0 cursor-pointer"
             >
               Sync Now
@@ -2697,8 +2902,16 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 if (act.type === 'navigate') {
                   const t = (act.target || '').toLowerCase();
                   if (t === 'history' || t === 'completed') {
-                    setActiveTab('history');
-                    results.push({type: act.type, ok: true, summary: 'Opened Delivery History'});
+                    // History Rider par band hai, sirf Admin mein milegi
+                    setActiveTab('orders');
+                    results.push({
+                      type: act.type,
+                      ok: true,
+                      summary:
+                        riderLanguage === 'ur'
+                          ? 'ڈیلیوری کی تاریخ صرف ایڈمن میں ہے، فعال ڈیلیوریاں کھول دی گئیں'
+                          : 'Delivery history is only in Admin, Active Deliveries opened',
+                    });
                   } else {
                     setActiveTab('orders');
                     results.push({type: act.type, ok: true, summary: 'Opened Active Deliveries'});
@@ -2771,7 +2984,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             context={{
               riderOnline: activeProfile.isOnline,
               activeDeliveriesCount: activeAssignments.length,
-              completedDeliveriesCount: completedDeliveryCount,
               gpsLiveSharing: isLiveSharing,
               networkOnline: isOnlineNet,
               pendingSyncUpdates: riderPendingSyncCount,
@@ -2815,31 +3027,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             </div>
           </motion.button>
 
-          <motion.button
-            type="button"
-            whileTap={{scale: 0.96}}
-            transition={DS_SPRING_SNAPPY}
-            onClick={() => {
-              setActiveTab('history');
-              setSelectedId(null);
-            }}
-            className={`p-4 rounded-2xl border text-left transition-colors cursor-pointer ${
-              activeTab === 'history'
-                ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white shadow-lg shadow-orange-900/20'
-                : 'ds-glass-card text-[var(--ds-text)] hover:border-[var(--ds-accent)]/60'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold opacity-95">Delivery History</span>
-              <Clock className="w-4 h-4 shrink-0" />
-            </div>
-            <div className="text-3xl font-black mt-1.5 tabular-nums leading-none">
-              {completedDeliveryCount}
-            </div>
-            <div className="text-[11px] font-semibold opacity-90 mt-1">
-              {recentHistory.length} total recorded
-            </div>
-          </motion.button>
         </div>
 
         {/* Single Clean Location Sharing ON/OFF Card */}
@@ -2889,7 +3076,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 className={`flex-1 sm:flex-initial min-h-[42px] px-4 rounded-xl text-xs font-black inline-flex items-center justify-center gap-1.5 cursor-pointer border transition disabled:opacity-60 ${
                   isLiveSharing
                     ? 'bg-emerald-600 text-white border-emerald-500'
-                    : 'bg-orange-600 text-white border-orange-500 hover:bg-orange-700'
+                    : 'bg-orange-700 text-white border-orange-500 hover:bg-orange-800'
                 }`}
               >
                 <Navigation className="w-4 h-4" />
@@ -2930,12 +3117,15 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           <div className="space-y-4">
             <button
               type="button"
+              data-testid="rider-back-button"
               onClick={() => setSelectedId(null)}
-              className="ds-glass-btn inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl text-xs font-bold text-[var(--ds-text)] cursor-pointer"
+              className="ds-glass-btn inline-flex items-center gap-2 min-h-[56px] px-5 rounded-2xl text-lg font-black text-[var(--ds-text)] cursor-pointer"
             >
-              <ArrowLeft className="w-4 h-4" />
-              <span>Back to Deliveries</span>
+              <ArrowLeft className="w-6 h-6" />
+              <span>{riderNextStep(selectedAssignment, riderLanguage).backLabel}</span>
             </button>
+
+            {renderRiderNextStep(selectedAssignment)}
 
             <div className="ds-glass-card rounded-2xl p-4 sm:p-5 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-2">
@@ -2994,7 +3184,9 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                     {selectedAssignment.customerPhone && (
                       <a
                         href={`https://wa.me/${toWhatsAppNumber(selectedAssignment.customerPhone)}?text=${encodeURIComponent(
-                          `Assalam-o-Alaikum ${selectedAssignment.customerName || ''}, main Dera Shanwari rider ${activeProfile.name} bol raha hun. Aap ka order ${selectedAssignment.orderNumber || ''} le kar aa raha hun.`,
+                          riderLanguage === 'ur'
+                            ? `السلام علیکم ${selectedAssignment.customerName || ''}، میں ڈیرہ شنواری کا رائیڈر ${activeProfile.name} ہوں۔ آپ کا آرڈر ${selectedAssignment.orderNumber || ''} لے کر آ رہا ہوں۔`
+                            : `Assalam-o-Alaikum ${selectedAssignment.customerName || ''}, I am Dera Shanwari rider ${activeProfile.name}. I am bringing your order ${selectedAssignment.orderNumber || ''}.`,
                         )}`}
                         target="_blank"
                         rel="noopener noreferrer"
@@ -3093,40 +3285,9 @@ export const RiderApp: React.FC<RiderAppProps> = ({
                 </div>
               )}
 
-              {/* Step-by-Step Delivery Action Buttons */}
+              {/* Agla kaam aur aik bara button upar hero mein hai, yahan sirf masla/decline */}
               {!isTerminalStatus(selectedAssignment.status) && (
                 <div className="space-y-3 pt-1">
-                  <div className="rounded-xl border border-sky-300 dark:border-blue-500/40 bg-sky-50 dark:bg-blue-950/30 px-4 py-2.5 text-center">
-                    <div className="text-xs font-bold text-sky-900 dark:text-blue-200 uppercase tracking-wide">
-                      Delivery Only Mode · Payment handled by Counter
-                    </div>
-                  </div>
-
-                  {selectedAssignment.status === 'picked_up' ||
-                  selectedAssignment.status === 'arrived_customer' ? (
-                    <button
-                      type="button"
-                      disabled={Boolean(busyAction)}
-                      onClick={() => setDeliveringTarget(selectedAssignment)}
-                      className="w-full min-h-[54px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 active:scale-[0.98]"
-                    >
-                      <CheckCircle2 className="w-5 h-5" />
-                      <span>Mark Delivered</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={Boolean(busyAction)}
-                      onClick={() =>
-                        void handleTransitionStatus(selectedAssignment, 'picked_up')
-                      }
-                      className="w-full min-h-[54px] rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-black text-base flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 active:scale-[0.98]"
-                    >
-                      <Truck className="w-5 h-5" />
-                      <span>Accept &amp; Pick Up (On The Way)</span>
-                    </button>
-                  )}
-
                   <div className="flex items-center justify-between gap-2 pt-1">
                     <div className="text-xs text-[var(--ds-text-muted)] capitalize">
                       Status:{' '}
@@ -3167,9 +3328,10 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               )}
             </div>
           </div>
-        ) : activeTab === 'orders' ? (
-          /* ACTIVE DELIVERIES LIST */
+        ) : (
+          /* ACTIVE DELIVERIES LIST, history Rider par nahi */
           <div className="space-y-3">
+            {activeAssignments.length > 0 && renderRiderNextStep(activeAssignments[0])}
             {activeAssignments.length === 0 ? (
               <div className="ds-glass-card rounded-2xl p-10 text-center space-y-2.5">
                 <div className="w-12 h-12 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 flex items-center justify-center mx-auto">
@@ -3229,76 +3391,18 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               })
             )}
           </div>
-        ) : (
-          /* DELIVERY HISTORY TAB */
-          <div className="space-y-3" data-testid="rider-delivery-history-tab">
-            <div className="ds-glass-card rounded-2xl px-4 py-3 flex items-center justify-between text-xs">
-              <div>
-                <div className="font-extrabold text-[var(--ds-text)]">Delivery History</div>
-                <div className="text-[11px] text-[var(--ds-text-muted)]">Completed &amp; past deliveries</div>
-              </div>
-              <span className="px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 font-black">
-                {completedDeliveryCount} Delivered
-              </span>
-            </div>
-
-            {recentHistory.length === 0 ? (
-              <div className="ds-glass-card rounded-3xl p-8 text-center text-xs text-[var(--ds-text-muted)]">
-                No completed deliveries recorded yet.
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                {recentHistory.map((h) => (
-                  <div
-                    key={h.id}
-                    className="ds-glass-card rounded-2xl p-4 space-y-1.5 text-xs"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-mono font-black text-[var(--ds-text)]">{h.orderNumber || h.orderId}</span>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase border ${
-                            h.status === 'delivered'
-                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
-                              : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40'
-                          }`}
-                        >
-                          {h.status}
-                        </span>
-                      </div>
-                      <span className="text-[11px] text-[var(--ds-text-muted)] font-mono">
-                        {formatKarachiTime(h.deliveredAt || h.failedAt || h.declinedAt || h.updatedAt)}
-                      </span>
-                    </div>
-                    {h.customerName && (
-                      <div className="text-[var(--ds-text)] font-bold">{h.customerName}</div>
-                    )}
-                    {h.deliveryAddress && (
-                      <div className="text-[11px] text-[var(--ds-text-muted)] flex items-start gap-1.5">
-                        <MapPin className="w-3.5 h-3.5 text-[var(--ds-accent-text)] shrink-0 mt-0.5" />
-                        <span>{h.deliveryAddress}</span>
-                      </div>
-                    )}
-                    {h.failureReason && (
-                      <div className="text-[11px] text-rose-600 dark:text-rose-300 font-semibold">Issue: {h.failureReason}</div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
         )}
         </>
         )}
       </main>
 
-      {/* Fixed Bottom Navigation Bar: DELIVERIES | AI CHAT | HISTORY */}
+      {/* Fixed Bottom Navigation Bar: DELIVERIES | AI CHAT, history sirf Admin */}
       <nav
         aria-label="Rider bottom navigation"
         className="fixed bottom-0 inset-x-0 z-40 ds-glass-header border-t pb-safe"
         style={{paddingBottom: 'env(safe-area-inset-bottom, 0px)'}}
       >
-        <div className="max-w-3xl mx-auto grid grid-cols-3 h-16 px-2">
+        <div className="max-w-3xl mx-auto grid grid-cols-2 h-16 px-2">
           <button
             type="button"
             onClick={() => {
@@ -3315,7 +3419,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             <span className="relative">
               <Truck className="w-5 h-5" />
               {activeAssignments.length > 0 && (
-                <span className="absolute -top-1.5 -end-2.5 min-w-[17px] h-[17px] px-1 rounded-full bg-emerald-500 text-emerald-950 text-[10px] font-black flex items-center justify-center">
+                <span className="absolute -top-1.5 -end-2.5 min-w-[17px] h-[17px] px-1 rounded-full bg-emerald-500 text-green-950 text-[10px] font-black flex items-center justify-center">
                   {activeAssignments.length}
                 </span>
               )}
@@ -3341,22 +3445,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             <span>AI CHAT</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('history');
-              setSelectedId(null);
-            }}
-            className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold tracking-wider cursor-pointer transition ${
-              activeTab === 'history' ? 'text-[var(--ds-accent-text)]' : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)]'
-            }`}
-          >
-            {activeTab === 'history' && (
-              <span className="absolute top-0 inset-x-6 h-0.5 rounded-full bg-[var(--ds-accent)]" />
-            )}
-            <Clock className="w-5 h-5" />
-            <span>HISTORY</span>
-          </button>
         </div>
       </nav>
 
@@ -3377,17 +3465,19 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               <button
                 type="button"
                 onClick={() => setDeliveringTarget(null)}
-                className="ds-glass-btn flex-1 h-11 rounded-xl text-[var(--ds-text)] text-xs font-bold cursor-pointer"
+                className="ds-glass-btn flex-1 min-h-[60px] rounded-2xl text-[var(--ds-text)] text-lg font-black cursor-pointer"
               >
-                Cancel
+                {riderLanguage === 'ur' ? 'واپس' : 'Back'}
               </button>
               <button
                 type="button"
                 disabled={Boolean(busyAction)}
                 onClick={() => void handleTransitionStatus(deliveringTarget, 'delivered')}
-                className="flex-1 h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black cursor-pointer disabled:opacity-50"
+                className="flex-1 min-h-[60px] rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-lg font-black cursor-pointer disabled:opacity-50"
               >
-                {busyAction ? 'Saving...' : 'Confirm Delivered'}
+                {busyAction
+                  ? '...'
+                  : riderNextStep(deliveringTarget, riderLanguage).buttonLabel}
               </button>
             </div>
           </div>
@@ -3602,7 +3692,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
 
               <button
                 type="button"
-                onClick={() => void flushRiderOutbox(true)}
+                onClick={() => void flushRiderOutbox(true, true)}
                 className="ds-glass-btn w-full h-12 px-4 rounded-2xl text-[var(--ds-text)] font-bold text-xs flex items-center justify-between gap-2 cursor-pointer"
               >
                 <span className="flex items-center gap-2.5">

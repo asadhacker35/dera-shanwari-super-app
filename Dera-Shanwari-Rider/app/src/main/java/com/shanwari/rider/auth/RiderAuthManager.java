@@ -266,6 +266,20 @@ public final class RiderAuthManager {
                 } catch (Exception ignored) {
                 }
             }
+            // Rider assign bug fix: Admin ke banaye doc mein uid khali ho to pehli
+            // sign in par uid aur email usi doc mein jod do, warna assignment
+            // riderId (doc id) aur Gmail uid alag reh kar order ghayab hota hai.
+            if (riderDoc != null && riderDoc.exists() && !riderDoc.getId().equals(uid)) {
+                try {
+                    Map<String, Object> identity = new HashMap<>();
+                    identity.put("uid", uid);
+                    identity.put("email", email);
+                    identity.put("updatedAt", nowIso);
+                    Tasks.await(fs.collection("riders").document(riderDoc.getId())
+                            .set(identity, SetOptions.merge()), 10, TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                }
+            }
             db.riderProfileDao().upsert(profile);
             RiderPrefs.getInstance(appContext).setAuthRevokedReason("");
             registerCurrentFcmTokenAsync(profile.riderId, profile.name);
@@ -288,8 +302,10 @@ public final class RiderAuthManager {
 
         profile.status = "pending";
         db.riderProfileDao().upsert(profile);
+        StaffApprovalRequest.ensurePendingBlocking(fs, user);
+        requestAdminPush();
         return new AuthResolution(SessionState.PENDING_APPROVAL, profile,
-                "Waiting for Admin / Counter approval.", false);
+                StaffApprovalRequest.pendingMessage(), false);
     }
 
     private AuthResolution verifyPhoneSessionOnlineBlocking(RiderProfileEntity cached) {
@@ -343,6 +359,16 @@ public final class RiderAuthManager {
                 "Waiting for Counter or Admin to approve your phone login.", false);
     }
 
+    private void requestAdminPush() {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("portal", "rider");
+            ApiClient.getInstance(appContext).postJson(
+                    "/api/notifications/staff-approval-request", body, true, true);
+        } catch (Exception ignored) {
+        }
+    }
+
     public void signInWithGoogleIdToken(String idToken, Callback<AuthResolution> cb) {
         if (idToken == null || idToken.trim().isEmpty()) {
             postToMain(() -> cb.onComplete(new AuthResolution(SessionState.SIGNED_OUT, null, "Invalid Google token", false)));
@@ -393,21 +419,10 @@ public final class RiderAuthManager {
 
                 Tasks.await(fs.collection("riders").document(uid).set(doc, SetOptions.merge()), 12, TimeUnit.SECONDS);
 
-                // Notify Admin about new Rider registration (non-financial)
-                String notifId = "rider_reg_" + uid + "_" + System.currentTimeMillis();
-                Map<String, Object> notif = new HashMap<>();
-                notif.put("id", notifId);
-                notif.put("title", "New Rider Registration");
-                notif.put("body", name.trim() + " requested Rider portal access.");
-                notif.put("type", "rider_registration");
-                notif.put("targetRole", "admin");
-                notif.put("read", false);
-                notif.put("createdAt", nowIso);
-                try {
-                    Tasks.await(fs.collection("notifications").document(notifId).set(notif), 8, TimeUnit.SECONDS);
-                } catch (Exception ignored) {
-                }
-
+                // Naya profile pending mein Admin ke paas: unified pending
+                // record, deterministic notification, Admin push request.
+                StaffApprovalRequest.ensurePendingBlocking(fs, user);
+                requestAdminPush();
                 AuthResolution res = resolveCurrentSessionBlocking();
                 postToMain(() -> cb.onComplete(res));
             } catch (Exception e) {

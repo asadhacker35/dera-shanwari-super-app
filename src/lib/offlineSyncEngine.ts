@@ -1,4 +1,5 @@
 import {apiUrl} from './apiClient';
+import {isOpFlushableForUid, type OfflineQueuedOp} from './offlineQueue';
 
 export type SyncHistoryPortal = 'customer' | 'counter' | 'waiter' | 'rider' | 'admin';
 
@@ -17,7 +18,8 @@ export type SyncHistoryState =
   | 'syncing'
   | 'synced_to_admin'
   | 'sync_failed'
-  | 'conflict';
+  | 'conflict'
+  | 'dead_letter';
 
 export type LocalPrintState = 'not_applicable' | 'not_printed' | 'printing' | 'printed_locally' | 'print_failed';
 
@@ -39,6 +41,10 @@ export interface PortalSyncHistoryEntry {
   lastRetryAt?: string;
   failureReason?: string;
   dependsOnEventId?: string;
+  /** Staff naam aur uid, Admin record ke liye. */
+  staffName?: string;
+  ownerUid?: string;
+  updatedAt?: string;
 }
 
 const DB_NAME = 'dera_portal_sync_history_v1';
@@ -149,10 +155,27 @@ function readLsHistory(): PortalSyncHistoryEntry[] {
   }
 }
 
+/**
+ * History ki had par sirf synced entry girti hai. Waiting, failed aur
+ * dead-letter entry khamoshi se kabhi nahi girti, warna atka order gum hoga.
+ */
+export function pruneSyncHistoryEntries(
+  entries: readonly PortalSyncHistoryEntry[],
+  max = MAX_HISTORY_ENTRIES,
+): PortalSyncHistoryEntry[] {
+  if (entries.length <= max) return [...entries];
+  const keep = entries.filter((e) => e.syncStatus !== 'synced_to_admin');
+  const synced = entries.filter((e) => e.syncStatus === 'synced_to_admin');
+  const room = Math.max(0, max - keep.length);
+  return [...keep, ...synced.slice(0, room)].sort((a, b) =>
+    String(b.createdAt || '').localeCompare(String(a.createdAt || '')),
+  );
+}
+
 function writeLsHistory(entries: PortalSyncHistoryEntry[]): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(entries.slice(0, MAX_HISTORY_ENTRIES)));
+    localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(pruneSyncHistoryEntries(entries)));
   } catch {
     // ignore quota errors
   }
@@ -160,9 +183,18 @@ function writeLsHistory(entries: PortalSyncHistoryEntry[]): void {
 
 export async function listSyncHistoryEntries(portal?: SyncHistoryPortal): Promise<PortalSyncHistoryEntry[]> {
   const merged = new Map<string, PortalSyncHistoryEntry>();
-  for (const item of readLsHistory()) {
-    if (item?.eventId) merged.set(item.eventId, item);
-  }
+  const mergeEntry = (item: PortalSyncHistoryEntry) => {
+    if (!item?.eventId) return;
+    const prev = merged.get(item.eventId);
+    if (!prev) {
+      merged.set(item.eventId, item);
+      return;
+    }
+    const prevTs = Date.parse(prev.updatedAt || prev.createdAt || '') || 0;
+    const itemTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+    if (itemTs >= prevTs) merged.set(item.eventId, item);
+  };
+  for (const item of readLsHistory()) mergeEntry(item);
   const db = await openHistoryDb();
   if (db) {
     const idbItems = await new Promise<PortalSyncHistoryEntry[]>((resolve) => {
@@ -176,18 +208,18 @@ export async function listSyncHistoryEntries(portal?: SyncHistoryPortal): Promis
         resolve([]);
       }
     });
-    for (const item of idbItems) {
-      if (item?.eventId) merged.set(item.eventId, item);
-    }
+    for (const item of idbItems) mergeEntry(item);
   }
 
-  return Array.from(merged.values())
-    .filter((entry) => (!portal ? true : entry.portal === portal))
-    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
-    .slice(0, MAX_HISTORY_ENTRIES);
+  return pruneSyncHistoryEntries(
+    Array.from(merged.values())
+      .filter((entry) => (!portal ? true : entry.portal === portal))
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))),
+  );
 }
 
-export async function recordSyncHistoryEntry(entry: PortalSyncHistoryEntry): Promise<void> {
+export async function recordSyncHistoryEntry(entryInput: PortalSyncHistoryEntry): Promise<void> {
+  const entry: PortalSyncHistoryEntry = {...entryInput, updatedAt: new Date().toISOString()};
   const existing = readLsHistory().filter((e) => e.eventId !== entry.eventId);
   writeLsHistory([entry, ...existing]);
 
@@ -265,4 +297,49 @@ export async function syncOfflineOpsViaServerProxy(params: {
   }
   const data = (await resp.json()) as {results?: BatchSyncOperationResult[]};
   return Array.isArray(data.results) ? data.results : [];
+}
+
+/**
+ * Flush ka plan: kaunsi op abhi jayegi, kaunsi backoff par rukegi, kaunsi
+ * doosre staff ki hai (automatic nahi jayegi, dead-letter ishara milega),
+ * aur kaunsi pehle se dead-letter hai. Asal bhejna AdminDataContext karta hai.
+ */
+export function planOfflineFlush(
+  ops: readonly OfflineQueuedOp[],
+  uid: string | null | undefined,
+  nowMs = Date.now(),
+  forceRetry = false,
+): {
+  ready: OfflineQueuedOp[];
+  waitingBackoff: OfflineQueuedOp[];
+  otherOwner: OfflineQueuedOp[];
+  deadLetter: OfflineQueuedOp[];
+} {
+  const ready: OfflineQueuedOp[] = [];
+  const waitingBackoff: OfflineQueuedOp[] = [];
+  const otherOwner: OfflineQueuedOp[] = [];
+  const deadLetter: OfflineQueuedOp[] = [];
+  const sorted = [...ops].sort((a, b) => {
+    const diff = (Date.parse(a.createdAt || '') || 0) - (Date.parse(b.createdAt || '') || 0);
+    return diff !== 0 ? diff : String(a.id).localeCompare(String(b.id));
+  });
+  for (const op of sorted) {
+    if ((op.status || 'pending') === 'dead_letter') {
+      deadLetter.push(op);
+      continue;
+    }
+    if (!isOpFlushableForUid(op, uid)) {
+      otherOwner.push(op);
+      continue;
+    }
+    if (!forceRetry && op.nextRetryAt) {
+      const retryAtMs = Date.parse(op.nextRetryAt);
+      if (Number.isFinite(retryAtMs) && retryAtMs > nowMs) {
+        waitingBackoff.push(op);
+        continue;
+      }
+    }
+    ready.push(op);
+  }
+  return {ready, waitingBackoff, otherOwner, deadLetter};
 }

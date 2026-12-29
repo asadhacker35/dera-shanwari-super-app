@@ -37,6 +37,8 @@ import {
 import {getOfferStatusLabel} from '../lib/offers';
 import {resolveCounterBoardStage} from '../lib/orderStateMachine';
 import {computeAccurateDailyRevenue} from '../lib/revenueAccuracy';
+import {canViewOwnerSales, computeOwnerDashboard} from '../lib/ownerDashboard';
+import {generateOperationsPdfReport} from '../lib/reports';
 import {isTableCurrentlyOccupied} from '../lib/counterOperations';
 import {resolveTableState} from '../lib/tableOperations';
 import {TableFloorPlan} from './tables/TableFloorPlan';
@@ -60,6 +62,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
     riderAssignments,
     printJobs,
     expenses,
+    inventoryItems,
+    stockMovements,
+    attendance,
+    menuItems,
+    adminProfile,
     cashSessions,
     customSales,
     deviceSyncStates,
@@ -101,6 +108,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
     () => computeAccurateDailyRevenue(nonDeletedOrders, businessCycle.effectiveStartIso),
     [nonDeletedOrders, businessCycle.effectiveStartIso],
   );
+  const ownerSummary = useMemo(
+    () =>
+      computeOwnerDashboard({
+        orders: nonDeletedOrders,
+        expenses,
+        inventoryItems,
+        attendance,
+        riderAssignments,
+      }),
+    [nonDeletedOrders, expenses, inventoryItems, attendance, riderAssignments],
+  );
+  const showOwnerSales = canViewOwnerSales({
+    isOwner,
+    isAuthorizedAdmin,
+    role: adminProfile?.role,
+  });
   const todayOrders = revenueSummary.dailyOrders;
   const visiblePipelineOrders = revenueSummary.visiblePipelineOrders;
 
@@ -423,13 +446,150 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
         </div>
       )}
 
+      {/* Team O Owner Dashboard: sirf Owner/Admin, asal data, data na ho to saaf likha */}
+      {showOwnerSales && (
+        <section
+          data-testid="owner-dashboard"
+          className="bg-white dark:bg-[var(--ds-surface)] border border-stone-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+              Owner Dashboard / <span dir="rtl" lang="ur">مالک ڈیش بورڈ</span>
+            </h3>
+            <button
+              type="button"
+              data-testid="owner-pdf-report"
+              className="min-h-[44px] px-4 rounded-xl bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              onClick={() =>
+                generateOperationsPdfReport({
+                  title: 'Owner Daily Report',
+                  periodLabel: ownerSummary.todayKey,
+                  settings,
+                  orders: todayOrders,
+                  expenses: expenses.filter(
+                    (e) => (e.dateKey || getKarachiDateKey(e.createdAt)) === ownerSummary.todayKey,
+                  ),
+                  attendance: attendance.filter((a) => a.dateKey === ownerSummary.todayKey),
+                  inventory: inventoryItems,
+                  movements: stockMovements,
+                  estimatedCogsPkr: null,
+                  menuItems,
+                  fileName: `owner-report-${ownerSummary.todayKey}.pdf`,
+                })
+              }
+            >
+              <Printer className="w-4 h-4" /> PDF Report / <span dir="rtl" lang="ur">رپورٹ</span>
+            </button>
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+            <div className="rounded-xl border border-stone-200 dark:border-slate-800 p-3">
+              <div className="font-bold text-slate-500">Today Sale / آج کی فروخت</div>
+              <div className="text-lg font-extrabold tabular-nums">{formatPkr(ownerSummary.todaySalePkr)}</div>
+              <div>{ownerSummary.todayOrders} orders</div>
+              <div className="mt-1">
+                {ownerSummary.changeVsYesterdayPct === null
+                  ? 'Yesterday: No data / کل کا ڈیٹا نہیں ہے'
+                  : `Yesterday ${formatPkr(ownerSummary.yesterdaySalePkr)} (${ownerSummary.changeVsYesterdayPct >= 0 ? '+' : ''}${ownerSummary.changeVsYesterdayPct}%)`}
+              </div>
+            </div>
+            <div className="rounded-xl border border-stone-200 dark:border-slate-800 p-3">
+              <div className="font-bold text-slate-500">Expenses / خرچہ</div>
+              <div className="text-lg font-extrabold tabular-nums">{formatPkr(ownerSummary.todayExpensesPkr)}</div>
+              <div>
+                Sale minus expenses: {formatPkr(ownerSummary.saleMinusExpensesPkr)}
+              </div>
+              <div className="mt-1">Cost data missing, this is not profit / لاگت کا ڈیٹا نہیں، یہ منافع نہیں</div>
+            </div>
+            <div className="rounded-xl border border-stone-200 dark:border-slate-800 p-3">
+              <div className="font-bold text-slate-500">Late Orders / دیر والے آرڈر</div>
+              <div className="text-lg font-extrabold tabular-nums">
+                {ownerSummary.lateHasTargetData ? ownerSummary.lateOrders.length : 'No data / ڈیٹا نہیں ہے'}
+              </div>
+              {ownerSummary.lateOrders.slice(0, 3).map((o) => (
+                <div key={o.orderNumber}>#{o.orderNumber} · {o.lateByMinutes} min late</div>
+              ))}
+            </div>
+            <div className="rounded-xl border border-stone-200 dark:border-slate-800 p-3">
+              <div className="font-bold text-slate-500">Staff Attendance / حاضری</div>
+              {ownerSummary.attendanceHasData ? (
+                <div>
+                  Present {ownerSummary.attendanceToday.present} · Late {ownerSummary.attendanceToday.late} ·
+                  Half-day {ownerSummary.attendanceToday.halfDay} · Absent {ownerSummary.attendanceToday.absent}
+                </div>
+              ) : (
+                <div>No data / ڈیٹا نہیں ہے</div>
+              )}
+              <div className="mt-1">
+                Repeat customers today:{' '}
+                {ownerSummary.repeatHasData ? ownerSummary.repeatCustomersToday : 'No data / ڈیٹا نہیں ہے'}
+              </div>
+            </div>
+          </div>
+          <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+            <div className="rounded-xl border border-stone-200 dark:border-slate-800 p-3">
+              <div className="font-bold text-slate-500 mb-1">Hourly Sale (PKT) / گھنٹہ وار فروخت</div>
+              {ownerSummary.hourly.length === 0 ? (
+                <div>No data / ڈیٹا نہیں ہے</div>
+              ) : (
+                ownerSummary.hourly.map((h) => (
+                  <div key={h.hourPkt} className="flex justify-between tabular-nums">
+                    <span>{String(h.hourPkt).padStart(2, '0')}:00</span>
+                    <span>{formatPkr(h.collectedPkr)}</span>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="rounded-xl border border-stone-200 dark:border-slate-800 p-3">
+              <div className="font-bold text-slate-500 mb-1">Top Dishes / زیادہ بکنے والی ڈش</div>
+              {ownerSummary.topDishes.length === 0 ? (
+                <div>No data / ڈیٹا نہیں ہے</div>
+              ) : (
+                ownerSummary.topDishes.map((d) => (
+                  <div key={d.name} className="flex justify-between gap-2">
+                    <span className="truncate">{d.name}</span>
+                    <span className="tabular-nums">{d.quantity}x · {formatPkr(d.amountPkr)}</span>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="rounded-xl border border-stone-200 dark:border-slate-800 p-3">
+              <div className="font-bold text-slate-500 mb-1">Rider Work / رائیڈر کا کام</div>
+              {ownerSummary.riderWork.length === 0 ? (
+                <div>No data / ڈیٹا نہیں ہے</div>
+              ) : (
+                ownerSummary.riderWork.slice(0, 5).map((r) => (
+                  <div key={r.riderName}>
+                    {r.riderName}: {r.deliveredToday} delivered · {r.active} active
+                    {r.codHeldPkr > 0 ? ` · COD ${formatPkr(r.codHeldPkr)}` : ''}
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="rounded-xl border border-stone-200 dark:border-slate-800 p-3">
+              <div className="font-bold text-slate-500 mb-1">Low Inventory / کم اسٹاک</div>
+              {!ownerSummary.inventoryHasData ? (
+                <div>No data / ڈیٹا نہیں ہے</div>
+              ) : ownerSummary.lowInventory.length === 0 ? (
+                <div>All above minimum / سب حد سے اوپر ہے</div>
+              ) : (
+                ownerSummary.lowInventory.slice(0, 5).map((i) => (
+                  <div key={i.name}>
+                    {i.name}: {i.currentStock} / {i.minThreshold} {i.unit}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Mobile Tap-to-Open Hub (Zero Long Scrolling on Phones!) */}
       <div className="lg:hidden space-y-3" data-testid="admin-mobile-hub">
         <div className="ds-glass-card rounded-2xl p-3.5 flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-base font-black text-[var(--ds-text)]">Admin Home</div>
             <div className="text-[11px] font-medium text-[var(--ds-text-muted)] truncate">
-              {formatPkr(metrics.grossSalesPkr + todayCustomTotals.totalPkr)} sales · {formatPkr(metrics.cashInDrawerPkr)} drawer
+              {formatPkr(metrics.grossSalesPkr)} sales · {formatPkr(metrics.cashInDrawerPkr)} drawer
             </div>
           </div>
           {canManageTables && (
@@ -497,7 +657,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
               onClick={() => setMobileSection('orders')}
               className="ds-glass-tile ds-glass-tile-terracotta min-h-[112px] p-3.5 rounded-2xl text-left flex flex-col justify-between cursor-pointer"
             >
-              <span className="ds-glass-tile-icon w-9 h-9 rounded-xl bg-orange-600 text-white inline-flex items-center justify-center shadow-xs">
+              <span className="ds-glass-tile-icon w-9 h-9 rounded-xl bg-orange-700 text-white inline-flex items-center justify-center shadow-xs">
                 <ChefHat className="w-5 h-5" />
               </span>
               <div>

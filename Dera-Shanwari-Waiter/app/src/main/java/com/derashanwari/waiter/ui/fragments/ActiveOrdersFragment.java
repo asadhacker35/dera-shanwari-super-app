@@ -62,7 +62,7 @@ public class ActiveOrdersFragment extends Fragment {
 
             @Override
             public void onPrintKot(DineInOrderEntity order) {
-                repository.printOrderTicketOrBill(order, EscPosFormatter.DOC_KITCHEN_TICKET, true,
+                repository.printKitchenTicket(order, EscPosFormatter.DOC_KITCHEN_TICKET, true,
                         (dispatched, status, msg, job) ->
                                 Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show());
             }

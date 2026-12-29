@@ -899,12 +899,16 @@ export function rankEligibleRidersForOrder(params: {
     });
   }
 
+  // Score hi tartib hai: active bojh, phir totalDeliveries aur distance ka
+  // mila jula hisaab. Pehle sort distance ko round-robin se pehle rakh kar
+  // score ko nazarandaz karta tha, is liye qareeb wala rider har dafa jeet
+  // jata tha aur purana intezar wala rider peeche reh jata tha.
   return eligible.sort((a, b) => {
     if (a.activeAssignmentsCount !== b.activeAssignmentsCount) {
       return a.activeAssignmentsCount - b.activeAssignmentsCount;
     }
-    if (a.distanceKm !== null && b.distanceKm !== null && Math.abs(a.distanceKm - b.distanceKm) > 0.25) {
-      return a.distanceKm - b.distanceKm;
+    if (a.score !== b.score) {
+      return a.score - b.score;
     }
     if (a.lastAssignedAtMs !== b.lastAssignedAtMs) {
       return a.lastAssignedAtMs - b.lastAssignedAtMs;

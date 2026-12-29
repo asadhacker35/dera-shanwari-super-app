@@ -82,7 +82,6 @@ public class DineInOrderAdapter extends RecyclerView.Adapter<DineInOrderAdapter.
         }
 
         h.tvMeta.setText(o.guestCount + " guests • " + (o.serverName == null ? "Waiter" : o.serverName)
-                + " • " + FormatUtils.formatPkr(o.totalPkr)
                 + " • " + FormatUtils.humanizeSyncState(o.syncState));
 
         h.tvItems.setText(summarizeItems(o.itemsJson));

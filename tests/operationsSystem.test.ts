@@ -234,9 +234,9 @@ test('Deployed firestore.rules enforces server-side Waiter, Counter, and Rider r
   assert.match(rules, /match \/orders\/\{orderId\}[\s\S]*?allow delete:\s*if isOwner\(\);/);
   assert.match(rules, /match \/tables\/\{tableId\}[\s\S]*?isWaiter\(\)[\s\S]*?canReleaseTables\(\)/);
   assert.match(rules, /match \/orders\/\{orderId\}[\s\S]*?isRider\(\)[\s\S]*?codCollectedPkr/);
-  assert.match(rules, /match \/expenses\/\{expenseId\}[\s\S]*?allow get, list:\s*if isAdmin\(\) \|\| isCounter\(\);/);
-  assert.match(rules, /match \/cashSessions\/\{sessionId\}[\s\S]*?allow get, list:\s*if isAdmin\(\) \|\| isCounter\(\);/);
-  assert.match(rules, /match \/inventoryItems\/\{itemId\}[\s\S]*?allow get, list:\s*if isAdmin\(\) \|\| isCounter\(\);/);
+  assert.match(rules, /match \/expenses\/\{expenseId\}[\s\S]*?allow get, list:\s*if isAdmin\(\);/);
+  assert.match(rules, /match \/cashSessions\/\{sessionId\}[\s\S]*?allow get, list:\s*if isAdmin\(\);/);
+  assert.match(rules, /match \/inventoryItems\/\{itemId\}[\s\S]*?allow get, list:\s*if isAdmin\(\);/);
   assert.match(rules, /match \/staff\/\{staffId\}[\s\S]*?allow get, list:\s*if isAdmin\(\);/);
   assert.match(rules, /match \/deviceSyncState\/\{deviceId\}/);
 });
@@ -402,7 +402,7 @@ test('Firebase client enforces experimentalForceLongPolling and persistent auth;
 
   const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
   const adminShellSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/AdminPortalShell.tsx'), 'utf8');
-  assert.match(appSrc, /<AdminDataProvider disableAutoPrint>\s*<AdminAppShell/);
+  assert.match(appSrc, /<AdminDataProvider disableAutoPrint portal="admin">\s*<AdminAppShell/);
   assert.match(adminShellSrc, /case 'counter_monitor':/);
   assert.match(adminShellSrc, /case 'access_control':/);
 });
@@ -833,7 +833,18 @@ test('Waiter, Rider, Customer, and Admin apps enforce strict operational invaria
   const printerPanelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/PrinterSetupPanel.tsx'), 'utf8');
   assert.match(waiterSrc, /isAddOn:\s*true/);
   assert.match(waiterSrc, /markDineInOrderServed/);
-  assert.match(`${waiterSrc}\n${printerPanelSrc}`, /dispatchRawBtTestPrint/);
+  // Team A fix 27 Dec: test print ab WaiterApp ke andar seedha nahi, PrinterSetupPanel
+  // component mein hai jo WaiterApp render karta hai. Wahi bandish panel par check karo,
+  // aur Waiter sirf kitchen ticket print kare, customer/table bill kabhi nahi
+  // (bill print aik dafa, sirf Counter/Admin, ORDERING-TRUTH.md).
+  assert.match(waiterSrc, /<PrinterSetupPanel/);
+  const printerPanelSrc2 = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/PrinterSetupPanel.tsx'),
+    'utf8',
+  );
+  assert.match(printerPanelSrc2, /dispatchRawBtTestPrint/);
+  assert.match(waiterSrc, /jobType:\s*'kitchen_ticket'/);
+  assert.doesNotMatch(waiterSrc, /customer_bill|table_bill|customer_receipt/);
   assert.match(waiterSrc, /computeOrderPaymentSummary/);
   assert.doesNotMatch(waiterSrc, /deleteOrderWithCleanup/);
   assert.doesNotMatch(waiterSrc, /freeTable/);

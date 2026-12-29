@@ -425,29 +425,23 @@ public class WaiterRepository {
         });
     }
 
-    public void printOrderTicketOrBill(
+    /** Sirf kitchen ticket. Bill print Waiter par hai hi nahi, sirf Counter/Admin (Zahid hukum 29 Dec). */
+    public void printKitchenTicket(
             DineInOrderEntity order,
             String documentType,
             boolean isReprint,
             RawBtPrinterManager.PrintCallback callback
     ) {
         ioExecutor.execute(() -> {
-            WaiterSessionEntity session = dao.getSessionSync();
-            boolean sessionActive = session == null || session.active;
-            if (EscPosFormatter.DOC_TABLE_BILL.equals(documentType)) {
-                boolean allowed = WaiterPermissions.canPrintTableBill(sessionActive, session != null && session.canPrintBills);
-                if (!allowed) {
-                    if (callback != null) {
-                        mainHandler.post(() -> callback.onResult(false, RawBtPrinterManager.STATUS_FAILED,
-                                "Table bill printing requires Counter/Bill permission. Use Kitchen Ticket (KOT) instead.", null));
-                    }
-                    return;
+            if (!EscPosFormatter.isKitchenDocument(documentType)) {
+                if (callback != null) {
+                    mainHandler.post(() -> callback.onResult(false, RawBtPrinterManager.STATUS_FAILED,
+                            "Waiter sirf Kitchen Ticket (KOT) print kar sakta hai. Print Bill sirf Counter/Admin ka hai.", null));
                 }
-                order.billPrintCount += 1;
-            } else {
-                order.kitchenPrintCount += 1;
-                order.lastPrintedKitchenRev = order.orderRevision;
+                return;
             }
+            order.kitchenPrintCount += 1;
+            order.lastPrintedKitchenRev = order.orderRevision;
             dao.upsertOrder(order);
 
             String itemsSource = EscPosFormatter.DOC_KITCHEN_ADDON.equals(documentType)
@@ -837,8 +831,6 @@ public class WaiterRepository {
         slip.notes = order.notes;
         slip.formattedTime = FormatUtils.formatDateTime(System.currentTimeMillis());
         slip.orderRevision = order.orderRevision;
-        slip.subtotalPkr = order.subtotalPkr;
-        slip.totalPkr = order.totalPkr;
         slip.itemsJson = itemsJson == null ? "[]" : itemsJson;
         return slip;
     }

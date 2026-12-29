@@ -56,7 +56,7 @@ public class SettingsFragment extends Fragment {
             if (s != null) {
                 tvProfileName.setText(s.displayName);
                 tvProfileMeta.setText(s.email + " • Role: " + s.primaryRole
-                        + (s.canPrintBills ? " • Table Bill Print Enabled" : " • Kitchen KOT Only"));
+                        + " • Kitchen KOT Only (Bill sirf Counter/Admin)");
             }
         });
 

@@ -295,7 +295,17 @@ export function buildCustomerOfferNotification(
 export function buildRiderAssignmentNotification(
   assignment: Pick<
     RiderAssignment,
-    'id' | 'orderId' | 'orderNumber' | 'customerName' | 'deliveryAddress' | 'itemsSummary' | 'paymentStatus' | 'totalPkr'
+    | 'id'
+    | 'orderId'
+    | 'orderNumber'
+    | 'customerName'
+    | 'deliveryAddress'
+    | 'itemsSummary'
+    | 'paymentStatus'
+    | 'totalPkr'
+    | 'codDuePkr'
+    | 'remainingBalancePkr'
+    | 'paidPkr'
   >,
 ): LifecycleNotificationDescriptor {
   const orderNum = normalizeOrderHash(assignment.orderNumber, assignment.orderId);
@@ -303,11 +313,25 @@ export function buildRiderAssignmentNotification(
   if (assignment.customerName) parts.push(sanitizeRiderAlertText(assignment.customerName).slice(0, 40));
   if (assignment.deliveryAddress) parts.push(sanitizeRiderAlertText(assignment.deliveryAddress).slice(0, 60));
   if (assignment.itemsSummary) parts.push(sanitizeRiderAlertText(assignment.itemsSummary).slice(0, 80));
+  // K3/J3: sirf baqi paisa (codDue, warna remaining, warna total minus paid).
   const total = Math.max(0, Math.round(Number(assignment.totalPkr) || 0));
+  const isPaid = String(assignment.paymentStatus || '').toLowerCase() === 'paid';
+  const codDue = isPaid
+    ? 0
+    : Math.max(
+        0,
+        Math.round(
+          Number(
+            assignment.codDuePkr ??
+              assignment.remainingBalancePkr ??
+              total - (Number(assignment.paidPkr) || 0),
+          ) || 0,
+        ),
+      );
   const payLine =
-    String(assignment.paymentStatus || '').toLowerCase() === 'paid'
+    isPaid || codDue <= 0
       ? 'ONLINE PAID — do not collect cash'
-      : `COD Rs ${total.toLocaleString('en-PK')}`;
+      : `COD Rs ${codDue.toLocaleString('en-PK')}`;
   parts.push(payLine);
 
   const safeBody = sanitizeRiderAlertText(parts.filter(Boolean).join(' · '));

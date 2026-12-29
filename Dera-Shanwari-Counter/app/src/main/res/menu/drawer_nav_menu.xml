@@ -27,6 +27,7 @@
             android:title="@string/nav_print_queue" />
         <item
             android:id="@+id/drawer_sync"
+        android:visible="false"
             android:icon="@drawable/ic_sync"
             android:title="@string/nav_sync" />
         <item

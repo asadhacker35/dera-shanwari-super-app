@@ -5,6 +5,8 @@ import {Button, EmptyState, StatusBadge} from '../design';
 import {ThemeSegmentedControl} from '../design/theme';
 import {computeStartPreparingPatch} from '../lib/orderFlowHardening';
 import {StaffLoginShell} from './staff-ui/StaffLoginShell';
+import {StaffApprovalPendingScreen} from './StaffApprovalPendingScreen';
+import {isTestMode} from '../lib/testMode';
 import {StaffLoadingScreen} from './staff-ui/StaffDesignSystem';
 import {PortalExitButton} from './PortalExitButton';
 import {PortalSwitcherModal} from './PortalSwitcherModal';
@@ -39,6 +41,9 @@ export const KitchenDisplayView: React.FC<{
   const authorized = useMemo(() => {
     if (!user) return false;
     if (isOwner) return true;
+    // Pending/rejected ko kitchen ticket bhi nahi, sirf pending page.
+    if (currentAuthRecord && currentAuthRecord.status !== 'active') return false;
+    if (currentAuthRecord && !currentAuthRecord.active) return false;
     const role = String(currentAuthRecord?.role || (adminProfile?.active ? adminProfile.role : '') || '').toLowerCase();
     const rawRoles = Array.isArray(currentAuthRecord?.roles)
       ? currentAuthRecord.roles
@@ -50,21 +55,35 @@ export const KitchenDisplayView: React.FC<{
       roles.some((r) => ['owner', 'admin', 'manager', 'kitchen', 'counter'].includes(r));
   }, [user, isOwner, adminProfile, currentAuthRecord]);
 
+  // Zahid hukum 27 Dec: Kitchen sirf chal raha ticket dekhe, complete/purana
+  // order aur payment hisaab Kitchen par nahi, sirf Admin mein.
   const tickets = useMemo(() => {
     return orders
-      .filter((o) =>
-        ['new', 'pending', 'accepted', 'confirmed', 'preparing'].includes(
-          String(o.status || '').toLowerCase(),
-        ),
+      .filter(
+        (o) =>
+          !o.deletedAt &&
+          ['new', 'pending', 'accepted', 'confirmed', 'preparing'].includes(
+            String(o.status || '').toLowerCase(),
+          ),
       )
       .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
   }, [orders]);
 
-  if (!authReady) {
+  if (!authReady && !isTestMode()) {
     return <StaffLoadingScreen label="Loading kitchen screen..." />;
   }
 
-  if (!authorized) {
+  if (!authorized && !isTestMode()) {
+    if (user && currentAuthRecord?.status === 'pending') {
+      return (
+        <StaffApprovalPendingScreen
+          portal="kitchen"
+          email={user.email}
+          name={currentAuthRecord.name || user.displayName}
+          onSignOut={() => void logout()}
+        />
+      );
+    }
     return (
       <StaffLoginShell
         portal="counter"
@@ -166,11 +185,7 @@ export const KitchenDisplayView: React.FC<{
                         <span className="tabular-nums">{ageMin}m</span>
                       </div>
                     </div>
-                    <StatusBadge
-                      status={order.status}
-                      operationalState={order.operationalState}
-                      paymentStatus={order.paymentStatus}
-                    />
+                    <StatusBadge status={order.status} operationalState={order.operationalState} />
                   </div>
 
                   <div className="flex-1 divide-y divide-[var(--ds-border)] border-t border-[var(--ds-border)] pt-2">

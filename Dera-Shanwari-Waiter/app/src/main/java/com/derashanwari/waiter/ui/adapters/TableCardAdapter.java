@@ -124,7 +124,7 @@ public class TableCardAdapter extends RecyclerView.Adapter<TableCardAdapter.VH> 
     private void bindOrderSummary(VH h, DiningTableEntity t, DineInOrderEntity order) {
         h.tvSummary.setVisibility(View.VISIBLE);
         if (order != null) {
-            h.tvSummary.setText(order.orderNumber + " • " + order.guestCount + " guests • " + FormatUtils.formatPkr(order.totalPkr));
+            h.tvSummary.setText(order.orderNumber + " • " + order.guestCount + " guests");
         } else {
             h.tvSummary.setText(Math.max(1, t.guestCount) + " guests • " + (t.serverName == null ? "Waiter" : t.serverName));
         }

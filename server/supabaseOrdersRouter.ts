@@ -10,12 +10,10 @@ import {
   resolveSupabaseStaffAccess,
   sanitizeRiderAssignmentRecord,
   toCanonicalOrderStatus,
-  verifySupabaseLiveSchema,
 } from './supabaseAdmin.ts';
 
 export const supabaseOrdersRouter = Router();
 
-const ALLOWED_ORDER_TYPES = new Set(['dine_in', 'takeaway', 'delivery']);
 const ALLOWED_ORDER_SOURCES = new Set([
   'customer_web',
   'counter_pos',
@@ -77,27 +75,9 @@ async function lookupOrderByIdOrExternalId(
   return data as unknown as Record<string, unknown>;
 }
 
-supabaseOrdersRouter.get('/health', async (req, res: Response) => {
-  const verify = String(req.query.verify || '') === '1';
-  let schemaCheck: Awaited<ReturnType<typeof verifySupabaseLiveSchema>> | null = null;
-  let schemaError: string | null = null;
-  if (verify) {
-    try {
-      schemaCheck = await verifySupabaseLiveSchema();
-    } catch (err) {
-      schemaError = err instanceof Error ? err.message : 'Schema verification failed';
-    }
-  }
-  res.json({
-    ok: true,
-    supabaseProject: 'Derashanwariseeray',
-    branch: 'main',
-    configured: isSupabaseAdminConfigured(),
-    firebaseProjectId: process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0720723059',
-    fcmServiceAccountConfigured: Boolean((process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim()),
-    ...(schemaCheck ? { schema: schemaCheck } : {}),
-    ...(schemaError ? { schemaError } : {}),
-  });
+supabaseOrdersRouter.get('/health', async (_req, res: Response) => {
+  // Cyber audit: bina login project/schema/config tafseel nahi milegi.
+  res.json({ ok: true, configured: isSupabaseAdminConfigured() });
 });
 
 // Sync authenticated Firebase user's own profile (NEVER trusts client-supplied firebase_uid)
@@ -137,7 +117,7 @@ supabaseOrdersRouter.get('/orders', requireAuth, async (req: AuthRequest, res: R
     return;
   }
   try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email, req.user!.email_verified === true);
     const isAdminOrCounter =
       access.isSuperAdmin ||
       access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier', 'kitchen'].includes(r));
@@ -161,9 +141,19 @@ supabaseOrdersRouter.get('/orders', requireAuth, async (req: AuthRequest, res: R
 
     const { data, error } = await query;
     if (error) throw error;
+    const canSeeMoney =
+      access.isSuperAdmin || access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier'].includes(r));
     res.json({
       ok: true,
-      orders: (data || []).map((row) => mapSupabaseOrderToUiRecord(row as Record<string, unknown>)),
+      orders: (data || []).map((row) => {
+        const record = mapSupabaseOrderToUiRecord(row as Record<string, unknown>) as Record<string, unknown>;
+        if (!canSeeMoney) {
+          for (const key of ['subtotalPkr', 'discountPkr', 'taxPkr', 'totalPkr', 'paidPkr', 'remainingBalancePkr', 'paymentLedger']) {
+            delete record[key];
+          }
+        }
+        return record;
+      }),
     });
   } catch (err) {
     console.error('Supabase orders fetch failed:', err);
@@ -171,305 +161,23 @@ supabaseOrdersRouter.get('/orders', requireAuth, async (req: AuthRequest, res: R
   }
 });
 
-// Idempotent order creation (Customer own order or authorized Staff POS/Waiter order)
-supabaseOrdersRouter.post('/orders', requireAuth, async (req: AuthRequest, res: Response) => {
-  const sb = getSupabaseAdmin();
-  if (!sb) {
-    res.status(503).json({ ok: false, configured: false, error: 'Supabase credentials are not configured yet.' });
-    return;
-  }
-  try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
-    const isStaff =
-      access.isSuperAdmin ||
-      access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier', 'waiter'].includes(r));
-    const body = (req.body || {}) as Record<string, unknown>;
-
-    const idempotencyKey = String(
-      req.headers['x-idempotency-key'] || body.idempotencyKey || body.clientOrderId || '',
-    )
-      .trim()
-      .slice(0, 120);
-    if (!idempotencyKey) {
-      res.status(400).json({ ok: false, error: 'An idempotencyKey or clientOrderId is required.' });
-      return;
-    }
-
-    // Duplicate submission protection
-    const { data: existing } = await sb
-      .from('orders')
-      .select('*')
-      .eq('idempotency_key', idempotencyKey)
-      .maybeSingle();
-    if (existing) {
-      res.json({
-        ok: true,
-        duplicate: true,
-        order: mapSupabaseOrderToUiRecord(existing as Record<string, unknown>),
-      });
-      return;
-    }
-
-    const orderType = String(body.orderType || 'delivery').trim().toLowerCase();
-    if (!ALLOWED_ORDER_TYPES.has(orderType)) {
-      res.status(400).json({ ok: false, error: 'Invalid orderType. Must be dine_in, takeaway, or delivery.' });
-      return;
-    }
-
-    const rawSource = String(body.orderSource || (isStaff ? 'counter_pos' : 'customer_web')).trim();
-    const rawSourceLower = rawSource.toLowerCase();
-    const orderSource = ALLOWED_ORDER_SOURCES.has(rawSource)
-      ? rawSource
-      : ALLOWED_ORDER_SOURCES.has(rawSourceLower)
-        ? isStaff
-          ? rawSourceLower
-          : rawSourceLower === 'qr_dine_in'
-            ? 'qr_dine_in'
-            : 'customer_web'
-        : 'customer_web';
-
-    const rawItems = Array.isArray(body.items) ? (body.items as Array<Record<string, unknown>>) : [];
-    if (rawItems.length === 0) {
-      res.status(400).json({ ok: false, error: 'Order must include at least one item.' });
-      return;
-    }
-
-    if (!isStaff) {
-      res.status(403).json({
-        ok: false,
-        error: 'Customers must place orders through /api/orders/create for server-side price verification.',
-      });
-      return;
-    }
-
-    const sanitizedItems = rawItems.slice(0, 100).map((item, idx) => {
-      const qty = Math.max(1, Math.min(99, Math.floor(Number(item.quantity) || 1)));
-      const unitPrice = Math.max(0, Math.round(Number(item.unitPricePkr ?? item.pricePkr ?? 0) || 0));
-      const rawItemId = item.menuItemId
-        ? String(item.menuItemId).trim().slice(0, 120)
-        : item.itemId
-          ? String(item.itemId).trim().slice(0, 120)
-          : '';
-      const lineId = String(item.lineId || `${idempotencyKey}_line_${idx + 1}`).slice(0, 120);
-      return {
-        line_id: lineId,
-        item_external_id: rawItemId || lineId,
-        menu_item_id: isValidUuid(rawItemId) ? rawItemId : null,
-        name: String(item.name || 'Menu Item').trim().slice(0, 160),
-        variant_label: item.variantLabel ? String(item.variantLabel).trim().slice(0, 80) : null,
-        modifiers: Array.isArray(item.modifiers) ? item.modifiers : [],
-        unit_price_pkr: unitPrice,
-        quantity: qty,
-        line_total_pkr: Math.round(unitPrice * qty),
-        added_by_uid: access.uid,
-        notes: item.notes ? String(item.notes).trim().slice(0, 240) : null,
-      };
-    });
-
-    const subtotalPkr = Number(
-      sanitizedItems.reduce((sum, item) => sum + item.line_total_pkr, 0).toFixed(2),
-    );
-    const discountPkr = isStaff ? Math.max(0, Number(body.discountPkr) || 0) : 0;
-    const taxPkr = Math.max(0, Number(body.taxPkr) || 0);
-    const deliveryFeePkr = orderType === 'delivery' ? Math.max(0, Number(body.deliveryFeePkr) || 0) : 0;
-    const extraChargesPkr = isStaff ? Math.max(0, Number(body.extraChargesPkr) || 0) : 0;
-    const totalPkr = Number(
-      Math.max(0, subtotalPkr - discountPkr + taxPkr + deliveryFeePkr + extraChargesPkr).toFixed(2),
-    );
-
-    const dateKey = new Date().toISOString().slice(0, 10);
-    const { data: seqData } = await sb.rpc('next_daily_order_sequence', { p_date_key: dateKey });
-    const dailySequence = Math.max(1, Number(seqData) || 1);
-    const orderNumber =
-      typeof body.orderNumber === 'string' && body.orderNumber.trim()
-        ? body.orderNumber.trim().slice(0, 40)
-        : `DS-${dateKey.replace(/-/g, '').slice(2)}-${String(dailySequence).padStart(3, '0')}`;
-
-    const resolvedTableId = isValidUuid(body.tableId) ? String(body.tableId).trim() : null;
-    const { data: created, error: insertErr } = await sb
-      .from('orders')
-      .insert({
-        external_id:
-          typeof body.externalId === 'string' && body.externalId.trim()
-            ? body.externalId.trim().slice(0, 120)
-            : idempotencyKey,
-        idempotency_key: idempotencyKey,
-        order_number: orderNumber,
-        daily_sequence: dailySequence,
-        daily_date_key: dateKey,
-        customer_firebase_uid: isStaff
-          ? typeof body.customerFirebaseUid === 'string' && body.customerFirebaseUid.trim()
-            ? body.customerFirebaseUid.trim()
-            : null
-          : access.uid,
-        customer_name: body.customerName ? String(body.customerName).trim().slice(0, 120) : null,
-        customer_phone: body.customerPhone ? String(body.customerPhone).trim().slice(0, 40) : null,
-        delivery_address: body.deliveryAddress ? String(body.deliveryAddress).trim().slice(0, 300) : null,
-        delivery_address_label: body.deliveryAddressLabel ? String(body.deliveryAddressLabel).trim().slice(0, 80) : null,
-        delivery_instructions: body.deliveryInstructions ? String(body.deliveryInstructions).trim().slice(0, 240) : null,
-        delivery_lat: typeof body.deliveryLat === 'number' && Number.isFinite(body.deliveryLat) ? body.deliveryLat : null,
-        delivery_lng: typeof body.deliveryLng === 'number' && Number.isFinite(body.deliveryLng) ? body.deliveryLng : null,
-        location_map_url: body.locationMapUrl ? String(body.locationMapUrl).trim().slice(0, 500) : null,
-        order_source: orderSource,
-        order_type: orderType,
-        status: 'pending',
-        table_id: resolvedTableId,
-        table_code: body.tableCode ? String(body.tableCode).trim().slice(0, 40) : null,
-        table_label: body.tableLabel ? String(body.tableLabel).trim().slice(0, 80) : null,
-        guest_count: typeof body.guestCount === 'number' ? Math.max(0, Math.floor(body.guestCount)) : null,
-        subtotal_pkr: Math.round(subtotalPkr),
-        discount_pkr: Math.round(discountPkr),
-        tax_pkr: Math.round(taxPkr),
-        delivery_fee_pkr: Math.round(deliveryFeePkr),
-        extra_charges_pkr: Math.round(extraChargesPkr),
-        total_pkr: Math.round(totalPkr),
-        payment_method: String(body.paymentMethod || 'Cash').trim().slice(0, 40),
-        notes: body.notes ? String(body.notes).trim().slice(0, 400) : null,
-        updated_by_uid: access.uid,
-      })
-      .select('*')
-      .single();
-
-    if (insertErr || !created) throw insertErr || new Error('Order insert failed');
-
-    const { error: itemsErr } = await sb
-      .from('order_items')
-      .insert(sanitizedItems.map((item) => ({ ...item, order_id: created.id })));
-    if (itemsErr) throw itemsErr;
-
-    await sb.from('order_status_history').insert({
-      order_id: created.id,
-      previous_status: null,
-      new_status: 'pending',
-      actor_firebase_uid: access.uid,
-      actor_role: access.isSuperAdmin ? 'super_admin' : access.roles[0] || 'customer',
-      actor_name: req.user?.name || access.email || 'User',
-      reason: 'Order created',
-    });
-
-    if (orderType === 'dine_in' && resolvedTableId) {
-      await sb
-        .from('restaurant_tables')
-        .update({
-          status: 'occupied',
-          active_order_id: created.id,
-          guest_count: typeof body.guestCount === 'number' ? Math.max(1, Math.floor(body.guestCount)) : 2,
-          occupied_since: new Date().toISOString(),
-        })
-        .eq('id', resolvedTableId);
-    }
-
-    res.status(201).json({
-      ok: true,
-      duplicate: false,
-      order: mapSupabaseOrderToUiRecord(created as Record<string, unknown>),
-    });
-  } catch (err) {
-    console.error('Supabase order creation failed:', err);
-    res.status(500).json({ ok: false, error: 'Unable to create order in Supabase.' });
-  }
+// Cyber audit 29 Dec: client unit price wala order raasta band hai, Rs 0
+// order ban sakta tha. Catalog price wala asal raasta /api/orders/create
+// aur item jodne ka /api/orders/merge-table-items hai.
+supabaseOrdersRouter.post('/orders', requireAuth, async (_req: AuthRequest, res: Response) => {
+  res.status(410).json({
+    ok: false,
+    code: 'CATALOG_ROUTE_REQUIRED',
+    error: 'Order catalog price wale raaste se banayen: /api/orders/create',
+  });
 });
 
-// Waiter / Counter add items to an existing order (increments revision + recomputes totals)
-supabaseOrdersRouter.post('/orders/:id/items', requireAuth, async (req: AuthRequest, res: Response) => {
-  const sb = getSupabaseAdmin();
-  if (!sb) {
-    res.status(503).json({ ok: false, configured: false, error: 'Supabase credentials are not configured yet.' });
-    return;
-  }
-  try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
-    const canModifyItems =
-      access.isSuperAdmin ||
-      access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier', 'waiter'].includes(r));
-    if (!canModifyItems) {
-      res.status(403).json({ ok: false, error: 'You are not authorized to add items to orders.' });
-      return;
-    }
-
-    const order = await lookupOrderByIdOrExternalId(sb, String(req.params.id || ''));
-    if (!order) {
-      res.status(404).json({ ok: false, error: 'Order not found.' });
-      return;
-    }
-    const isWaiterOnly =
-      !access.isSuperAdmin &&
-      !access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier'].includes(r)) &&
-      access.roles.includes('waiter');
-    if (isWaiterOnly && String(order.order_type) !== 'dine_in') {
-      res.status(403).json({ ok: false, error: 'Waiters can only add items to dine-in orders.' });
-      return;
-    }
-
-    const rawItems = Array.isArray(req.body?.items) ? (req.body.items as Array<Record<string, unknown>>) : [];
-    if (rawItems.length === 0) {
-      res.status(400).json({ ok: false, error: 'At least one item is required.' });
-      return;
-    }
-
-    const batchId =
-      typeof req.body?.addOnBatchId === 'string' && req.body.addOnBatchId.trim()
-        ? req.body.addOnBatchId.trim().slice(0, 80)
-        : `addon_${Date.now()}`;
-
-    const rows = rawItems.slice(0, 50).map((item) => {
-      const qty = Math.max(1, Math.min(99, Math.floor(Number(item.quantity) || 1)));
-      const unitPrice = Math.max(0, Number(item.unitPricePkr ?? item.pricePkr ?? 0) || 0);
-      return {
-        order_id: order.id,
-        menu_item_id: item.menuItemId ? String(item.menuItemId).slice(0, 120) : null,
-        name: String(item.name || 'Add-on Item').trim().slice(0, 160),
-        variant_label: item.variantLabel ? String(item.variantLabel).trim().slice(0, 80) : null,
-        modifiers: Array.isArray(item.modifiers) ? item.modifiers : [],
-        unit_price_pkr: unitPrice,
-        quantity: qty,
-        line_total_pkr: Number((unitPrice * qty).toFixed(2)),
-        add_on_batch_id: batchId,
-        added_by_uid: access.uid,
-        notes: item.notes ? String(item.notes).trim().slice(0, 240) : null,
-      };
-    });
-
-    const { error: insertErr } = await sb.from('order_items').insert(rows);
-    if (insertErr) throw insertErr;
-
-    const addedSubtotal = rows.reduce((sum, r) => sum + r.line_total_pkr, 0);
-    const nextSubtotal = Number((Number(order.subtotal_pkr || 0) + addedSubtotal).toFixed(2));
-    const nextTotal = Number(
-      Math.max(
-        0,
-        nextSubtotal -
-          Number(order.discount_pkr || 0) +
-          Number(order.tax_pkr || 0) +
-          Number(order.delivery_fee_pkr || 0) +
-          Number(order.extra_charges_pkr || 0),
-      ).toFixed(2),
-    );
-    const nextRevision = Number(order.order_revision || 1) + 1;
-
-    const { data: updatedOrder, error: updErr } = await sb
-      .from('orders')
-      .update({
-        subtotal_pkr: nextSubtotal,
-        total_pkr: nextTotal,
-        order_revision: nextRevision,
-        updated_by_uid: access.uid,
-      })
-      .eq('id', order.id)
-      .select('*')
-      .single();
-    if (updErr) throw updErr;
-
-    res.json({
-      ok: true,
-      addOnBatchId: batchId,
-      addedCount: rows.length,
-      order: mapSupabaseOrderToUiRecord((updatedOrder || {}) as Record<string, unknown>),
-    });
-  } catch (err) {
-    console.error('Supabase order add-items failed:', err);
-    res.status(500).json({ ok: false, error: 'Unable to add items to order.' });
-  }
+supabaseOrdersRouter.post('/orders/:id/items', requireAuth, async (_req: AuthRequest, res: Response) => {
+  res.status(410).json({
+    ok: false,
+    code: 'CATALOG_ROUTE_REQUIRED',
+    error: 'Item catalog price wale raaste se jodein: /api/orders/merge-table-items',
+  });
 });
 
 // Validated order status transition with audit trail
@@ -480,7 +188,7 @@ supabaseOrdersRouter.post('/orders/:id/transition', requireAuth, async (req: Aut
     return;
   }
   try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email, req.user!.email_verified === true);
     const canTransition =
       access.isSuperAdmin ||
       access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier', 'kitchen', 'waiter'].includes(r));
@@ -515,6 +223,18 @@ supabaseOrdersRouter.post('/orders/:id/transition', requireAuth, async (req: Aut
       return;
     }
 
+    const isKitchenOnly =
+      !access.isSuperAdmin &&
+      !access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier', 'waiter'].includes(r)) &&
+      access.roles.includes('kitchen');
+    if (isKitchenOnly && !['accepted', 'preparing', 'ready'].includes(String(targetStatus))) {
+      res.status(403).json({ ok: false, error: 'Kitchen sirf accepted/preparing/ready kar sakta hai.' });
+      return;
+    }
+    if (isWaiterOnly && ['completed', 'cancelled', 'delivered'].includes(String(targetStatus))) {
+      res.status(403).json({ ok: false, error: 'Waiter order complete/cancel nahi kar sakta.' });
+      return;
+    }
     const actorRole = access.isSuperAdmin ? 'super_admin' : access.roles[0] || 'staff';
     const { data: rpcResult, error: rpcErr } = await sb.rpc('transition_order_status', {
       p_order_id: existing.id,
@@ -540,7 +260,7 @@ supabaseOrdersRouter.post('/orders/:id/assign-rider', requireAuth, async (req: A
     return;
   }
   try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email, req.user!.email_verified === true);
     const canAssign =
       access.isSuperAdmin ||
       access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier'].includes(r));
@@ -591,7 +311,7 @@ supabaseOrdersRouter.get('/tables', requireAuth, async (req: AuthRequest, res: R
     return;
   }
   try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email, req.user!.email_verified === true);
     const canReadTables =
       access.isSuperAdmin ||
       access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier', 'waiter', 'kitchen'].includes(r));
@@ -601,7 +321,16 @@ supabaseOrdersRouter.get('/tables', requireAuth, async (req: AuthRequest, res: R
     }
     const { data, error } = await sb.from('restaurant_tables').select('*').order('table_code', { ascending: true });
     if (error) throw error;
-    res.json({ ok: true, tables: data || [] });
+    const canSeeReservation =
+      access.isSuperAdmin || access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier'].includes(r));
+    res.json({
+      ok: true,
+      tables: (data || []).map((row: Record<string, unknown>) => {
+        if (canSeeReservation) return row;
+        const { reservation_phone: _p, reservation_note: _n, reservation_name: _name, ...rest } = row;
+        return rest;
+      }),
+    });
   } catch (err) {
     console.error('Supabase tables fetch failed:', err);
     res.status(500).json({ ok: false, error: 'Unable to load restaurant tables.' });
@@ -616,7 +345,7 @@ supabaseOrdersRouter.post('/tables/:tableId/settle', requireAuth, async (req: Au
     return;
   }
   try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email, req.user!.email_verified === true);
     if (!access.permissions.canSettleBills && !access.permissions.canFreeTables) {
       res.status(403).json({ ok: false, error: 'Only Counter or Admin staff can settle and free tables.' });
       return;
@@ -660,7 +389,7 @@ supabaseOrdersRouter.post('/tables/:tableId/free', requireAuth, async (req: Auth
     return;
   }
   try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email, req.user!.email_verified === true);
     if (!access.permissions.canFreeTables) {
       res.status(403).json({ ok: false, error: 'Waiters cannot free tables. Ask Counter or Admin.' });
       return;
@@ -697,10 +426,14 @@ supabaseOrdersRouter.get('/rider-assignments', requireAuth, async (req: AuthRequ
     return;
   }
   try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email, req.user!.email_verified === true);
     const isAdminOrCounter =
       access.isSuperAdmin ||
       access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier'].includes(r));
+    if (!isAdminOrCounter && !access.roles.includes('rider')) {
+      res.status(403).json({ ok: false, error: 'Rider assignments sirf rider ya Counter/Admin dekh sakta hai.' });
+      return;
+    }
 
     let query = sb
       .from('rider_delivery_assignments')
@@ -783,7 +516,7 @@ supabaseOrdersRouter.get('/print-jobs', requireAuth, async (req: AuthRequest, re
     return;
   }
   try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email, req.user!.email_verified === true);
     const canPrint =
       access.isSuperAdmin ||
       access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier', 'waiter', 'kitchen'].includes(r));
@@ -798,7 +531,19 @@ supabaseOrdersRouter.get('/print-jobs', requireAuth, async (req: AuthRequest, re
       .order('created_at', { ascending: false })
       .limit(limit);
     if (error) throw error;
-    res.json({ ok: true, printJobs: data || [] });
+    const isAdminHistory = access.isSuperAdmin || access.roles.includes('admin');
+    const safeJobs = (data || [])
+      .filter((row: Record<string, unknown>) => {
+        if (isAdminHistory) return true;
+        const jobType = String(row.job_type || row.jobType || '');
+        return ['kitchen_ticket', 'kitchen_addon'].includes(jobType);
+      })
+      .map((row: Record<string, unknown>) => {
+        if (isAdminHistory) return row;
+        const { payload: _payload, total_pkr: _total, ...rest } = row;
+        return rest;
+      });
+    res.json({ ok: true, printJobs: safeJobs });
   } catch (err) {
     console.error('Supabase print jobs fetch failed:', err);
     res.status(500).json({ ok: false, error: 'Unable to load print jobs.' });
@@ -812,7 +557,7 @@ supabaseOrdersRouter.post('/print-jobs', requireAuth, async (req: AuthRequest, r
     return;
   }
   try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email, req.user!.email_verified === true);
     const canPrint =
       access.isSuperAdmin ||
       access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier', 'waiter', 'kitchen'].includes(r));
@@ -829,6 +574,21 @@ supabaseOrdersRouter.post('/print-jobs', requireAuth, async (req: AuthRequest, r
       return;
     }
 
+    const isWaiterOrKitchenOnly =
+      !access.isSuperAdmin &&
+      !access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier'].includes(r));
+    if (isWaiterOrKitchenOnly && !['kitchen_ticket', 'kitchen_addon'].includes(jobType)) {
+      res.status(403).json({ ok: false, error: 'Waiter/Kitchen sirf kitchen ticket print kar sakta hai.' });
+      return;
+    }
+    if (
+      ['customer_bill', 'table_bill', 'takeaway_receipt', 'delivery_receipt'].includes(jobType) &&
+      !access.isSuperAdmin &&
+      !access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier'].includes(r))
+    ) {
+      res.status(403).json({ ok: false, error: 'Bill print sirf Counter/Admin kar sakta hai.' });
+      return;
+    }
     const orderId = isValidUuid(body.orderId) ? String(body.orderId).trim() : null;
     const { data, error } = await sb.rpc('record_print_job_idempotent', {
       p_idempotency_key: idempotencyKey,
@@ -865,6 +625,27 @@ supabaseOrdersRouter.post('/device-tokens', requireAuth, async (req: AuthRequest
       res.status(400).json({ ok: false, error: 'Valid fcmToken and portal are required.' });
       return;
     }
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email, req.user!.email_verified === true);
+    const portalAllowed =
+      portal === 'customer' ||
+      access.isSuperAdmin ||
+      (portal === 'admin' && access.roles.includes('admin')) ||
+      (portal === 'counter' && access.roles.some((r) => ['manager', 'counter', 'cashier'].includes(r))) ||
+      (portal === 'waiter' && access.roles.some((r) => ['manager', 'waiter'].includes(r))) ||
+      (portal === 'rider' && access.roles.includes('rider'));
+    if (!portalAllowed) {
+      res.status(403).json({ ok: false, error: 'Is portal ka device token aap ke role se match nahi karta.' });
+      return;
+    }
+    const { data: existingToken } = await sb
+      .from('device_tokens')
+      .select('firebase_uid')
+      .eq('fcm_token', fcmToken)
+      .maybeSingle();
+    if (existingToken && String(existingToken.firebase_uid || '') !== req.user!.uid) {
+      res.status(403).json({ ok: false, error: 'Ye device token kisi aur account se juda hai.' });
+      return;
+    }
     const { error } = await sb.from('device_tokens').upsert(
       {
         firebase_uid: req.user!.uid,
@@ -892,9 +673,9 @@ supabaseOrdersRouter.get('/activity-logs', requireAuth, async (req: AuthRequest,
     return;
   }
   try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
-    if (!access.isSuperAdmin && !access.roles.some((r) => ['admin', 'manager'].includes(r))) {
-      res.status(403).json({ ok: false, error: 'Activity logs are restricted to Admin and Manager roles.' });
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email, req.user!.email_verified === true);
+    if (!access.isSuperAdmin && !access.roles.includes('admin')) {
+      res.status(403).json({ ok: false, error: 'Activity logs sirf Admin dekh sakta hai.' });
       return;
     }
     const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 100));
@@ -919,9 +700,9 @@ supabaseOrdersRouter.get('/reports/summary', requireAuth, async (req: AuthReques
     return;
   }
   try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
-    if (!access.permissions.canViewFinancialReports) {
-      res.status(403).json({ ok: false, error: 'Financial reports are restricted to Admin and Accountant roles.' });
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email, req.user!.email_verified === true);
+    if (!access.isSuperAdmin && !access.roles.includes('admin')) {
+      res.status(403).json({ ok: false, error: 'Total sale sirf Admin dekh sakta hai.' });
       return;
     }
     const { data, error } = await sb
@@ -954,7 +735,7 @@ supabaseOrdersRouter.put('/staff-roles/:firebaseUid', requireAuth, async (req: A
     return;
   }
   try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email, req.user!.email_verified === true);
     if (!access.isSuperAdmin) {
       res.status(403).json({ ok: false, error: 'Only the Super Admin can manage staff roles.' });
       return;
@@ -1012,7 +793,7 @@ supabaseOrdersRouter.put('/staff-permissions/:firebaseUid', requireAuth, async (
     return;
   }
   try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email, req.user!.email_verified === true);
     if (!access.isSuperAdmin) {
       res.status(403).json({ ok: false, error: 'Only the Super Admin can change staff permissions.' });
       return;

@@ -83,6 +83,7 @@ export interface CatalogOfferPriceRef {
   published?: boolean;
   expiresAt?: string;
   startsAt?: string;
+  startAt?: string;
 }
 
 export interface RecomputeOrderTotalsResult {
@@ -186,7 +187,8 @@ export function recomputeOrderTotals(input: {
           items: [],
         };
       }
-      if (offer.startsAt && Date.parse(offer.startsAt) > nowMs) {
+      const offerStart = offer.startsAt || offer.startAt;
+      if (offerStart && Date.parse(offerStart) > nowMs) {
         return {
           ok: false,
           error: `Offer "${offer.title || raw.name}" has not started yet.`,
@@ -211,6 +213,9 @@ export function recomputeOrderTotals(input: {
         };
       }
       const unitPrice = Math.max(0, Math.round(Number(offer.discountedPricePkr) || 0));
+      if (!(unitPrice > 0)) {
+        return {ok: false, error: `Offer "${offer.title || raw.name}" price is not set. Order roka gaya.`, subtotalPkr: 0, deliveryFeePkr: 0, taxPkr: 0, discountPkr: 0, totalPkr: 0, items: []};
+      }
       const lineTotal = unitPrice * qty;
       subtotalPkr += lineTotal;
       resolvedItems.push({
@@ -254,7 +259,12 @@ export function recomputeOrderTotals(input: {
           unitPrice = Math.max(0, Math.round(unitPrice + (Number(match.priceDeltaPkr) || 0)));
         }
         resolvedVariantLabel = match.name || resolvedVariantLabel;
+      } else {
+        return {ok: false, error: `Menu item "${item.name}" variant catalog se match nahi hua. Order roka gaya.`, subtotalPkr: 0, deliveryFeePkr: 0, taxPkr: 0, discountPkr: 0, totalPkr: 0, items: []};
       }
+    }
+    if (!(unitPrice > 0)) {
+      return {ok: false, error: `Menu item "${item.name}" price Rs 0 ya ghayab hai. Order roka gaya.`, subtotalPkr: 0, deliveryFeePkr: 0, taxPkr: 0, discountPkr: 0, totalPkr: 0, items: []};
     }
 
     // Verify optional modifiers against catalog definitions only (never trust client priceDeltaPkr)

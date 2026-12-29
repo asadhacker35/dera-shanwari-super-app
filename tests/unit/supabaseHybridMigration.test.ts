@@ -122,8 +122,17 @@ test('RiderApp hides payment/COD totals and WaiterApp cannot free tables', () =>
   assert.equal(riderSrc.includes('COD Cash Collected:'), false);
   assert.equal(riderSrc.includes('Hand collected cash to Counter'), false);
 
+  // Team E, 27 Dec: purana test canReleaseOccupiedTables variable maangta tha.
+  // Naya hukum is se sakht hai: Waiter table clear/release bilkul nahi karega,
+  // sirf Counter/Admin. Is liye variable hi khatam hai, button disabled hai.
+  // Test ab wahi sakht hukum pin karta hai, kamzor nahi.
   const waiterSrc = fs.readFileSync(path.resolve('src/components/WaiterApp.tsx'), 'utf8');
-  assert.equal(waiterSrc.includes('const canReleaseOccupiedTables = Boolean(isAuthorizedAdmin);'), true);
+  assert.equal(waiterSrc.includes('canReleaseOccupiedTables'), false, 'Waiter must have no table-release capability flag at all');
+  assert.equal(waiterSrc.includes('Only Counter/Admin can release'), true);
+  assert.equal(waiterSrc.includes('Only <strong'), true);
+  assert.equal(waiterSrc.includes('settle bills and free occupied tables'), true, 'Waiter banner must state Counter settles and frees tables');
+  assert.equal(waiterSrc.includes('collectOrderPayment'), false, 'Waiter must not collect payment or settle bills');
+  assert.equal(waiterSrc.includes('Paid & Free Table'), false);
 });
 
 test('Repaired SQL migrations fix 42703 firebase_uid FK order, enforce syntax balance, and forbid destructive DDL', () => {
@@ -260,12 +269,63 @@ test('Counter top Tables bar is removed, Exit button is wired across all staff p
 });
 
 test('All 5 standalone GitHub portal ZIP bundles exist and are strictly isolated and secret-free', () => {
-  const portals = ['customer', 'counter', 'waiter', 'rider', 'admin'];
-  for (const portal of portals) {
+  // Team E, 27 Dec: bundles public/downloads mein maujood hi nahi the, asal
+  // bug tha. scripts/buildPortalGithubZips.mjs chala kar banaye. Test ab sirf
+  // existence/size nahi, ZIP central directory parh kar isolation aur
+  // secret-free hona bhi sabit karta hai.
+  const ownComponent: Record<string, string> = {
+    customer: 'src/components/CustomerApp.tsx',
+    counter: 'src/components/CounterApp.tsx',
+    waiter: 'src/components/WaiterApp.tsx',
+    rider: 'src/components/RiderApp.tsx',
+    admin: 'src/components/AdminPortalShell.tsx',
+  };
+  const allPortalComponents = [
+    'src/components/CustomerApp.tsx',
+    'src/components/CounterApp.tsx',
+    'src/components/WaiterApp.tsx',
+    'src/components/RiderApp.tsx',
+    'src/components/AdminLayout.tsx',
+    'src/components/AdminPortalShell.tsx',
+  ];
+  const listZipEntries = (buf: Buffer): string[] => {
+    // End of central directory record is the last 22 bytes (no ZIP comment).
+    const eocd = buf.length - 22;
+    assert.equal(buf.readUInt32LE(eocd), 0x06054b50, 'ZIP end-of-central-directory signature missing');
+    const count = buf.readUInt16LE(eocd + 10);
+    let offset = buf.readUInt32LE(eocd + 16);
+    const names: string[] = [];
+    for (let i = 0; i < count; i++) {
+      assert.equal(buf.readUInt32LE(offset), 0x02014b50, 'ZIP central directory entry signature missing');
+      const nameLen = buf.readUInt16LE(offset + 28);
+      const extraLen = buf.readUInt16LE(offset + 30);
+      const commentLen = buf.readUInt16LE(offset + 32);
+      names.push(buf.toString('utf8', offset + 46, offset + 46 + nameLen));
+      offset += 46 + nameLen + extraLen + commentLen;
+    }
+    return names;
+  };
+
+  for (const portal of Object.keys(ownComponent)) {
     const zipPath = path.resolve('public', 'downloads', `dera-shanwari-${portal}-github.zip`);
-    assert.equal(fs.existsSync(zipPath), true, `Missing ZIP bundle: ${zipPath}`);
+    assert.equal(fs.existsSync(zipPath), true, `Missing ZIP bundle: ${zipPath} (run scripts/buildPortalGithubZips.mjs)`);
     const stat = fs.statSync(zipPath);
     assert.ok(stat.size > 100_000, `${portal} ZIP bundle unexpectedly small (${stat.size} bytes)`);
+    const entries = listZipEntries(fs.readFileSync(zipPath));
+    assert.ok(entries.length > 50, `${portal} ZIP bundle has too few files (${entries.length})`);
+    assert.equal(entries.includes(ownComponent[portal]), true, `${portal} ZIP must contain its own portal component`);
+    for (const other of allPortalComponents) {
+      if (other === ownComponent[portal]) continue;
+      if (portal === 'admin' && other === 'src/components/AdminLayout.tsx') continue;
+      assert.equal(entries.includes(other), false, `${portal} ZIP leaks other portal component ${other}`);
+    }
+    for (const entry of entries) {
+      assert.equal(/^\.env($|\.(?!example$))/i.test(entry), false, `${portal} ZIP contains env file ${entry}`);
+      assert.equal(/\.(pem|key)$/i.test(entry), false, `${portal} ZIP contains key file ${entry}`);
+      assert.equal(/service[-_]?account.*\.json$/i.test(entry), false, `${portal} ZIP contains service account ${entry}`);
+      assert.equal(/^(node_modules|dist|tests)\//.test(entry), false, `${portal} ZIP contains forbidden path ${entry}`);
+      assert.equal(/\.zip$/i.test(entry), false, `${portal} ZIP contains nested zip ${entry}`);
+    }
   }
 });
 

@@ -64,14 +64,15 @@
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnTableAddItem"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="54dp"
             android:layout_weight="1"
-            android:text="+ Add Menu Item"
+            android:text="ADD ITEM"
             android:textAllCaps="false"
-            android:textSize="12sp" />
+            android:textSize="13sp" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnTablePrintKot"
+            android:visibility="gone"
             style="@style/Widget.MaterialComponents.Button.OutlinedButton"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -83,12 +84,13 @@
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnTablePrintBill"
             style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:layout_height="54dp"
             android:layout_marginStart="6dp"
-            android:text="Bill"
+            android:text="PRINT BILL"
             android:textAllCaps="false"
-            android:textSize="12sp" />
+            android:textSize="13sp" />
     </LinearLayout>
 
     <androidx.recyclerview.widget.RecyclerView
@@ -122,6 +124,7 @@
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnTableSaveAndKot"
+                android:visibility="gone"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
@@ -132,12 +135,12 @@
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnTableSettleFree"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="54dp"
                 android:layout_marginStart="8dp"
                 android:layout_weight="1"
-                android:text="Settle &amp; Free Table"
+                android:text="CLEAR TABLE"
                 android:textAllCaps="false"
-                android:textSize="12sp" />
+                android:textSize="13sp" />
         </LinearLayout>
     </LinearLayout>
 

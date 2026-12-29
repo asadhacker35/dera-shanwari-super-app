@@ -20,8 +20,6 @@ public class WaiterRawBtEscPosAndPrintQueueTest {
         d.notes = "Less oil, serve naan hot";
         d.formattedTime = "28 Dec, 02:15 PM";
         d.orderRevision = 2;
-        d.subtotalPkr = 2400;
-        d.totalPkr = 2400;
         d.itemsJson = "[{\"name\":\"Mutton Karahi\",\"variant\":\"1 KG\",\"quantity\":1,\"price\":2200,\"lineTotal\":2200,\"notes\":\"Extra ginger\"},{\"name\":\"Roghni Naan\",\"quantity\":4,\"price\":50,\"lineTotal\":200}]";
         return d;
     }
@@ -58,13 +56,23 @@ public class WaiterRawBtEscPosAndPrintQueueTest {
     }
 
     @Test
-    public void tableBillPrintsEstimatedTotalAndCounterSettlementNotice() {
+    public void tableBillDocumentNeverPrintsBillOnWaiter() {
+        // Zahid hukum 29 Dec: purana table_bill type bhi kitchen ticket banega, qeemat kabhi nahi
+        assertFalse(EscPosFormatter.isKitchenDocument("table_bill"));
+        assertFalse(EscPosFormatter.isKitchenDocument("customer_receipt"));
+        assertFalse(EscPosFormatter.isKitchenDocument(null));
+        assertTrue(EscPosFormatter.isKitchenDocument(EscPosFormatter.DOC_KITCHEN_TICKET));
+        assertTrue(EscPosFormatter.isKitchenDocument(EscPosFormatter.DOC_KITCHEN_ADDON));
+        assertEquals(EscPosFormatter.DOC_KITCHEN_TICKET,
+                EscPosFormatter.normalizeWaiterDocument("table_bill"));
         EscPosFormatter.FormattedPayload bill = EscPosFormatter.buildPayload(
-                sampleSlip(), EscPosFormatter.DOC_TABLE_BILL, EscPosFormatter.WIDTH_80MM
+                sampleSlip(), "table_bill", EscPosFormatter.WIDTH_80MM
         );
-        assertTrue(bill.plainText.contains("DINE-IN TABLE BILL"));
-        assertTrue(bill.plainText.contains("Rs 2400"));
-        assertTrue(bill.plainText.contains("Please settle bill at Counter."));
+        assertTrue(bill.plainText.contains("KITCHEN KOT"));
+        assertFalse(bill.plainText.contains("TABLE BILL"));
+        assertFalse(bill.plainText.contains("ESTIMATED BILL"));
+        assertFalse(bill.plainText.contains("Rs 2400"));
+        assertFalse(bill.plainText.contains("Rs 2200"));
     }
 
     @Test

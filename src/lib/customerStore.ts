@@ -21,6 +21,8 @@ export interface LocalCustomerOrderSummary {
   id: string;
   orderNumber: string;
   orderType: OrderType;
+  /** Dine-in table ki asal id, AI add-item merge server ko yahi bhejta hai. */
+  tableId?: string;
   tableLabel?: string;
   paymentMethod: string;
   transactionId?: string;

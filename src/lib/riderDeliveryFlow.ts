@@ -1,4 +1,5 @@
 import type {CashHandoverStatus, OrderRecord, RiderAssignment} from '../types';
+import {riderCodDuePkr} from './riderNextStep';
 
 export type RiderActionStatus =
   | 'arrived_restaurant'
@@ -24,7 +25,10 @@ export function isRiderAssignmentOnlinePaid(
 }
 
 export function getRiderPaymentDisplay(
-  assignment: Pick<RiderAssignment, 'paymentStatus' | 'paymentMethod' | 'totalPkr'>,
+  assignment: Pick<
+    RiderAssignment,
+    'paymentStatus' | 'paymentMethod' | 'totalPkr' | 'codDuePkr' | 'remainingBalancePkr' | 'paidPkr'
+  >,
 ): {
   isOnlinePaid: boolean;
   isCod: boolean;
@@ -33,7 +37,6 @@ export function getRiderPaymentDisplay(
   riderInstruction: string;
 } {
   const isOnlinePaid = isRiderAssignmentOnlinePaid(assignment);
-  const total = Math.max(0, Math.round(Number(assignment.totalPkr || 0)));
   const rawMethod = String(assignment.paymentMethod || '').trim();
   const methodLabel =
     rawMethod || (isOnlinePaid ? 'Online Paid' : 'Cash on Delivery');
@@ -48,12 +51,17 @@ export function getRiderPaymentDisplay(
     };
   }
 
+  // Baqi COD sirf baqi paisa hai, total sale rider se nahi mangni.
+  const codDue = riderCodDuePkr(assignment);
   return {
     isOnlinePaid: false,
-    isCod: true,
-    codAmountPkr: total,
+    isCod: codDue > 0,
+    codAmountPkr: codDue,
     methodLabel,
-    riderInstruction: `Collect Rs ${total.toLocaleString('en-PK')} cash (COD) from customer and submit at Counter.`,
+    riderInstruction:
+      codDue > 0
+        ? `Collect Rs ${codDue.toLocaleString('en-PK')} cash (COD) from customer and submit at Counter.`
+        : 'No cash to collect. Deliver order only.',
   };
 }
 
@@ -76,7 +84,15 @@ export function getRiderPaymentDisplay(
 export function buildRiderTransitionPatches(params: {
   assignment: Pick<
     RiderAssignment,
-    'id' | 'orderId' | 'orderNumber' | 'paymentStatus' | 'paymentMethod' | 'totalPkr'
+    | 'id'
+    | 'orderId'
+    | 'orderNumber'
+    | 'paymentStatus'
+    | 'paymentMethod'
+    | 'totalPkr'
+    | 'codDuePkr'
+    | 'remainingBalancePkr'
+    | 'paidPkr'
   >;
   nextStatus: RiderActionStatus;
   nowIso: string;

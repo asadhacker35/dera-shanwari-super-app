@@ -23,6 +23,9 @@ public final class AuthSessionManager {
     public interface AuthCheckCallback {
         void onAuthorized(String uid, String email, String displayName, String role, boolean isOwner);
         void onUnauthorized(String email, String reason);
+        default void onPendingApproval(String email, String reason) {
+            onUnauthorized(email, reason);
+        }
     }
 
     private static volatile boolean verifiedOwner = false;
@@ -130,15 +133,27 @@ public final class AuthSessionManager {
 
     private static void evaluateStaffDocument(Context context, DocumentSnapshot doc, String uid, String email, String displayName, AuthCheckCallback cb) {
         if (doc == null || !doc.exists()) {
+            // Naya profile pending mein Admin ke paas jayega, role manager
+            // manga jayega, Admin approve par final role chune ga.
             clearCachedState(context);
-            cb.onUnauthorized(email, "Account is not authorized for Dera Shanwari Admin.");
+            requestPendingApproval(context, email, cb);
             return;
         }
         Boolean active = doc.getBoolean("active");
         String status = doc.getString("status");
+        if ("pending".equalsIgnoreCase(status)) {
+            clearCachedState(context);
+            requestPendingApproval(context, email, cb);
+            return;
+        }
+        if ("suspended".equalsIgnoreCase(status) || "revoked".equalsIgnoreCase(status)) {
+            clearCachedState(context);
+            cb.onUnauthorized(email, StaffApprovalRequest.rejectedMessage());
+            return;
+        }
         if (active == null || !active || (status != null && !status.isEmpty() && !"active".equalsIgnoreCase(status))) {
             clearCachedState(context);
-            cb.onUnauthorized(email, "Staff account is inactive or pending approval.");
+            cb.onUnauthorized(email, StaffApprovalRequest.rejectedMessage());
             return;
         }
         String role = doc.getString("role");
@@ -156,6 +171,33 @@ public final class AuthSessionManager {
         boolean isOwner = resolvedRole.equals("owner") || resolvedRole.equals("super_admin");
         persistSession(context, uid, email, displayName, resolvedRole, isOwner);
         cb.onAuthorized(uid, email, displayName, resolvedRole, isOwner);
+    }
+
+    private static void requestPendingApproval(Context context, String email, AuthCheckCallback cb) {
+        AdminDatabase.IO_EXECUTOR.execute(() -> {
+            FirebaseUser user = getCurrentUser();
+            FirebaseFirestore db = AdminApp.getInstance().getFirestore();
+            String state = StaffApprovalRequest.ensurePendingBlocking(db, user);
+            if ("pending".equals(state)) {
+                try {
+                    org.json.JSONObject body = new org.json.JSONObject();
+                    body.put("portal", "admin");
+                    ApiClient.request(context, "POST",
+                            "/api/notifications/staff-approval-request", body, true,
+                            new ApiClient.Callback() {
+                                @Override public void onSuccess(int code, String responseBody) {}
+                                @Override public void onError(int code, String errorMessage) {}
+                            });
+                } catch (Exception ignored) {
+                }
+                cb.onPendingApproval(email, StaffApprovalRequest.pendingMessage());
+            } else if ("rejected".equals(state)) {
+                cb.onUnauthorized(email, StaffApprovalRequest.rejectedMessage());
+            } else {
+                cb.onUnauthorized(email, "Could not send approval request. Check internet and sign in again.\n"
+                        + "منظوری کی درخواست نہیں جا سکی۔ انٹرنیٹ چیک کر کے دوبارہ سائن اِن کریں۔");
+            }
+        });
     }
 
     private static void persistSession(Context context, String uid, String email, String displayName, String role, boolean isOwner) {

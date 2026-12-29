@@ -43,7 +43,7 @@ service firebase.storage {
       return request.resource != null &&
         request.resource.size < 5 * 1024 * 1024 &&
         request.resource.contentType != null &&
-        request.resource.contentType.matches('image/.*');
+        request.resource.contentType.matches('image/(png|jpeg|webp)');
     }
 
     // Daily Offers images: public read for Customer App, restricted image upload for Offer Managers
