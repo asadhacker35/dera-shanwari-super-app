@@ -1,61 +1,53 @@
 # Dera Shanwari Super App
 
-Unified web platform for **Dera Shanwari** on React 19 + Vite + Express + Firebase:
+Production web platform for **Dera Shanwari Restaurant & Fast Food** built on React 19, Vite, TypeScript, Express, Firebase, and Supabase.
 
-- **Customer Storefront** (`/`) — Menu, daily offers, cart, checkout, order tracking.
-- **Admin Portal** (`/admin` or `/?mode=admin`) — 6 sections (`Home`, `Orders`, `Menu`, `Staff`, `Money`, `Settings`).
-- **Counter POS** (`/counter` or `/?mode=counter`) — Order entry, tables, Start preparing / Ready / Assign rider / COD handover, RawBT printing, Start shift alert unlock.
-- **Waiter Terminal** (`/waiter` or `/?mode=waiter`) — Table picker, dine-in ordering.
-- **Rider Delivery** (`/rider` or `/?mode=rider`) — 2-tap `Picked up` → `Delivered` flow with COD / online-paid banner.
-- **Kitchen Display** (`/?mode=kitchen`) — Optional Preparing → Ready board (toggle in Admin → Settings).
+- **Repository:** `https://github.com/asadhacker35/dera-shanwari-super-app` (`main`)
+- **Firebase Project:** `gen-lang-client-0720723059`
+- **Firebase Hosting Site:** `dera-shanwari-super-app`
+- **Named Firestore Database:** `ai-studio-android-derashan-98dceec4-93fc-4e01-84ca-3f9b56493693`
 
-## Backend & PWA
+## Six Application Areas
 
-- **Firebase Auth** (Google Sign-In, verified Owner email lock — `gen-lang-client-0720723059`)
-- **Cloud Firestore** (named database: `ai-studio-android-derashan-98dceec4-93fc-4e01-84ca-3f9b56493693` — menu, categories, offers, storefront config)
-- **Supabase PostgreSQL + Realtime** (`supabase/migrations/0001`–`0008` — operational orders, items, tables, riders, automation, printing, audit logs)
-- **Single Service Worker**: `public/sw-notifications.js`
-- **Installable Role Manifests**: `public/manifests/{customer,counter,waiter,rider,admin}.webmanifest`
+- **Customer Web App** (`/`) — Menu, daily offers, cart, checkout, order tracking.
+- **Admin Portal** (`/admin` or `/?mode=admin`) — Operations, orders, menu, staff, finance, settings.
+- **Counter POS** (`/counter` or `/?mode=counter`) — Dine-In, Takeaway, Delivery, tables, RawBT/thermal printing, offline queue.
+- **Waiter Terminal** (`/waiter` or `/?mode=waiter`) — Table picker, dine-in rounds, table transfer, offline printing & sync.
+- **Rider Delivery** (`/rider` or `/?mode=rider`) — Delivery assignment, pickup/delivery updates, strict financial isolation.
+- **Kitchen Display** (`/kitchen` or `/?mode=kitchen`) — Preparing → Ready board.
 
-## Setup & Scripts
+Native Android companion projects are included at the repository root:
+`Dera-Shanwari-Admin/`, `Dera-Shanwari-Counter/`, `Dera-Shanwari-Waiter/`, `Dera-Shanwari-Rider/`.
 
-```bash
-npm install
-npm run dev          # Express + Vite dev server on port 3000
-npm run lint         # TypeScript check (tsc --noEmit)
-npm run lint:eslint  # ESLint + unused-imports check
-npm run build        # Production build into dist/ (includes 404.html & .nojekyll)
-npm start            # Run production server (node server.ts)
-```
-
-Run core unit & integration tests:
+## Local Development & Verification
 
 ```bash
-DERA_SERVER_IMPORT_ONLY=1 npx tsx --test tests/supabaseOrderFlow.test.ts tests/unit/supabaseMigrationRepairAudit.test.ts tests/unit/aiOrderAutomationUpgrade.test.ts tests/unit/orderFlowHardening.test.ts tests/unit/deletedOrderTombstones.test.ts tests/unit/finalSecurityAudit.test.ts tests/unit/portalAiChatBot.test.ts tests/integration/productionRepair.test.ts
+npm ci                 # Deterministic dependency install from package-lock.json
+npm run dev            # Express + Vite dev server on http://localhost:3000
+npm run lint           # TypeScript validation (tsc --noEmit)
+npm run lint:eslint    # ESLint + unused-imports validation
+npm run lint:rules     # Firestore security rules ESLint validation
+npm test               # Full automated test suite (node:test via tsx)
+npm run build          # Production build into dist/ + server.js
+npm start              # Run production Express server (dist/ + APIs)
 ```
 
-## GitHub Pages + Custom Domain Setup
+> Note: Run `node scripts/buildPortalGithubZips.mjs` before `npm test` if you want the portal ZIP-isolation test to validate freshly generated bundles, then remove `public/downloads` and `.tmp-portal-zips` (this is automated in `.github/workflows/ci.yml`).
 
-1. Upload or push all root files (keeping `src/`, `server/`, `public/`, `supabase/`, `docs/`, `tests/`, `.github/`) directly to your repository root on `main`.
-2. In GitHub **Settings → Pages**, set **Source** to **GitHub Actions** (`.github/workflows/static.yml`).
-3. In GitHub **Settings → Secrets and variables → Actions → Variables**, add:
-   - `CUSTOM_DOMAIN` — optional custom domain (generates `dist/CNAME`)
-   - `VITE_API_BASE_URL` — deployed Express/Cloud Run backend URL for AI chat & push APIs
-   - Optional: `VITE_FIREBASE_VAPID_KEY`, `VITE_GOOGLE_MAPS_API_KEY`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`
-4. Add your custom domain to Firebase **Authentication → Settings → Authorized domains** and to your backend `CORS_ORIGINS`.
+## Automated CI/CD
 
-Key documentation:
-- `supabase/README.md`
-- `docs/MIGRATION_RECONCILIATION_REPORT.md`
-- `docs/DATABASE_SCHEMA_REPORT.md`
-- `docs/RLS_SECURITY_AUDIT_REPORT.md`
-- `docs/RPC_COMPATIBILITY_REPORT.md`
-- `docs/FIREBASE_SUPABASE_INTEGRATION_REPORT.md`
-- `docs/ORDER_LIFECYCLE_TEST_REPORT.md`
-- `docs/ROLLBACK_AND_RECOVERY.md`
-- `docs/DEPLOYMENT_GUIDE.md`
-- `docs/KNOWN_ISSUES.md`
-- `docs/PRINTING_RAWBT_SETUP.md`
-- `docs/ORDER_STATE_MACHINE.md`
-- `docs/ROLE_PERMISSION_MATRIX.md`
-- `docs/SECURITY_ARCHITECTURE.md`
+- **`.github/workflows/ci.yml`** — Runs TypeScript, ESLint, tests, production build, output check, secret scan, and uploads build artifacts.
+- **`.github/workflows/validate-repository.yml`** — Verifies root layout, Firebase config, tracked-secret hygiene, `.env.example`, and `firestore.rules` lint.
+- **`.github/workflows/deploy-firebase.yml`** — Automatically deploys `dist/` to Firebase Hosting (`dera-shanwari-super-app`) **only** after `CI` passes on `main`. Requires `FIREBASE_SERVICE_ACCOUNT` and `FIREBASE_PROJECT_ID` secrets.
+- **`.github/workflows/deploy-pages.yml`** — Optional separate GitHub Pages target (off by default unless `ENABLE_GITHUB_PAGES=true`).
+
+## Key Documentation
+
+- [`DEPLOYMENT.md`](./DEPLOYMENT.md) — Production deploy & rollback guide
+- [`docs/GITHUB_AUDIT.md`](./docs/GITHUB_AUDIT.md) — Complete repository audit report
+- [`docs/AI_STUDIO_GITHUB_SYNC.md`](./docs/AI_STUDIO_GITHUB_SYNC.md) — Google AI Studio ↔ GitHub sync workflow
+- [`docs/CI_CD_ARCHITECTURE.md`](./docs/CI_CD_ARCHITECTURE.md) — Pipeline diagram & failure-stop design
+- [`docs/SECRETS_SETUP.md`](./docs/SECRETS_SETUP.md) — GitHub Secrets & environment variable reference
+- [`supabase/README.md`](./supabase/README.md) — Database schema & migrations (`0001`–`0008`)
+- [`docs/PRINTING_RAWBT_SETUP.md`](./docs/PRINTING_RAWBT_SETUP.md) — Thermal printer setup
+- [`docs/ROLLBACK_AND_RECOVERY.md`](./docs/ROLLBACK_AND_RECOVERY.md) — Recovery procedures

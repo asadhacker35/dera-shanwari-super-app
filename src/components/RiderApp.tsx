@@ -487,8 +487,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               const orderId =
                 typeof item.payload.orderId === 'string' ? item.payload.orderId : '';
               const isOnlinePaid =
-                String(item.payload.paymentStatus || '').toLowerCase() === 'paid' ||
-                (typeof item.payload.totalPkr === 'number' && item.payload.totalPkr <= 0);
+                String(item.payload.paymentStatus || '').toLowerCase() === 'paid';
               const orderPatch: Record<string, unknown> | undefined = orderId
                 ? statusVal === 'accepted' || statusVal === 'arrived_restaurant'
                   ? {riderAcceptedAt: nowIso, updatedAt: nowIso}
@@ -1777,7 +1776,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               riderId: assignment.riderId || user.uid,
               riderName: assignment.riderName || profile.name,
               paymentStatus: assignment.paymentStatus,
-              totalPkr: assignment.totalPkr,
             },
             sourcePortal: 'rider',
             userId: user.uid,
@@ -1949,7 +1947,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               riderName: assignment.riderName || profile.name,
               paymentStatus: assignment.paymentStatus,
               paymentMethod: assignment.paymentMethod,
-              totalPkr: assignment.totalPkr,
             },
             sourcePortal: 'rider',
             userId: user.uid,

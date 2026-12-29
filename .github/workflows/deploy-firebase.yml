@@ -1,0 +1,135 @@
+name: Deploy Firebase Hosting
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      confirm_deploy:
+        description: "Type DEPLOY to confirm manual production deployment to Firebase Hosting"
+        required: true
+        type: string
+        default: "DEPLOY"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-firebase-hosting-prod
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to Firebase Hosting (dera-shanwari-super-app)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: >
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.confirm_deploy == 'DEPLOY')
+
+    steps:
+      - name: Verify required GitHub Actions secrets
+        id: check_secrets
+        env:
+          HAS_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
+          PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+        run: |
+          if [ "$HAS_SA" != "true" ]; then
+            echo "::error::Missing required GitHub secret FIREBASE_SERVICE_ACCOUNT. Add your Firebase Admin service account JSON under Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          if [ -z "$PROJECT_ID" ]; then
+            echo "::error::Missing required GitHub secret FIREBASE_PROJECT_ID (expected: gen-lang-client-0720723059). Add it under Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          if [ "$PROJECT_ID" != "gen-lang-client-0720723059" ]; then
+            echo "::error::FIREBASE_PROJECT_ID mismatch: expected gen-lang-client-0720723059."
+            exit 1
+          fi
+          echo "Required secrets verified for Firebase project gen-lang-client-0720723059."
+
+      - name: Checkout repository at validated commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies (deterministic lockfile install)
+        run: npm ci
+
+      - name: Build production frontend
+        env:
+          VITE_APP_MODE: dual
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          VITE_FIREBASE_VAPID_KEY: ${{ vars.VITE_FIREBASE_VAPID_KEY }}
+          VITE_GOOGLE_MAPS_API_KEY: ${{ vars.VITE_GOOGLE_MAPS_API_KEY }}
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_ENABLE_DEMO: "false"
+        run: npm run build
+
+      - name: Verify production bundle and absence of private secrets
+        run: |
+          test -f dist/index.html || { echo "ERROR: dist/index.html missing"; exit 1; }
+          test ! -d dist/assets/aistudio || { echo "ERROR: private dist/assets/aistudio found"; exit 1; }
+          if grep -rnE "BEGIN (RSA |EC )?PRIVATE KEY|FIREBASE_SERVICE_ACCOUNT_JSON|SUPABASE_SECRET_KEY|SUPABASE_SERVICE_ROLE_KEY|GEMINI_API_KEY|sb_secret_[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}" dist/; then
+            echo "ERROR: Private credential detected in dist/ — aborting deployment!"
+            exit 1
+          fi
+
+      - name: Write temporary Firebase credentials outside workspace
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          EXPECTED_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+        run: |
+          umask 077
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/firebase-service-account.json"
+          node -e '
+            const fs = require("fs");
+            const p = process.env.RUNNER_TEMP + "/firebase-service-account.json";
+            let sa;
+            try {
+              sa = JSON.parse(fs.readFileSync(p, "utf8"));
+            } catch {
+              console.error("::error::FIREBASE_SERVICE_ACCOUNT secret is not valid JSON.");
+              process.exit(1);
+            }
+            if (!sa.client_email || !sa.private_key || sa.type !== "service_account") {
+              console.error("::error::FIREBASE_SERVICE_ACCOUNT JSON is missing required service_account fields.");
+              process.exit(1);
+            }
+            if (sa.project_id !== process.env.EXPECTED_PROJECT_ID) {
+              console.error("::error::FIREBASE_SERVICE_ACCOUNT project_id does not match FIREBASE_PROJECT_ID.");
+              process.exit(1);
+            }
+            console.log("Service account JSON validated cleanly for project:", sa.project_id);
+          '
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/firebase-service-account.json" >> "$GITHUB_ENV"
+
+      - name: Deploy Hosting site dera-shanwari-super-app
+        env:
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+        run: |
+          npx --yes firebase-tools@13 deploy \
+            --only hosting:dera-shanwari-super-app \
+            --project "$FIREBASE_PROJECT_ID" \
+            --non-interactive
+
+      - name: Record confirmed deployment summary
+        run: |
+          echo "### Firebase Hosting Deployment Confirmed" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Project: \`gen-lang-client-0720723059\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Site: \`dera-shanwari-super-app\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Commit: \`${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Note: Firestore rules are intentionally NOT auto-deployed by CI/CD." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cleanup temporary Firebase credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/firebase-service-account.json"

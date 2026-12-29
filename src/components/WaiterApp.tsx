@@ -223,8 +223,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     pendingSyncCount,
     failedOrderOpsCount,
     retryFailedOrderSync,
-    lastSyncError,
-    syncHealthState,
     flushSyncQueue,
     reportDeviceSyncHeartbeat,
     authError,
@@ -2330,7 +2328,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                         {/* Items summary (operational only — no financial ledger totals) */}
                         <div
                           className={`rounded-[12px] border border-[var(--cpos-line)] p-2.5 space-y-1 text-xs ${
-                            isDark ? 'bg-[var(--cpos-bg)]/55' : 'bg-[#f4f7fc]'
+                            isDark ? 'bg-[var(--cpos-bg)]/55' : 'bg-[var(--cpos-bg)]'
                           }`}
                         >
                           {ord.items.map((li, idx) => (
@@ -2670,7 +2668,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                       className={`h-9 px-3 rounded-[10px] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${ui.neutralBtn}`}
                     >
                       <ArrowRightLeft className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span>Transfer</span>
+                      <span>Transfer Table</span>
                     </button>
                     {(activeRunningOrder.status === 'preparing' || activeRunningOrder.status === 'ready') &&
                       !activeRunningOrder.isServed && (
@@ -3016,7 +3014,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                       <div className="font-bold text-white truncate">{line.name}</div>
                       <div className="text-[11px] text-blue-200 tabular-nums">
                         {formatPkr(line.unitPricePkr)} × {line.quantity} ={' '}
-                        <span className="text-[#45e8ac] font-extrabold">{formatPkr(line.lineTotalPkr)}</span>
+                        <span className="text-[var(--cpos-g)] font-extrabold">{formatPkr(line.lineTotalPkr)}</span>
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -3034,7 +3032,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                         <button
                           type="button"
                           onClick={() => updateQuantity(line.lineId, 1)}
-                          className="w-7 h-7 rounded-[7px] bg-[#45e8ac] text-[#0b1d45] font-bold flex items-center justify-center cursor-pointer"
+                          className="w-7 h-7 rounded-[7px] bg-[var(--cpos-g)] text-[var(--cpos-ink-dark)] font-bold flex items-center justify-center cursor-pointer"
                         >
                           <Plus className="w-3 h-3" />
                         </button>
@@ -3063,7 +3061,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                         onClick={() => setSpiceLevel(sp)}
                         className={`h-9 rounded-[10px] font-bold border transition cursor-pointer ${
                           spiceLevel === sp
-                            ? 'bg-[#45e8ac] text-[#0b1d45] border-[#45e8ac] font-extrabold'
+                            ? 'bg-[var(--cpos-g)] text-[var(--cpos-ink-dark)] border-[var(--cpos-g)] font-extrabold'
                             : 'bg-[var(--cpos-field-deep)] text-blue-100 border-[var(--cpos-sheet-line)]'
                         }`}
                       >
@@ -3079,7 +3077,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                     value={tableNote}
                     onChange={(e) => setTableNote(e.target.value)}
                     placeholder="Less oil, spicy, salad on side"
-                    className="w-full h-9 bg-[var(--cpos-field-deep)] border border-[var(--cpos-sheet-line)] rounded-[10px] px-3 text-white placeholder:text-blue-200/60 focus:outline-none focus:border-[#45e8ac]"
+                    className="w-full h-9 bg-[var(--cpos-field-deep)] border border-[var(--cpos-sheet-line)] rounded-[10px] px-3 text-white placeholder:text-blue-200/60 focus:outline-none focus:border-[var(--cpos-g)]"
                   />
                 </div>
               </div>
@@ -3111,14 +3109,14 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               type="button"
               disabled={isSubmitting}
               onClick={handleSendOrderToAdmin}
-              className="h-[44px] px-4 rounded-[12px] bg-[#0b1d45] hover:bg-[#10285c] text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-md disabled:opacity-50 shrink-0 whitespace-nowrap"
+              className="h-[44px] px-4 rounded-[12px] bg-[var(--cpos-sheet)] hover:bg-[var(--cpos-sheet-btn)] text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-md disabled:opacity-50 shrink-0 whitespace-nowrap"
             >
               {isSubmitting ? (
                 <RefreshCw className="w-4 h-4 animate-spin" />
               ) : isLocalOfflineMode ? (
-                <Printer className="w-4 h-4 text-[#45e8ac]" />
+                <Printer className="w-4 h-4 text-[var(--cpos-g)]" />
               ) : (
-                <Send className="w-4 h-4 text-[#45e8ac]" />
+                <Send className="w-4 h-4 text-[var(--cpos-g)]" />
               )}
               <span>
                 {isLocalOfflineMode
@@ -3217,7 +3215,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               {ord && (
                 <div
                   className={`rounded-[14px] border border-[var(--cpos-line)] p-3 space-y-2 text-xs ${
-                    isDark ? 'bg-[var(--cpos-bg)]/55' : 'bg-[#f4f7fc]'
+                    isDark ? 'bg-[var(--cpos-bg)]/55' : 'bg-[var(--cpos-bg)]'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -3423,7 +3421,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               </button>
             </div>
 
-            <div className={`rounded-[14px] border border-[var(--cpos-line)] p-3 space-y-1.5 text-xs ${isDark ? 'bg-[var(--cpos-bg)]/60' : 'bg-[#f4f7fc]'}`}>
+            <div className={`rounded-[14px] border border-[var(--cpos-line)] p-3 space-y-1.5 text-xs ${isDark ? 'bg-[var(--cpos-bg)]/60' : 'bg-[var(--cpos-bg)]'}`}>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[var(--cpos-muted)]">Name</span>
                 <span className="font-bold text-[var(--cpos-text)] truncate">{waiterProfile?.name || waiterName}</span>
@@ -3661,7 +3659,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                   Active Bill (Read-Only)
                 </button>
               </div>
-              <pre className="flex-1 overflow-auto rounded-[12px] bg-[#081737] border border-[var(--cpos-line)] p-3 font-mono text-[11px] text-slate-100 whitespace-pre leading-snug">
+              <pre className="flex-1 overflow-auto rounded-[12px] bg-[var(--cpos-field-deep)] border border-[var(--cpos-line)] p-3 font-mono text-[11px] text-slate-100 whitespace-pre leading-snug">
                 {text}
               </pre>
               <button

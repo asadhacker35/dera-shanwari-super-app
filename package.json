@@ -13,6 +13,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "lint:eslint": "eslint src server server.ts",
+    "lint:rules": "eslint firestore.rules",
     "test": "DERA_SERVER_IMPORT_ONLY=1 tsx --test tests/*.test.ts tests/*/*.test.ts"
   },
   "dependencies": {

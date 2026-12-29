@@ -46,7 +46,7 @@ import {
   resolveOpeningCashPkr,
   type BusinessCycleBounds,
 } from '../lib/businessDay';
-import {compareDateAsc, compareDateDesc, getKarachiDateKey, normalizePkPhone, toSafeDate, toSafeIsoString} from '../lib/format';
+import {compareDateDesc, getKarachiDateKey, normalizePkPhone, toSafeDate, toSafeIsoString} from '../lib/format';
 import {getTableActiveOrder} from '../lib/counterOperations';
 import {buildMarkServedPatches} from '../lib/dineInTracking';
 import {

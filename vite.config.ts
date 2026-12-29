@@ -48,6 +48,11 @@ export default defineConfig(({mode}) => {
               }
             }
           }
+          // Never ship private AI Studio uploaded attachments in dist/
+          const distAiStudio = path.resolve(distDir, 'assets', 'aistudio');
+          if (fs.existsSync(distAiStudio)) {
+            fs.rmSync(distAiStudio, {recursive: true, force: true});
+          }
           // Inject ALL built JS/CSS assets into dist/sw-notifications.js for full offline precaching
           const distAssetsDir = path.resolve(distDir, 'assets');
           const distSwPath = path.resolve(distDir, 'sw-notifications.js');

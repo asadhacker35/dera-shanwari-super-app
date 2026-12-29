@@ -1,10 +1,9 @@
-name: Build, Test, and Deploy Frontend (GitHub Pages)
+name: Build, Test, and Deploy Frontend (Legacy Manual GitHub Pages)
 
+# Primary automated pipeline uses ci.yml -> deploy-firebase.yml.
+# Optional automated GitHub Pages deploys are controlled via deploy-pages.yml (ENABLE_GITHUB_PAGES=true).
+# This legacy workflow is kept manual-only so two deployments never overwrite production unexpectedly.
 on:
-  push:
-    branches: ["main"]
-  pull_request:
-    branches: ["main"]
   workflow_dispatch:
 
 permissions:

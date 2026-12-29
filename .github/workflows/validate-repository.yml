@@ -1,0 +1,93 @@
+name: Validate Repository
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  repository-guardrails:
+    name: Repository Structure, Rules & Secret Guardrails
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check required root files and directories
+        run: |
+          for f in package.json package-lock.json tsconfig.json vite.config.ts firebase.json .firebaserc firestore.rules firestore.indexes.json .env.example .gitignore index.html README.md DEPLOYMENT.md; do
+            test -f "$f" || { echo "ERROR: Required file missing at repo root: $f"; exit 1; }
+          done
+          for d in src server public supabase tests docs; do
+            test -d "$d" || { echo "ERROR: Required directory missing at repo root: $d"; exit 1; }
+          done
+          echo "Repository root layout verified."
+
+      - name: Validate Firebase config matches production project and hosting site
+        run: |
+          node -e "
+            const fs = require('fs');
+            const rc = JSON.parse(fs.readFileSync('.firebaserc', 'utf8'));
+            const fb = JSON.parse(fs.readFileSync('firebase.json', 'utf8'));
+            if (rc.projects?.default !== 'gen-lang-client-0720723059') {
+              throw new Error('Expected .firebaserc default project gen-lang-client-0720723059');
+            }
+            if (fb.hosting?.site !== 'dera-shanwari-super-app') {
+              throw new Error('Expected firebase.json hosting.site dera-shanwari-super-app');
+            }
+            if (fb.hosting?.public !== 'dist') {
+              throw new Error('Expected firebase.json hosting.public dist');
+            }
+            console.log('Firebase configuration verified:', rc.projects.default, fb.hosting.site);
+          "
+
+      - name: Block tracked sensitive files in Git
+        run: |
+          node -e '
+            const { execFileSync } = require("child_process");
+            const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" })
+              .split("\0")
+              .filter(Boolean);
+            const forbidden = files.filter((f) => {
+              const base = f.split("/").pop() || "";
+              if (/^\.env($|\.)/.test(base) && base !== ".env.example") return true;
+              if (/service[-_]?account.*\.json$/i.test(base)) return true;
+              if (/firebase-adminsdk.*\.json$/i.test(base)) return true;
+              if (/\.(pem|key|p12|jks|keystore)$/i.test(base)) return true;
+              if (/(^|\/)app\/google-services\.json$/i.test(f)) return true;
+              if (/^public\/assets\/aistudio\//.test(f)) return true;
+              return false;
+            });
+            if (forbidden.length > 0) {
+              console.error("ERROR: Forbidden sensitive files are tracked in Git:\n" + forbidden.join("\n"));
+              process.exit(1);
+            }
+            console.log("No forbidden sensitive files tracked in Git (" + files.length + " files scanned).");
+          '
+
+      - name: Check .env.example contains no literal secret values
+        run: |
+          if grep -nE "BEGIN (RSA |EC )?PRIVATE KEY|sb_secret_[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}" .env.example; then
+            echo "ERROR: Literal secret detected in .env.example!"
+            exit 1
+          fi
+          echo ".env.example hygiene verified."
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint Firestore security rules
+        run: npx eslint firestore.rules
