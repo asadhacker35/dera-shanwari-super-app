@@ -1,5 +1,6 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronLeft,
   Minus,
@@ -12,7 +13,8 @@ import {
   X,
 } from 'lucide-react';
 import {formatPkr} from '../lib/format';
-import {isOrderSlipPrinted} from '../lib/printOnceGuard';
+import {computeOrderPaymentSummary} from '../lib/paymentLedger';
+import {hasRevisedOrderSincePrint, isOrderSlipPrinted} from '../lib/printOnceGuard';
 import {resolveOrderDocId} from '../lib/orderDocumentRef';
 import {getTableActiveOrder} from '../lib/counterOperations';
 import type {
@@ -27,6 +29,7 @@ import type {
 export type CounterPosSheetView =
   | null
   | 'tables'
+  | 'table_bill'
   | 'seat'
   | 'order'
   | 'settle'
@@ -65,6 +68,8 @@ export interface CounterPosSheetsProps {
   activeTableOrder: OrderRecord | null;
   onPickFloorTable: (table: DiningTable, existingOrder: OrderRecord | null) => void;
   onOpenAdvancedTablesModal: () => void;
+  onAddItemsToTableFromSheet: (table: DiningTable, order: OrderRecord | null) => void;
+  onFreeOrphanTable: (table: DiningTable) => Promise<void>;
 
   // Seat guests
   guestCount: number;
@@ -107,7 +112,11 @@ export interface CounterPosSheetsProps {
     paymentMethodOverride?: DirectPayMethod;
     printBothKitchenAndBill?: boolean;
   }) => Promise<DirectSlipPreview | null>;
-  onPrintExistingOrderSlip: (order: OrderRecord, slipType: 'kitchen' | 'bill') => Promise<void>;
+  onPrintExistingOrderSlip: (
+    order: OrderRecord,
+    slipType: 'kitchen' | 'bill',
+    duplicate?: boolean,
+  ) => Promise<void>;
   onMarkTableServed: (table: DiningTable, order: OrderRecord) => Promise<void>;
   onSettleOccupiedTable: (
     table: DiningTable,
@@ -179,6 +188,8 @@ export const CounterPosSheets: React.FC<CounterPosSheetsProps> = ({
   activeTableOrder,
   onPickFloorTable,
   onOpenAdvancedTablesModal,
+  onAddItemsToTableFromSheet,
+  onFreeOrphanTable,
   guestCount,
   onChangeGuestCount,
   serverDraft,
@@ -221,6 +232,7 @@ export const CounterPosSheets: React.FC<CounterPosSheetsProps> = ({
 }) => {
   const [selectedFloorId, setSelectedFloorId] = useState<string>('all');
   const [cancelArmed, setCancelArmed] = useState<boolean>(false);
+  const [freeingOrphanBusy, setFreeingOrphanBusy] = useState<boolean>(false);
 
   // Settle sub-sheet state
   const [settleMethod, setSettleMethod] = useState<SettlePayMethod>('Cash');
@@ -340,10 +352,10 @@ export const CounterPosSheets: React.FC<CounterPosSheetsProps> = ({
               {tablePickMode !== 'pick' && (
                 <button
                   type="button"
-                  aria-label="Back to Order"
+                  aria-label="Back to Table Bill"
                   onClick={() => {
                     onChangeTablePickMode('pick');
-                    onChangeView('order');
+                    onChangeView(activeTableOrder ? 'table_bill' : 'order');
                   }}
                   className="w-9 h-9 rounded-[11px] border border-[#dde1e8] bg-white text-[#1d2538] grid place-items-center font-bold cursor-pointer shrink-0"
                 >
@@ -353,13 +365,13 @@ export const CounterPosSheets: React.FC<CounterPosSheetsProps> = ({
               <div className="flex-1 min-w-0">
                 <h3 className="text-[17px] font-extrabold text-[#1d2538]">
                   {tablePickMode === 'pick'
-                    ? 'Select a table'
+                    ? 'Tables (Dine-In & Local POS)'
                     : tablePickMode === 'move'
                       ? `Move Table ${selectedTable?.number || ''} to...`
                       : `Merge Table ${selectedTable?.number || ''} into...`}
                 </h3>
                 <p className="text-xs text-[#5a657d] mt-0.5">
-                  Green = free · red = occupied (tap to resume)
+                  Green = free · Red = occupied (tap table for Bill, Print, Add Item &amp; Free)
                 </p>
               </div>
               <button
@@ -448,7 +460,11 @@ export const CounterPosSheets: React.FC<CounterPosSheetsProps> = ({
                       ))}
                       <span className="text-[19px] font-black leading-none">{tbl.number}</span>
                       <span className="text-[11px] font-bold mt-1 opacity-85 px-1 text-center leading-tight">
-                        {isBusy ? 'Tap to resume' : `${seats} seats`}
+                        {isBusy
+                          ? existingOrd
+                            ? 'View Bill'
+                            : 'Tap to Free'
+                          : `${seats} seats`}
                       </span>
                       {isBusy && existingOrd && (
                         <span className="text-[10px] font-extrabold mt-0.5 tabular-nums">
@@ -458,6 +474,377 @@ export const CounterPosSheets: React.FC<CounterPosSheetsProps> = ({
                     </button>
                   );
                 })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================================================================
+            VIEW 1B: DEDICATED TABLE BILL, VIEW ORDER, ADD ITEM, PRINT & FREE SHEET
+            (Opens immediately whenever an occupied table is clicked in Tables)
+            ================================================================ */}
+        {view === 'table_bill' && selectedTable && (
+          <div>
+            <div className="flex items-center gap-2.5 mb-3">
+              <button
+                type="button"
+                aria-label="Back to tables"
+                onClick={() => {
+                  onChangeTablePickMode('pick');
+                  onChangeView('tables');
+                }}
+                className="cpos-ib !bg-[#153e9e] !border-[#3d63b8] !text-white"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-lg font-extrabold text-white">
+                    Table {selectedTable.number}
+                  </h3>
+                  <span className="px-2 py-0.5 rounded-full bg-rose-500/25 border border-rose-400/50 text-rose-200 text-[10px] font-extrabold uppercase">
+                    {activeTableOrder ? 'Occupied · Active Bill' : 'Occupied · No Open Bill'}
+                  </span>
+                </div>
+                <p className="text-xs text-blue-200/80 mt-0.5 truncate">
+                  {floorNameById.get(selectedTable.floorId || 'hall') ||
+                    selectedTable.floorName ||
+                    'Hall'}{' '}
+                  ·{' '}
+                  {selectedTable.guestCount ||
+                    activeTableOrder?.guestCount ||
+                    selectedTable.seats ||
+                    4}{' '}
+                  guests
+                  {activeTableOrder ? ` · Order #${activeTableOrder.orderNumber}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close table bill"
+                onClick={onClose}
+                className="cpos-ib !bg-[#153e9e] !border-[#3d63b8] !text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {activeTableOrder ? (
+              (() => {
+                const ordDocId = resolveOrderDocId(activeTableOrder);
+                const billSummary = computeOrderPaymentSummary(activeTableOrder);
+                const totalUnits = (activeTableOrder.items || []).reduce(
+                  (sum, it) => sum + Math.max(1, Number(it.quantity || 1)),
+                  0,
+                );
+                const kotDone = isOrderSlipPrinted({
+                  orderId: ordDocId,
+                  slipType: 'kitchen',
+                  orderRevision: activeTableOrder.orderRevision,
+                  kitchenPrintCount: activeTableOrder.kitchenPrintCount,
+                  kitchenPrintedRevision: activeTableOrder.kitchenPrintedRevision,
+                  lastAddOnId: activeTableOrder.lastAddOnId,
+                  notes: activeTableOrder.notes,
+                });
+                const billDone = isOrderSlipPrinted({
+                  orderId: ordDocId,
+                  slipType: 'bill',
+                  orderRevision: activeTableOrder.orderRevision,
+                  customerPrintCount: activeTableOrder.customerPrintCount,
+                  customerPrintedRevision: activeTableOrder.customerPrintedRevision,
+                });
+                const needsRevisedBill =
+                  !billDone &&
+                  hasRevisedOrderSincePrint({
+                    orderRevision: activeTableOrder.orderRevision,
+                    customerPrintedRevision: activeTableOrder.customerPrintedRevision,
+                    customerPrintCount: activeTableOrder.customerPrintCount,
+                  });
+
+                return (
+                  <div className="space-y-3">
+                    {/* 1. Compact Bill Overview Card */}
+                    <div className="p-3.5 rounded-2xl bg-[#08205c] border border-[#3d63b8] flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-[11px] font-bold text-blue-200">
+                          Order #{activeTableOrder.orderNumber} · {totalUnits}{' '}
+                          {totalUnits === 1 ? 'Item' : 'Items'}
+                        </div>
+                        <div className="text-2xl font-black text-[#45e8ac] tabular-nums mt-0.5">
+                          {formatPkr(activeTableOrder.totalPkr)}
+                        </div>
+                        {(activeTableOrder.discountPkr || 0) > 0 && (
+                          <div className="text-[10px] font-bold text-cyan-300">
+                            Discount applied: {formatPkr(activeTableOrder.discountPkr || 0)}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="text-right space-y-1">
+                        <div
+                          className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-extrabold tabular-nums ${
+                            billSummary.remainingBalancePkr === 0
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                              : 'bg-amber-400/20 text-amber-200 border border-amber-400/40'
+                          }`}
+                        >
+                          {billSummary.remainingBalancePkr === 0
+                            ? 'Paid in full'
+                            : `Due ${formatPkr(billSummary.remainingBalancePkr)}`}
+                        </div>
+                        <div
+                          className={`text-[11px] font-bold ${
+                            billDone
+                              ? 'text-[#45e8ac]'
+                              : needsRevisedBill
+                                ? 'text-amber-300'
+                                : 'text-blue-200/80'
+                          }`}
+                        >
+                          {billDone
+                            ? 'Bill Printed ✓'
+                            : needsRevisedBill
+                              ? 'Revised Bill Ready'
+                              : 'Bill Not Printed'}
+                        </div>
+                        <div>
+                          {activeTableOrder.isServed ? (
+                            <span className="inline-block px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-extrabold">
+                              Served ✓
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onMarkTableServed(selectedTable, activeTableOrder)
+                              }
+                              className="px-2.5 py-0.5 rounded-full bg-[#45e8ac]/20 hover:bg-[#45e8ac]/30 border border-[#45e8ac]/50 text-[#45e8ac] text-[10px] font-extrabold cursor-pointer"
+                            >
+                              Mark Served
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 2. View Order — Full Itemized Table Bill */}
+                    <div className="rounded-2xl bg-[#08205c]/85 border border-[#3457a3] p-3">
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <span className="text-[11px] font-extrabold tracking-wider uppercase text-blue-200">
+                          Table Order Items ({totalUnits})
+                        </span>
+                        {activeTableOrder.customerName &&
+                          !activeTableOrder.customerName.startsWith('Table ') && (
+                            <span className="text-[11px] font-bold text-[#22e0ff] truncate">
+                              {activeTableOrder.customerName}
+                              {activeTableOrder.customerPhone
+                                ? ` · ${activeTableOrder.customerPhone}`
+                                : ''}
+                            </span>
+                          )}
+                      </div>
+
+                      <div className="divide-y divide-white/10 max-h-52 overflow-y-auto pr-0.5">
+                        {(activeTableOrder.items || []).map((it) => (
+                          <div
+                            key={it.lineId}
+                            className="flex items-center justify-between gap-2 py-2 text-xs font-bold text-white"
+                          >
+                            <span className="min-w-0 truncate">
+                              <strong className="text-[#45e8ac] tabular-nums">
+                                {it.quantity}×
+                              </strong>{' '}
+                              {it.name}
+                              {it.isAddOn && (
+                                <span className="ml-1.5 px-1.5 py-0.2 rounded bg-amber-400/20 text-amber-200 text-[9px] font-extrabold">
+                                  +ADD
+                                </span>
+                              )}
+                            </span>
+                            <span className="text-blue-100 shrink-0 tabular-nums">
+                              {formatPkr(it.lineTotalPkr)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      {activeTableOrder.notes && (
+                        <div className="mt-2 pt-2 border-t border-white/10 text-[11px] font-semibold text-amber-200">
+                          Note: {activeTableOrder.notes}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Optional: If cashier already selected new items in POS Cart, let them fire straight to this table */}
+                    {cart.length > 0 && (
+                      <div className="p-3 rounded-2xl bg-[#45e8ac]/15 border border-[#45e8ac]/55 space-y-2">
+                        <div className="flex items-center justify-between text-xs font-extrabold text-white">
+                          <span>
+                            New Cart Items Ready ({cartItemCount}{' '}
+                            {cartItemCount === 1 ? 'item' : 'items'})
+                          </span>
+                          <span className="text-[#45e8ac] tabular-nums">
+                            +{formatPkr(cartSubtotal)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={submittingOrder}
+                          onClick={() => void onFireOrSubmitOrder({slipType: 'kitchen'})}
+                          className="w-full h-[46px] rounded-xl bg-[#45e8ac] hover:bg-[#35daa0] text-[#0b1d45] font-black text-xs cursor-pointer disabled:opacity-60"
+                        >
+                          {submittingOrder
+                            ? 'Adding to Table...'
+                            : `Confirm Add ${cartItemCount} Item(s) to Table ${selectedTable.number} & Print KOT`}
+                        </button>
+                      </div>
+                    )}
+
+                    {/* 3. Primary Table Management Actions: ADD ITEM | FREE / CLEAR TABLE | PRINT BILL */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAddItemsToTableFromSheet(selectedTable, activeTableOrder)
+                        }
+                        className="min-h-[50px] px-3.5 py-2.5 rounded-[14px] bg-amber-400 hover:bg-amber-300 text-[#0b1d45] font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition"
+                      >
+                        <Plus className="w-4 h-4 stroke-[2.6]" />
+                        <span>ADD ITEM</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (cart.length > 0) {
+                            pushToast(
+                              'warning',
+                              'Pehle cart wale naye items Table mein add ya clear karein.',
+                            );
+                            return;
+                          }
+                          onChangeView('settle');
+                        }}
+                        className="min-h-[50px] px-3.5 py-2.5 rounded-[14px] bg-[#45e8ac] hover:bg-[#35daa0] text-[#0b1d45] font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition shadow-md"
+                      >
+                        <CheckCircle2 className="w-4 h-4 stroke-[2.4]" />
+                        <span>FREE / CLEAR TABLE</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onPrintExistingOrderSlip(
+                            activeTableOrder,
+                            'bill',
+                            billDone,
+                          )
+                        }
+                        className="min-h-[50px] px-3.5 py-2.5 rounded-[14px] bg-[#22e0ff] hover:bg-[#13cdf0] text-[#0b1d45] font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition"
+                      >
+                        <Printer className="w-4 h-4 stroke-[2.3]" />
+                        <span>
+                          {billDone
+                            ? 'REPRINT BILL'
+                            : needsRevisedBill
+                              ? 'PRINT REVISED BILL'
+                              : 'PRINT BILL'}
+                        </span>
+                      </button>
+                    </div>
+
+                    {/* 4. Secondary Table Tools: Kitchen KOT | Move Table | Merge Table */}
+                    <div className="grid grid-cols-3 gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onPrintExistingOrderSlip(
+                            activeTableOrder,
+                            'kitchen',
+                            kotDone,
+                          )
+                        }
+                        className="h-[42px] rounded-xl border border-[#3d63b8] bg-[#10285c] hover:bg-[#153373] text-white font-extrabold text-[11px] cursor-pointer"
+                      >
+                        {kotDone ? '🖨 Reprint KOT' : '🖨 Print KOT'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onChangeTablePickMode('move');
+                          onChangeView('tables');
+                        }}
+                        className="h-[42px] rounded-xl border border-[#3d63b8] bg-[#10285c] hover:bg-[#153373] text-white font-extrabold text-[11px] cursor-pointer"
+                      >
+                        ↔ Move Table
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onChangeTablePickMode('merge');
+                          onChangeView('tables');
+                        }}
+                        className="h-[42px] rounded-xl border border-[#3d63b8] bg-[#10285c] hover:bg-[#153373] text-white font-extrabold text-[11px] cursor-pointer"
+                      >
+                        ⇉ Merge
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()
+            ) : (
+              /* Orphan Occupied Table (Marked occupied in DB with no active open order — 1-tap Free Table!) */
+              <div className="space-y-3">
+                <div className="p-4 rounded-2xl bg-[#08205c] border border-amber-400/45 space-y-1.5">
+                  <div className="flex items-center gap-2 text-sm font-extrabold text-amber-200">
+                    <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+                    <span>No Active Unpaid Bill on Table {selectedTable.number}</span>
+                  </div>
+                  <p className="text-xs text-blue-100/85 leading-relaxed">
+                    Yeh table Occupied show ho raha hai magar is par koi active unpaid order nahi
+                    hai. Aap ek click mein table ko <strong>Free (Green)</strong> kar sakte hain ya
+                    naya order shuru kar sakte hain.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={freeingOrphanBusy}
+                  onClick={async () => {
+                    setFreeingOrphanBusy(true);
+                    try {
+                      await onFreeOrphanTable(selectedTable);
+                      onChangeView('tables');
+                    } finally {
+                      setFreeingOrphanBusy(false);
+                    }
+                  }}
+                  className="w-full h-[54px] rounded-[16px] bg-[#45e8ac] hover:bg-[#35daa0] text-[#0b1d45] font-black text-[15px] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 shadow-lg"
+                >
+                  <CheckCircle2 className="w-5 h-5" />
+                  <span>
+                    {freeingOrphanBusy
+                      ? 'Freeing Table...'
+                      : `Free Table ${selectedTable.number} (Make Green)`}
+                  </span>
+                </button>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onChangeView('seat')}
+                    className="h-[48px] rounded-[14px] bg-amber-400 hover:bg-amber-300 text-[#0b1d45] font-extrabold text-xs cursor-pointer"
+                  >
+                    + Start New Order
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeView('tables')}
+                    className="h-[48px] rounded-[14px] border border-[#3d63b8] bg-[#10285c] text-white font-extrabold text-xs cursor-pointer"
+                  >
+                    Back to Tables
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -615,13 +1002,35 @@ export const CounterPosSheets: React.FC<CounterPosSheetsProps> = ({
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={onConfirmOpenSeatTab}
-              className="w-full h-[54px] rounded-[16px] bg-[#20a53a] hover:bg-[#1a8d30] text-white font-extrabold text-[15px] cursor-pointer shadow-md active:scale-[0.99] transition"
-            >
-              Open tab →
-            </button>
+            {cart.length > 0 ? (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={submittingOrder}
+                  onClick={() => void onFireOrSubmitOrder({slipType: 'kitchen'})}
+                  className="w-full h-[54px] rounded-[16px] bg-[#20a53a] hover:bg-[#1a8d30] text-white font-extrabold text-[15px] cursor-pointer shadow-md active:scale-[0.99] transition disabled:opacity-60"
+                >
+                  {submittingOrder
+                    ? 'Saving Table Order...'
+                    : `Place Order on Table ${selectedTable.number} (${formatPkr(cartSubtotal)}) & Print KOT →`}
+                </button>
+                <button
+                  type="button"
+                  onClick={onConfirmOpenSeatTab}
+                  className="w-full h-[44px] rounded-[14px] border border-[#dde1e8] bg-white text-[#1d2538] font-extrabold text-xs cursor-pointer"
+                >
+                  Add More Dishes First →
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={onConfirmOpenSeatTab}
+                className="w-full h-[54px] rounded-[16px] bg-[#20a53a] hover:bg-[#1a8d30] text-white font-extrabold text-[15px] cursor-pointer shadow-md active:scale-[0.99] transition"
+              >
+                Start Order on Table {selectedTable.number} (Open Menu) →
+              </button>
+            )}
           </div>
         )}
 
@@ -1049,26 +1458,25 @@ export const CounterPosSheets: React.FC<CounterPosSheetsProps> = ({
         )}
 
         {/* ================================================================
-            VIEW 4: QUICK SETTLE OCCUPIED TABLE SHEET
+            VIEW 4: CLEAR & FREE OCCUPIED TABLE SHEET (Settle Bill or Cancel & Free)
             ================================================================ */}
         {view === 'settle' && selectedTable && activeTableOrder && (
           <div>
             <div className="flex items-center gap-2.5 mb-3">
               <button
                 type="button"
-                aria-label="Back to order"
-                onClick={() => onChangeView('order')}
+                aria-label="Back to table bill"
+                onClick={() => onChangeView('table_bill')}
                 className="cpos-ib !bg-[#153e9e] !border-[#3d63b8] !text-white"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
               <div className="flex-1 min-w-0">
                 <h3 className="text-lg font-extrabold text-white">
-                  Settle Table {selectedTable.number}
+                  Free / Clear Table {selectedTable.number}
                 </h3>
                 <p className="text-xs text-blue-200/80">
-                  Order #{activeTableOrder.orderNumber} · {activeTableOrder.items?.length || 0}{' '}
-                  items
+                  Order #{activeTableOrder.orderNumber} · Historical bill synced to Admin
                 </p>
               </div>
               <button
@@ -1081,95 +1489,140 @@ export const CounterPosSheets: React.FC<CounterPosSheetsProps> = ({
               </button>
             </div>
 
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-bold text-blue-200 mb-1.5">
-                  Payment Method
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['Cash', 'EasyPaisa', 'JazzCash'] as SettlePayMethod[]).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setSettleMethod(m)}
-                      className={`h-[44px] rounded-xl border text-xs font-extrabold cursor-pointer ${
-                        settleMethod === m
-                          ? 'bg-[#45e8ac] border-[#45e8ac] text-[#0b1d45]'
-                          : 'bg-[#08205c] border-[#3d63b8] text-white'
-                      }`}
-                    >
-                      {m}
-                    </button>
-                  ))}
-                </div>
-              </div>
+            {(() => {
+              const disc = Math.max(0, Math.round(Number(settleDiscountInput) || 0));
+              const netTotal = Math.max(
+                0,
+                (activeTableOrder.subtotalPkr || activeTableOrder.totalPkr) -
+                  disc +
+                  (activeTableOrder.taxPkr || 0) +
+                  (activeTableOrder.extraChargesPkr || 0),
+              );
+              const previewSummary = computeOrderPaymentSummary({
+                ...activeTableOrder,
+                totalPkr: netTotal,
+              });
+              const isBalanceCleared = previewSummary.remainingBalancePkr === 0;
 
-              <div>
-                <label className="block text-xs font-bold text-blue-200 mb-1.5">
-                  Discount (PKR, Optional)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  value={settleDiscountInput}
-                  onChange={(e) => setSettleDiscountInput(e.target.value)}
-                  placeholder="0"
-                  className="cpos-deep-field w-full px-3.5 py-3 text-sm font-bold"
-                />
-              </div>
-
-              {(() => {
-                const disc = Math.max(0, Math.round(Number(settleDiscountInput) || 0));
-                const net = Math.max(
-                  0,
-                  (activeTableOrder.subtotalPkr || activeTableOrder.totalPkr) -
-                    disc +
-                    (activeTableOrder.taxPkr || 0) +
-                    (activeTableOrder.extraChargesPkr || 0),
-                );
-                return (
-                  <div className="p-3.5 rounded-2xl bg-[#08205c] border border-[#3d63b8] flex items-center justify-between">
-                    <span className="text-sm font-extrabold text-white">Net Payable</span>
-                    <strong className="text-xl font-black text-[#45e8ac] tabular-nums">
-                      {formatPkr(net)}
-                    </strong>
+              return (
+                <div className="space-y-3">
+                  <div className="p-3.5 rounded-2xl bg-[#08205c] border border-[#3d63b8] space-y-1.5">
+                    <div className="flex items-center justify-between text-xs text-blue-200">
+                      <span>Order Status</span>
+                      <span className="font-extrabold uppercase text-white">
+                        {String(activeTableOrder.status || 'preparing')}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs text-blue-200">
+                      <span>Total Bill</span>
+                      <span className="font-extrabold text-white tabular-nums">
+                        {formatPkr(netTotal)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-sm pt-1 border-t border-white/10">
+                      <span className="font-extrabold text-white">Remaining Balance</span>
+                      <strong
+                        className={`text-xl font-black tabular-nums ${
+                          isBalanceCleared ? 'text-[#45e8ac]' : 'text-amber-300'
+                        }`}
+                      >
+                        {formatPkr(previewSummary.remainingBalancePkr)}
+                      </strong>
+                    </div>
                   </div>
-                );
-              })()}
 
-              <div className="grid grid-cols-2 gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => void onPrintExistingOrderSlip(activeTableOrder, 'bill')}
-                  className="h-[50px] rounded-[14px] border border-[#3d63b8] bg-[#10285c] text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Printer className="w-4 h-4" />
-                  <span>Print Bill</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={settlingBusy}
-                  onClick={async () => {
-                    setSettlingBusy(true);
-                    try {
-                      const disc = Math.max(0, Math.round(Number(settleDiscountInput) || 0));
-                      await onSettleOccupiedTable(
-                        selectedTable,
-                        activeTableOrder,
-                        settleMethod,
-                        disc,
-                      );
-                      onClose();
-                    } finally {
-                      setSettlingBusy(false);
-                    }
-                  }}
-                  className="h-[50px] rounded-[14px] bg-[#45e8ac] hover:bg-[#35daa0] text-[#0b1d45] font-black text-xs cursor-pointer disabled:opacity-60"
-                >
-                  {settlingBusy ? 'Settling...' : '✓ Paid & Free Table'}
-                </button>
-              </div>
-            </div>
+                  {!isBalanceCleared && (
+                    <>
+                      <div>
+                        <label className="block text-xs font-bold text-blue-200 mb-1.5">
+                          Collect Payment Method
+                        </label>
+                        <div className="grid grid-cols-3 gap-2">
+                          {(['Cash', 'EasyPaisa', 'JazzCash'] as SettlePayMethod[]).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => setSettleMethod(m)}
+                              className={`h-[44px] rounded-xl border text-xs font-extrabold cursor-pointer ${
+                                settleMethod === m
+                                  ? 'bg-[#45e8ac] border-[#45e8ac] text-[#0b1d45]'
+                                  : 'bg-[#08205c] border-[#3d63b8] text-white'
+                              }`}
+                            >
+                              {m}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-bold text-blue-200 mb-1.5">
+                          Discount (PKR, Optional)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={settleDiscountInput}
+                          onChange={(e) => setSettleDiscountInput(e.target.value)}
+                          placeholder="0"
+                          className="cpos-deep-field w-full px-3.5 py-3 text-sm font-bold"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  <div className="space-y-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={settlingBusy}
+                      onClick={async () => {
+                        setSettlingBusy(true);
+                        try {
+                          await onSettleOccupiedTable(
+                            selectedTable,
+                            activeTableOrder,
+                            settleMethod,
+                            disc,
+                          );
+                          onClose();
+                        } finally {
+                          setSettlingBusy(false);
+                        }
+                      }}
+                      className="w-full h-[52px] rounded-[16px] bg-[#45e8ac] hover:bg-[#35daa0] text-[#0b1d45] font-black text-sm cursor-pointer disabled:opacity-60 shadow-lg"
+                    >
+                      {settlingBusy
+                        ? 'Freeing Table...'
+                        : isBalanceCleared
+                          ? `✓ Confirm Free Table ${selectedTable.number}`
+                          : `✓ Settle (${settleMethod} ${formatPkr(previewSummary.remainingBalancePkr)}) & Free Table`}
+                    </button>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => void onPrintExistingOrderSlip(activeTableOrder, 'bill')}
+                        className="h-[46px] rounded-[14px] border border-[#3d63b8] bg-[#10285c] hover:bg-[#153373] text-white font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Printer className="w-4 h-4" />
+                        <span>Print Bill</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onRequestCancelOrBumpTable(selectedTable, activeTableOrder);
+                        }}
+                        className="h-[46px] rounded-[14px] border border-[#ff6b5e] bg-[#ff6b5e]/12 hover:bg-[#ff6b5e]/20 text-[#ff8a7a] font-extrabold text-xs cursor-pointer"
+                      >
+                        Cancel Order &amp; Free
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
 

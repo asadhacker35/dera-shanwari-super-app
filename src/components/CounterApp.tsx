@@ -64,6 +64,7 @@ import {
 import {
   BUMP_QUICK_REASONS,
   computeDailyItemCounts,
+  filterOnlineOrdersForCounterPipeline,
   getActiveOrdersByStage,
   buildOptimisticStagePatch,
   getCounterNonTableActiveCount,
@@ -588,8 +589,15 @@ export const CounterApp: React.FC<{
     [orders, optimisticOrderPatches, optimisticNewOrders],
   );
 
+  // Orders Pipeline strictly shows ONLINE orders only (Customer Web / WhatsApp / Online AI).
+  // Local POS and Table orders stay in POS & Tables.
+  const onlinePipelineOrders = useMemo(
+    () => filterOnlineOrdersForCounterPipeline(effectiveOrders),
+    [effectiveOrders],
+  );
+
   const stageBuckets = useMemo(() => {
-    const raw = getActiveOrdersByStage(effectiveOrders);
+    const raw = getActiveOrdersByStage(onlinePipelineOrders);
     return {
       new: [...raw.new].sort((a, b) => compareDateDesc(a.createdAt, b.createdAt)),
       preparing: [...raw.preparing].sort((a, b) => compareDateDesc(a.createdAt, b.createdAt)),
@@ -597,11 +605,11 @@ export const CounterApp: React.FC<{
       on_way: [...raw.on_way].sort((a, b) => compareDateDesc(a.createdAt, b.createdAt)),
       cod_unpaid: [...raw.cod_unpaid].sort((a, b) => compareDateDesc(a.createdAt, b.createdAt)),
     };
-  }, [effectiveOrders]);
+  }, [onlinePipelineOrders]);
 
   const nonTableActiveCount = useMemo(
-    () => getCounterNonTableActiveCount(effectiveOrders),
-    [effectiveOrders],
+    () => getCounterNonTableActiveCount(onlinePipelineOrders),
+    [onlinePipelineOrders],
   );
 
   const activeTablesCount = useMemo(
@@ -1260,7 +1268,7 @@ export const CounterApp: React.FC<{
         setOrderNote('');
         setAddOnTableId(null);
         setViewOrderModalOpen(false);
-        if (posSheet !== 'direct') {
+        if (posSheet !== 'direct' && posSheet !== 'table_bill') {
           setPosSheet(null);
         }
         setTablesModalOpen(false);
@@ -1488,7 +1496,9 @@ export const CounterApp: React.FC<{
       setOrderNote('');
       setPosPayStatus('unpaid');
       setViewOrderModalOpen(false);
-      if (posSheet !== 'direct') {
+      if (posSheet === 'table_bill' && targetTable) {
+        setPosSheet('table_bill');
+      } else if (posSheet !== 'direct') {
         setPosSheet(null);
       }
       setTablesModalOpen(false);
@@ -1500,8 +1510,8 @@ export const CounterApp: React.FC<{
       pushToast(
         'success',
         targetTable
-          ? `Order #${orderNumber} sent to Table T${targetTable.number} (${slipType === 'kitchen' ? 'Kitchen Parchi' : 'Bill'}).`
-          : `Order #${orderNumber} added directly to Ready!`,
+          ? `Order #${orderNumber} saved on Table T${targetTable.number} (${slipType === 'kitchen' ? 'Kitchen Parchi' : 'Bill'}).`
+          : `Local POS Order #${orderNumber} saved & sent to printer!`,
       );
       return preview;
     } catch (err) {
@@ -1557,15 +1567,15 @@ export const CounterApp: React.FC<{
   ) => {
     const isTargetBusy = targetTbl.status === 'occupied' || Boolean(targetExistingOrder);
 
-    // 1. Standard Table Pick
+    // 1. Standard Table Pick: Occupied tables open Dedicated Table Bill (View Order, Print, Add Item, Free)
     if (tablePickMode === 'pick') {
       setOrderType('dine_in');
       setSelectedTableId(targetTbl.id);
-      if (isTargetBusy && targetExistingOrder) {
-        setAddOnTableId(targetTbl.id);
-        setGuestCount(targetTbl.guestCount || targetExistingOrder.guestCount || 2);
-        setSeatServerDraft(targetTbl.serverName || targetExistingOrder.serverName || operatorName);
-        setPosSheet('order');
+      if (isTargetBusy) {
+        setAddOnTableId(targetExistingOrder ? targetTbl.id : null);
+        setGuestCount(targetTbl.guestCount || targetExistingOrder?.guestCount || 2);
+        setSeatServerDraft(targetTbl.serverName || targetExistingOrder?.serverName || operatorName);
+        setPosSheet('table_bill');
       } else {
         setAddOnTableId(null);
         setGuestCount(Math.min(targetTbl.seats || 4, Math.max(1, guestCount || 2)));
@@ -1921,7 +1931,42 @@ export const CounterApp: React.FC<{
     pushToast('success', `Marked ${tbl.label || `Table T${tbl.number}`} as served.`);
   };
 
+  const handleAddItemsToTableFromSheet = (tbl: DiningTable, ord: OrderRecord | null) => {
+    setOrderType('dine_in');
+    setSelectedTableId(tbl.id);
+    setAddOnTableId(ord ? tbl.id : null);
+    setGuestCount(tbl.guestCount || ord?.guestCount || tbl.seats || 2);
+    setPosSheet(null);
+    setTablesModalOpen(false);
+    setTableDetailId(null);
+    pushToast(
+      'info',
+      ord
+        ? `Tap dishes to add to Table ${tbl.number} (#${ord.orderNumber}).`
+        : `Tap dishes to start order on Table ${tbl.number}.`,
+    );
+  };
 
+  const handleFreeOrphanTableUnified = async (tbl: DiningTable) => {
+    const nowIso = new Date().toISOString();
+    const actor = user?.email || adminProfile?.email || 'counter';
+    const clearedPatch = {
+      status: 'free' as const,
+      activeOrderId: '',
+      guestCount: 0,
+      occupiedSince: '',
+      serverName: '',
+      updatedBy: actor,
+      updatedAt: nowIso,
+    };
+    patchLocalTables([{tableId: tbl.id, patch: clearedPatch}]);
+    if (selectedTableId === tbl.id) {
+      setSelectedTableId('');
+      setAddOnTableId(null);
+    }
+    await safeUpdateDoc('tables', tbl.id, clearedPatch).catch(() => {});
+    pushToast('success', `Table ${tbl.number} is now Free (Green).`);
+  };
 
   // Bump Table handler
   const handleConfirmBump = async () => {
@@ -3952,7 +3997,7 @@ export const CounterApp: React.FC<{
               <div className="mt-2.5 px-3.5 py-2.5 rounded-[14px] border border-[var(--cpos-g-border)] bg-[var(--cpos-g-soft)] flex items-center justify-between gap-2 flex-wrap">
                 <button
                   type="button"
-                  onClick={() => setPosSheet('order')}
+                  onClick={() => setPosSheet('table_bill')}
                   className="min-w-0 text-left cursor-pointer"
                 >
                   <div className="text-xs font-extrabold text-[var(--cpos-g)]">
@@ -3964,16 +4009,16 @@ export const CounterApp: React.FC<{
                       ? ` + ${formatPkr(cartSubtotal)} new = ${formatPkr(
                           activeAddOnTable.order.totalPkr + cartSubtotal,
                         )}`
-                      : ' · Tap dishes or open tab'}
+                      : ' · Tap dishes to add or View Bill / Free'}
                   </div>
                 </button>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setPosSheet('order')}
+                    onClick={() => setPosSheet('table_bill')}
                     className="px-2.5 py-1.5 rounded-lg bg-[var(--cpos-g)] text-[var(--cpos-ink-dark)] text-[11px] font-extrabold cursor-pointer"
                   >
-                    Open Tab
+                    View Bill / Free
                   </button>
                   <button
                     type="button"
@@ -3984,7 +4029,7 @@ export const CounterApp: React.FC<{
                     }}
                     className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${ui.neutralBtn}`}
                   >
-                    Clear
+                    Unselect
                   </button>
                 </div>
               </div>
@@ -4114,7 +4159,7 @@ export const CounterApp: React.FC<{
         )}
       </main>
 
-      {/* FLOATING MINT-EMERALD "View order" BOTTOM BAR (Matches Counter POS Reference) */}
+      {/* FLOATING MINT-EMERALD "View order / Table Bill" BOTTOM BAR */}
       <AnimatePresence>
         {showFloatingOrderBar && (
           <motion.div
@@ -4126,7 +4171,13 @@ export const CounterApp: React.FC<{
           >
             <button
               type="button"
-              onClick={() => setPosSheet('order')}
+              onClick={() =>
+                setPosSheet(
+                  cartItemCount === 0 && orderType === 'dine_in' && selectedTableObj
+                    ? 'table_bill'
+                    : 'order',
+                )
+              }
               className="w-full h-[64px] rounded-[18px] bg-[var(--cpos-g)] hover:bg-[var(--cpos-g-hover)] text-[var(--cpos-ink-dark)] px-4.5 shadow-[0_16px_36px_rgba(0,0,0,0.55)] border border-white/30 flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] transition"
             >
               <span className="min-w-[34px] h-[34px] px-2.5 rounded-xl bg-[var(--cpos-ink-pill)] text-[var(--cpos-ink-dark)] text-[15px] font-black grid place-items-center tabular-nums">
@@ -4134,13 +4185,16 @@ export const CounterApp: React.FC<{
               </span>
               <span className="text-center leading-tight">
                 <strong className="block text-[15px] font-black">
-                  {cartItemCount > 0 ? 'View order' : `Table ${selectedTableObj?.number || ''} tab`}
+                  {cartItemCount > 0 ? 'View order' : `Table ${selectedTableObj?.number || ''} Bill`}
                 </strong>
                 <small className="block text-[11px] font-bold opacity-80">
-                  tap to review
-                  {orderType === 'dine_in' && selectedTableObj
-                    ? ` · Table ${selectedTableObj.number}`
-                    : ` · ${orderTypeToLabel(orderType)}`}
+                  {cartItemCount > 0
+                    ? `tap to review${
+                        orderType === 'dine_in' && selectedTableObj
+                          ? ` · Table ${selectedTableObj.number}`
+                          : ` · ${orderTypeToLabel(orderType)}`
+                      }`
+                    : 'tap for bill, print, add item & free'}
                 </small>
               </span>
               <strong className="text-[16px] font-black tabular-nums whitespace-nowrap">
@@ -4151,14 +4205,14 @@ export const CounterApp: React.FC<{
         )}
       </AnimatePresence>
 
-      {/* MODAL 1: FULL-SCREEN HORIZONTAL SWIPE ORDERS PIPELINE (TABLE ORDERS EXCLUDED) */}
+      {/* MODAL 1: FULL-SCREEN HORIZONTAL SWIPE ORDERS PIPELINE (ONLINE ORDERS ONLY) */}
       {ordersModalOpen && (
         <div className={`fixed inset-0 z-50 flex flex-col ${ui.modalBg}`}>
           <div className={`flex items-center justify-between gap-2 px-4 py-3.5 border-b ${ui.glass}`}>
             <div>
               <h3 className="text-base font-extrabold">Orders Pipeline</h3>
               <p className={`text-[11px] ${ui.muted}`}>
-                Takeaway &amp; Delivery Orders: New → Preparing → Ready → On Way → COD Collect (Table orders stay in Tables)
+                Online Orders Only: New → Preparing → Ready → On Way → COD Collect (Local POS &amp; Table bills stay in Tables)
               </p>
             </div>
             <button
@@ -4553,6 +4607,8 @@ export const CounterApp: React.FC<{
           void handlePickFloorTable(tbl, existingOrd);
         }}
         onOpenAdvancedTablesModal={() => setTablesModalOpen(true)}
+        onAddItemsToTableFromSheet={handleAddItemsToTableFromSheet}
+        onFreeOrphanTable={handleFreeOrphanTableUnified}
         guestCount={activeGuestsValue}
         onChangeGuestCount={(cnt) => setGuestCount(cnt)}
         serverDraft={seatServerDraft}
@@ -4588,8 +4644,8 @@ export const CounterApp: React.FC<{
             printBothKitchenAndBill: opts.printBothKitchenAndBill,
           })
         }
-        onPrintExistingOrderSlip={async (ord, type) => {
-          await triggerSlipPrint(ord, type, false);
+        onPrintExistingOrderSlip={async (ord, type, duplicate = false) => {
+          await triggerSlipPrint(ord, type, duplicate);
         }}
         onMarkTableServed={handleMarkTableServedUnified}
         onSettleOccupiedTable={handleSettleTableUnified}
@@ -5326,12 +5382,20 @@ export const CounterApp: React.FC<{
             setPosSheet('tables');
           }}
           className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold tracking-wider cursor-pointer transition ${
-            tablesModalOpen || posSheet === 'tables' || posSheet === 'seat'
+            tablesModalOpen ||
+            posSheet === 'tables' ||
+            posSheet === 'table_bill' ||
+            posSheet === 'seat' ||
+            posSheet === 'settle'
               ? 'text-[var(--cpos-g)]'
               : ui.muted
           }`}
         >
-          {(tablesModalOpen || posSheet === 'tables' || posSheet === 'seat') && (
+          {(tablesModalOpen ||
+            posSheet === 'tables' ||
+            posSheet === 'table_bill' ||
+            posSheet === 'seat' ||
+            posSheet === 'settle') && (
             <span className="absolute top-0 inset-x-4 h-[3px] rounded-b-full bg-[var(--cpos-g)]" />
           )}
           <span className="relative">

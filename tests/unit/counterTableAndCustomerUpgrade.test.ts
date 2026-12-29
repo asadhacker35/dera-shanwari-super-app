@@ -255,3 +255,113 @@ test('server mounts authenticated SQL bill print claim/finalize endpoints and Cu
   assert.equal(customerSource.includes('Order Placed · Live Tracker'), true);
   assert.equal(customerSource.includes('sqlFetchPublicOrderTracking'), true);
 });
+
+test('Counter Orders Pipeline strictly shows online orders only while clicking occupied tables opens Table Bill / Free / Print / Add Item', async () => {
+  const {filterOnlineOrdersForCounterPipeline, isOnlinePipelineOrderForCounter} = await import(
+    '../../src/lib/counterOperations.ts'
+  );
+
+  const now = '2026-12-28T10:00:00.000Z';
+  const baseOrder = {
+    status: 'ready',
+    operationalState: 'READY',
+    items: [],
+    subtotalPkr: 1200,
+    discountPkr: 0,
+    taxPkr: 0,
+    deliveryFeePkr: 0,
+    extraChargesPkr: 0,
+    totalPkr: 1200,
+    paidPkr: 0,
+    paymentMethod: 'Cash',
+    paymentStatus: 'unpaid',
+    createdAt: now,
+    updatedAt: now,
+  } as unknown as OrderRecord;
+
+  const onlineWebDelivery = {
+    ...baseOrder,
+    id: 'onl_1',
+    orderNumber: 'WEB-1',
+    channel: 'customer_web',
+    orderSource: 'CUSTOMER_WEBSITE',
+    operationalMode: 'ONLINE_AUTOMATED',
+    orderType: 'delivery',
+  } as OrderRecord;
+
+  const onlineWhatsappTakeaway = {
+    ...baseOrder,
+    id: 'onl_2',
+    orderNumber: 'WA-2',
+    channel: 'whatsapp',
+    orderSource: 'WHATSAPP_ORDER',
+    operationalMode: 'ONLINE_AUTOMATED',
+    orderType: 'takeaway',
+  } as OrderRecord;
+
+  const localPosWalkIn = {
+    ...baseOrder,
+    id: 'loc_1',
+    orderNumber: 'DS-1',
+    channel: 'counter_app',
+    orderSource: 'WALK_IN',
+    operationalMode: 'LOCAL_HUMAN',
+    orderType: 'takeaway',
+  } as OrderRecord;
+
+  const localTableOrder = {
+    ...baseOrder,
+    id: 'tbl_1',
+    orderNumber: 'DS-2',
+    channel: 'counter_app',
+    orderSource: 'DINE_IN',
+    operationalMode: 'LOCAL_HUMAN',
+    orderType: 'dine_in',
+    tableId: 'table_5',
+  } as OrderRecord;
+
+  const qrDineInOrder = {
+    ...baseOrder,
+    id: 'qr_1',
+    orderNumber: 'QR-3',
+    channel: 'qr_dine_in',
+    orderType: 'dine_in',
+    tableId: 'table_2',
+  } as unknown as OrderRecord;
+
+  assert.equal(isOnlinePipelineOrderForCounter(onlineWebDelivery), true);
+  assert.equal(isOnlinePipelineOrderForCounter(onlineWhatsappTakeaway), true);
+  assert.equal(isOnlinePipelineOrderForCounter(localPosWalkIn), false);
+  assert.equal(isOnlinePipelineOrderForCounter(localTableOrder), false);
+  assert.equal(isOnlinePipelineOrderForCounter(qrDineInOrder), false);
+
+  const filtered = filterOnlineOrdersForCounterPipeline([
+    onlineWebDelivery,
+    localPosWalkIn,
+    localTableOrder,
+    onlineWhatsappTakeaway,
+    qrDineInOrder,
+  ]);
+  assert.deepEqual(
+    filtered.map((o) => o.id),
+    ['onl_1', 'onl_2'],
+  );
+
+  const counterSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/CounterApp.tsx'),
+    'utf8',
+  );
+  assert.equal(counterSrc.includes('filterOnlineOrdersForCounterPipeline(effectiveOrders)'), true);
+  assert.equal(counterSrc.includes("setPosSheet('table_bill')"), true);
+
+  const sheetsSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/CounterPosSheets.tsx'),
+    'utf8',
+  );
+  assert.equal(sheetsSrc.includes("view === 'table_bill'"), true);
+  assert.equal(sheetsSrc.includes('Table Order Items'), true);
+  assert.equal(sheetsSrc.includes('ADD ITEM'), true);
+  assert.equal(sheetsSrc.includes('FREE / CLEAR TABLE'), true);
+  assert.equal(sheetsSrc.includes('PRINT BILL'), true);
+  assert.equal(sheetsSrc.includes('Make Green'), true);
+});

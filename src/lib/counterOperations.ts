@@ -1,5 +1,6 @@
 import type {DiningTable, IncompleteReason, OrderRecord} from '../types';
 import {getKarachiDateKey} from './format';
+import {resolveOperationalMode} from './onlineAutomation';
 
 export const RAWBT_WIFI_WS_URL = 'ws://localhost:40213/';
 
@@ -267,6 +268,25 @@ export function getCounterNonTableActiveCount(orders: readonly OrderRecord[]): n
     buckets.on_way.length +
     buckets.cod_unpaid.length
   );
+}
+
+/**
+ * Returns true ONLY for online non-table orders (Customer Website, Online Takeaway,
+ * Customer AI Chatbot, WhatsApp online orders) that belong in the Counter Orders Pipeline.
+ * Local POS walk-in and dining table orders stay out of the Online Orders Pipeline.
+ */
+export function isOnlinePipelineOrderForCounter(order: OrderRecord): boolean {
+  if (isTableOrderForCounter(order)) return false;
+  return resolveOperationalMode(order) === 'ONLINE_AUTOMATED';
+}
+
+/**
+ * Filters orders to ONLY online non-table orders for the Counter Orders Pipeline.
+ */
+export function filterOnlineOrdersForCounterPipeline(
+  orders: readonly OrderRecord[],
+): OrderRecord[] {
+  return orders.filter(isOnlinePipelineOrderForCounter);
 }
 
 function normalizeTableToken(value?: string | null): string {
