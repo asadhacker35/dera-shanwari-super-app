@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <dimen name="ds_pad_screen">16dp</dimen>
-    <dimen name="ds_pad_card">14dp</dimen>
-    <dimen name="ds_gap">12dp</dimen>
-    <dimen name="ds_radius_card">16dp</dimen>
-    <dimen name="ds_radius_btn">12dp</dimen>
-</resources>
