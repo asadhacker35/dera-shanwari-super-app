@@ -116,6 +116,7 @@ public class CounterRepository {
     public NetworkMonitor getNetworkMonitor() { return networkMonitor; }
     public CounterPrefs getPrefs() { return prefs; }
     public CounterDao getDao() { return dao; }
+    public ApiClient getApiClient() { return apiClient; }
 
     // --- Offline-First Order Creation (POS / Dine-In / WhatsApp) ---
     public void createOrderOfflineFirst(
@@ -547,6 +548,286 @@ public class CounterRepository {
         });
     }
 
+    /**
+     * Settles an active Dine-In table with an optional Counter discount before freeing the table.
+     */
+    public void settleAndReleaseTableWithDiscountOfflineFirst(
+            String tableId,
+            String paymentMethod,
+            double discountPkr,
+            OrderActionCallback callback
+    ) {
+        ioExecutor.execute(() -> {
+            try {
+                CounterSessionEntity session = dao.getSessionSync();
+                if (session != null && !session.canReleaseTables) {
+                    postOrderCallback(callback, false, null,
+                            "Permission denied: your account cannot release tables. Ask a Manager or authorized Cashier.");
+                    return;
+                }
+                double safeDiscount = Math.max(0, discountPkr);
+                if (safeDiscount > 0 && session != null && !session.canApplyDiscount) {
+                    postOrderCallback(callback, false, null,
+                            "Permission denied: your account cannot apply discounts.");
+                    return;
+                }
+                DiningTableEntity table = dao.getTableByIdSync(tableId);
+                if (table == null) {
+                    postOrderCallback(callback, false, null, "Table not found.");
+                    return;
+                }
+                CounterOrderEntity order = table.activeOrderId != null ? dao.getOrderByIdSync(table.activeOrderId) : null;
+                double finalPaid = 0;
+                if (order != null) {
+                    order.discountPkr = safeDiscount;
+                    order.totalPkr = Math.max(0, order.subtotalPkr - safeDiscount + order.deliveryFeePkr + order.taxPkr);
+                    finalPaid = order.totalPkr;
+                    dao.upsertOrder(order);
+                }
+                settleAndReleaseTableOfflineFirst(tableId, paymentMethod, finalPaid, callback);
+            } catch (Exception e) {
+                postOrderCallback(callback, false, null, "Settlement failed: " + e.getMessage());
+            }
+        });
+    }
+
+    /**
+     * Marks an order bumped/priority for kitchen attention and syncs the note/flag.
+     */
+    public void bumpOrderOfflineFirst(String orderId, String reason, OrderActionCallback callback) {
+        ioExecutor.execute(() -> {
+            try {
+                CounterOrderEntity order = dao.getOrderByIdSync(orderId);
+                if (order == null) {
+                    postOrderCallback(callback, false, null, "Order not found.");
+                    return;
+                }
+                long now = System.currentTimeMillis();
+                String cleanReason = (reason != null && !reason.trim().isEmpty()) ? reason.trim() : "Priority bump";
+                String tag = "[BUMP: " + cleanReason + "]";
+                order.notes = (order.notes == null || order.notes.trim().isEmpty()) ? tag : (order.notes.trim() + " " + tag);
+                order.syncState = networkMonitor.isOnline() ? "WAITING_SYNC" : "SAVED_LOCAL";
+                order.updatedAtMs = now;
+                dao.upsertOrder(order);
+
+                JSONObject patch = new JSONObject();
+                patch.put("id", order.serverOrderId != null ? order.serverOrderId : order.id);
+                patch.put("notes", order.notes);
+                patch.put("bumped", true);
+                patch.put("bumpReason", cleanReason);
+                patch.put("updatedAt", now);
+
+                PendingOperationEntity op = new PendingOperationEntity();
+                op.operationId = FormatUtils.newUuid();
+                op.idempotencyKey = "bump-" + order.id + "-" + now;
+                op.opType = "UPDATE_STATUS";
+                op.localOrderId = order.id;
+                op.tableId = order.tableId;
+                op.summaryLabel = "Bump " + order.orderNumber + " (" + cleanReason + ")";
+                op.payloadJson = patch.toString();
+                op.syncState = order.syncState;
+                op.createdAtMs = now;
+                op.updatedAtMs = now;
+                dao.upsertPendingOperation(op);
+
+                if (networkMonitor.isOnline()) {
+                    SyncScheduler.enqueueImmediateSync(appContext);
+                }
+                postOrderCallback(callback, true, order, "Bumped " + order.orderNumber + " (" + cleanReason + ").");
+            } catch (Exception e) {
+                postOrderCallback(callback, false, null, "Bump failed: " + e.getMessage());
+            }
+        });
+    }
+
+    /**
+     * Collects COD / Counter payment on an order and marks paymentStatus=paid offline-first.
+     */
+    public void collectOrderPaymentOfflineFirst(
+            String orderId,
+            String paymentMethod,
+            double paidAmountPkr,
+            OrderActionCallback callback
+    ) {
+        ioExecutor.execute(() -> {
+            try {
+                CounterOrderEntity order = dao.getOrderByIdSync(orderId);
+                if (order == null) {
+                    postOrderCallback(callback, false, null, "Order not found.");
+                    return;
+                }
+                long now = System.currentTimeMillis();
+                order.paymentMethod = (paymentMethod != null && !paymentMethod.trim().isEmpty())
+                        ? paymentMethod.trim().toLowerCase(Locale.US) : "cash";
+                order.paymentStatus = "paid";
+                order.paidPkr = Math.max(order.totalPkr, paidAmountPkr);
+                if ("delivered".equalsIgnoreCase(order.status)) {
+                    order.status = "completed";
+                }
+                order.kitchenStage = CounterStateMachine.resolvePipelineStage(order.status, order.paymentMethod, order.paymentStatus);
+                order.syncState = networkMonitor.isOnline() ? "WAITING_SYNC" : "SAVED_LOCAL";
+                order.updatedAtMs = now;
+                dao.upsertOrder(order);
+
+                JSONObject patch = new JSONObject();
+                patch.put("id", order.serverOrderId != null ? order.serverOrderId : order.id);
+                patch.put("status", order.status);
+                patch.put("paymentMethod", order.paymentMethod);
+                patch.put("paymentStatus", "paid");
+                patch.put("paidPkr", order.paidPkr);
+                patch.put("updatedAt", now);
+
+                PendingOperationEntity op = new PendingOperationEntity();
+                op.operationId = FormatUtils.newUuid();
+                op.idempotencyKey = "pay-" + order.id + "-" + now;
+                op.opType = "UPDATE_STATUS";
+                op.localOrderId = order.id;
+                op.tableId = order.tableId;
+                op.summaryLabel = "Payment " + order.orderNumber + " (" + order.paymentMethod.toUpperCase(Locale.US) + ")";
+                op.payloadJson = patch.toString();
+                op.syncState = order.syncState;
+                op.createdAtMs = now;
+                op.updatedAtMs = now;
+                dao.upsertPendingOperation(op);
+
+                if (networkMonitor.isOnline()) {
+                    SyncScheduler.enqueueImmediateSync(appContext);
+                }
+                postOrderCallback(callback, true, order, "Payment collected via " + order.paymentMethod.toUpperCase(Locale.US) + ".");
+            } catch (Exception e) {
+                postOrderCallback(callback, false, null, "Payment update failed: " + e.getMessage());
+            }
+        });
+    }
+
+    /**
+     * Transfers an active dine-in order from one dining table to an available target table.
+     */
+    public void transferTableOfflineFirst(String fromTableId, String toTableId, OrderActionCallback callback) {
+        ioExecutor.execute(() -> {
+            try {
+                if (fromTableId == null || toTableId == null || fromTableId.equals(toTableId)) {
+                    postOrderCallback(callback, false, null, "Select a different target table.");
+                    return;
+                }
+                DiningTableEntity source = dao.getTableByIdSync(fromTableId);
+                DiningTableEntity target = dao.getTableByIdSync(toTableId);
+                if (source == null || target == null) {
+                    postOrderCallback(callback, false, null, "Table not found.");
+                    return;
+                }
+                if (TableStateResolver.TABLE_OCCUPIED.equalsIgnoreCase(target.status) || target.activeOrderId != null) {
+                    postOrderCallback(callback, false, null, "Target table is already occupied.");
+                    return;
+                }
+                CounterOrderEntity order = source.activeOrderId != null ? dao.getOrderByIdSync(source.activeOrderId) : null;
+                long now = System.currentTimeMillis();
+                String targetLabel = TableStateResolver.formatTableDisplayLabel(target.tableNumber, target.label);
+
+                if (order != null) {
+                    order.tableId = target.id;
+                    order.tableLabel = targetLabel;
+                    order.syncState = networkMonitor.isOnline() ? "WAITING_SYNC" : "SAVED_LOCAL";
+                    order.updatedAtMs = now;
+                    dao.upsertOrder(order);
+                }
+
+                target.status = TableStateResolver.TABLE_OCCUPIED;
+                target.activeOrderId = order != null ? order.id : source.activeOrderId;
+                target.guestCount = Math.max(1, source.guestCount);
+                target.serverName = source.serverName;
+                target.occupiedSinceMs = source.occupiedSinceMs > 0 ? source.occupiedSinceMs : now;
+                target.hasLocalPendingChange = true;
+                target.localUpdatedAtMs = now;
+                dao.upsertTable(target);
+
+                source.status = TableStateResolver.TABLE_AVAILABLE;
+                source.activeOrderId = null;
+                source.guestCount = 0;
+                source.occupiedSinceMs = 0;
+                source.hasLocalPendingChange = true;
+                source.localUpdatedAtMs = now;
+                dao.upsertTable(source);
+
+                JSONObject payload = new JSONObject();
+                payload.put("fromTableId", source.id);
+                payload.put("toTableId", target.id);
+                if (order != null) {
+                    payload.put("orderPayload", buildOrderSyncPayload(order));
+                }
+
+                PendingOperationEntity op = new PendingOperationEntity();
+                op.operationId = FormatUtils.newUuid();
+                op.idempotencyKey = "transfer-" + source.id + "-" + target.id + "-" + now;
+                op.opType = "TRANSFER_TABLE";
+                op.localOrderId = order != null ? order.id : null;
+                op.tableId = target.id;
+                op.summaryLabel = "Transfer " + source.label + " -> " + targetLabel;
+                op.payloadJson = payload.toString();
+                op.syncState = networkMonitor.isOnline() ? "WAITING_SYNC" : "SAVED_LOCAL";
+                op.createdAtMs = now;
+                op.updatedAtMs = now;
+                dao.upsertPendingOperation(op);
+
+                if (networkMonitor.isOnline()) {
+                    SyncScheduler.enqueueImmediateSync(appContext);
+                }
+                postOrderCallback(callback, true, order, "Transferred order to " + targetLabel + ".");
+            } catch (Exception e) {
+                postOrderCallback(callback, false, null, "Table transfer failed: " + e.getMessage());
+            }
+        });
+    }
+
+    /**
+     * Marks a free dining table as Reserved or returns a Reserved table to Available.
+     */
+    public void toggleReserveTableOfflineFirst(String tableId, boolean reserve, OrderActionCallback callback) {
+        ioExecutor.execute(() -> {
+            try {
+                DiningTableEntity table = dao.getTableByIdSync(tableId);
+                if (table == null) {
+                    postOrderCallback(callback, false, null, "Table not found.");
+                    return;
+                }
+                if (reserve && (TableStateResolver.TABLE_OCCUPIED.equalsIgnoreCase(table.status) || table.activeOrderId != null)) {
+                    postOrderCallback(callback, false, null, "Occupied tables cannot be reserved.");
+                    return;
+                }
+                long now = System.currentTimeMillis();
+                table.status = reserve ? TableStateResolver.TABLE_RESERVED : TableStateResolver.TABLE_AVAILABLE;
+                table.hasLocalPendingChange = true;
+                table.localUpdatedAtMs = now;
+                dao.upsertTable(table);
+
+                JSONObject payload = new JSONObject();
+                payload.put("tableId", table.id);
+                payload.put("status", table.status);
+
+                PendingOperationEntity op = new PendingOperationEntity();
+                op.operationId = FormatUtils.newUuid();
+                op.idempotencyKey = "reserve-" + table.id + "-" + table.status + "-" + now;
+                op.opType = "RESERVE_TABLE";
+                op.tableId = table.id;
+                op.summaryLabel = (reserve ? "Reserve " : "Unreserve ") + TableStateResolver.formatTableDisplayLabel(table.tableNumber, table.label);
+                op.payloadJson = payload.toString();
+                op.syncState = networkMonitor.isOnline() ? "WAITING_SYNC" : "SAVED_LOCAL";
+                op.createdAtMs = now;
+                op.updatedAtMs = now;
+                dao.upsertPendingOperation(op);
+
+                if (networkMonitor.isOnline()) {
+                    SyncScheduler.enqueueImmediateSync(appContext);
+                }
+                postOrderCallback(callback, true, null,
+                        TableStateResolver.formatTableDisplayLabel(table.tableNumber, table.label)
+                                + (reserve ? " marked Reserved." : " marked Available."));
+            } catch (Exception e) {
+                postOrderCallback(callback, false, null, "Reservation update failed: " + e.getMessage());
+            }
+        });
+    }
+
     // --- WorkManager Sync Processor (Uploads all Pending Operations) ---
     public boolean processPendingOperationsBlocking() {
         if (!networkMonitor.isOnline()) {
@@ -739,12 +1020,34 @@ public class CounterRepository {
                 }
                 return true;
             }
+            case "TRANSFER_TABLE": {
+                if (payload.has("orderPayload")) {
+                    JSONObject orderPayload = payload.optJSONObject("orderPayload");
+                    if (orderPayload != null) {
+                        String oid = orderPayload.optString("id", op.localOrderId);
+                        apiClient.upsertOrder(oid, orderPayload);
+                    }
+                }
+                String fromId = payload.optString("fromTableId", "");
+                String toId = payload.optString("toTableId", "");
+                if (!fromId.isEmpty()) syncTableToFirestoreBlocking(fromId);
+                if (!toId.isEmpty()) syncTableToFirestoreBlocking(toId);
+                return true;
+            }
+            case "RESERVE_TABLE": {
+                String tid = payload.optString("tableId", op.tableId);
+                if (tid != null && !tid.isEmpty()) {
+                    syncTableToFirestoreBlocking(tid);
+                }
+                return true;
+            }
             default:
                 return true;
         }
     }
 
     private void syncTableToFirestoreBlocking(String tableId) throws Exception {
+        if (firestore == null) return;
         DiningTableEntity table = dao.getTableByIdSync(tableId);
         if (table == null) return;
         Map<String, Object> map = new HashMap<>();
@@ -758,6 +1061,7 @@ public class CounterRepository {
     }
 
     private void publishDeviceSyncHeartbeatBlocking(int pendingCount) {
+        if (firestore == null) return;
         try {
             CounterSessionEntity session = dao.getSessionSync();
             Map<String, Object> hb = new HashMap<>();
@@ -804,17 +1108,17 @@ public class CounterRepository {
 
     @SuppressWarnings("unchecked")
     private void syncMenuCategoriesAndItemsBlocking() {
+        if (firestore == null) return;
+        Map<String, String> catNameMap = new HashMap<>();
         try {
             QuerySnapshot catSnap = Tasks.await(firestore.collection("menuCategories").get(), 12, TimeUnit.SECONDS);
             List<MenuCategoryEntity> cats = new ArrayList<>();
-            Map<String, String> catNameMap = new HashMap<>();
             for (DocumentSnapshot doc : catSnap.getDocuments()) {
                 MenuCategoryEntity c = new MenuCategoryEntity();
                 c.id = doc.getId();
                 c.name = doc.getString("name") != null ? doc.getString("name") : doc.getId();
                 c.description = doc.getString("description");
-                Long orderVal = doc.getLong("sortOrder");
-                c.sortOrder = orderVal != null ? orderVal.intValue() : 0;
+                c.sortOrder = readSafeInt(doc, "sortOrder", 0);
                 c.active = !Boolean.FALSE.equals(doc.getBoolean("active"));
                 c.updatedAtMs = System.currentTimeMillis();
                 cats.add(c);
@@ -823,27 +1127,35 @@ public class CounterRepository {
             if (!cats.isEmpty()) {
                 dao.upsertCategories(cats);
             }
+        } catch (Exception ignored) {
+            // Preserve existing Room categories cache and continue syncing menuItems
+        }
 
+        try {
             QuerySnapshot itemSnap = Tasks.await(firestore.collection("menuItems").get(), 15, TimeUnit.SECONDS);
             List<MenuItemEntity> items = new ArrayList<>();
             for (DocumentSnapshot doc : itemSnap.getDocuments()) {
                 MenuItemEntity existing = dao.getMenuItemByIdSync(doc.getId());
                 MenuItemEntity m = new MenuItemEntity();
                 m.id = doc.getId();
-                m.categoryId = doc.getString("categoryId") != null ? doc.getString("categoryId") : doc.getString("category");
-                m.categoryName = catNameMap.containsKey(m.categoryId) ? catNameMap.get(m.categoryId) : (doc.getString("category") != null ? doc.getString("category") : "Menu");
+                String catId = doc.getString("categoryId");
+                String catName = doc.getString("categoryName");
+                if (catName == null || catName.trim().isEmpty()) catName = doc.getString("category");
+                m.categoryId = (catId != null && !catId.trim().isEmpty()) ? catId : (catName != null ? catName : "");
+                m.categoryName = (catName != null && !catName.trim().isEmpty())
+                        ? catName.trim()
+                        : (catNameMap.containsKey(m.categoryId) ? catNameMap.get(m.categoryId) : "Menu");
                 m.name = doc.getString("name") != null ? doc.getString("name") : "Menu Item";
                 m.description = doc.getString("description");
-                Double price = doc.getDouble("price");
-                if (price == null) price = doc.getDouble("pricePkr");
-                m.pricePkr = price != null ? price : 0.0;
+                double price = readSafeDouble(doc, "pricePkr", -1);
+                if (price < 0) price = readSafeDouble(doc, "price", 0.0);
+                m.pricePkr = Math.max(0.0, price);
                 m.department = doc.getString("department") != null ? doc.getString("department") : "kitchen";
                 m.imageUrl = doc.getString("imageUrl") != null ? doc.getString("imageUrl") : doc.getString("image");
                 m.localImagePath = existing != null ? existing.localImagePath : null;
                 m.available = !Boolean.FALSE.equals(doc.getBoolean("available"));
-                Long sort = doc.getLong("sortOrder");
-                m.sortOrder = sort != null ? sort.intValue() : 0;
-                m.variantsJson = extractVariantsJson(doc);
+                m.sortOrder = readSafeInt(doc, "sortOrder", 0);
+                m.variantsJson = extractVariantsJson(doc, m.pricePkr);
                 m.updatedAtMs = System.currentTimeMillis();
                 items.add(m);
             }
@@ -859,37 +1171,55 @@ public class CounterRepository {
     }
 
     @SuppressWarnings("unchecked")
-    private String extractVariantsJson(DocumentSnapshot doc) {
+    private String extractVariantsJson(DocumentSnapshot doc, double basePricePkr) {
         JSONArray arr = new JSONArray();
         try {
             Object variantsObj = doc.get("variants");
             if (variantsObj == null) variantsObj = doc.get("options");
+            if (variantsObj == null) variantsObj = doc.get("modifiers");
             if (variantsObj instanceof List<?>) {
                 for (Object v : (List<?>) variantsObj) {
                     if (v instanceof Map<?, ?>) {
                         Map<String, Object> vm = (Map<String, Object>) v;
+                        String lbl = vm.get("label") != null ? vm.get("label").toString()
+                                : (vm.get("name") != null ? vm.get("name").toString() : "Regular");
                         JSONObject jo = new JSONObject();
-                        jo.put("id", vm.get("id") != null ? vm.get("id").toString() : "");
-                        jo.put("label", vm.get("label") != null ? vm.get("label").toString()
-                                : (vm.get("name") != null ? vm.get("name").toString() : "Regular"));
-                        Object p = vm.get("price") != null ? vm.get("price") : vm.get("pricePkr");
-                        double pv = p instanceof Number ? ((Number) p).doubleValue() : 0;
+                        jo.put("id", vm.get("id") != null ? vm.get("id").toString() : lbl);
+                        jo.put("label", lbl);
+                        Object p = vm.get("pricePkr") != null ? vm.get("pricePkr") : vm.get("price");
+                        double pv = parseSafeDoubleObj(p, -1);
+                        if (pv < 0) {
+                            pv = Math.max(0, basePricePkr + parseSafeDoubleObj(vm.get("priceDeltaPkr"), 0));
+                        }
+                        jo.put("pricePkr", pv);
+                        arr.put(jo);
+                    }
+                }
+            } else if (variantsObj instanceof Map<?, ?>) {
+                for (Map.Entry<?, ?> entry : ((Map<?, ?>) variantsObj).entrySet()) {
+                    if (entry.getKey() == null) continue;
+                    double pv = parseSafeDoubleObj(entry.getValue(), -1);
+                    if (pv >= 0) {
+                        String lbl = String.valueOf(entry.getKey()).trim();
+                        JSONObject jo = new JSONObject();
+                        jo.put("id", lbl.toLowerCase(java.util.Locale.US));
+                        jo.put("label", lbl);
                         jo.put("pricePkr", pv);
                         arr.put(jo);
                     }
                 }
             }
             if (arr.length() == 0) {
-                Double half = doc.getDouble("halfPrice");
-                Double full = doc.getDouble("fullPrice");
-                if (half != null && half > 0) {
+                double half = readSafeDouble(doc, "halfPrice", 0);
+                double full = readSafeDouble(doc, "fullPrice", 0);
+                if (half > 0) {
                     JSONObject h = new JSONObject();
                     h.put("id", "half");
                     h.put("label", "Half");
                     h.put("pricePkr", half);
                     arr.put(h);
                 }
-                if (full != null && full > 0) {
+                if (full > 0) {
                     JSONObject f = new JSONObject();
                     f.put("id", "full");
                     f.put("label", "Full");
@@ -915,6 +1245,7 @@ public class CounterRepository {
     }
 
     private void syncTablesWithConflictCheckBlocking() {
+        if (firestore == null) return;
         try {
             QuerySnapshot snap = Tasks.await(firestore.collection("tables").get(), 12, TimeUnit.SECONDS);
             List<DiningTableEntity> merged = new ArrayList<>();
@@ -922,21 +1253,26 @@ public class CounterRepository {
                 DiningTableEntity local = dao.getTableByIdSync(doc.getId());
                 String remoteStatus = doc.getString("status");
                 String remoteActiveOrderId = doc.getString("activeOrderId");
-                Long remoteUpdated = doc.getLong("updatedAt");
-                long remoteTs = remoteUpdated != null ? remoteUpdated : System.currentTimeMillis();
+                long remoteTs = readSafeMillis(doc, "updatedAt", System.currentTimeMillis());
 
                 DiningTableEntity t = local != null ? local : new DiningTableEntity();
                 t.id = doc.getId();
-                Long num = doc.getLong("number");
-                if (num == null) num = doc.getLong("tableNumber");
-                t.tableNumber = num != null ? num.intValue() : (local != null ? local.tableNumber : 0);
+                int numVal = readSafeInt(doc, "number", -1);
+                if (numVal < 0) numVal = readSafeInt(doc, "tableNumber", -1);
+                if (numVal <= 0) {
+                    String digits = doc.getId().replaceAll("[^0-9]", "");
+                    if (!digits.isEmpty()) {
+                        try { numVal = Integer.parseInt(digits); } catch (Exception ignored) {}
+                    }
+                }
+                t.tableNumber = numVal > 0 ? numVal : (local != null ? local.tableNumber : 0);
                 t.label = doc.getString("label") != null ? doc.getString("label")
                         : (doc.getString("name") != null ? doc.getString("name") : "Table " + t.tableNumber);
                 t.floorId = doc.getString("floorId") != null ? doc.getString("floorId") : "main";
                 t.floorName = doc.getString("floorName") != null ? doc.getString("floorName") : "Main Hall";
-                Long seats = doc.getLong("seats");
-                if (seats == null) seats = doc.getLong("capacity");
-                t.seats = seats != null ? seats.intValue() : 4;
+                int seatsVal = readSafeInt(doc, "seats", -1);
+                if (seatsVal <= 0) seatsVal = readSafeInt(doc, "capacity", 4);
+                t.seats = seatsVal > 0 ? seatsVal : 4;
 
                 if (local != null && local.hasLocalPendingChange) {
                     TableStateResolver.ConflictCheckResult conflict = TableStateResolver.detectTableConflict(
@@ -954,11 +1290,9 @@ public class CounterRepository {
                 } else {
                     t.status = remoteStatus != null ? remoteStatus : TableStateResolver.TABLE_AVAILABLE;
                     t.activeOrderId = remoteActiveOrderId;
-                    Long gc = doc.getLong("guestCount");
-                    t.guestCount = gc != null ? gc.intValue() : 0;
+                    t.guestCount = Math.max(0, readSafeInt(doc, "guestCount", 0));
                     t.serverName = doc.getString("serverName");
-                    Long occ = doc.getLong("occupiedSince");
-                    t.occupiedSinceMs = occ != null ? occ : 0L;
+                    t.occupiedSinceMs = readSafeMillis(doc, "occupiedSince", 0L);
                     t.serverUpdatedAtMs = remoteTs;
                 }
                 merged.add(t);
@@ -972,6 +1306,7 @@ public class CounterRepository {
     }
 
     private void syncRidersBlocking() {
+        if (firestore == null) return;
         try {
             QuerySnapshot snap = Tasks.await(firestore.collection("riders").get(), 10, TimeUnit.SECONDS);
             List<RiderSummaryEntity> riders = new ArrayList<>();
@@ -984,8 +1319,7 @@ public class CounterRepository {
                 r.vehicleType = doc.getString("vehicleType");
                 r.active = !Boolean.FALSE.equals(doc.getBoolean("active"));
                 r.online = Boolean.TRUE.equals(doc.getBoolean("online")) || Boolean.TRUE.equals(doc.getBoolean("available"));
-                Long activeCount = doc.getLong("activeDeliveryCount");
-                r.activeDeliveryCount = activeCount != null ? activeCount.intValue() : 0;
+                r.activeDeliveryCount = Math.max(0, readSafeInt(doc, "activeDeliveryCount", 0));
                 r.updatedAtMs = System.currentTimeMillis();
                 riders.add(r);
             }
@@ -996,17 +1330,84 @@ public class CounterRepository {
     }
 
     private void syncOperationalSettingsBlocking() {
+        if (firestore == null) return;
         try {
-            DocumentSnapshot doc = Tasks.await(firestore.collection("publicSettings").document("restaurant").get(), 8, TimeUnit.SECONDS);
+            DocumentSnapshot doc = Tasks.await(firestore.collection("publicSettings").document("default").get(), 8, TimeUnit.SECONDS);
+            if (doc == null || !doc.exists()) {
+                doc = Tasks.await(firestore.collection("publicSettings").document("restaurant").get(), 8, TimeUnit.SECONDS);
+            }
             if (doc != null && doc.exists()) {
                 saveSetting("restaurantName", doc.getString("name"));
                 saveSetting("restaurantPhone", doc.getString("phone"));
                 saveSetting("restaurantAddress", doc.getString("address"));
                 saveSetting("receiptFooter", doc.getString("receiptFooter"));
-                Double fee = doc.getDouble("deliveryFee");
-                if (fee != null) prefs.setDefaultDeliveryFeePkr(fee);
+                double fee = readSafeDouble(doc, "defaultDeliveryFeePkr", -1);
+                if (fee < 0) fee = readSafeDouble(doc, "deliveryFee", -1);
+                if (fee >= 0) prefs.setDefaultDeliveryFeePkr(fee);
             }
         } catch (Exception ignored) {}
+    }
+
+    private static int readSafeInt(DocumentSnapshot doc, String field, int fallback) {
+        Object val = doc.get(field);
+        if (val instanceof Number) return ((Number) val).intValue();
+        if (val instanceof String) {
+            String s = ((String) val).trim();
+            if (!s.isEmpty()) {
+                try {
+                    return (int) Math.round(Double.parseDouble(s));
+                } catch (Exception ignored) {
+                    String digits = s.replaceAll("[^0-9]", "");
+                    if (!digits.isEmpty()) {
+                        try { return Integer.parseInt(digits); } catch (Exception ignored2) {}
+                    }
+                }
+            }
+        }
+        return fallback;
+    }
+
+    private static double readSafeDouble(DocumentSnapshot doc, String field, double fallback) {
+        return parseSafeDoubleObj(doc.get(field), fallback);
+    }
+
+    private static double parseSafeDoubleObj(Object val, double fallback) {
+        if (val instanceof Number) return ((Number) val).doubleValue();
+        if (val instanceof String) {
+            String s = ((String) val).trim();
+            if (!s.isEmpty()) {
+                try { return Double.parseDouble(s); } catch (Exception ignored) {}
+            }
+        }
+        return fallback;
+    }
+
+    private static long readSafeMillis(DocumentSnapshot doc, String field, long fallback) {
+        Object val = doc.get(field);
+        if (val instanceof Number) return ((Number) val).longValue();
+        if (val instanceof com.google.firebase.Timestamp) {
+            return ((com.google.firebase.Timestamp) val).toDate().getTime();
+        }
+        if (val instanceof String) {
+            String s = ((String) val).trim();
+            if (s.isEmpty()) return fallback;
+            try { return Long.parseLong(s); } catch (Exception ignored) {}
+            String[] patterns = {
+                    "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+                    "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                    "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+                    "yyyy-MM-dd'T'HH:mm:ssXXX"
+            };
+            for (String p : patterns) {
+                try {
+                    java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat(p, java.util.Locale.US);
+                    sdf.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+                    java.util.Date parsed = sdf.parse(s);
+                    if (parsed != null) return parsed.getTime();
+                } catch (Exception ignored) {}
+            }
+        }
+        return fallback;
     }
 
     private void saveSetting(String key, String value) {

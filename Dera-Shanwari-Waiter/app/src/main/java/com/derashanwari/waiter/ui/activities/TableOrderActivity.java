@@ -62,12 +62,12 @@ public class TableOrderActivity extends AppCompatActivity {
     private WaiterSessionEntity currentSession;
 
     private TextView tvTableTitle, tvTableOrderMeta, tvOrderSyncBadge, tvTableConflictBanner;
-    private TextView tvGuestCount, tvOrderSubtotal, tvEmptyCartHint;
+    private TextView tvGuestCount, tvOrderSubtotal, tvEmptyCartHint, tvEmptyMenuHint;
     private Spinner spinnerSpice;
     private EditText etOrderNotes, etMenuSearch;
     private ChipGroup chipGroupCategories;
-    private LinearLayout layoutActiveOrderActions;
-    private MaterialButton btnMarkServed, btnBumpKitchen, btnPrintTableBill, btnSaveOnly, btnSaveAndPrintKot;
+    private LinearLayout layoutActiveOrderActions, layoutEmptyMenu;
+    private MaterialButton btnMarkServed, btnBumpKitchen, btnPrintTableBill, btnSaveOnly, btnSaveAndPrintKot, btnRefreshMenu;
 
     private OrderLineAdapter orderLineAdapter;
     private MenuGridAdapter menuGridAdapter;
@@ -75,8 +75,10 @@ public class TableOrderActivity extends AppCompatActivity {
     private final List<OrderLineAdapter.OrderLineItem> orderLines = new ArrayList<>();
     private final List<MenuItemEntity> allMenuItems = new ArrayList<>();
     private String selectedCategoryId = "ALL";
+    private String selectedCategoryName = "";
     private String searchQuery = "";
     private int guestCount = 2;
+    private boolean autoMenuSyncRequested = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -105,16 +107,19 @@ public class TableOrderActivity extends AppCompatActivity {
         tvGuestCount = findViewById(R.id.tvGuestCount);
         tvOrderSubtotal = findViewById(R.id.tvOrderSubtotal);
         tvEmptyCartHint = findViewById(R.id.tvEmptyCartHint);
+        tvEmptyMenuHint = findViewById(R.id.tvEmptyMenuHint);
         spinnerSpice = findViewById(R.id.spinnerSpice);
         etOrderNotes = findViewById(R.id.etOrderNotes);
         etMenuSearch = findViewById(R.id.etMenuSearch);
         chipGroupCategories = findViewById(R.id.chipGroupCategories);
         layoutActiveOrderActions = findViewById(R.id.layoutActiveOrderActions);
+        layoutEmptyMenu = findViewById(R.id.layoutEmptyMenu);
         btnMarkServed = findViewById(R.id.btnMarkServed);
         btnBumpKitchen = findViewById(R.id.btnBumpKitchen);
         btnPrintTableBill = findViewById(R.id.btnPrintTableBill);
         btnSaveOnly = findViewById(R.id.btnSaveOnly);
         btnSaveAndPrintKot = findViewById(R.id.btnSaveAndPrintKot);
+        btnRefreshMenu = findViewById(R.id.btnRefreshMenu);
 
         ArrayAdapter<String> spiceAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, SPICE_LEVELS);
         spiceAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
@@ -234,6 +239,18 @@ public class TableOrderActivity extends AppCompatActivity {
             repository.printOrderTicketOrBill(currentOrder, EscPosFormatter.DOC_TABLE_BILL, false,
                     (dispatched, status, msg, job) -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show());
         });
+
+        btnRefreshMenu.setOnClickListener(v -> {
+            selectedCategoryId = "ALL";
+            selectedCategoryName = "";
+            searchQuery = "";
+            if (etMenuSearch.getText() != null && etMenuSearch.getText().length() > 0) {
+                etMenuSearch.setText("");
+            }
+            Toast.makeText(this, "Syncing latest menu...", Toast.LENGTH_SHORT).show();
+            repository.triggerSilentSync();
+            applyMenuFilter();
+        });
     }
 
     private void loadTableData() {
@@ -308,6 +325,10 @@ public class TableOrderActivity extends AppCompatActivity {
         repository.observeMenuItems().observe(this, items -> {
             allMenuItems.clear();
             if (items != null) allMenuItems.addAll(items);
+            if (allMenuItems.isEmpty() && !autoMenuSyncRequested) {
+                autoMenuSyncRequested = true;
+                repository.triggerSilentSync();
+            }
             applyMenuFilter();
         });
     }
@@ -319,6 +340,7 @@ public class TableOrderActivity extends AppCompatActivity {
         chip.setChecked(checked);
         chip.setOnClickListener(v -> {
             selectedCategoryId = catId;
+            selectedCategoryName = "ALL".equals(catId) ? "" : label;
             for (int i = 0; i < chipGroupCategories.getChildCount(); i++) {
                 View child = chipGroupCategories.getChildAt(i);
                 if (child instanceof Chip) {
@@ -333,7 +355,10 @@ public class TableOrderActivity extends AppCompatActivity {
     private void applyMenuFilter() {
         List<MenuItemEntity> filtered = new ArrayList<>();
         for (MenuItemEntity m : allMenuItems) {
-            boolean catMatch = "ALL".equals(selectedCategoryId) || selectedCategoryId.equals(m.categoryId);
+            boolean catMatch = "ALL".equals(selectedCategoryId)
+                    || (m.categoryId != null && selectedCategoryId.equalsIgnoreCase(m.categoryId))
+                    || (!selectedCategoryName.isEmpty() && m.categoryName != null
+                    && selectedCategoryName.equalsIgnoreCase(m.categoryName.trim()));
             boolean qMatch = searchQuery.isEmpty()
                     || (m.name != null && m.name.toLowerCase(Locale.US).contains(searchQuery))
                     || (m.categoryName != null && m.categoryName.toLowerCase(Locale.US).contains(searchQuery));
@@ -342,6 +367,18 @@ public class TableOrderActivity extends AppCompatActivity {
             }
         }
         menuGridAdapter.submitList(filtered);
+        if (layoutEmptyMenu != null) {
+            if (filtered.isEmpty()) {
+                layoutEmptyMenu.setVisibility(View.VISIBLE);
+                if (tvEmptyMenuHint != null) {
+                    tvEmptyMenuHint.setText(allMenuItems.isEmpty()
+                            ? "Menu not cached yet. Tap Sync Menu Now to load dishes."
+                            : "No dishes match this category or search.");
+                }
+            } else {
+                layoutEmptyMenu.setVisibility(View.GONE);
+            }
+        }
     }
 
     private void handleMenuItemTap(MenuItemEntity item) {

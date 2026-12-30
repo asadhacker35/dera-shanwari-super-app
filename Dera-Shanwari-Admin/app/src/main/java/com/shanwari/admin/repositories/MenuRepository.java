@@ -82,11 +82,32 @@ public class MenuRepository {
         map.put("imageUrl", item.imageUrl);
         map.put("pricePkr", item.pricePkr);
         map.put("available", item.available);
-        Map<String, Object> variants = new HashMap<>();
-        if (item.halfPricePkr > 0) variants.put("Half", item.halfPricePkr);
-        if (item.fullPricePkr > 0) variants.put("Full", item.fullPricePkr);
-        if (item.kgPricePkr > 0) variants.put("KG", item.kgPricePkr);
-        if (!variants.isEmpty()) map.put("variants", variants);
+        List<Map<String, Object>> variantsList = new ArrayList<>();
+        if (item.halfPricePkr > 0) {
+            Map<String, Object> halfV = new HashMap<>();
+            halfV.put("id", "half");
+            halfV.put("name", "Half");
+            halfV.put("label", "Half");
+            halfV.put("pricePkr", item.halfPricePkr);
+            variantsList.add(halfV);
+        }
+        if (item.fullPricePkr > 0) {
+            Map<String, Object> fullV = new HashMap<>();
+            fullV.put("id", "full");
+            fullV.put("name", "Full");
+            fullV.put("label", "Full");
+            fullV.put("pricePkr", item.fullPricePkr);
+            variantsList.add(fullV);
+        }
+        if (item.kgPricePkr > 0) {
+            Map<String, Object> kgV = new HashMap<>();
+            kgV.put("id", "kg");
+            kgV.put("name", "1 KG");
+            kgV.put("label", "1 KG");
+            kgV.put("pricePkr", item.kgPricePkr);
+            variantsList.add(kgV);
+        }
+        if (!variantsList.isEmpty()) map.put("variants", variantsList);
         map.put("updatedAt", String.valueOf(System.currentTimeMillis()));
 
         db.collection("menuItems").document(docId)
@@ -115,9 +136,8 @@ public class MenuRepository {
         m.department = d.getString("department") != null ? d.getString("department") : "Pakistani Food";
         m.description = d.getString("description") != null ? d.getString("description") : "";
         m.imageUrl = d.getString("imageUrl") != null ? d.getString("imageUrl") : "";
-        Double price = d.getDouble("pricePkr");
-        if (price == null) price = d.getDouble("price");
-        m.pricePkr = price != null ? price : 0;
+        Object priceObj = d.get("pricePkr") != null ? d.get("pricePkr") : d.get("price");
+        m.pricePkr = priceObj instanceof Number ? ((Number) priceObj).doubleValue() : 0;
         Boolean avail = d.getBoolean("available");
         m.available = avail == null || avail;
         Object vObj = d.get("variants");
@@ -131,6 +151,23 @@ public class MenuRepository {
                     if (k.contains("half")) m.halfPricePkr = val;
                     else if (k.contains("full")) m.fullPricePkr = val;
                     else if (k.contains("kg")) m.kgPricePkr = val;
+                }
+            }
+        } else if (vObj instanceof List) {
+            for (Object entry : (List<?>) vObj) {
+                if (entry instanceof Map) {
+                    Map<?, ?> vm = (Map<?, ?>) entry;
+                    Object lblObj = vm.get("name") != null ? vm.get("name") : vm.get("label");
+                    Object prObj = vm.get("pricePkr") != null ? vm.get("pricePkr") : vm.get("price");
+                    if (lblObj != null && prObj instanceof Number) {
+                        String key = String.valueOf(lblObj);
+                        double val = ((Number) prObj).doubleValue();
+                        m.variants.put(key, val);
+                        String k = key.toLowerCase();
+                        if (k.contains("half")) m.halfPricePkr = val;
+                        else if (k.contains("full")) m.fullPricePkr = val;
+                        else if (k.contains("kg")) m.kgPricePkr = val;
+                    }
                 }
             }
         }

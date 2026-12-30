@@ -112,6 +112,26 @@ public class ApiClient {
         }
     }
 
+    public ApiResult sendPortalAiChat(
+            String portal,
+            String message,
+            String language,
+            JSONArray history,
+            JSONObject context
+    ) {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("portal", portal != null ? portal : "counter");
+            body.put("message", message != null ? message : "");
+            body.put("language", language != null ? language : "en");
+            if (history != null) body.put("history", history);
+            if (context != null) body.put("context", context);
+            return executeRequest("POST", "/api/ai/portal-chat", body);
+        } catch (Exception e) {
+            return new ApiResult(false, 0, null, null, e.getMessage(), false);
+        }
+    }
+
     public ApiResult executeRequest(String method, String path, JSONObject body) {
         String idToken = fetchIdTokenBlocking();
         Request.Builder rb = new Request.Builder()

@@ -598,18 +598,19 @@ public class WaiterRepository {
 
     private void pullCategoriesAndMenuBlocking() {
         if (firestore == null) return;
+        long now = System.currentTimeMillis();
+        Map<String, String> catNames = new HashMap<>();
+
+        // 1. Fetch menuCategories (matches firestore.rules /menuCategories; isolated so errors never block menuItems)
         try {
-            QuerySnapshot catSnap = Tasks.await(firestore.collection("categories").get(), 12, TimeUnit.SECONDS);
+            QuerySnapshot catSnap = Tasks.await(firestore.collection("menuCategories").get(), 12, TimeUnit.SECONDS);
             List<MenuCategoryEntity> cats = new ArrayList<>();
-            Map<String, String> catNames = new HashMap<>();
-            long now = System.currentTimeMillis();
             for (QueryDocumentSnapshot doc : catSnap) {
                 MenuCategoryEntity c = new MenuCategoryEntity();
                 c.id = doc.getId();
                 c.name = safeString(doc.getString("name"), doc.getId());
                 c.description = safeString(doc.getString("description"), "");
-                Long ord = doc.getLong("sortOrder");
-                c.sortOrder = ord != null ? ord.intValue() : 0;
+                c.sortOrder = readInt(doc, "sortOrder", 0);
                 Boolean act = doc.getBoolean("active");
                 c.active = act == null || act;
                 c.updatedAtMs = now;
@@ -617,7 +618,13 @@ public class WaiterRepository {
                 catNames.put(c.id, c.name);
             }
             if (!cats.isEmpty()) dao.upsertCategories(cats);
+        } catch (Exception e) {
+            recordHistory("MENU_SYNC", "Categories sync failed", "ERROR",
+                    e.getMessage() != null ? e.getMessage() : "Unable to fetch menuCategories");
+        }
 
+        // 2. Fetch menuItems independently so dishes always load even if categories had a transient issue
+        try {
             QuerySnapshot itemSnap = Tasks.await(firestore.collection("menuItems").get(), 15, TimeUnit.SECONDS);
             List<MenuItemEntity> items = new ArrayList<>();
             for (QueryDocumentSnapshot doc : itemSnap) {
@@ -625,21 +632,28 @@ public class WaiterRepository {
                 MenuItemEntity m = new MenuItemEntity();
                 m.id = doc.getId();
                 m.categoryId = safeString(doc.getString("categoryId"), "");
-                m.categoryName = safeString(doc.getString("category"), catNames.getOrDefault(m.categoryId, "Menu"));
+                String rawCatName = safeString(doc.getString("categoryName"),
+                        safeString(doc.getString("category"),
+                                safeString(doc.getString("primaryCategory"), "")));
+                m.categoryName = !rawCatName.isEmpty()
+                        ? rawCatName
+                        : catNames.getOrDefault(m.categoryId, "Menu");
+                if (m.categoryId.isEmpty() && !m.categoryName.isEmpty()) {
+                    m.categoryId = m.categoryName;
+                }
                 m.name = safeString(doc.getString("name"), "Dish");
                 m.description = safeString(doc.getString("description"), "");
-                Double price = doc.getDouble("pricePkr");
-                if (price == null) price = doc.getDouble("price");
-                m.pricePkr = price != null ? price : 0;
-                m.variantsJson = extractVariantsJson(doc);
+                double pricePkr = readDouble(doc, "pricePkr", -1);
+                if (pricePkr < 0) pricePkr = readDouble(doc, "price", 0);
+                m.pricePkr = Math.max(0, pricePkr);
+                m.variantsJson = extractVariantsJson(doc, m.pricePkr);
                 m.department = safeString(doc.getString("department"), "kitchen");
                 m.imageUrl = safeString(doc.getString("imageUrl"), safeString(doc.getString("image"), ""));
                 m.localImagePath = prev != null ? prev.localImagePath : null;
                 Boolean avail = doc.getBoolean("available");
                 Boolean inStock = doc.getBoolean("inStock");
                 m.available = (avail == null || avail) && (inStock == null || inStock);
-                Long ord = doc.getLong("sortOrder");
-                m.sortOrder = ord != null ? ord.intValue() : 0;
+                m.sortOrder = readInt(doc, "sortOrder", 0);
                 m.updatedAtMs = now;
                 items.add(m);
             }
@@ -657,7 +671,9 @@ public class WaiterRepository {
                     }
                 });
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            recordHistory("MENU_SYNC", "Menu items sync failed", "ERROR",
+                    e.getMessage() != null ? e.getMessage() : "Unable to fetch menuItems");
         }
     }
 
@@ -671,15 +687,15 @@ public class WaiterRepository {
                 DiningTableEntity local = dao.getTableByIdSync(doc.getId());
                 DiningTableEntity t = new DiningTableEntity();
                 t.id = doc.getId();
-                Long num = doc.getLong("tableNumber");
-                if (num == null) num = doc.getLong("number");
-                t.tableNumber = num != null ? num.intValue() : parseLeadingInt(doc.getId());
+                int numVal = readInt(doc, "tableNumber", -1);
+                if (numVal < 0) numVal = readInt(doc, "number", -1);
+                t.tableNumber = numVal > 0 ? numVal : parseLeadingInt(doc.getId());
                 t.label = safeString(doc.getString("label"), safeString(doc.getString("name"), "Table " + t.tableNumber));
                 t.floorId = safeString(doc.getString("floorId"), "main");
                 t.floorName = safeString(doc.getString("floorName"), safeString(doc.getString("section"), "Main Hall"));
-                Long seats = doc.getLong("seats");
-                if (seats == null) seats = doc.getLong("capacity");
-                t.seats = seats != null ? seats.intValue() : 4;
+                int seatsVal = readInt(doc, "seats", -1);
+                if (seatsVal <= 0) seatsVal = readInt(doc, "capacity", 4);
+                t.seats = seatsVal > 0 ? seatsVal : 4;
                 String remoteStatus = safeString(doc.getString("status"), WaiterTableResolver.TABLE_FREE).toLowerCase(Locale.US);
                 String remoteActiveOrder = safeString(doc.getString("activeOrderId"), "");
                 long remoteUpdated = readMillis(doc, "updatedAt");
@@ -702,8 +718,7 @@ public class WaiterRepository {
                 } else {
                     t.status = remoteStatus;
                     t.activeOrderId = remoteActiveOrder;
-                    Long gc = doc.getLong("guestCount");
-                    t.guestCount = gc != null ? gc.intValue() : 0;
+                    t.guestCount = Math.max(0, readInt(doc, "guestCount", 0));
                     t.serverName = safeString(doc.getString("serverName"), "");
                     t.assignedWaiterEmail = safeString(doc.getString("assignedWaiterEmail"), "");
                     t.occupiedSinceMs = readMillis(doc, "occupiedSince");
@@ -716,7 +731,9 @@ public class WaiterRepository {
                 merged.add(t);
             }
             if (!merged.isEmpty()) dao.upsertTables(merged);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            recordHistory("TABLE_SYNC", "Tables sync failed", "ERROR",
+                    e.getMessage() != null ? e.getMessage() : "Unable to fetch tables");
         }
     }
 
@@ -855,22 +872,66 @@ public class WaiterRepository {
         dao.trimSyncHistory();
     }
 
-    private static String extractVariantsJson(QueryDocumentSnapshot doc) {
+    private static String extractVariantsJson(QueryDocumentSnapshot doc, double basePricePkr) {
         try {
+            JSONArray arr = new JSONArray();
             Object raw = doc.get("variants");
             if (raw == null) raw = doc.get("sizes");
-            if (!(raw instanceof List)) return "[]";
-            JSONArray arr = new JSONArray();
-            for (Object o : (List<?>) raw) {
-                if (o instanceof Map) {
-                    Map<?, ?> m = (Map<?, ?>) o;
-                    JSONObject obj = new JSONObject();
-                    obj.put("id", String.valueOf(m.containsKey("id") ? m.get("id") : m.get("label")));
-                    obj.put("label", String.valueOf(m.containsKey("label") ? m.get("label") : m.get("name")));
-                    Object pr = m.containsKey("pricePkr") ? m.get("pricePkr") : m.get("price");
-                    double pVal = pr instanceof Number ? ((Number) pr).doubleValue() : 0;
-                    obj.put("pricePkr", pVal);
-                    arr.put(obj);
+            if (raw == null) raw = doc.get("options");
+            if (raw == null) raw = doc.get("modifiers");
+
+            if (raw instanceof List) {
+                for (Object o : (List<?>) raw) {
+                    if (o instanceof Map) {
+                        Map<?, ?> m = (Map<?, ?>) o;
+                        Object lblObj = m.containsKey("label") ? m.get("label") : m.get("name");
+                        String lbl = lblObj != null ? String.valueOf(lblObj).trim() : "";
+                        if (lbl.isEmpty() || "null".equalsIgnoreCase(lbl)) continue;
+                        Object idObj = m.containsKey("id") && m.get("id") != null ? m.get("id") : lbl;
+                        double pVal = parseNumberObj(m.containsKey("pricePkr") ? m.get("pricePkr") : m.get("price"), -1);
+                        if (pVal < 0) {
+                            double delta = parseNumberObj(m.get("priceDeltaPkr"), 0);
+                            pVal = Math.max(0, basePricePkr + delta);
+                        }
+                        JSONObject obj = new JSONObject();
+                        obj.put("id", String.valueOf(idObj));
+                        obj.put("label", lbl);
+                        obj.put("pricePkr", pVal);
+                        arr.put(obj);
+                    }
+                }
+            } else if (raw instanceof Map) {
+                // Admin Android app may persist variants as Map<String, Number> e.g. {"Half": 1200, "Full": 2200}
+                for (Map.Entry<?, ?> entry : ((Map<?, ?>) raw).entrySet()) {
+                    if (entry.getKey() == null) continue;
+                    String lbl = String.valueOf(entry.getKey()).trim();
+                    double pVal = parseNumberObj(entry.getValue(), -1);
+                    if (!lbl.isEmpty() && pVal >= 0) {
+                        JSONObject obj = new JSONObject();
+                        obj.put("id", lbl.toLowerCase(Locale.US));
+                        obj.put("label", lbl);
+                        obj.put("pricePkr", pVal);
+                        arr.put(obj);
+                    }
+                }
+            }
+
+            if (arr.length() == 0) {
+                double half = readDouble(doc, "halfPrice", 0);
+                double full = readDouble(doc, "fullPrice", 0);
+                if (half > 0) {
+                    JSONObject h = new JSONObject();
+                    h.put("id", "half");
+                    h.put("label", "Half");
+                    h.put("pricePkr", half);
+                    arr.put(h);
+                }
+                if (full > 0) {
+                    JSONObject f = new JSONObject();
+                    f.put("id", "full");
+                    f.put("label", "Full");
+                    f.put("pricePkr", full);
+                    arr.put(f);
                 }
             }
             return arr.toString();
@@ -883,11 +944,69 @@ public class WaiterRepository {
         return (v != null && !v.trim().isEmpty()) ? v.trim() : fallback;
     }
 
+    private static int readInt(DocumentSnapshot doc, String field, int fallback) {
+        Object val = doc.get(field);
+        if (val instanceof Number) return ((Number) val).intValue();
+        if (val instanceof String) {
+            String s = ((String) val).trim();
+            if (!s.isEmpty()) {
+                try {
+                    return (int) Math.round(Double.parseDouble(s));
+                } catch (Exception ignored) {
+                    int parsed = parseLeadingInt(s);
+                    if (parsed > 0) return parsed;
+                }
+            }
+        }
+        return fallback;
+    }
+
+    private static double readDouble(DocumentSnapshot doc, String field, double fallback) {
+        return parseNumberObj(doc.get(field), fallback);
+    }
+
+    private static double parseNumberObj(Object val, double fallback) {
+        if (val instanceof Number) return ((Number) val).doubleValue();
+        if (val instanceof String) {
+            String s = ((String) val).trim();
+            if (!s.isEmpty()) {
+                try {
+                    return Double.parseDouble(s);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return fallback;
+    }
+
     private static long readMillis(DocumentSnapshot doc, String field) {
         Object val = doc.get(field);
         if (val instanceof Number) return ((Number) val).longValue();
         if (val instanceof com.google.firebase.Timestamp) {
             return ((com.google.firebase.Timestamp) val).toDate().getTime();
+        }
+        if (val instanceof String) {
+            String s = ((String) val).trim();
+            if (s.isEmpty()) return 0L;
+            try {
+                return Long.parseLong(s);
+            } catch (Exception ignored) {
+            }
+            String[] patterns = {
+                    "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+                    "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                    "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+                    "yyyy-MM-dd'T'HH:mm:ssXXX"
+            };
+            for (String p : patterns) {
+                try {
+                    java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat(p, Locale.US);
+                    sdf.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+                    java.util.Date parsed = sdf.parse(s);
+                    if (parsed != null) return parsed.getTime();
+                } catch (Exception ignored) {
+                }
+            }
         }
         return 0L;
     }

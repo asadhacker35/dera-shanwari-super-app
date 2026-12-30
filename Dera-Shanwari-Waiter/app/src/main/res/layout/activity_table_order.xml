@@ -77,8 +77,8 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
-    <!-- Scrollable Order + Menu Workspace -->
-    <ScrollView
+    <!-- Scrollable Order + Menu Workspace (NestedScrollView ensures RecyclerView menu grid measures every row) -->
+    <androidx.core.widget.NestedScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
@@ -307,6 +307,37 @@
                     android:layout_height="wrap_content" />
             </HorizontalScrollView>
 
+            <LinearLayout
+                android:id="@+id/layoutEmptyMenu"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_card_rounded"
+                android:gravity="center"
+                android:orientation="vertical"
+                android:padding="16dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tvEmptyMenuHint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:text="Menu is syncing or no matching dishes found."
+                    android:textColor="@color/text_secondary"
+                    android:textSize="13sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnRefreshMenu"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="8dp"
+                    android:text="Sync Menu Now"
+                    android:textAllCaps="false"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/rvMenuGrid"
                 android:layout_width="match_parent"
@@ -314,7 +345,7 @@
                 android:layout_marginTop="8dp"
                 android:nestedScrollingEnabled="false" />
         </LinearLayout>
-    </ScrollView>
+    </androidx.core.widget.NestedScrollView>
 
     <!-- Bottom Sticky Primary Action Bar -->
     <LinearLayout

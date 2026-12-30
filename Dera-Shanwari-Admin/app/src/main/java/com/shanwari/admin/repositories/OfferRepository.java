@@ -35,9 +35,10 @@ public class OfferRepository {
                         o.description = d.getString("description") != null ? d.getString("description") : "";
                         o.bannerUrl = d.getString("bannerUrl") != null ? d.getString("bannerUrl") : "";
                         o.discountType = d.getString("discountType") != null ? d.getString("discountType") : "percent";
-                        Double val = d.getDouble("discountValue");
-                        o.discountValue = val != null ? val : 0;
-                        Boolean act = d.getBoolean("active");
+                        Object valObj = d.get("discountedPricePkr") != null ? d.get("discountedPricePkr") : d.get("discountValue");
+                        o.discountValue = valObj instanceof Number ? ((Number) valObj).doubleValue() : 0;
+                        Boolean act = d.getBoolean("published");
+                        if (act == null) act = d.getBoolean("active");
                         o.active = act == null || act;
                         o.validFrom = d.getString("validFrom") != null ? d.getString("validFrom") : "";
                         o.validUntil = d.getString("validUntil") != null ? d.getString("validUntil") : "";
@@ -61,7 +62,10 @@ public class OfferRepository {
         map.put("bannerUrl", offer.bannerUrl);
         map.put("discountType", offer.discountType);
         map.put("discountValue", offer.discountValue);
+        map.put("discountedPricePkr", Math.max(0, offer.discountValue));
         map.put("active", offer.active);
+        map.put("published", offer.active);
+        map.put("available", offer.active);
         map.put("validUntil", offer.validUntil);
         db.collection("dailyOffers").document(docId)
                 .set(map, SetOptions.merge())

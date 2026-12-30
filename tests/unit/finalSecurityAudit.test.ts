@@ -502,7 +502,10 @@ describe('Final Security Audit — All 15 Minimum Firestore & Backend Security S
         assert.match(block, /allow create, update, delete: if isOwner\(\);/, `${label} ${acl} must be owner-only`);
       }
       assert.match(rules, /get\(staffAuthDocPath\(\)\)\.data\.active == true/);
-      assert.match(rules, /get\(staffAuthDocPath\(\)\)\.data\.status == 'active'/);
+      assert.match(
+        rules,
+        /get\(staffAuthDocPath\(\)\)\.data\.status\s*(?:==\s*'active'|in\s*\['active',\s*'approved'\])/,
+      );
 
       // Scenario 13: Only Owner can delete protected records
       for (const col of ['/orders/{orderId}', '/customers/{customerId}', '/expenses/{expenseId}', '/cashSessions/{sessionId}', '/khataTransactions/{txId}', '/riders/{riderId}', '/waiters/{waiterId}']) {

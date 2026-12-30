@@ -109,6 +109,8 @@ public class DashboardFragment extends Fragment {
         view.findViewById(R.id.btnQuickWhatsApp).setOnClickListener(v -> navigate("whatsapp"));
         view.findViewById(R.id.btnQuickTables).setOnClickListener(v -> navigate("tables"));
         view.findViewById(R.id.btnQuickSyncLog).setOnClickListener(v -> navigate("sync"));
+        view.findViewById(R.id.btnQuickOffers).setOnClickListener(v -> navigate("offers"));
+        view.findViewById(R.id.btnQuickAiChat).setOnClickListener(v -> navigate("ai_chat"));
 
         swipe.setOnRefreshListener(() -> repo.refreshAllFromServerAsync((ok, summary) -> {
             swipe.setRefreshing(false);

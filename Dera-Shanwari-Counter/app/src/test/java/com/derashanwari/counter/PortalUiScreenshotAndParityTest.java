@@ -50,5 +50,7 @@ public class PortalUiScreenshotAndParityTest {
         renderAndSave(R.layout.fragment_orders_queue, "counter_orders_queue.png");
         renderAndSave(R.layout.fragment_pos_menu, "counter_pos_menu.png");
         renderAndSave(R.layout.fragment_tables, "counter_tables.png");
+        renderAndSave(R.layout.fragment_offers, "counter_offers.png");
+        renderAndSave(R.layout.fragment_ai_chat, "counter_ai_chat.png");
     }
 }

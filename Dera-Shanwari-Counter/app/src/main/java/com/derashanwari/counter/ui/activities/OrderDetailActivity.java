@@ -64,8 +64,11 @@ public class OrderDetailActivity extends AppCompatActivity {
         findViewById(R.id.btnStatusAccept).setOnClickListener(v -> updateStatus("accepted", null));
         findViewById(R.id.btnStatusPreparing).setOnClickListener(v -> updateStatus("preparing", null));
         findViewById(R.id.btnStatusReady).setOnClickListener(v -> updateStatus("ready", null));
+        findViewById(R.id.btnStatusDelivered).setOnClickListener(v -> updateStatus("delivered", null));
+        findViewById(R.id.btnCollectPayment).setOnClickListener(v -> showCollectPaymentDialog());
         findViewById(R.id.btnMarkCompleted).setOnClickListener(v -> updateStatus("completed", "paid"));
         findViewById(R.id.btnAssignRider).setOnClickListener(v -> showRiderPickerDialog());
+        findViewById(R.id.btnBumpOrder).setOnClickListener(v -> showBumpOrderDialog());
         findViewById(R.id.btnCancelOrder).setOnClickListener(v -> confirmCancelOrder());
 
         findViewById(R.id.btnPrintKot).setOnClickListener(v -> triggerPrint(EscPosFormatter.DOC_KITCHEN_TICKET, false));
@@ -176,6 +179,36 @@ public class OrderDetailActivity extends AppCompatActivity {
                             (ok, updated, msg) -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show());
                 })
                 .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void showCollectPaymentDialog() {
+        if (currentOrder == null) return;
+        String[] labels = new String[]{"Cash / COD", "EasyPaisa", "JazzCash", "Bank Transfer", "Card"};
+        String[] keys = new String[]{"cash", "easypaisa", "jazzcash", "bank_transfer", "card"};
+        new AlertDialog.Builder(this)
+                .setTitle("Collect Payment (" + FormatUtils.formatPkr(currentOrder.totalPkr) + ")")
+                .setItems(labels, (d, which) ->
+                        repo.collectOrderPaymentOfflineFirst(currentOrder.id, keys[which], currentOrder.totalPkr,
+                                (ok, updated, msg) -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showBumpOrderDialog() {
+        if (currentOrder == null) return;
+        String[] reasons = new String[]{
+                "Customer waiting at counter",
+                "Priority VIP order",
+                "Re-fire delayed kitchen item",
+                "Rider waiting for pickup"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("Bump Order Priority")
+                .setItems(reasons, (d, which) ->
+                        repo.bumpOrderOfflineFirst(currentOrder.id, reasons[which],
+                                (ok, updated, msg) -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()))
+                .setNegativeButton("Cancel", null)
                 .show();
     }
 

@@ -1,7 +1,12 @@
 package com.derashanwari.counter.ui.activities;
 
 import android.os.Bundle;
+import android.text.InputType;
 import android.view.View;
+import android.widget.ArrayAdapter;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -20,6 +25,7 @@ import com.derashanwari.counter.ui.adapters.CartLineAdapter;
 import com.derashanwari.counter.utils.EscPosFormatter;
 import com.derashanwari.counter.utils.FormatUtils;
 import com.derashanwari.counter.utils.TableStateResolver;
+import com.google.android.material.button.MaterialButton;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -30,18 +36,27 @@ import java.util.Locale;
 
 /**
  * Complete Offline-First Dine-In Table Order & Billing Screen.
- * Supports starting new table orders, adding items from cached Room menu, editing quantities,
- * printing KOT / Add-On KOT / Table Bill via RawBT offline, conflict review, and settling/freeing table.
+ * Supports starting new table orders, adding items + Half/Full/KG variants from cached Room menu,
+ * editing quantities, Mark Served, Bump Kitchen, Transfer Table, Reserve/Unreserve Table,
+ * printing KOT / Add-On KOT / Table Bill via RawBT offline, conflict review, and settling with discount.
  */
 public class TableDetailActivity extends AppCompatActivity {
 
     public static final String EXTRA_TABLE_ID = "extra_table_id";
+
+    private static final String[] BUMP_REASONS = new String[]{
+            "Customer waiting",
+            "Priority VIP table",
+            "Re-fire kitchen ticket",
+            "Delayed food check"
+    };
 
     private CounterRepository repo;
     private String tableId;
     private DiningTableEntity currentTable;
     private CounterOrderEntity activeOrder;
     private final List<MenuItemEntity> cachedMenu = new ArrayList<>();
+    private final List<DiningTableEntity> allTables = new ArrayList<>();
     private final List<CartLineAdapter.CartLine> cartLines = new ArrayList<>();
     private CartLineAdapter cartAdapter;
 
@@ -49,6 +64,7 @@ public class TableDetailActivity extends AppCompatActivity {
     private TextView tvStatusPill;
     private TextView tvConflictAlert;
     private TextView tvRunningTotal;
+    private MaterialButton btnReserve;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -66,6 +82,7 @@ public class TableDetailActivity extends AppCompatActivity {
         tvStatusPill = findViewById(R.id.tvTableStatusPill);
         tvConflictAlert = findViewById(R.id.tvTableConflictAlert);
         tvRunningTotal = findViewById(R.id.tvTableRunningTotal);
+        btnReserve = findViewById(R.id.btnTableReserve);
 
         RecyclerView rvItems = findViewById(R.id.rvTableItems);
         rvItems.setLayoutManager(new LinearLayoutManager(this));
@@ -87,6 +104,10 @@ public class TableDetailActivity extends AppCompatActivity {
         findViewById(R.id.btnTablePrintKot).setOnClickListener(v -> printActiveTableOrder(EscPosFormatter.DOC_KITCHEN_TICKET));
         findViewById(R.id.btnTablePrintBill).setOnClickListener(v -> printActiveTableOrder(EscPosFormatter.DOC_TABLE_BILL));
         findViewById(R.id.btnTableSettleFree).setOnClickListener(v -> showSettleDialog());
+        findViewById(R.id.btnTableMarkServed).setOnClickListener(v -> markTableOrderReadyOrServed());
+        findViewById(R.id.btnTableBump).setOnClickListener(v -> showBumpDialog());
+        findViewById(R.id.btnTableTransfer).setOnClickListener(v -> showTransferTableDialog());
+        btnReserve.setOnClickListener(v -> toggleReserveTable());
 
         tvConflictAlert.setOnClickListener(v -> showConflictResolutionDialog());
 
@@ -95,11 +116,18 @@ public class TableDetailActivity extends AppCompatActivity {
             if (items != null) cachedMenu.addAll(items);
         });
 
+        repo.observeTables().observe(this, tables -> {
+            allTables.clear();
+            if (tables != null) allTables.addAll(tables);
+        });
+
         repo.observeTableById(tableId).observe(this, table -> {
             currentTable = table;
             if (table != null) {
                 tvTitle.setText(TableStateResolver.formatTableDisplayLabel(table.tableNumber, table.label));
                 tvStatusPill.setText(table.status != null ? table.status.toUpperCase(Locale.US) : "AVAILABLE");
+                boolean isReserved = TableStateResolver.TABLE_RESERVED.equalsIgnoreCase(table.status);
+                btnReserve.setText(isReserved ? "Unreserve" : "Reserve");
                 if (table.hasConflict) {
                     tvConflictAlert.setVisibility(View.VISIBLE);
                     tvConflictAlert.setText("SYNC CONFLICT: " + table.conflictMessage + " (Tap to review)");
@@ -149,22 +177,59 @@ public class TableDetailActivity extends AppCompatActivity {
 
     private void showAddMenuItemDialog() {
         if (cachedMenu.isEmpty()) {
-            Toast.makeText(this, "No menu items cached yet. Sync once while online.", Toast.LENGTH_LONG).show();
+            if (repo.getNetworkMonitor().isOnline()) {
+                Toast.makeText(this, "Syncing menu from cloud...", Toast.LENGTH_SHORT).show();
+                repo.refreshAllFromServerAsync((ok, summary) ->
+                        Toast.makeText(this, summary, Toast.LENGTH_SHORT).show());
+            } else {
+                Toast.makeText(this, "No menu items cached yet. Sync once while online.", Toast.LENGTH_LONG).show();
+            }
             return;
         }
         String[] labels = new String[cachedMenu.size()];
         for (int i = 0; i < cachedMenu.size(); i++) {
             MenuItemEntity m = cachedMenu.get(i);
-            labels[i] = m.name + " — " + FormatUtils.formatPkr(m.pricePkr);
+            labels[i] = m.name + " — " + FormatUtils.formatPkr(m.pricePkr)
+                    + (m.available ? "" : " [Out of stock]");
         }
         new AlertDialog.Builder(this)
                 .setTitle("Add Item to " + (currentTable != null ? currentTable.label : "Table"))
                 .setItems(labels, (d, which) -> {
                     MenuItemEntity chosen = cachedMenu.get(which);
-                    addOrIncrementCart(chosen.id, chosen.name, "", chosen.pricePkr);
+                    if (!chosen.available) {
+                        Toast.makeText(this, chosen.name + " is currently unavailable.", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    chooseVariantOrAdd(chosen);
                 })
                 .setNegativeButton("Close", null)
                 .show();
+    }
+
+    private void chooseVariantOrAdd(MenuItemEntity item) {
+        try {
+            if (item.variantsJson != null && !item.variantsJson.trim().isEmpty()) {
+                JSONArray variants = new JSONArray(item.variantsJson);
+                if (variants.length() > 0) {
+                    String[] labels = new String[variants.length()];
+                    for (int i = 0; i < variants.length(); i++) {
+                        JSONObject v = variants.getJSONObject(i);
+                        labels[i] = v.optString("label", "Option") + " — " + FormatUtils.formatPkr(v.optDouble("pricePkr", item.pricePkr));
+                    }
+                    new AlertDialog.Builder(this)
+                            .setTitle(item.name)
+                            .setItems(labels, (d, which) -> {
+                                JSONObject chosen = variants.optJSONObject(which);
+                                if (chosen != null) {
+                                    addOrIncrementCart(item.id, item.name, chosen.optString("label", ""), chosen.optDouble("pricePkr", item.pricePkr));
+                                }
+                            })
+                            .show();
+                    return;
+                }
+            }
+        } catch (Exception ignored) {}
+        addOrIncrementCart(item.id, item.name, "", item.pricePkr);
     }
 
     private void addOrIncrementCart(String id, String name, String variant, double price) {
@@ -258,6 +323,71 @@ public class TableDetailActivity extends AppCompatActivity {
         }
     }
 
+    private void markTableOrderReadyOrServed() {
+        if (activeOrder == null) {
+            Toast.makeText(this, "Save the table order first.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String nextStatus = "ready".equalsIgnoreCase(activeOrder.status) ? "delivered" : "ready";
+        repo.updateOrderStatusOfflineFirst(activeOrder.id, nextStatus, null,
+                (ok, updated, msg) -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show());
+    }
+
+    private void showBumpDialog() {
+        if (activeOrder == null) {
+            Toast.makeText(this, "No active table order to bump.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Bump Kitchen Ticket")
+                .setItems(BUMP_REASONS, (d, which) ->
+                        repo.bumpOrderOfflineFirst(activeOrder.id, BUMP_REASONS[which],
+                                (ok, updated, msg) -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showTransferTableDialog() {
+        if (activeOrder == null) {
+            Toast.makeText(this, "Start and save an order before transferring.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        List<DiningTableEntity> freeTables = new ArrayList<>();
+        for (DiningTableEntity t : allTables) {
+            boolean occupied = TableStateResolver.TABLE_OCCUPIED.equalsIgnoreCase(t.status) || t.activeOrderId != null;
+            if (!t.id.equals(tableId) && !occupied) {
+                freeTables.add(t);
+            }
+        }
+        if (freeTables.isEmpty()) {
+            Toast.makeText(this, "No free dining tables available for transfer.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] labels = new String[freeTables.size()];
+        for (int i = 0; i < freeTables.size(); i++) {
+            DiningTableEntity t = freeTables.get(i);
+            labels[i] = TableStateResolver.formatTableDisplayLabel(t.tableNumber, t.label) + " (" + t.seats + " seats)";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Transfer Order to Free Table")
+                .setItems(labels, (d, which) -> {
+                    DiningTableEntity target = freeTables.get(which);
+                    repo.transferTableOfflineFirst(tableId, target.id, (ok, order, msg) -> {
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                        if (ok) finish();
+                    });
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void toggleReserveTable() {
+        if (currentTable == null) return;
+        boolean currentlyReserved = TableStateResolver.TABLE_RESERVED.equalsIgnoreCase(currentTable.status);
+        repo.toggleReserveTableOfflineFirst(tableId, !currentlyReserved,
+                (ok, order, msg) -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show());
+    }
+
     private void printActiveTableOrder(String docType) {
         if (activeOrder == null) {
             Toast.makeText(this, "Save the table order first before printing.", Toast.LENGTH_SHORT).show();
@@ -268,13 +398,42 @@ public class TableDetailActivity extends AppCompatActivity {
     }
 
     private void showSettleDialog() {
-        double total = activeOrder != null ? activeOrder.totalPkr : computeSubtotal();
-        String[] methods = new String[]{"Cash", "JazzCash", "Easypaisa", "Bank Transfer", "Card"};
+        double subtotal = activeOrder != null ? activeOrder.subtotalPkr : computeSubtotal();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(44, 24, 44, 12);
+
+        TextView tvInfo = new TextView(this);
+        tvInfo.setText("Bill Subtotal: " + FormatUtils.formatPkr(subtotal));
+        tvInfo.setPadding(0, 0, 0, 12);
+        box.addView(tvInfo);
+
+        String[] methods = new String[]{"cash", "easypaisa", "jazzcash", "bank_transfer", "card"};
+        Spinner spMethod = new Spinner(this);
+        spMethod.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"Cash", "EasyPaisa", "JazzCash", "Bank Transfer", "Card"}));
+        box.addView(spMethod);
+
+        EditText etDiscount = new EditText(this);
+        etDiscount.setHint("Optional Discount (PKR)");
+        etDiscount.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        if (activeOrder != null && activeOrder.discountPkr > 0) {
+            etDiscount.setText(String.valueOf((long) activeOrder.discountPkr));
+        }
+        box.addView(etDiscount);
+
         new AlertDialog.Builder(this)
-                .setTitle("Settle & Free Table (" + FormatUtils.formatPkr(total) + ")")
-                .setItems(methods, (d, which) -> {
-                    String method = methods[which].toLowerCase(Locale.US).replace(" ", "_");
-                    repo.settleAndReleaseTableOfflineFirst(tableId, method, total, (ok, order, msg) -> {
+                .setTitle("Settle & Free Table")
+                .setView(box)
+                .setPositiveButton("Settle & Print Bill", (d, w) -> {
+                    String method = methods[Math.max(0, spMethod.getSelectedItemPosition())];
+                    double discount = 0;
+                    try {
+                        String raw = etDiscount.getText().toString().trim();
+                        if (!raw.isEmpty()) discount = Math.max(0, Double.parseDouble(raw));
+                    } catch (Exception ignored) {}
+
+                    repo.settleAndReleaseTableWithDiscountOfflineFirst(tableId, method, discount, (ok, order, msg) -> {
                         Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
                         if (ok) {
                             if (order != null) {

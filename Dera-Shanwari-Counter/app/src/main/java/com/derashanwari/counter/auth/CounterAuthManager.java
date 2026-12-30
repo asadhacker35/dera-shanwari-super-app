@@ -101,6 +101,11 @@ public class CounterAuthManager {
             return;
         }
 
+        if (firestore == null) {
+            callback.onDenied("Firebase Firestore is not initialized. Check app/google-services.json.");
+            return;
+        }
+
         firestore.collection("authorizedEmails").document(emailLower).get()
                 .addOnSuccessListener(doc -> executor.execute(() -> handleStaffDoc(user, emailLower, doc, callback)))
                 .addOnFailureListener(e -> executor.execute(() -> {

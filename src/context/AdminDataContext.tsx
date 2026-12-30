@@ -4057,7 +4057,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
 
       listen<MenuCategory>(
         'menuCategories',
-        query(collection(db, 'menuCategories'), limit(60)),
+        query(collection(db, 'menuCategories'), limit(100)),
         setCategories,
         (id, d) => ({
           ...(d as unknown as MenuCategory),
@@ -4070,7 +4070,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
       );
       listen<MenuItem>(
         'menuItems',
-        query(collection(db, 'menuItems'), limit(150)),
+        query(collection(db, 'menuItems'), limit(250)),
         setMenuItems,
         (id, d) =>
           applyDefaultCatalogVariants({
@@ -4078,7 +4078,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             id,
             name: String(d.name || id),
             categoryId: String(d.categoryId || ''),
-            categoryName: String(d.categoryName || ''),
+            categoryName: String(d.categoryName || d.category || ''),
             pricePkr: Number(d.pricePkr ?? d.price ?? 0) || 0,
             available: d.available !== false,
           }),

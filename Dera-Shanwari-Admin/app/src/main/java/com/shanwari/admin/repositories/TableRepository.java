@@ -80,15 +80,17 @@ public class TableRepository {
                     for (DocumentSnapshot d : snap.getDocuments()) {
                         DiningTable dt = new DiningTable();
                         dt.id = d.getId();
-                        dt.tableCode = d.getString("code") != null ? d.getString("code") : d.getId();
-                        dt.label = d.getString("label") != null ? d.getString("label") : dt.tableCode;
+                        Object numObj = d.get("code") != null ? d.get("code") : d.get("number");
+                        dt.tableCode = numObj != null && !String.valueOf(numObj).trim().isEmpty()
+                                ? String.valueOf(numObj).trim() : d.getId();
+                        dt.label = d.getString("label") != null ? d.getString("label") : "Table " + dt.tableCode;
                         dt.floorName = d.getString("floorName") != null ? d.getString("floorName") : "Main Hall";
-                        Long seats = d.getLong("seats");
-                        dt.seats = seats != null ? seats.intValue() : 4;
+                        Object seatsObj = d.get("seats") != null ? d.get("seats") : d.get("capacity");
+                        dt.seats = seatsObj instanceof Number ? ((Number) seatsObj).intValue() : 4;
                         dt.status = d.getString("status") != null ? d.getString("status") : "free";
                         dt.activeOrderId = d.getString("activeOrderId") != null ? d.getString("activeOrderId") : "";
-                        Double bill = d.getDouble("activeBillPkr");
-                        dt.activeBillPkr = bill != null ? bill : 0;
+                        Object billObj = d.get("activeBillPkr");
+                        dt.activeBillPkr = billObj instanceof Number ? ((Number) billObj).doubleValue() : 0;
                         list.add(dt);
                     }
                     cb.onSuccess(list);

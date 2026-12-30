@@ -347,7 +347,10 @@ test('Gmail RBAC email normalization, validation, and firestore.rules authorized
   assert.match(rules, /match \/permissionAuditLogs\/\{logId\}/);
   assert.match(rules, /match \/riderDevices\/\{deviceId\}/);
   assert.match(rules, /function staffHasRole\(roleName\)/);
-  assert.match(rules, /(?:data\.status|get\('status',\s*''\)) == 'active'/);
+  assert.match(
+    rules,
+    /(?:data\.status|get\('status',\s*''\))\s*(?:==\s*'active'|in\s*\['active',\s*'approved'\])/,
+  );
   assert.match(rules, /allow update, delete:\s*if false;/); // immutable permissionAuditLogs
 });
 

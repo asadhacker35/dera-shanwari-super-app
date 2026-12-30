@@ -72,6 +72,7 @@ function detectInitialMode(): AppMode {
     }
     if (
       modeParam === 'waiter' ||
+      modeParam === 'table' ||
       path === '/waiter' ||
       path === '/table' ||
       path.endsWith('/waiter') ||

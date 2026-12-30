@@ -6457,6 +6457,7 @@ export async function startServer() {
     'dera-shanwari-super-app-updated.zip',
     'dera-shanwari-customer-github.zip',
     'dera-shanwari-counter-github.zip',
+    'dera-shanwari-counter-android-codeassist.zip',
     'dera-shanwari-waiter-github.zip',
     'dera-shanwari-rider-github.zip',
     'dera-shanwari-admin-github.zip',

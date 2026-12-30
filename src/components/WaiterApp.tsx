@@ -118,7 +118,6 @@ import {
   type DiningTable,
   type MenuItem,
   type MenuModifierOption,
-  type MenuPrimaryCategory,
   type OrderLineItem,
   type OrderRecord,
   type PortalKey,
@@ -476,7 +475,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
   const [selectedTableNumber, setSelectedTableNumber] = useState<string>('1');
   const [guestCount, setGuestCount] = useState<number>(4);
   const [customGuestInput, setCustomGuestInput] = useState<string>('');
-  const [selectedDept, setSelectedDept] = useState<'All' | MenuPrimaryCategory | 'Karahi'>('All');
+  const [selectedDept, setSelectedDept] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [paperWidth, setPaperWidth] = useState<'58mm' | '80mm'>(() => getPaperWidthSetting());
   const [previewModal, setPreviewModal] = useState<{
@@ -750,15 +749,46 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     [inspectedTableId, resolvedWaiterTables],
   );
 
+  const customCategoryPills = useMemo(() => {
+    const primaryLower = new Set<string>([
+      'all',
+      'karahi',
+      ...MENU_PRIMARY_CATEGORIES.map((c) => c.toLowerCase()),
+    ]);
+    const seen = new Set<string>();
+    const extras: string[] = [];
+    for (const item of menuItems) {
+      if (item.available === false) continue;
+      const raw = (item.categoryName || '').trim();
+      if (!raw) continue;
+      const key = raw.toLowerCase();
+      if (primaryLower.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      extras.push(raw);
+    }
+    return extras;
+  }, [menuItems]);
+
   const visibleItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const isPrimary = (MENU_PRIMARY_CATEGORIES as readonly string[]).includes(selectedDept);
     return menuItems.filter((item) => {
       if (item.available === false) return false;
       const cls = resolveMenuClassification(item);
       if (selectedDept === 'Karahi') {
-        if (cls.primaryCategory !== 'Pakistani Food' || cls.subcategory !== 'Karahi') return false;
-      } else if (selectedDept !== 'All' && cls.primaryCategory !== selectedDept) {
-        return false;
+        const nameAndCat = `${item.name} ${item.categoryName || ''}`.toLowerCase();
+        if (
+          !(cls.primaryCategory === 'Pakistani Food' && cls.subcategory === 'Karahi') &&
+          !nameAndCat.includes('karahi')
+        ) {
+          return false;
+        }
+      } else if (selectedDept !== 'All') {
+        if (isPrimary) {
+          if (cls.primaryCategory !== selectedDept) return false;
+        } else if ((item.categoryName || '').trim().toLowerCase() !== selectedDept.toLowerCase()) {
+          return false;
+        }
       }
       if (!q) return true;
       return (
@@ -2404,7 +2434,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               )}
             </section>
           </div>
-        ) : (
+        ) : activeView === 'menu' ? (
           /* ===================== MENU & TABLE ORDERING VIEW ===================== */
           <>
             {/* Counter-Style Table Picker & Next-Table Cycler + Guest Count Bar */}
@@ -2770,25 +2800,50 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               >
                 🍲 Karahi
               </button>
+
+              {customCategoryPills.map((catName) => (
+                <button
+                  key={catName}
+                  type="button"
+                  onClick={() => setSelectedDept(catName)}
+                  className={`cpos-cat-pill ${selectedDept === catName ? 'is-on' : ''}`}
+                >
+                  {catName}
+                </button>
+              ))}
             </div>
 
             {/* Counter-Style Responsive Dish Cards Grid */}
             {visibleItems.length === 0 ? (
               <div className={`mt-2 rounded-2xl border p-8 text-center ${ui.surface}`}>
-                <h3 className="text-sm font-extrabold">Koi item nahi mila</h3>
+                <h3 className="text-sm font-extrabold">
+                  {menuItems.length === 0 ? 'Menu sync ho raha hai' : 'Koi item nahi mila'}
+                </h3>
                 <p className={`text-xs mt-1 ${ui.muted}`}>
-                  Try searching another dish name or category.
+                  {menuItems.length === 0
+                    ? 'Live menu load nahi hua. Neeche button se refresh karein.'
+                    : 'Try searching another dish name or category.'}
                 </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    setSelectedDept('All');
-                  }}
-                  className="mt-3 px-4 h-9 rounded-full bg-[var(--cpos-g)] text-[var(--cpos-ink-dark)] text-xs font-extrabold cursor-pointer"
-                >
-                  Show All Menu
-                </button>
+                <div className="mt-3 flex items-center justify-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSelectedDept('All');
+                    }}
+                    className="px-4 h-9 rounded-full bg-[var(--cpos-g)] text-[var(--cpos-ink-dark)] text-xs font-extrabold cursor-pointer"
+                  >
+                    Show All Menu
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void refreshOrdersNow()}
+                    className={`px-4 h-9 rounded-full text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${ui.neutralBtn}`}
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Sync Menu</span>
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5 mt-1">
@@ -2902,7 +2957,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               </div>
             )}
           </>
-        )}
+        ) : null}
 
         {/* VIEW 4: DEDICATED FULL-SCREEN WAITER AI CHAT BOARD */}
         {activeView === 'ai_chat' && (

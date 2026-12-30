@@ -21,7 +21,9 @@ import com.derashanwari.counter.CounterApp;
 import com.derashanwari.counter.R;
 import com.derashanwari.counter.data.repository.CounterRepository;
 import com.derashanwari.counter.sync.SyncScheduler;
+import com.derashanwari.counter.ui.fragments.AiChatFragment;
 import com.derashanwari.counter.ui.fragments.DashboardFragment;
+import com.derashanwari.counter.ui.fragments.OffersFragment;
 import com.derashanwari.counter.ui.fragments.OrdersQueueFragment;
 import com.derashanwari.counter.ui.fragments.PosMenuFragment;
 import com.derashanwari.counter.ui.fragments.PrintQueueFragment;
@@ -122,6 +124,10 @@ public class MainActivity extends AppCompatActivity {
                 bottomNav.setSelectedItemId(R.id.nav_tables);
             } else if (id == R.id.drawer_whatsapp) {
                 showFragment(new WhatsAppImportFragment(), "WhatsApp Import");
+            } else if (id == R.id.drawer_offers) {
+                showFragment(new OffersFragment(), "Daily Offers");
+            } else if (id == R.id.drawer_ai_chat) {
+                showFragment(new AiChatFragment(), "Counter AI Assistant");
             } else if (id == R.id.drawer_print_queue) {
                 bottomNav.setSelectedItemId(R.id.nav_print_queue);
             } else if (id == R.id.drawer_sync) {
@@ -142,6 +148,10 @@ public class MainActivity extends AppCompatActivity {
             bottomNav.setSelectedItemId(R.id.nav_tables);
         } else if ("whatsapp".equals(section)) {
             showFragment(new WhatsAppImportFragment(), "WhatsApp Import");
+        } else if ("offers".equals(section)) {
+            showFragment(new OffersFragment(), "Daily Offers");
+        } else if ("ai_chat".equals(section)) {
+            showFragment(new AiChatFragment(), "Counter AI Assistant");
         } else if ("print".equals(section)) {
             bottomNav.setSelectedItemId(R.id.nav_print_queue);
         } else if ("sync".equals(section)) {

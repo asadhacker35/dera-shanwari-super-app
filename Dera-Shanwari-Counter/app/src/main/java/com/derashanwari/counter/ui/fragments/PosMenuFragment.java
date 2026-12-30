@@ -2,12 +2,16 @@ package com.derashanwari.counter.ui.fragments;
 
 import android.os.Bundle;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -42,8 +46,8 @@ import java.util.Locale;
 /**
  * Rapid Offline-First Counter POS Screen.
  * Loads categories, menu items, variants, and locally cached product photos straight from Room.
- * Supports single-tap item addition, Half/Full/KG variant chooser, cart editing,
- * Takeaway / Dine-In / Delivery modes, and 1-tap Save & Print via RawBT offline.
+ * Supports single-tap item addition, Half/Full/KG variant chooser, customer/payment/discount details,
+ * cart editing, Takeaway / Dine-In / Delivery modes, and 1-tap Save & Print via RawBT offline.
  */
 public class PosMenuFragment extends Fragment {
 
@@ -56,11 +60,23 @@ public class PosMenuFragment extends Fragment {
 
     private String selectedOrderType = "takeaway";
     private String selectedCategoryId = "ALL";
+    private String selectedCategoryName = "ALL";
     private String searchQuery = "";
     private String selectedTableId = null;
     private String selectedTableLabel = null;
 
+    // Optional POS customer/payment metadata (Parity with Web Counter POS)
+    private String customerName = "";
+    private String customerPhone = "";
+    private String deliveryAddress = "";
+    private String paymentMethod = "cash";
+    private double discountPkr = 0;
+    private String orderNotes = "";
+    private boolean autoSyncTriggered = false;
+
     private LinearLayout llCategoryChips;
+    private LinearLayout llEmptyMenu;
+    private TextView tvEmptyMessage;
     private TextView tvCartSummary;
     private MaterialButton btnTakeaway;
     private MaterialButton btnDineIn;
@@ -78,6 +94,8 @@ public class PosMenuFragment extends Fragment {
         repo = CounterApp.getInstance().getRepository();
 
         llCategoryChips = view.findViewById(R.id.llCategoryChips);
+        llEmptyMenu = view.findViewById(R.id.llPosEmptyMenu);
+        tvEmptyMessage = view.findViewById(R.id.tvPosEmptyMessage);
         tvCartSummary = view.findViewById(R.id.tvCartSummary);
         btnTakeaway = view.findViewById(R.id.btnTypeTakeaway);
         btnDineIn = view.findViewById(R.id.btnTypeDineIn);
@@ -105,6 +123,14 @@ public class PosMenuFragment extends Fragment {
         });
         btnDelivery.setOnClickListener(v -> selectOrderType("delivery"));
 
+        view.findViewById(R.id.btnPosSyncMenu).setOnClickListener(v -> {
+            Toast.makeText(requireContext(), "Syncing live menu from cloud...", Toast.LENGTH_SHORT).show();
+            repo.refreshAllFromServerAsync((ok, summary) -> {
+                if (getContext() != null) Toast.makeText(getContext(), summary, Toast.LENGTH_SHORT).show();
+            });
+        });
+
+        view.findViewById(R.id.btnPosCustomerDetails).setOnClickListener(v -> showCustomerAndPaymentDialog());
         view.findViewById(R.id.btnViewCart).setOnClickListener(v -> showCartEditorDialog());
         view.findViewById(R.id.btnSaveOnly).setOnClickListener(v -> submitOrder(false));
         view.findViewById(R.id.btnSaveAndPrint).setOnClickListener(v -> submitOrder(true));
@@ -118,6 +144,10 @@ public class PosMenuFragment extends Fragment {
         repo.observeMenuItems().observe(getViewLifecycleOwner(), items -> {
             allMenuItems.clear();
             if (items != null) allMenuItems.addAll(items);
+            if (allMenuItems.isEmpty() && !autoSyncTriggered && repo.getNetworkMonitor().isOnline()) {
+                autoSyncTriggered = true;
+                repo.refreshAllFromServerAsync(null);
+            }
             applyMenuFilter();
         });
 
@@ -188,6 +218,7 @@ public class PosMenuFragment extends Fragment {
         chip.setLayoutParams(lp);
         chip.setOnClickListener(v -> {
             selectedCategoryId = id;
+            selectedCategoryName = label;
             rebuildCategoryChips();
             applyMenuFilter();
         });
@@ -199,7 +230,9 @@ public class PosMenuFragment extends Fragment {
         for (MenuItemEntity item : allMenuItems) {
             if (!"ALL".equals(selectedCategoryId)) {
                 boolean matchCat = selectedCategoryId.equals(item.categoryId)
-                        || (item.categoryName != null && item.categoryName.equalsIgnoreCase(selectedCategoryId));
+                        || (item.categoryName != null && item.categoryName.equalsIgnoreCase(selectedCategoryId))
+                        || (item.categoryName != null && selectedCategoryName != null
+                        && item.categoryName.equalsIgnoreCase(selectedCategoryName));
                 if (!matchCat) continue;
             }
             if (!searchQuery.isEmpty()) {
@@ -210,6 +243,15 @@ public class PosMenuFragment extends Fragment {
             filtered.add(item);
         }
         menuAdapter.submitList(filtered);
+
+        if (filtered.isEmpty()) {
+            llEmptyMenu.setVisibility(View.VISIBLE);
+            tvEmptyMessage.setText(allMenuItems.isEmpty()
+                    ? "No menu items cached yet.\nTap Sync Menu Now to pull live menu."
+                    : "No dishes match this category/search.");
+        } else {
+            llEmptyMenu.setVisibility(View.GONE);
+        }
     }
 
     private void onMenuItemTapped(MenuItemEntity item) {
@@ -275,17 +317,94 @@ public class PosMenuFragment extends Fragment {
     }
 
     private void updateCartBar() {
+        String prefix = "dine_in".equals(selectedOrderType) && selectedTableLabel != null
+                ? (selectedTableLabel + " • ")
+                : (selectedOrderType.toUpperCase(Locale.US) + " • ");
         if (cart.isEmpty()) {
-            String prefix = "dine_in".equals(selectedOrderType) && selectedTableLabel != null
-                    ? (selectedTableLabel + " • ")
-                    : (selectedOrderType.toUpperCase(Locale.US) + " • ");
             tvCartSummary.setText(prefix + "Tap menu items to add");
         } else {
-            String prefix = "dine_in".equals(selectedOrderType) && selectedTableLabel != null
-                    ? (selectedTableLabel + " • ")
-                    : (selectedOrderType.toUpperCase(Locale.US) + " • ");
-            tvCartSummary.setText(prefix + computeTotalQty() + " items • " + FormatUtils.formatPkr(computeCartSubtotal()));
+            double deliveryFee = "delivery".equals(selectedOrderType) ? repo.getPrefs().getDefaultDeliveryFeePkr() : 0;
+            double total = Math.max(0, computeCartSubtotal() - discountPkr + deliveryFee);
+            tvCartSummary.setText(prefix + computeTotalQty() + " items • " + FormatUtils.formatPkr(total)
+                    + (discountPkr > 0 ? " (-" + (int) discountPkr + ")" : ""));
         }
+    }
+
+    private void showCustomerAndPaymentDialog() {
+        if (getContext() == null) return;
+        ScrollView sv = new ScrollView(requireContext());
+        LinearLayout form = new LinearLayout(requireContext());
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(44, 24, 44, 12);
+        sv.addView(form);
+
+        EditText etName = new EditText(requireContext());
+        etName.setHint("Customer Name (optional)");
+        etName.setText(customerName);
+        form.addView(etName);
+
+        EditText etPhone = new EditText(requireContext());
+        etPhone.setHint("Phone (e.g. 0300-1234567)");
+        etPhone.setInputType(InputType.TYPE_CLASS_PHONE);
+        etPhone.setText(customerPhone);
+        form.addView(etPhone);
+
+        EditText etAddress = new EditText(requireContext());
+        etAddress.setHint("Delivery Address (for Delivery)");
+        etAddress.setText(deliveryAddress);
+        form.addView(etAddress);
+
+        String[] methods = new String[]{"cash", "easypaisa", "jazzcash", "bank_transfer", "card"};
+        Spinner spMethod = new Spinner(requireContext());
+        spMethod.setAdapter(new ArrayAdapter<>(requireContext(), android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"Cash", "EasyPaisa", "JazzCash", "Bank Transfer", "Card"}));
+        for (int i = 0; i < methods.length; i++) {
+            if (methods[i].equalsIgnoreCase(paymentMethod)) {
+                spMethod.setSelection(i);
+                break;
+            }
+        }
+        form.addView(spMethod);
+
+        EditText etDiscount = new EditText(requireContext());
+        etDiscount.setHint("Discount PKR (0)");
+        etDiscount.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        if (discountPkr > 0) etDiscount.setText(String.valueOf((long) discountPkr));
+        form.addView(etDiscount);
+
+        EditText etNotes = new EditText(requireContext());
+        etNotes.setHint("Kitchen / Order Notes");
+        etNotes.setText(orderNotes);
+        form.addView(etNotes);
+
+        new AlertDialog.Builder(requireContext())
+                .setTitle("Customer, Payment & Discount")
+                .setView(sv)
+                .setPositiveButton("Apply", (d, w) -> {
+                    customerName = etName.getText().toString().trim();
+                    customerPhone = etPhone.getText().toString().trim();
+                    deliveryAddress = etAddress.getText().toString().trim();
+                    paymentMethod = methods[Math.max(0, spMethod.getSelectedItemPosition())];
+                    orderNotes = etNotes.getText().toString().trim();
+                    try {
+                        String ds = etDiscount.getText().toString().trim();
+                        discountPkr = ds.isEmpty() ? 0 : Math.max(0, Double.parseDouble(ds));
+                    } catch (Exception ignored) {
+                        discountPkr = 0;
+                    }
+                    updateCartBar();
+                })
+                .setNeutralButton("Clear", (d, w) -> {
+                    customerName = "";
+                    customerPhone = "";
+                    deliveryAddress = "";
+                    paymentMethod = "cash";
+                    discountPkr = 0;
+                    orderNotes = "";
+                    updateCartBar();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private void showCartEditorDialog() {
@@ -330,6 +449,7 @@ public class PosMenuFragment extends Fragment {
 
         double subtotal = computeCartSubtotal();
         double deliveryFee = "delivery".equals(selectedOrderType) ? repo.getPrefs().getDefaultDeliveryFeePkr() : 0;
+        double finalTotal = Math.max(0, subtotal - discountPkr + deliveryFee);
         JSONArray itemsArr = new JSONArray();
         for (CartLineAdapter.CartLine l : cart) {
             try {
@@ -345,7 +465,12 @@ public class PosMenuFragment extends Fragment {
         }
 
         String payStatus = "dine_in".equals(selectedOrderType) ? "unpaid" : "paid";
-        double paidAmount = "dine_in".equals(selectedOrderType) ? 0 : (subtotal + deliveryFee);
+        double paidAmount = "dine_in".equals(selectedOrderType) ? 0 : finalTotal;
+        String finalCustomerName = !customerName.isEmpty()
+                ? customerName
+                : ("dine_in".equals(selectedOrderType) && selectedTableLabel != null
+                        ? (selectedTableLabel + " Guest")
+                        : "Counter Customer");
 
         repo.createOrderOfflineFirst(
                 selectedOrderType,
@@ -353,26 +478,31 @@ public class PosMenuFragment extends Fragment {
                 selectedTableId,
                 selectedTableLabel,
                 "dine_in".equals(selectedOrderType) ? 2 : 0,
-                "dine_in".equals(selectedOrderType) && selectedTableLabel != null ? (selectedTableLabel + " Guest") : "Counter Customer",
-                "",
-                "",
+                finalCustomerName,
+                customerPhone,
+                deliveryAddress,
                 "",
                 null,
                 null,
-                "cash",
+                paymentMethod,
                 payStatus,
                 subtotal,
-                0,
+                discountPkr,
                 deliveryFee,
                 paidAmount,
                 itemsArr.toString(),
-                "",
+                orderNotes,
                 null,
                 (ok, order, msg) -> {
                     if (getContext() == null) return;
                     Toast.makeText(getContext(), msg, Toast.LENGTH_SHORT).show();
                     if (ok && order != null) {
                         cart.clear();
+                        customerName = "";
+                        customerPhone = "";
+                        deliveryAddress = "";
+                        discountPkr = 0;
+                        orderNotes = "";
                         updateCartBar();
                         if (printAfterSave) {
                             String docType = "dine_in".equals(order.orderType)

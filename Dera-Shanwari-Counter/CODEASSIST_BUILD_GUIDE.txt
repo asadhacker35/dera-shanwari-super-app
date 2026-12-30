@@ -1,0 +1,70 @@
+================================================================================
+DERA SHANWARI COUNTER — NATIVE ANDROID PROJECT (100% PURE JAVA + XML)
+CodeAssist & Android Studio Direct Import + APK Build Guide
+================================================================================
+
+APP DETAILS:
+- App Name:          Dera Shanwari Counter
+- Package Name:      com.derashanwari.counter
+- Language:          100% Pure Java 17 + Android XML (Zero Kotlin / Zero Compose)
+- Database (Local):  Room 2.6.1 (Pinned for CodeAssist & pure Java compatibility)
+- Cloud Database:    Firebase Firestore Named DB (ai-studio-android-derashan-98dceec4-93fc-4e01-84ca-3f9b56493693)
+- Backend API:       https://ais-pre-rji3ftwmsp6rzor77h4rti-932750413110.asia-northeast1.run.app
+- Thermal Printing:  RawBT Offline ESC/POS (58mm / 80mm, ru.a402d.rawbtprinter)
+- Min SDK:           API 24 (Android 7.0) | Target/Compile SDK: API 35 (Android 15)
+
+--------------------------------------------------------------------------------
+HOW TO IMPORT & BUILD APK IN CODEASSIST (URDU / ROMAN URDU + ENGLISH)
+--------------------------------------------------------------------------------
+Step 1: ZIP file ko extract karein (Extract `dera-shanwari-counter-android-codeassist.zip`).
+        Is ke andar `Dera-Shanwari-Counter` folder milega.
+
+Step 2: CodeAssist app open karein -> "Open Existing Project" ya "Import Project"
+        select karein aur `Dera-Shanwari-Counter` folder choose karein.
+        (Android Studio PC par: File -> Open -> `Dera-Shanwari-Counter` folder).
+
+Step 3: Gradle sync complete hone dein (internet ON rakhein pehli baar dependencies
+        download hone ke liye). Phir direct "Build -> Build APK" / Run button dabaein!
+        Terminal command (PC):
+            ./gradlew assembleDebug
+
+        APK location:
+            app/build/outputs/apk/debug/app-debug.apk
+
+--------------------------------------------------------------------------------
+GOOGLE SIGN-IN SHA-1 NOTE (IMPORTANT FOR PHYSICAL PHONES)
+--------------------------------------------------------------------------------
+`app/google-services.json` already project me shaamil hai (`com.derashanwari.counter`).
+Google Sign-In ko apne phone ke build keystore par chalane ke liye:
+1. CodeAssist / Android Studio ke keystore ka SHA-1 fingerprint copy karein
+   (PC par `./gradlew signingReport` chalayein).
+2. Firebase Console -> Project `gen-lang-client-0720723059` -> Project Settings ->
+   Your Apps -> `com.derashanwari.counter` -> "Add fingerprint" me SHA-1 paste karein.
+3. Updated `google-services.json` download kar ke `app/google-services.json` replace karein.
+
+--------------------------------------------------------------------------------
+ALL INCLUDED SCREENS (FULL COUNTER STAFF PORTAL PARITY)
+--------------------------------------------------------------------------------
+1. Splash Screen (SplashActivity) — Instant offline cached session check
+2. Counter Staff Login (LoginActivity) — Google Sign-In + authorizedEmails RBAC check
+3. Counter Home Dashboard (DashboardFragment) — Live operational counts & quick actions
+4. POS Menu & Billing (PosMenuFragment) — Categories, search, Half/Full/KG variants,
+   Takeaway / Dine-In / Delivery, customer & payment details, discount, 1-tap Save & Print
+5. Orders Queue (OrdersQueueFragment) — Active, New, Preparing, Ready, On Way, COD Collect, History
+6. Order Detail & Dispatch (OrderDetailActivity) — Accept, Preparing, Ready, Assign Rider,
+   Delivered, Collect COD/Payment (Cash/EasyPaisa/JazzCash/Bank/Card), Bump Priority,
+   Complete, Cancel, Print KOT / Bill / Reprint via RawBT
+7. Dining Tables Floor Grid (TablesFragment) — All / Occupied / Free filters, live totals
+8. Table Detail & Billing (TableDetailActivity) — Add items + variants, edit quantities,
+   Save & Print KOT / Add-On KOT, Ready/Served, Bump Kitchen, Transfer Table,
+   Reserve/Unreserve Table, Print Bill, Settle & Free Table with Discount, Conflict Review
+9. WhatsApp Order Import (WhatsAppImportFragment) — Paste & auto-parse customer WhatsApp orders
+   with duplicate fingerprint prevention
+10. Daily Offers Manager (OffersFragment) — Create, edit, publish/pause, delete live Daily Offers
+11. Counter AI Assistant (AiChatFragment) — Counter operations AI chat (/api/ai/portal-chat)
+    with quick operational prompts and instant offline local Room fallback
+12. Thermal Print Queue (PrintQueueFragment) — RawBT 58mm/80mm queue, retry & status tracking
+13. Sync & Offline Queue (SyncHistoryFragment) — Offline pending ops, manual sync, conflict log
+14. Counter Settings (SettingsFragment) — RawBT 58mm/80mm paper width, print transport,
+    theme mode, staff role permissions, sign out
+================================================================================

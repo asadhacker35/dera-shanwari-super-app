@@ -77,12 +77,48 @@
     </HorizontalScrollView>
 
     <!-- Menu Grid (Instant Local Room + Disk Cached Images) -->
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/rvPosMenu"
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_marginTop="6dp"
-        android:layout_weight="1" />
+        android:layout_weight="1">
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/rvPosMenu"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <LinearLayout
+            android:id="@+id/llPosEmptyMenu"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="20dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/tvPosEmptyMessage"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:text="No menu items cached yet.\nTap Sync Menu to load live menu from cloud."
+                android:textColor="@color/text_muted"
+                android:textSize="13sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnPosSyncMenu"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginTop="10dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="Sync Menu Now"
+                android:textAllCaps="false"
+                android:textSize="12sp" />
+        </LinearLayout>
+    </FrameLayout>
 
     <!-- Sticky Bottom Cart & Single-Tap Save + Print Bar -->
     <LinearLayout
@@ -111,13 +147,24 @@
                 android:textStyle="bold" />
 
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnPosCustomerDetails"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="Details"
+                android:textAllCaps="false"
+                android:textSize="12sp" />
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnViewCart"
                 style="@style/Widget.MaterialComponents.Button.TextButton"
                 android:layout_width="wrap_content"
                 android:layout_height="34dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
-                android:text="Edit Cart"
+                android:text="Cart"
                 android:textAllCaps="false"
                 android:textSize="12sp" />
         </LinearLayout>

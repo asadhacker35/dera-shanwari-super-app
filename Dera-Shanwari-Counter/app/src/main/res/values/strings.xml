@@ -7,6 +7,8 @@
     <string name="nav_orders">Orders</string>
     <string name="nav_tables">Tables</string>
     <string name="nav_whatsapp">WhatsApp</string>
+    <string name="nav_offers">Daily Offers</string>
+    <string name="nav_ai_chat">Counter AI</string>
     <string name="nav_print_queue">Print Queue</string>
     <string name="nav_sync">Sync &amp; Log</string>
     <string name="nav_settings">Settings</string>
