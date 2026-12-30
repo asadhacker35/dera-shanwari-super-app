@@ -25,6 +25,7 @@ import {
 } from 'firebase/firestore';
 import sourceCatalog from '../data/sourceCatalog.json';
 import {
+  activeSession,
   auth,
   authPersistenceReady,
   db,
@@ -82,7 +83,6 @@ import {
   triggerNewOfferPushNotification,
   unregisterPortalPush,
 } from '../lib/pushNotifications';
-import {clearAllFastSessionMarkers} from '../lib/fastAuthSession';
 import {
   enqueueOfflineOp,
   getOfflineOps,
@@ -1939,7 +1939,23 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     writeCachedWaiterSession(null);
     const prevUid = user?.uid || lastAuthUidRef.current || activeAdminCacheUidRef.current;
     lastAuthUidRef.current = null;
-    clearAllFastSessionMarkers();
+    // Only clear the active portal's marker so other open portals/Gmail tabs stay logged in
+    if (activeSession.portal !== 'customer') {
+      try {
+        const suffix =
+          activeSession.storageScope === 'admin'
+            ? ''
+            : `__${activeSession.storageScope}`;
+        const markerKey = `dera_fast_session_v1_${activeSession.portal}${suffix}`;
+        if (activeSession.useTabSessionPersistence) {
+          window.sessionStorage?.removeItem(markerKey);
+        } else {
+          window.localStorage?.removeItem(markerKey);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
     clearWorkspaceSnapshot();
     activeAdminCacheUidRef.current = null;
     setOrdersCacheLoadedFromIdb(false);
@@ -1951,10 +1967,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     ]);
     const currentIdToken = await auth.currentUser?.getIdToken().catch(() => null);
     if (currentIdToken) {
+      const portalName = activeSession.portal === 'waiter' ? 'waiter' : activeSession.portal === 'counter' ? 'counter' : 'admin';
       await Promise.allSettled([
-        unregisterPortalPush({idToken: currentIdToken, portal: 'admin'}),
-        unregisterPortalPush({idToken: currentIdToken, portal: 'counter'}),
-        unregisterPortalPush({idToken: currentIdToken, portal: 'waiter'}),
+        unregisterPortalPush({idToken: currentIdToken, portal: portalName}),
       ]);
     }
     await signOut(auth);

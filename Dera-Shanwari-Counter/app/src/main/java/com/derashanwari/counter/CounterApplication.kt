@@ -1,0 +1,28 @@
+package com.derashanwari.counter
+
+import android.app.Application
+import com.derashanwari.counter.data.local.CounterLocalDb
+import com.derashanwari.counter.data.repository.CounterRepository
+import com.derashanwari.counter.network.ApiClient
+import com.derashanwari.counter.printing.RawBtPrinterManager
+import com.derashanwari.counter.sync.CounterSyncWorker
+
+class CounterApplication : Application() {
+    lateinit var localDb: CounterLocalDb
+        private set
+    lateinit var apiClient: ApiClient
+        private set
+    lateinit var printerManager: RawBtPrinterManager
+        private set
+    lateinit var repository: CounterRepository
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        localDb = CounterLocalDb(this)
+        apiClient = ApiClient(BuildConfig.API_BASE_URL)
+        printerManager = RawBtPrinterManager(this, localDb, apiClient)
+        repository = CounterRepository(this, localDb, apiClient, printerManager)
+        CounterSyncWorker.schedulePeriodic(this)
+    }
+}

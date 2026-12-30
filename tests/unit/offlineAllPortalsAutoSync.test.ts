@@ -233,31 +233,25 @@ test('Counter, Waiter, Admin, Customer, Rider and SW enforce offline printing an
   assert.match(viteSrc, /woff2\?\|svg\|png/);
 });
 
-test('Dera-Shanwari-Admin handles non-JSON/HTML responses explicitly and keeps dark mode contrast tokens safe', () => {
+test('Dera-Shanwari-Admin (Kotlin Compose) handles non-JSON/HTML responses explicitly and keeps dark mode contrast tokens safe', () => {
   const apiClient = readProjectFile(
-    'Dera-Shanwari-Admin/app/src/main/java/com/shanwari/admin/services/ApiClient.java',
+    'Dera-Shanwari-Admin/app/src/main/java/com/derashanwari/admin/services/ApiClient.kt',
   );
   const orderRepo = readProjectFile(
-    'Dera-Shanwari-Admin/app/src/main/java/com/shanwari/admin/repositories/OrderRepository.java',
+    'Dera-Shanwari-Admin/app/src/main/java/com/derashanwari/admin/repositories/OrderRepository.kt',
   );
   const colorsLight = readProjectFile('Dera-Shanwari-Admin/app/src/main/res/values/colors.xml');
   const colorsDark = readProjectFile('Dera-Shanwari-Admin/app/src/main/res/values-night/colors.xml');
-  const themes = readProjectFile('Dera-Shanwari-Admin/app/src/main/res/values/themes.xml');
-  const financeXml = readProjectFile('Dera-Shanwari-Admin/app/src/main/res/layout/fragment_finance.xml');
-  const mainXml = readProjectFile('Dera-Shanwari-Admin/app/src/main/res/layout/activity_main.xml');
+  const themeKt = readProjectFile(
+    'Dera-Shanwari-Admin/app/src/main/java/com/derashanwari/admin/ui/theme/Theme.kt',
+  );
 
-  assert.match(apiClient, /isHtmlBody\(contentType, respStr\)/);
-  assert.match(orderRepo, /root\.optJSONArray\("data"\)/);
+  assert.match(apiClient, /isHtmlBody\(contentType/);
+  assert.match(orderRepo, /optJSONArray\("data"\)/);
   assert.match(orderRepo, /trimmed\.startsWith\("\["\)/);
   assert.match(orderRepo, /Server returned a web page instead of orders JSON/);
 
-  assert.match(colorsLight, /name="on_brand_primary">#FFFFFF/);
-  assert.match(colorsDark, /name="on_brand_primary">#0B101B/);
-  assert.match(themes, /name="android:textColor">@color\/on_brand_primary/);
-  assert.match(themes, /name="android:textColor">@color\/white/);
-  assert.match(financeXml, /chip_period_bg/);
-  assert.match(financeXml, /chip_period_text/);
-  assert.match(financeXml, /id="@\+id\/txtFinNet"[^>]*android:textColor="@color\/ds_text"/);
-  assert.match(mainXml, /app:itemIconTint="@color\/bottom_nav_tint"/);
-  assert.match(mainXml, /app:itemTextColor="@color\/bottom_nav_tint"/);
+  assert.match(colorsLight, /name="on_brand_primary">#FFFFFF/i);
+  assert.match(colorsDark, /name="on_brand_primary">#0B101B/i);
+  assert.match(themeKt, /DeraShanwariAdminTheme|DeraAdminTheme|DeraShanwariTheme/);
 });

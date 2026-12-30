@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ds_bg">#F7F8FA</color>
+    <color name="ds_surface">#FFFFFF</color>
+    <color name="ds_surface_2">#EEF2F6</color>
+    <color name="ds_text">#0F172A</color>
+    <color name="ds_muted">#64748B</color>
+    <color name="ds_ember">#EA580C</color>
+    <color name="ds_emerald">#059669</color>
+    <color name="ds_royal">#2563EB</color>
+    <color name="ds_gold">#B48324</color>
+    <color name="ds_obsidian">#0B1120</color>
+    <color name="ds_danger">#DC2626</color>
+</resources>

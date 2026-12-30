@@ -5,11 +5,11 @@ import path from 'node:path';
 
 const ROOT = process.cwd();
 
-test('Waiter/Table Android app queries menuCategories (not forbidden categories), isolates menuItems fetch, and safely parses String/Number table & variant fields', () => {
+test('Waiter/Table Android app (Kotlin Compose) queries menuCategories (not forbidden categories), isolates menuItems fetch, and safely parses String/Number table & variant fields', () => {
   const repoSrc = fs.readFileSync(
     path.join(
       ROOT,
-      'Dera-Shanwari-Waiter/app/src/main/java/com/derashanwari/waiter/data/repository/WaiterRepository.java',
+      'Dera-Shanwari-Waiter/app/src/main/java/com/derashanwari/waiter/data/repository/WaiterRepository.kt',
     ),
     'utf8',
   );
@@ -27,39 +27,28 @@ test('Waiter/Table Android app queries menuCategories (not forbidden categories)
   assert.equal(repoSrc.includes('readInt(doc, "number"'), true);
   assert.equal(repoSrc.includes("yyyy-MM-dd'T'HH:mm:ss"), true);
   // Must support both List and Map variants (and priceDeltaPkr)
-  assert.equal(repoSrc.includes('raw instanceof Map'), true);
+  assert.equal(repoSrc.includes('raw is Map'), true);
   assert.equal(repoSrc.includes('priceDeltaPkr'), true);
 });
 
-test('TableOrderActivity uses NestedScrollView, triggers silent menu sync when empty, and matches category by id or name', () => {
-  const layoutXml = fs.readFileSync(
+test('TableOrderScreen (Kotlin Compose) triggers silent menu sync when empty, matches category by id or name, and includes Refresh Menu', () => {
+  const screenSrc = fs.readFileSync(
     path.join(
       ROOT,
-      'Dera-Shanwari-Waiter/app/src/main/res/layout/activity_table_order.xml',
+      'Dera-Shanwari-Waiter/app/src/main/java/com/derashanwari/waiter/ui/screens/TableOrderScreen.kt',
     ),
     'utf8',
   );
-  assert.equal(layoutXml.includes('<androidx.core.widget.NestedScrollView'), true);
-  assert.equal(layoutXml.includes('<ScrollView'), false);
-  assert.equal(layoutXml.includes('btnRefreshMenu'), true);
-
-  const activitySrc = fs.readFileSync(
-    path.join(
-      ROOT,
-      'Dera-Shanwari-Waiter/app/src/main/java/com/derashanwari/waiter/ui/activities/TableOrderActivity.java',
-    ),
-    'utf8',
-  );
-  assert.equal(activitySrc.includes('autoMenuSyncRequested'), true);
-  assert.equal(activitySrc.includes('selectedCategoryName.equalsIgnoreCase'), true);
-  assert.equal(activitySrc.includes('btnRefreshMenu'), true);
+  assert.equal(screenSrc.includes('autoMenuSyncRequested'), true);
+  assert.equal(screenSrc.includes('selectedCategoryName.equals'), true);
+  assert.equal(screenSrc.includes('Refresh Menu'), true);
 });
 
-test('Counter & Admin Android repositories safely parse tables, publicSettings/default, List+Map variants, and Offer discountedPricePkr', () => {
+test('Counter & Admin Android Kotlin repositories safely parse tables, publicSettings/default, List+Map variants, and Offer discountedPricePkr', () => {
   const counterRepo = fs.readFileSync(
     path.join(
       ROOT,
-      'Dera-Shanwari-Counter/app/src/main/java/com/derashanwari/counter/data/repository/CounterRepository.java',
+      'Dera-Shanwari-Counter/app/src/main/java/com/derashanwari/counter/data/repository/CounterRepository.kt',
     ),
     'utf8',
   );
@@ -73,17 +62,17 @@ test('Counter & Admin Android repositories safely parse tables, publicSettings/d
   const adminMenuRepo = fs.readFileSync(
     path.join(
       ROOT,
-      'Dera-Shanwari-Admin/app/src/main/java/com/shanwari/admin/repositories/MenuRepository.java',
+      'Dera-Shanwari-Admin/app/src/main/java/com/derashanwari/admin/repositories/MenuRepository.kt',
     ),
     'utf8',
   );
-  assert.equal(adminMenuRepo.includes('vObj instanceof List'), true);
-  assert.equal(adminMenuRepo.includes('vObj instanceof Map'), true);
+  assert.equal(adminMenuRepo.includes('vObj is List'), true);
+  assert.equal(adminMenuRepo.includes('vObj is Map'), true);
 
   const adminOfferRepo = fs.readFileSync(
     path.join(
       ROOT,
-      'Dera-Shanwari-Admin/app/src/main/java/com/shanwari/admin/repositories/OfferRepository.java',
+      'Dera-Shanwari-Admin/app/src/main/java/com/derashanwari/admin/repositories/OfferRepository.kt',
     ),
     'utf8',
   );

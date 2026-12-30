@@ -185,11 +185,11 @@ test('server.ts derives orderPatch on rider assignment PATCH and updates Supabas
   assert.ok(supaSrc.includes('deliveredAt'));
 });
 
-test('Native Android Rider keeps DeliveryAssignmentEntity free of financials and sends orderPatch', () => {
+test('Native Android Rider (Kotlin Compose) keeps DeliveryAssignmentEntity free of financials and sends orderPatch', () => {
   const entitySrc = fs.readFileSync(
     path.join(
       ROOT,
-      'Dera-Shanwari-Rider/app/src/main/java/com/shanwari/rider/data/local/DeliveryAssignmentEntity.java',
+      'Dera-Shanwari-Rider/app/src/main/java/com/derashanwari/rider/data/local/DeliveryAssignmentEntity.kt',
     ),
     'utf8',
   );
@@ -198,7 +198,10 @@ test('Native Android Rider keeps DeliveryAssignmentEntity free of financials and
   assert.ok(!entitySrc.includes('collectedCashPkr'));
 
   const repoSrc = fs.readFileSync(
-    path.join(ROOT, 'Dera-Shanwari-Rider/app/src/main/java/com/shanwari/rider/data/RiderRepository.java'),
+    path.join(
+      ROOT,
+      'Dera-Shanwari-Rider/app/src/main/java/com/derashanwari/rider/data/repository/RiderRepository.kt',
+    ),
     'utf8',
   );
   assert.ok(repoSrc.includes('orderPatch'));

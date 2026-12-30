@@ -1,0 +1,41 @@
+=========================================================
+DERA SHANWARI CUSTOMER - CODEASSIST BUILD GUIDE
+(Roman Urdu + English)
+=========================================================
+
+1. PROJECT OPEN KARNA (How to Open in CodeAssist / Android Studio)
+---------------------------------------------------------
+- CodeAssist app open karein -> "Open Project" / "Import Project" select karein.
+- Folder select karein: Dera-Shanwari-Customer
+- Ye project 100% pure Kotlin + Jetpack Compose Material 3 hai (ZERO .java files, ZERO KSP/KAPT).
+- Pehli dafa Gradle sync hone mein 2-5 minutes lag sakte hain (internet ON rakhein).
+
+2. GRADLE & SDK SETTINGS
+---------------------------------------------------------
+- Gradle Wrapper: gradle-8.7-bin.zip
+- AGP: 8.5.2 | Kotlin: 1.9.24 | Compose Compiler: 1.5.14
+- compileSdk: 35 | targetSdk: 35 | minSdk: 24 | Java 17
+
+3. FIREBASE SETUP (Optional for Menu, Required for Google Sign-In/FCM)
+---------------------------------------------------------
+- Security ke liye `app/google-services.json` aur koi `.jks`/`.keystore` Git mein nahi rakha gaya.
+- Bina `google-services.json` ke bhi app `FirebaseOptions.Builder()` fallback se live menu & offers load kar leti hai.
+- Google Sign-In aur Push Notifications ke liye:
+  1) Firebase Console -> Project Settings -> Add Android app (`com.derashanwari.customer`).
+  2) Apna SHA-1 fingerprint add karein.
+  3) Download ki hui `google-services.json` file ko `app/google-services.json` par paste karein.
+  (Reference ke liye `app/google-services.json.example` dekh sakte hain.)
+
+4. DEBUG APK BUILD KARNA (Building Debug APK)
+---------------------------------------------------------
+- CodeAssist mein top Run/Build button dabayein -> "Build Debug APK".
+- Terminal se build karne ke liye (jab aap chahein):
+    ./gradlew assembleDebug
+- Output APK: app/build/outputs/apk/debug/app-debug.apk
+
+5. OFFLINE & WHATSAPP DRAFT NOTE
+---------------------------------------------------------
+- Agar internet band ho to order local SQLite queue mein `PENDING_SYNC` save ho jata hai.
+- Internet wapas aate hi WorkManager (`CustomerSyncWorker`) auto-sync kar deta hai.
+- WhatsApp Draft button sirf unconfirmed offline draft banata hai jab tak counter accept na kare.
+=========================================================

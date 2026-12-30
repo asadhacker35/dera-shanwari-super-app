@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dera Shanwari Admin</string>
+    <string name="super_admin_subtitle">Owner Command Center</string>
+    <string name="notification_channel_id">dera_admin_alerts</string>
+    <string name="notification_channel_name">Admin Alerts</string>
+    <string name="notification_channel_desc">Real-time orders, overrides, and critical system alerts.</string>
+</resources>

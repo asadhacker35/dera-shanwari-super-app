@@ -5,7 +5,7 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {AnimatePresence, motion} from 'framer-motion';
 import {DS_EASE, DS_SPRING_SNAPPY} from './ui';
-import {PortalAiChatBot} from './PortalAiChatBot';
+import {PortalAiChatBot} from './LazyPortalAiChatBot';
 import {
   findBestMenuItemMatch,
   findBestOrderMatch,
@@ -46,7 +46,6 @@ import {
   Settings2,
   ShieldAlert,
   Sparkles,
-  Store,
   Sun,
   Trash2,
   User,
@@ -122,7 +121,6 @@ import {
   type OrderRecord,
   type PortalKey,
 } from '../types';
-import {PortalSwitcherModal} from './PortalSwitcherModal';
 import {TableFloorPlan} from './tables/TableFloorPlan';
 import {Table3DRenderer} from './tables/Table3DRenderer';
 import {
@@ -202,7 +200,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
   embedded = false,
   onOpenCustomerMenu,
   onBackToCustomer,
-  onSwitchPortal,
 }) => {
   const {
     authReady,
@@ -243,7 +240,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
   const [syncHistoryOpen, setSyncHistoryOpen] = useState(false);
   const [pendingBumpCount, setPendingBumpCount] = useState<number>(() => readWaiterBumpQueue().length);
   const [soundPickerOpen, setSoundPickerOpen] = useState<boolean>(false);
-  const [portalSwitcherOpen, setPortalSwitcherOpen] = useState<boolean>(false);
   const [themeMode, setThemeMode] = useState<WaiterThemeMode>(() => readInitialWaiterTheme());
   const isDark = themeMode === 'dark';
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
@@ -1805,37 +1801,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                           <Download className="w-4 h-4 shrink-0 text-[var(--cpos-cyan)]" />
                           <span className="truncate">Install Waiter App</span>
                         </button>
-                      )}
-                      {(onSwitchPortal || onBackToCustomer || onOpenCustomerMenu) && (
-                        <>
-                          <div className={`my-1 border-t ${ui.border}`} />
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setHeaderMenuOpen(false);
-                              if (onSwitchPortal) onSwitchPortal('customer');
-                              else (onBackToCustomer || onOpenCustomerMenu)?.();
-                            }}
-                            className="w-full min-h-[42px] flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold hover:bg-[var(--cpos-s-hover)] cursor-pointer text-left"
-                          >
-                            <Store className="w-4 h-4 shrink-0 text-[var(--cpos-g)]" />
-                            <span className="truncate">Customer Menu (Main Website)</span>
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            data-testid="waiter-switch-app-btn"
-                            onClick={() => {
-                              setHeaderMenuOpen(false);
-                              setPortalSwitcherOpen(true);
-                            }}
-                            className="w-full min-h-[42px] flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold hover:bg-[var(--cpos-s-hover)] cursor-pointer text-left"
-                          >
-                            <LayoutGrid className="w-4 h-4 shrink-0 text-[var(--cpos-g)]" />
-                            <span className="truncate">Switch App (All Portals)</span>
-                          </button>
-                        </>
                       )}
                       <div className={`my-1 border-t ${ui.border}`} />
                       <button
@@ -3495,35 +3460,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               </div>
             </div>
 
-            {(onSwitchPortal || onBackToCustomer || onOpenCustomerMenu) && (
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  data-testid="waiter-back-to-menu-btn"
-                  onClick={() => {
-                    setProfileModalOpen(false);
-                    if (onSwitchPortal) onSwitchPortal('customer');
-                    else (onBackToCustomer || onOpenCustomerMenu)?.();
-                  }}
-                  className="h-10 px-2.5 rounded-[12px] bg-[var(--cpos-g-soft)] border border-[var(--cpos-g-border)] text-[var(--cpos-text)] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Store className="w-4 h-4 text-[var(--cpos-g)] shrink-0" />
-                  <span className="truncate">Customer Menu</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProfileModalOpen(false);
-                    setPortalSwitcherOpen(true);
-                  }}
-                  className={`h-10 px-2.5 rounded-[12px] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer ${ui.neutralBtn}`}
-                >
-                  <LayoutGrid className="w-4 h-4 text-[var(--cpos-g)] shrink-0" />
-                  <span className="truncate">Switch App</span>
-                </button>
-              </div>
-            )}
-
             <button
               type="button"
               onClick={() => {
@@ -3961,16 +3897,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         portal="waiter"
         open={soundPickerOpen}
         onClose={() => setSoundPickerOpen(false)}
-      />
-
-      <PortalSwitcherModal
-        open={portalSwitcherOpen}
-        currentPortal="waiter"
-        onClose={() => setPortalSwitcherOpen(false)}
-        onSelectPortal={(portal) => {
-          if (onSwitchPortal) onSwitchPortal(portal);
-          else if (portal === 'customer') (onBackToCustomer || onOpenCustomerMenu)?.();
-        }}
       />
 
       {/* FIXED COUNTER-STYLE WAITER BOTTOM NAVIGATION BAR: MENU | TABLES | ORDERS | AI CHAT */}

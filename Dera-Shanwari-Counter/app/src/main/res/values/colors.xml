@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Light Surface System (Gustov Ember + Smart QR Bento) -->
+    <color name="bg_canvas">#F7F8FA</color>
+    <color name="bg_surface">#FFFFFF</color>
+    <color name="bg_surface_muted">#F1F5F9</color>
+    <color name="border_subtle">#E2E8F0</color>
+    <color name="text_primary">#0F172A</color>
+    <color name="text_secondary">#475569</color>
+    <color name="on_brand_primary">#FFFFFF</color>
+
+    <!-- 4 Workspace Accents -->
+    <color name="accent_ember">#EA580C</color>
+    <color name="accent_emerald">#059669</color>
+    <color name="accent_royal">#2563EB</color>
+    <color name="accent_gold">#B48324</color>
+
+    <!-- Semantic -->
+    <color name="status_error">#DC2626</color>
+    <color name="status_warning">#D97706</color>
+    <color name="status_info">#2563EB</color>
+    <color name="status_success">#059669</color>
+</resources>

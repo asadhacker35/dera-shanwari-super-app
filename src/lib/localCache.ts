@@ -129,15 +129,55 @@ export function clearLegacyUnscopedWorkspaceSnapshot(): void {
   }
 }
 
+function resolveSessionCacheTarget(baseKey: string): {storage: Storage | null; key: string} {
+  if (typeof window === 'undefined') return {storage: null, key: baseKey};
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const rawSlot = (params.get('session') || params.get('account') || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '')
+      .slice(0, 24);
+    const modeParam = (params.get('mode') || params.get('app') || '').toLowerCase();
+    const path = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    const portal =
+      modeParam === 'counter' || path.endsWith('/counter')
+        ? 'counter'
+        : modeParam === 'waiter' || modeParam === 'table' || path.endsWith('/waiter') || path.endsWith('/table')
+          ? 'waiter'
+          : modeParam === 'rider' || path.endsWith('/rider') || path.endsWith('/delivery')
+            ? 'rider'
+            : modeParam === 'kitchen' || path.endsWith('/kitchen')
+              ? 'kitchen'
+              : modeParam === 'admin' || path.endsWith('/admin')
+                ? 'admin'
+                : 'customer';
+    if (rawSlot && rawSlot !== 'default' && rawSlot !== 'none') {
+      return {
+        storage: typeof sessionStorage !== 'undefined' ? sessionStorage : localStorage,
+        key: `${baseKey}__${portal}__slot_${rawSlot}`,
+      };
+    }
+    return {
+      storage: typeof localStorage !== 'undefined' ? localStorage : null,
+      key: portal === 'admin' ? baseKey : `${baseKey}__${portal}`,
+    };
+  } catch {
+    return {storage: typeof localStorage !== 'undefined' ? localStorage : null, key: baseKey};
+  }
+}
+
 export function readCachedAdminSession(): CachedAdminSession | null {
   try {
-    const raw = localStorage.getItem(SESSION_KEY);
+    const {storage, key} = resolveSessionCacheTarget(SESSION_KEY);
+    if (!storage) return null;
+    const raw = storage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CachedAdminSession;
     if (!parsed || !parsed.uid || !parsed.active) return null;
     const cachedMs = Date.parse(parsed.cachedAt || '');
     if (Number.isFinite(cachedMs) && Date.now() - cachedMs > SESSION_TTL_MS) {
-      localStorage.removeItem(SESSION_KEY);
+      storage.removeItem(key);
       return null;
     }
     return parsed;
@@ -148,11 +188,13 @@ export function readCachedAdminSession(): CachedAdminSession | null {
 
 export function writeCachedAdminSession(session: CachedAdminSession | null): void {
   try {
+    const {storage, key} = resolveSessionCacheTarget(SESSION_KEY);
+    if (!storage) return;
     if (!session) {
-      localStorage.removeItem(SESSION_KEY);
+      storage.removeItem(key);
       return;
     }
-    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    storage.setItem(key, JSON.stringify(session));
   } catch {
     // ignore storage quota / private mode
   }
@@ -160,13 +202,15 @@ export function writeCachedAdminSession(session: CachedAdminSession | null): voi
 
 export function readCachedWaiterSession(): CachedWaiterSession | null {
   try {
-    const raw = localStorage.getItem(WAITER_SESSION_KEY);
+    const {storage, key} = resolveSessionCacheTarget(WAITER_SESSION_KEY);
+    if (!storage) return null;
+    const raw = storage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CachedWaiterSession;
     if (!parsed || !parsed.uid || parsed.status !== 'approved') return null;
     const cachedMs = Date.parse(parsed.cachedAt || '');
     if (Number.isFinite(cachedMs) && Date.now() - cachedMs > SESSION_TTL_MS) {
-      localStorage.removeItem(WAITER_SESSION_KEY);
+      storage.removeItem(key);
       return null;
     }
     return parsed;
@@ -177,11 +221,13 @@ export function readCachedWaiterSession(): CachedWaiterSession | null {
 
 export function writeCachedWaiterSession(session: CachedWaiterSession | null): void {
   try {
+    const {storage, key} = resolveSessionCacheTarget(WAITER_SESSION_KEY);
+    if (!storage) return;
     if (!session) {
-      localStorage.removeItem(WAITER_SESSION_KEY);
+      storage.removeItem(key);
       return;
     }
-    localStorage.setItem(WAITER_SESSION_KEY, JSON.stringify(session));
+    storage.setItem(key, JSON.stringify(session));
   } catch {
     // ignore storage quota / private mode
   }

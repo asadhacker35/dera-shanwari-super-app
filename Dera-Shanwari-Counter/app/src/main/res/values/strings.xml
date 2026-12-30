@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dera Counter POS</string>
+    <string name="brand_title">Dera Shanwari</string>
+    <string name="brand_subtitle">Counter &amp; POS Terminal</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="unauthorized_message">This Google account is not authorized for the Counter Portal.</string>
+    <string name="rawbt_not_installed">RawBT Print Service is not installed. Install ru.a402d.rawbtprinter to print directly.</string>
+</resources>

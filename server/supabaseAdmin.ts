@@ -553,6 +553,8 @@ function normalizePaymentStatusForDb(raw?: unknown): string {
   return 'unpaid';
 }
 
+const supabaseSeqMutexByDateKey = new Map<string, Promise<number>>();
+
 export async function nextSupabaseDailyOrderSequence(dateKey: string): Promise<number> {
   const sb = getSupabaseAdmin();
   if (!sb) return Math.floor(Date.now() % 1000) + 1;
@@ -560,16 +562,23 @@ export async function nextSupabaseDailyOrderSequence(dateKey: string): Promise<n
   if (!error && typeof data === 'number' && Number.isFinite(data)) {
     return Math.max(1, Math.floor(data));
   }
-  const { data: existing } = await sb
-    .from('daily_order_counters')
-    .select('seq')
-    .eq('date_key', dateKey)
-    .maybeSingle();
-  const nextSeq = (Number(existing?.seq) || 0) + 1;
-  await sb
-    .from('daily_order_counters')
-    .upsert({ date_key: dateKey, seq: nextSeq, updated_at: new Date().toISOString() }, { onConflict: 'date_key' });
-  return nextSeq;
+  const previous = supabaseSeqMutexByDateKey.get(dateKey) ?? Promise.resolve(0);
+  const nextPromise = previous
+    .catch(() => 0)
+    .then(async () => {
+      const { data: existing } = await sb
+        .from('daily_order_counters')
+        .select('seq')
+        .eq('date_key', dateKey)
+        .maybeSingle();
+      const nextSeq = (Number(existing?.seq) || 0) + 1;
+      await sb
+        .from('daily_order_counters')
+        .upsert({ date_key: dateKey, seq: nextSeq, updated_at: new Date().toISOString() }, { onConflict: 'date_key' });
+      return nextSeq;
+    });
+  supabaseSeqMutexByDateKey.set(dateKey, nextPromise);
+  return nextPromise;
 }
 
 export async function getSupabaseRestaurantSettings(): Promise<{
@@ -1238,6 +1247,71 @@ export async function syncActiveRiderGpsToSupabaseOrders(params: {
         updated_at: updatedAt,
       };
       if (cleanPhone && !row.assigned_rider_phone) patch.assigned_rider_phone = cleanPhone;
+      if (cleanName && !row.assigned_rider_name) patch.assigned_rider_name = cleanName;
+      const { error } = await sb.from('orders').update(patch).eq('id', rowId);
+      if (!error) updatedCount += 1;
+    }
+    return updatedCount;
+  } catch {
+    return 0;
+  }
+}
+
+export async function syncActiveRiderPhoneToSupabaseOrders(params: {
+  riderUid: string;
+  riderName?: string | null;
+  riderPhone: string;
+  updatedAt?: string;
+  orderIds?: string[];
+}): Promise<number> {
+  const sb = getSupabaseAdmin();
+  if (!sb) return 0;
+  const riderUid = String(params.riderUid || '').trim();
+  const cleanPhone = String(params.riderPhone || '').trim().slice(0, 40);
+  if (!riderUid || !cleanPhone) return 0;
+  const cleanName = params.riderName ? String(params.riderName).trim().slice(0, 120) : '';
+  const updatedAt = params.updatedAt || new Date().toISOString();
+
+  try {
+    const targetIds = new Set<string>(
+      Array.isArray(params.orderIds) ? params.orderIds.map((id) => String(id || '').trim()).filter(Boolean) : [],
+    );
+    const { data: activeRows } = await sb
+      .from('orders')
+      .select('id, external_id, assigned_rider_uid, assigned_rider_name, assigned_rider_phone, status, metadata')
+      .eq('assigned_rider_uid', riderUid)
+      .not('status', 'in', '(delivered,completed,cancelled)')
+      .limit(20);
+
+    const rowsToUpdate = new Map<string, Record<string, unknown>>();
+    for (const r of (activeRows || []) as Array<Record<string, unknown>>) {
+      if (r.id) rowsToUpdate.set(String(r.id), r);
+    }
+
+    for (const extId of targetIds) {
+      const found = await findSupabaseOrderRow(extId);
+      if (found?.id) {
+        const st = String(found.status || '').toLowerCase();
+        const rowRiderUid = String(found.assigned_rider_uid || '').trim();
+        if (!['delivered', 'completed', 'cancelled'].includes(st) && (!rowRiderUid || rowRiderUid === riderUid)) {
+          rowsToUpdate.set(String(found.id), found);
+        }
+      }
+    }
+
+    let updatedCount = 0;
+    for (const [rowId, row] of rowsToUpdate.entries()) {
+      const prevMeta =
+        row.metadata && typeof row.metadata === 'object' ? (row.metadata as Record<string, unknown>) : {};
+      const patch: Record<string, unknown> = {
+        assigned_rider_phone: cleanPhone,
+        metadata: {
+          ...prevMeta,
+          riderPhone: cleanPhone,
+          ...(cleanName ? { riderName: cleanName } : {}),
+        },
+        updated_at: updatedAt,
+      };
       if (cleanName && !row.assigned_rider_name) patch.assigned_rider_name = cleanName;
       const { error } = await sb.from('orders').update(patch).eq('id', rowId);
       if (!error) updatedCount += 1;

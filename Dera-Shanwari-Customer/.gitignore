@@ -1,0 +1,19 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+
+# Secrets & signing files (NEVER commit)
+/app/google-services.json
+*.jks
+*.keystore
+*.p12
+key.properties
+local.env
+.env

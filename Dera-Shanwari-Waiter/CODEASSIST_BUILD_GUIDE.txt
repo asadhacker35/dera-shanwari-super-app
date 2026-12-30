@@ -1,0 +1,34 @@
+DERA SHANWARI WAITER — CODEASSIST / ANDROID STUDIO BUILD GUIDE
+==============================================================
+
+1. PROJECT REQUIREMENTS
+   - Gradle: 8.7 (gradle/wrapper/gradle-wrapper.properties)
+   - Android Gradle Plugin: 8.5.2
+   - Kotlin: 1.9.24
+   - Compose Compiler Extension: 1.5.14
+   - Compile SDK / Target SDK: 35
+   - Min SDK: 24
+   - Java Toolchain: JDK 17
+
+2. IMPORT INTO CODEASSIST (ANDROID) OR ANDROID STUDIO
+   - Open folder: Dera-Shanwari-Waiter/
+   - Wait for Gradle sync to complete.
+   - NO KSP or KAPT is required (pure Kotlin SQLiteOpenHelper + StateFlow).
+
+3. FIREBASE SETUP (OPTIONAL FOR LOCAL COMPILE)
+   - app/build.gradle uses conditional plugin application:
+     if (file('google-services.json').exists()) { apply plugin: 'com.google.gms.google-services' }
+   - To enable full Firebase native config, copy:
+     app/google-services.json.example -> app/google-services.json
+     and replace the placeholder values from Firebase Console.
+   - Register your debug SHA-1 fingerprint in Firebase Console for Google Sign-In.
+
+4. RAWBT THERMAL PRINTING
+   - Install RawBT (ru.a402d.rawbtprinter) on the waiter Android device.
+   - Pair your 58mm or 80mm Bluetooth thermal printer inside RawBT.
+   - Choose paper width (58mm / 80mm) inside Settings.
+   - KOT tickets strictly omit PKR prices; Table Bills include PKR totals.
+
+5. PERMISSION INVARIANT
+   - Waiters can take orders, send add-on KOTs, mark orders served, and print bills.
+   - Waiters CANNOT release occupied tables (reserved for Counter POS / Admin).

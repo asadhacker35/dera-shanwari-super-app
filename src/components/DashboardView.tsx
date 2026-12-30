@@ -348,20 +348,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({onNavigate}) => {
       return {
         label: 'Sync Failed · Action Needed',
         tone: 'bg-red-100 text-red-900 border-red-300 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-500/45',
-        dot: 'bg-red-600 animate-pulse',
+        dot: 'bg-red-600',
       };
     }
     if (metrics.bumpedCount > 0 || metrics.failedPrints > 0) {
       return {
         label: 'Open · Attention Needed',
         tone: 'bg-amber-50 text-amber-900 border-amber-300 dark:bg-amber-500/15 dark:text-amber-200 dark:border-amber-500/40',
-        dot: 'bg-amber-500 animate-pulse',
+        dot: 'bg-amber-500',
       };
     }
     return {
       label: 'Open · All Systems Live',
       tone: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/35',
-      dot: 'bg-emerald-500 animate-pulse',
+      dot: 'bg-emerald-500',
     };
   }, [isOnline, lastSyncError, metrics.bumpedCount, metrics.failedPrints]);
 

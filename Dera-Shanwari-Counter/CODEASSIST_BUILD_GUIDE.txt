@@ -1,0 +1,28 @@
+DERA SHANWARI COUNTER — CODEASSIST BUILD GUIDE
+==============================================
+
+1. PROJECT REQUIREMENTS
+   - Gradle: 8.7 (gradle/wrapper/gradle-wrapper.properties)
+   - AGP: 8.5.2
+   - Kotlin: 1.9.24
+   - JDK: 17 (JavaVersion.VERSION_17)
+   - compileSdk / targetSdk: 35, minSdk: 24
+   - Pure Kotlin + Jetpack Compose Material 3 (ZERO .java files, NO KSP/KAPT)
+
+2. FIREBASE CONFIGURATION
+   - Copy: app/google-services.json.example -> app/google-services.json
+   - Replace placeholders with your Android app credentials from Firebase Console
+     for project: gen-lang-client-0720723059
+   - Package name: com.derashanwari.counter
+   - Note: app/build.gradle applies com.google.gms.google-services conditionally
+     only when app/google-services.json exists.
+
+3. RAWBT THERMAL PRINTING
+   - Install RawBT Print Service (ru.a402d.rawbtprinter) on the Android POS device.
+   - Configure 58mm or 80mm paper width in Settings -> Thermal Printer.
+   - Optional: Switch transport to LAN TCP Relay to send ESC/POS jobs through
+     /api/print/tcp on the backend server.
+
+4. SECURITY NOTES
+   - Never commit app/google-services.json, *.jks, or *.keystore files.
+   - All staff logins must be listed in Firestore collection: authorizedEmails.

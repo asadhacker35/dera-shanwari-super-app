@@ -9,43 +9,37 @@
     --font-urdu: 'Noto Nastaliq Urdu', serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
-    /* Dera Shanwari Staff Design System — Light Glassmorphism (High-Contrast Luminous Frost) */
-    --ds-bg: #EEF3FA;
-    --ds-canvas-gradient:
-      radial-gradient(960px 540px at 8% -6%, rgba(255, 219, 194, 0.55) 0%, rgba(255, 219, 194, 0) 60%),
-      radial-gradient(880px 520px at 94% 4%, rgba(191, 219, 254, 0.52) 0%, rgba(191, 219, 254, 0) 58%),
-      radial-gradient(760px 480px at 50% 100%, rgba(224, 231, 255, 0.45) 0%, rgba(224, 231, 255, 0) 62%),
-      linear-gradient(155deg, #F6F9FD 0%, #EDF2FA 52%, #F8F4F0 100%);
-    --ds-surface: rgba(255, 255, 255, 0.78);
+    /* Dera Shanwari Unified Design System — Gustov Ember + Smart QR Bento (Light) */
+    --ds-bg: #F7F8FA;
+    --ds-canvas-gradient: none;
+    --ds-surface: #FFFFFF;
     --ds-surface-solid: #FFFFFF;
-    --ds-surface-2: rgba(241, 245, 252, 0.72);
-    --ds-surface-elevated: rgba(255, 255, 255, 0.88);
-    --ds-glass-bg: rgba(255, 255, 255, 0.70);
-    --ds-glass-bg-strong: rgba(255, 255, 255, 0.84);
-    --ds-glass-border: rgba(255, 255, 255, 0.82);
-    --ds-glass-btn-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(244, 247, 252, 0.74) 100%);
-    --ds-glass-btn-hover: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(238, 243, 251, 0.90) 100%);
-    --ds-border: rgba(15, 23, 42, 0.11);
+    --ds-surface-2: #F1F5F9;
+    --ds-surface-elevated: #F8FAFC;
+    --ds-glass-bg: #FFFFFF;
+    --ds-glass-bg-strong: rgba(255, 255, 255, 0.96);
+    --ds-glass-border: #E2E8F0;
+    --ds-glass-btn-bg: #FFFFFF;
+    --ds-glass-btn-hover: #F1F5F9;
+    --ds-border: #E2E8F0;
     --ds-text: #0F172A;
     --ds-text-muted: #475569;
     --ds-primary: #0F172A;
     --ds-primary-text: #FFFFFF;
-    --ds-accent: #D9480F;
+    --ds-accent: #EA580C;
+    --ds-accent-hover: #C2410C;
     --ds-accent-ink: #FFFFFF;
-    --ds-accent-soft: rgba(217, 72, 15, 0.13);
-    --ds-accent-text: #B43403;
-    --ds-shadow:
-      0 10px 30px -14px rgba(15, 23, 42, 0.14),
-      0 2px 8px -2px rgba(15, 23, 42, 0.06),
-      inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    --ds-accent-soft: rgba(234, 88, 12, 0.11);
+    --ds-accent-text: #C2410C;
+    --ds-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 20px -12px rgba(15, 23, 42, 0.08);
 
-    /* Vivid operational status colors (WCAG AA contrast) */
+    /* Semantic operational status colors (WCAG AA contrast) */
     --ds-success: #047857;
-    --ds-success-bg: rgba(16, 185, 129, 0.14);
+    --ds-success-bg: rgba(5, 150, 105, 0.11);
     --ds-warning: #B45309;
-    --ds-warning-bg: rgba(245, 158, 11, 0.16);
+    --ds-warning-bg: rgba(217, 119, 6, 0.12);
     --ds-danger: #DC2626;
-    --ds-danger-bg: rgba(239, 68, 68, 0.13);
+    --ds-danger-bg: rgba(220, 38, 38, 0.11);
 
     /* Unified radii & type scale */
     --ds-radius-control: 12px;
@@ -71,49 +65,44 @@
     --accent-success: var(--ds-success);
     --accent-warning: var(--ds-warning);
     --accent-danger: var(--ds-danger);
-    --scroll-track: rgba(226, 232, 240, 0.55);
-    --scroll-thumb: rgba(100, 116, 139, 0.45);
-    --scroll-thumb-hover: #475569;
+    --scroll-track: #F1F5F9;
+    --scroll-thumb: #CBD5E1;
+    --scroll-thumb-hover: #64748B;
   }
 
   .dark,
   [data-theme="dark"] {
-    /* Dera Shanwari Staff Design System — Dark Glassmorphism (Refined Frosted Obsidian + Crisp High Contrast) */
-    --ds-bg: #0B101B;
-    --ds-canvas-gradient:
-      radial-gradient(920px 520px at 10% -8%, rgba(234, 88, 12, 0.16) 0%, rgba(234, 88, 12, 0) 58%),
-      radial-gradient(880px 520px at 92% 4%, rgba(56, 189, 248, 0.14) 0%, rgba(56, 189, 248, 0) 56%),
-      linear-gradient(155deg, #090D16 0%, #0F1524 52%, #111827 100%);
-    --ds-surface: rgba(22, 30, 46, 0.78);
-    --ds-surface-solid: #161E2E;
-    --ds-surface-2: rgba(30, 41, 59, 0.72);
-    --ds-surface-elevated: rgba(30, 41, 59, 0.86);
-    --ds-glass-bg: rgba(18, 25, 40, 0.72);
-    --ds-glass-bg-strong: rgba(22, 30, 46, 0.86);
-    --ds-glass-border: rgba(255, 255, 255, 0.14);
-    --ds-glass-btn-bg: linear-gradient(180deg, rgba(38, 49, 71, 0.86) 0%, rgba(24, 33, 50, 0.76) 100%);
-    --ds-glass-btn-hover: linear-gradient(180deg, rgba(51, 65, 92, 0.94) 0%, rgba(30, 41, 59, 0.88) 100%);
-    --ds-border: rgba(148, 163, 184, 0.22);
+    /* Dera Shanwari Unified Design System — Gustov Ember + Smart QR Bento (Dark Obsidian Slate) */
+    --ds-bg: #0B1120;
+    --ds-canvas-gradient: none;
+    --ds-surface: #111827;
+    --ds-surface-solid: #111827;
+    --ds-surface-2: #1E293B;
+    --ds-surface-elevated: #172033;
+    --ds-glass-bg: #111827;
+    --ds-glass-bg-strong: rgba(15, 23, 42, 0.94);
+    --ds-glass-border: #1E293B;
+    --ds-glass-btn-bg: #1E293B;
+    --ds-glass-btn-hover: #283548;
+    --ds-border: #1E293B;
     --ds-text: #F8FAFC;
-    --ds-text-muted: #CBD5E1;
+    --ds-text-muted: #94A3B8;
     --ds-primary: #F8FAFC;
     --ds-primary-text: #0F172A;
     --ds-accent: #EA580C;
+    --ds-accent-hover: #F97316;
     --ds-accent-ink: #FFFFFF;
     --ds-accent-soft: rgba(234, 88, 12, 0.22);
-    --ds-accent-text: #FDBA74;
-    --ds-shadow:
-      0 14px 34px -16px rgba(0, 0, 0, 0.62),
-      0 2px 8px -2px rgba(0, 0, 0, 0.42),
-      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    --ds-accent-text: #FB923C;
+    --ds-shadow: 0 2px 10px rgba(0, 0, 0, 0.35), 0 10px 28px -16px rgba(0, 0, 0, 0.65);
 
-    /* Vivid operational status colors on dark glass surfaces */
+    /* Vivid semantic status colors on dark slate surfaces */
     --ds-success: #34D399;
-    --ds-success-bg: rgba(16, 185, 129, 0.18);
+    --ds-success-bg: rgba(16, 185, 129, 0.16);
     --ds-warning: #FBBF24;
-    --ds-warning-bg: rgba(251, 191, 36, 0.18);
+    --ds-warning-bg: rgba(245, 158, 11, 0.16);
     --ds-danger: #F87171;
-    --ds-danger-bg: rgba(239, 68, 68, 0.18);
+    --ds-danger-bg: rgba(239, 68, 68, 0.16);
 
     /* Legacy CSS variable aliases mapped to DS tokens */
     --surface-canvas: var(--ds-bg);
@@ -131,7 +120,45 @@
     --accent-danger: var(--ds-danger);
     --scroll-track: #0F172A;
     --scroll-thumb: #334155;
-    --scroll-thumb-hover: #F97316;
+    --scroll-thumb-hover: #EA580C;
+  }
+
+  /* Adaptive Multi-Theme Accent Presets */
+  :root[data-accent="emerald"] {
+    --ds-accent: #059669;
+    --ds-accent-hover: #047857;
+    --ds-accent-text: #047857;
+    --ds-accent-soft: rgba(5, 150, 105, 0.11);
+  }
+  :root.dark[data-accent="emerald"] {
+    --ds-accent: #10B981;
+    --ds-accent-hover: #34D399;
+    --ds-accent-text: #34D399;
+    --ds-accent-soft: rgba(16, 185, 129, 0.22);
+  }
+  :root[data-accent="royal"] {
+    --ds-accent: #2563EB;
+    --ds-accent-hover: #1D4ED8;
+    --ds-accent-text: #1D4ED8;
+    --ds-accent-soft: rgba(37, 99, 235, 0.11);
+  }
+  :root.dark[data-accent="royal"] {
+    --ds-accent: #3B82F6;
+    --ds-accent-hover: #60A5FA;
+    --ds-accent-text: #60A5FA;
+    --ds-accent-soft: rgba(59, 130, 246, 0.22);
+  }
+  :root[data-accent="gold"] {
+    --ds-accent: #B48324;
+    --ds-accent-hover: #926718;
+    --ds-accent-text: #8A6414;
+    --ds-accent-soft: rgba(180, 131, 36, 0.14);
+  }
+  :root.dark[data-accent="gold"] {
+    --ds-accent: #C9A24B;
+    --ds-accent-hover: #DFC072;
+    --ds-accent-text: #F0CA6E;
+    --ds-accent-soft: rgba(201, 162, 75, 0.22);
   }
 
   html,
@@ -479,38 +506,12 @@ html:not(.dark) .admin-surface .bg-\[\#111827\].text-white {
   background-color: #0F172A;
 }
 
-/* Customer surface palette mapping — preserve classic B&W + muted gold storefront */
+/* Customer surface palette mapping — unified Gustov Ember + Smart QR Bento */
 .customer-surface {
-  --ds-bg: #F7F7F8;
-  --ds-surface: #FFFFFF;
-  --ds-surface-2: #EFEFF1;
-  --ds-surface-elevated: #EFEFF1;
-  --ds-border: #E5E5E7;
-  --ds-text: #0A0A0B;
-  --ds-text-muted: #5C5C63;
-  --ds-primary: #0A0A0B;
-  --ds-primary-text: #FFFFFF;
-  --ds-accent: #C9A24B;
-  --ds-accent-ink: #0A0A0B;
-  --ds-accent-soft: rgba(201, 162, 75, 0.14);
-  --ds-accent-text: #8A6B21;
+  --ds-bg: var(--surface-canvas);
+  --ds-surface: var(--surface-panel);
   background-color: var(--ds-bg);
   color: var(--ds-text);
-}
-html.dark .customer-surface {
-  --ds-bg: #000000;
-  --ds-surface: #0E0E10;
-  --ds-surface-2: #16161A;
-  --ds-surface-elevated: #16161A;
-  --ds-border: #26262A;
-  --ds-text: #FFFFFF;
-  --ds-text-muted: #A1A1AA;
-  --ds-primary: #FFFFFF;
-  --ds-primary-text: #0A0A0B;
-  --ds-accent: #C9A24B;
-  --ds-accent-ink: #0A0A0B;
-  --ds-accent-soft: rgba(201, 162, 75, 0.16);
-  --ds-accent-text: #DFC072;
 }
 html.dark .customer-surface .bg-white,
 html.dark .customer-surface .bg-white\/95,
@@ -786,129 +787,72 @@ html.dark .ds-card-hover:hover {
 }
 
 /* ============================================================================
-   Dera Shanwari Counter POS — Royal Navy & Mint-Emerald Signature Theme
+   Dera Shanwari Counter POS & Waiter — Unified Deep Slate & Ember Bento Theme
    ============================================================================ */
 .ds-counter-pos {
-  --cpos-bg: #0b1d45;
-  --cpos-bg-gradient:
-    radial-gradient(880px 440px at 14% -10%, rgba(34, 224, 255, 0.10) 0%, rgba(34, 224, 255, 0) 60%),
-    radial-gradient(760px 420px at 90% 0%, rgba(69, 232, 172, 0.10) 0%, rgba(69, 232, 172, 0) 58%),
-    linear-gradient(180deg, #0b1d45 0%, #09183a 100%);
-  --cpos-s: #10285c;
-  --cpos-s-hover: #153373;
-  --cpos-card: #12306c;
-  --cpos-card-hover: #16397f;
-  --cpos-line: #2b4786;
-  --cpos-line-strong: #3d5fa8;
-  --cpos-g: #45e8ac;
-  --cpos-g-hover: #35daa0;
-  --cpos-g-soft: rgba(69, 232, 172, 0.14);
-  --cpos-g-border: rgba(69, 232, 172, 0.55);
-  --cpos-cyan: #22e0ff;
-  --cpos-cyan-hover: #13cdf0;
-  --cpos-l: #eaf1ff;
-  --cpos-ink-dark: #0b1d45;
-  --cpos-ink-pill: rgba(11, 29, 69, 0.15);
-  --cpos-badge-dark: rgba(11, 29, 69, 0.88);
-  --cpos-sheet: #0f3589;
-  --cpos-sheet-btn: #153e9e;
-  --cpos-sheet-line: #3d63b8;
-  --cpos-field-deep: #08205c;
-  --cpos-logo-ring: #c62828;
-  --cpos-logo-bg: #162f69;
-  --cpos-text: #ffffff;
-  --cpos-muted: #b6c8ee;
-  --cpos-danger: #ff6b5e;
-  --cpos-danger-soft: #ff8a7a;
-
-  /* Map staff-ui CSS variables inside Counter POS so embedded modals harmonize */
-  --ds-bg: #0b1d45;
-  --ds-canvas-gradient: var(--cpos-bg-gradient);
-  --ds-surface: rgba(16, 40, 92, 0.94);
-  --ds-surface-solid: #10285c;
-  --ds-surface-2: rgba(18, 48, 108, 0.90);
-  --ds-surface-elevated: rgba(21, 51, 115, 0.95);
-  --ds-glass-bg: rgba(16, 40, 92, 0.92);
-  --ds-glass-bg-strong: rgba(11, 29, 69, 0.94);
-  --ds-glass-border: #2b4786;
-  --ds-glass-btn-bg: linear-gradient(180deg, #153373 0%, #10285c 100%);
-  --ds-glass-btn-hover: linear-gradient(180deg, #1a3d88 0%, #14326f 100%);
-  --ds-border: #2b4786;
-  --ds-text: #ffffff;
-  --ds-text-muted: #b6c8ee;
-  --ds-primary: #45e8ac;
-  --ds-primary-text: #0b1d45;
-  --ds-accent: #45e8ac;
-  --ds-accent-ink: #0b1d45;
-  --ds-accent-soft: rgba(69, 232, 172, 0.16);
-  --ds-accent-text: #45e8ac;
-  --ds-success: #45e8ac;
-  --ds-success-bg: rgba(69, 232, 172, 0.18);
-  --ds-warning: #fbbf24;
-  --ds-warning-bg: rgba(251, 191, 36, 0.18);
-  --ds-danger: #ff6b5e;
-  --ds-danger-bg: rgba(255, 107, 94, 0.18);
-  --ds-shadow:
-    0 16px 38px -16px rgba(3, 10, 28, 0.72),
-    0 2px 10px -2px rgba(3, 10, 28, 0.50),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --cpos-bg: #0B1120;
+  --cpos-bg-gradient: none;
+  --cpos-s: #111827;
+  --cpos-s-hover: #1E293B;
+  --cpos-card: #111827;
+  --cpos-card-hover: #172033;
+  --cpos-line: #1E293B;
+  --cpos-line-strong: #334155;
+  --cpos-g: var(--ds-accent, #EA580C);
+  --cpos-g-hover: var(--ds-accent-hover, #C2410C);
+  --cpos-g-soft: var(--ds-accent-soft, rgba(234, 88, 12, 0.18));
+  --cpos-g-border: var(--ds-accent, #EA580C);
+  --cpos-cyan: #FB923C;
+  --cpos-cyan-hover: #EA580C;
+  --cpos-l: #F8FAFC;
+  --cpos-ink-dark: #FFFFFF;
+  --cpos-ink-pill: rgba(255, 255, 255, 0.14);
+  --cpos-badge-dark: rgba(15, 23, 42, 0.90);
+  --cpos-sheet: #0F172A;
+  --cpos-sheet-btn: #1E293B;
+  --cpos-sheet-line: #334155;
+  --cpos-field-deep: #0B1120;
+  --cpos-logo-ring: var(--ds-accent, #EA580C);
+  --cpos-logo-bg: #1E293B;
+  --cpos-text: #F8FAFC;
+  --cpos-muted: #94A3B8;
+  --cpos-danger: #F87171;
+  --cpos-danger-soft: #FCA5A5;
 
   background-color: var(--cpos-bg);
-  background-image: var(--cpos-bg-gradient);
   color: var(--cpos-text);
   scroll-padding-bottom: calc(9rem + env(safe-area-inset-bottom, 0px));
 }
 
 .ds-counter-pos[data-theme="light"] {
-  --cpos-bg: #f2f5fb;
-  --cpos-bg-gradient: linear-gradient(180deg, #f6f8fd 0%, #ebf0fa 100%);
-  --cpos-s: #ffffff;
-  --cpos-s-hover: #f1f5fd;
-  --cpos-card: #ffffff;
-  --cpos-card-hover: #f8faff;
-  --cpos-line: #d4def0;
-  --cpos-line-strong: #b2c3e3;
-  --cpos-g: #10b981;
-  --cpos-g-hover: #059669;
-  --cpos-cyan: #0891b2;
-  --cpos-cyan-hover: #0e7490;
-  --cpos-l: #0b1d45;
-  --cpos-ink-dark: #ffffff;
-  --cpos-sheet: #0f3589;
-  --cpos-field-deep: #08205c;
-  --cpos-text: #0b1d45;
-  --cpos-muted: #4b5e82;
-
-  --ds-bg: #f2f5fb;
-  --ds-canvas-gradient: var(--cpos-bg-gradient);
-  --ds-surface: rgba(255, 255, 255, 0.96);
-  --ds-surface-solid: #ffffff;
-  --ds-surface-2: rgba(241, 245, 253, 0.95);
-  --ds-surface-elevated: #ffffff;
-  --ds-glass-bg: rgba(255, 255, 255, 0.94);
-  --ds-glass-bg-strong: rgba(255, 255, 255, 0.96);
-  --ds-glass-border: #d4def0;
-  --ds-glass-btn-bg: linear-gradient(180deg, #ffffff 0%, #f1f5fd 100%);
-  --ds-glass-btn-hover: linear-gradient(180deg, #ffffff 0%, #e5ecf9 100%);
-  --ds-border: #d4def0;
-  --ds-text: #0b1d45;
-  --ds-text-muted: #4b5e82;
-  --ds-primary: #0b1d45;
-  --ds-primary-text: #ffffff;
-  --ds-accent: #0f9f6e;
-  --ds-accent-ink: #ffffff;
-  --ds-accent-soft: rgba(16, 185, 129, 0.14);
-  --ds-accent-text: #047857;
-  --ds-success: #047857;
-  --ds-success-bg: rgba(16, 185, 129, 0.14);
-  --ds-warning: #b45309;
-  --ds-warning-bg: rgba(245, 158, 11, 0.16);
-  --ds-danger: #dc2626;
-  --ds-danger-bg: rgba(239, 68, 68, 0.13);
-  --ds-shadow:
-    0 10px 28px -14px rgba(11, 29, 69, 0.16),
-    0 2px 8px -2px rgba(11, 29, 69, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --cpos-bg: #F7F8FA;
+  --cpos-bg-gradient: none;
+  --cpos-s: #FFFFFF;
+  --cpos-s-hover: #F1F5F9;
+  --cpos-card: #FFFFFF;
+  --cpos-card-hover: #F8FAFC;
+  --cpos-line: #E2E8F0;
+  --cpos-line-strong: #CBD5E1;
+  --cpos-g: var(--ds-accent, #EA580C);
+  --cpos-g-hover: var(--ds-accent-hover, #C2410C);
+  --cpos-g-soft: var(--ds-accent-soft, rgba(234, 88, 12, 0.11));
+  --cpos-g-border: var(--ds-accent, #EA580C);
+  --cpos-cyan: var(--ds-accent, #EA580C);
+  --cpos-cyan-hover: var(--ds-accent-hover, #C2410C);
+  --cpos-l: #0F172A;
+  --cpos-ink-dark: #FFFFFF;
+  --cpos-ink-pill: rgba(15, 23, 42, 0.08);
+  --cpos-badge-dark: rgba(15, 23, 42, 0.88);
+  --cpos-sheet: #0F172A;
+  --cpos-sheet-btn: #1E293B;
+  --cpos-sheet-line: #334155;
+  --cpos-field-deep: #0B1120;
+  --cpos-logo-ring: var(--ds-accent, #EA580C);
+  --cpos-logo-bg: #0F172A;
+  --cpos-text: #0F172A;
+  --cpos-muted: #475569;
+  --cpos-danger: #DC2626;
+  --cpos-danger-soft: #B91C1C;
 }
 
 .cpos-ib {
@@ -934,14 +878,14 @@ html.dark .ds-card-hover:hover {
   transform: scale(0.95);
 }
 .cpos-ib.is-on {
-  background: #eaf1ff;
-  border-color: #eaf1ff;
-  color: #0b1d45;
+  background: var(--cpos-g);
+  border-color: var(--cpos-g);
+  color: #FFFFFF;
 }
 .ds-counter-pos[data-theme="light"] .cpos-ib.is-on {
-  background: #0b1d45;
-  border-color: #0b1d45;
-  color: #ffffff;
+  background: #0F172A;
+  border-color: #0F172A;
+  color: #FFFFFF;
 }
 .cpos-dot::after {
   content: "";
@@ -951,8 +895,8 @@ html.dark .ds-card-hover:hover {
   width: 7px;
   height: 7px;
   border-radius: 9999px;
-  background: #45e8ac;
-  box-shadow: 0 0 0 1.5px rgba(11, 29, 69, 0.65);
+  background: var(--cpos-g);
+  box-shadow: 0 0 0 1.5px var(--cpos-s);
 }
 
 .cpos-seg {
@@ -961,12 +905,12 @@ html.dark .ds-card-hover:hover {
   height: 44px;
   padding: 4px;
   border: 1px solid var(--cpos-line);
-  background: rgba(8, 24, 58, 0.45);
+  background: #0F172A;
   border-radius: 12px;
   gap: 2px;
 }
 .ds-counter-pos[data-theme="light"] .cpos-seg {
-  background: #e6ecf8;
+  background: #E2E8F0;
 }
 .cpos-seg button {
   height: 100%;
@@ -982,10 +926,10 @@ html.dark .ds-card-hover:hover {
   transition: background 140ms ease, color 140ms ease, transform 120ms ease;
 }
 .cpos-seg button.is-on {
-  background: #45e8ac;
-  color: #0b1d45;
+  background: var(--cpos-g);
+  color: #FFFFFF;
   font-weight: 800;
-  box-shadow: 0 2px 10px rgba(69, 232, 172, 0.28);
+  box-shadow: 0 2px 10px -2px rgba(15, 23, 42, 0.25);
 }
 
 .cpos-tbl-picker {
@@ -997,7 +941,6 @@ html.dark .ds-card-hover:hover {
   border-radius: 12px;
   overflow: hidden;
   flex: none;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .cpos-search {
@@ -1011,12 +954,11 @@ html.dark .ds-card-hover:hover {
   background: var(--cpos-s);
   border: 1px solid var(--cpos-line);
   border-radius: 14px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 .cpos-search:focus-within {
-  border-color: #45e8ac;
-  box-shadow: 0 0 0 3px rgba(69, 232, 172, 0.16);
+  border-color: var(--cpos-g);
+  box-shadow: 0 0 0 3px var(--cpos-g-soft);
 }
 
 .cpos-cat-pill {
@@ -1037,16 +979,15 @@ html.dark .ds-card-hover:hover {
   border-color: var(--cpos-line-strong);
 }
 .cpos-cat-pill.is-on {
-  background: #eaf1ff;
-  border-color: #eaf1ff;
-  color: #0b1d45;
+  background: #F8FAFC;
+  border-color: #F8FAFC;
+  color: #0F172A;
   font-weight: 800;
-  box-shadow: 0 4px 14px rgba(11, 29, 69, 0.25);
 }
 .ds-counter-pos[data-theme="light"] .cpos-cat-pill.is-on {
-  background: #0b1d45;
-  border-color: #0b1d45;
-  color: #ffffff;
+  background: #0F172A;
+  border-color: #0F172A;
+  color: #FFFFFF;
 }
 
 .cpos-dish-card {
@@ -1056,34 +997,34 @@ html.dark .ds-card-hover:hover {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  box-shadow: 0 10px 24px -14px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
   transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms ease, box-shadow 160ms ease;
 }
 .ds-counter-pos[data-theme="light"] .cpos-dish-card {
-  box-shadow: 0 8px 20px -12px rgba(11, 29, 69, 0.14);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 16px -10px rgba(15, 23, 42, 0.08);
 }
 .cpos-dish-card:hover {
   transform: translateY(-2px);
-  border-color: #45e8ac;
+  border-color: var(--cpos-g);
 }
 .cpos-dish-card.in-cart {
-  border-color: #45e8ac;
-  box-shadow: 0 0 0 1px rgba(69, 232, 172, 0.45), 0 12px 26px -14px rgba(0, 0, 0, 0.6);
+  border-color: var(--cpos-g);
+  box-shadow: 0 0 0 1.5px var(--cpos-g);
 }
 .cpos-dish-pic {
   aspect-ratio: 1.24;
   position: relative;
   overflow: hidden;
-  background: radial-gradient(circle at 50% 45%, #f3d9a4 0%, #c47632 58%, #8f4714 100%);
+  background: #1E293B;
   display: grid;
   place-items: center;
 }
 
-/* Royal Sapphire & White Floor Sheets */
+/* Deep Slate Floor Sheets */
 .cpos-sheet-navy {
-  background: linear-gradient(180deg, #113a96 0%, #0d2f7c 100%);
-  color: #ffffff;
-  border-top: 1px solid #385ca8;
+  background: #0F172A;
+  color: #F8FAFC;
+  border-top: 1px solid #1E293B;
   box-shadow: 0 -18px 48px rgba(0, 0, 0, 0.62);
   overscroll-behavior: contain;
 }

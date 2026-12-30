@@ -42,6 +42,8 @@ import {
 } from 'firebase/auth';
 import {collection, doc, getDoc, getDocs, limit, query, where} from 'firebase/firestore';
 import {auth, db, googleProvider, isPrimaryOwnerEmail} from '../firebase';
+import {AccentSwatchPicker, ThemeSegmentedControl} from '../design/theme';
+import {buildIsolatedSessionUrl, generateSessionSlotId} from '../lib/multiSessionAuth';
 import {recordOpsError} from '../lib/opsDiagnostics';
 import {
   reverseGeocodeCoordinates,
@@ -1066,6 +1068,28 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
               </button>
             )}
           </div>
+        </div>
+
+        {/* Adaptive Theme + Multi-Gmail Tab Row */}
+        <div className="mt-3.5 pt-3 border-t border-[var(--ds-border)] flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <ThemeSegmentedControl />
+            <AccentSwatchPicker compact />
+          </div>
+          <a
+            href={buildIsolatedSessionUrl({
+              baseHref: typeof window !== 'undefined' ? window.location.href : 'http://localhost:3000/',
+              portal: 'customer',
+              slot: generateSessionSlotId('c'),
+            })}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="customer-open-separate-session"
+            className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface-2)] hover:border-[var(--ds-accent)] text-[var(--ds-text)] font-medium transition"
+          >
+            <ExternalLink className="w-3.5 h-3.5 text-[var(--ds-accent-text)] shrink-0" />
+            <span>Open Separate Gmail Tab</span>
+          </a>
         </div>
 
         {/* Inline Edit Profile Form */}

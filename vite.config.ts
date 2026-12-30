@@ -63,6 +63,10 @@ export default defineConfig(({mode}) => {
                 if (dirent.isDirectory()) {
                   collectAssets(full, acc);
                 } else if (/\.(js|css|woff2?|svg|png)$/i.test(dirent.name)) {
+                  // Skip heavy on-demand chunks so initial phone download stays small & fast
+                  if (/^(vendor-pdf|vendor-maps|persistentCache|PortalAiChatBot|ReportsAndAiView)-/i.test(dirent.name)) {
+                    continue;
+                  }
                   const rel = path.relative(distDir, full).split(path.sep).join('/');
                   acc.push(`./${rel}`);
                 }
@@ -96,6 +100,7 @@ export default defineConfig(({mode}) => {
           codeSplitting: {
             groups: [
               {name: 'vendor-react', test: /node_modules\/(react|react-dom|scheduler)\//, priority: 30},
+              {name: 'vendor-motion', test: /node_modules\/(framer-motion|motion-dom|motion-utils)\//, priority: 26},
               {name: 'vendor-firebase-auth', test: /node_modules\/(@firebase\/auth|firebase\/auth)\//, priority: 25},
               {name: 'vendor-firebase-firestore', test: /node_modules\/(@firebase\/firestore|firebase\/firestore)\//, priority: 24},
               {name: 'vendor-firebase-core', test: /node_modules\/(@firebase\/app|firebase\/app|@firebase\/util|@firebase\/component|@firebase\/logger)\//, priority: 23},

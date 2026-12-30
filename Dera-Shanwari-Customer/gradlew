@@ -1,0 +1,23 @@
+#!/bin/sh
+# Minimal Gradle wrapper launcher for Unix/macOS/Linux (CodeAssist compatible)
+APP_BASE_NAME=$(basename "$0")
+APP_HOME=$(cd "$(dirname "$0")" && pwd -P)
+
+CLASSPATH="$APP_HOME/gradle/wrapper/gradle-wrapper.jar"
+
+if [ -n "$JAVA_HOME" ]; then
+    JAVACMD="$JAVA_HOME/bin/java"
+else
+    JAVACMD="java"
+fi
+
+if [ ! -f "$CLASSPATH" ]; then
+    if command -v gradle >/dev/null 2>&1; then
+        exec gradle "$@"
+    else
+        echo "gradle-wrapper.jar is missing. Open this project in CodeAssist or Android Studio, or run 'gradle wrapper --gradle-version 8.7'." >&2
+        exit 1
+    fi
+fi
+
+exec "$JAVACMD" -classpath "$CLASSPATH" org.gradle.wrapper.GradleWrapperMain "$@"

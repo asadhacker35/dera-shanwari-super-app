@@ -1,4 +1,5 @@
 import {normalizeAuthorizedEmailKey} from './orderStateMachine';
+import {buildScopedKey, getActiveSessionFromWindow} from './multiSessionAuth';
 
 export type FastSessionPortal = 'admin' | 'counter' | 'waiter' | 'rider' | 'kitchen';
 
@@ -16,8 +17,23 @@ const LAST_PORTAL_KEY = 'dera_last_portal_v1';
 
 const ALL_PORTALS: FastSessionPortal[] = ['admin', 'counter', 'waiter', 'rider', 'kitchen'];
 
-export function getFastSessionKey(portal: FastSessionPortal): string {
-  return `${MARKER_PREFIX}${portal}`;
+export function getFastSessionKey(portal: FastSessionPortal, scope?: string): string {
+  const effectiveScope = scope ?? (typeof window !== 'undefined' ? getActiveSessionFromWindow().storageScope : portal);
+  return buildScopedKey(`${MARKER_PREFIX}${portal}`, effectiveScope);
+}
+
+function getPreferredStorage(): Storage | null {
+  try {
+    if (typeof window !== 'undefined') {
+      const active = getActiveSessionFromWindow();
+      if (active.useTabSessionPersistence && typeof sessionStorage !== 'undefined') {
+        return sessionStorage;
+      }
+    }
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch {
+    return null;
+  }
 }
 
 export function isMarkerValid(
@@ -52,8 +68,11 @@ export function saveFastSessionMarker(params: {
     verifiedAt: params.verifiedAt ?? Date.now(),
   };
   try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(getFastSessionKey(params.portal), JSON.stringify(marker));
+    const store = getPreferredStorage();
+    if (store) {
+      store.setItem(getFastSessionKey(params.portal), JSON.stringify(marker));
+    }
+    if (typeof localStorage !== 'undefined' && store === localStorage) {
       localStorage.setItem(LAST_PORTAL_KEY, params.portal);
     }
   } catch {
@@ -68,12 +87,14 @@ export function readValidFastSessionMarker(
   nowMs: number = Date.now(),
 ): FastSessionMarker | null {
   try {
-    if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(getFastSessionKey(portal));
+    const store = getPreferredStorage();
+    if (!store) return null;
+    const key = getFastSessionKey(portal);
+    const raw = store.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as FastSessionMarker;
     if (!isMarkerValid(parsed, portal, expectedUid, nowMs)) {
-      localStorage.removeItem(getFastSessionKey(portal));
+      store.removeItem(key);
       return null;
     }
     return parsed;
@@ -84,8 +105,9 @@ export function readValidFastSessionMarker(
 
 export function clearFastSessionMarker(portal: FastSessionPortal): void {
   try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.removeItem(getFastSessionKey(portal));
+    const store = getPreferredStorage();
+    if (store) {
+      store.removeItem(getFastSessionKey(portal));
     }
   } catch {
     // ignore

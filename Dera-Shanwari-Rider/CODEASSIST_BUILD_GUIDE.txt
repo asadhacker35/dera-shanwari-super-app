@@ -1,0 +1,33 @@
+DERA SHANWARI RIDER — CODEASSIST & ANDROID STUDIO BUILD GUIDE
+==============================================================
+
+1. Open Folder
+   - Import the directory `Dera-Shanwari-Rider/` as a Gradle project in CodeAssist or Android Studio.
+   - Ensure JDK 17 is selected in Gradle/Project settings.
+
+2. Firebase Config (Required for Google Sign-In)
+   - Copy `app/google-services.json.example` -> `app/google-services.json`.
+   - Update `mobilesdk_app_id` and `api_key[0].current_key` with your real Firebase Android app values
+     for project `gen-lang-client-0720723059`.
+   - The `com.google.gms.google-services` plugin is applied automatically when `app/google-services.json` exists.
+   - Add your debug & release SHA-1 fingerprints in Firebase Console -> Project Settings -> Android App.
+
+3. Build APK (on your machine or CodeAssist)
+   - Debug APK:
+       ./gradlew assembleDebug
+   - Output:
+       app/build/outputs/apk/debug/app-debug.apk
+
+   Note: Release builds require your own signing keystore (NEVER commit `.jks` or `.keystore`).
+
+4. Gradle Wrapper Note
+   - `gradle/wrapper/gradle-wrapper.properties` targets Gradle 8.7 (`gradle-8.7-bin.zip`).
+   - If `gradle-wrapper.jar` is not yet generated in your local environment, open in Android Studio/CodeAssist
+     to let it sync, or run:
+       gradle wrapper --gradle-version 8.7
+
+5. Backend & Database Constants (preconfigured in `app/build.gradle`)
+   - Firebase Project ID : gen-lang-client-0720723059
+   - Firestore DB ID     : ai-studio-android-derashan-98dceec4-93fc-4e01-84ca-3f9b56493693
+   - API Base URL        : https://dera-shanwari-super-app-46906385646.asia-south1.run.app
+   - Web Portal URL      : https://derashanwariss.cc.cd

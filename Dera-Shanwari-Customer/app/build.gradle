@@ -1,0 +1,110 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+if (file('google-services.json').exists()) {
+    apply plugin: 'com.google.gms.google-services'
+}
+
+android {
+    namespace 'com.derashanwari.customer'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.derashanwari.customer'
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        vectorDrawables {
+            useSupportLibrary true
+        }
+
+        buildConfigField 'String', 'FIREBASE_PROJECT_ID', '"gen-lang-client-0720723059"'
+        buildConfigField 'String', 'FIRESTORE_DATABASE_ID', '"ai-studio-android-derashan-98dceec4-93fc-4e01-84ca-3f9b56493693"'
+        buildConfigField 'String', 'FIREBASE_APP_ID', '"1:1062585678016:web:0287b16466c046ec4a1525"'
+        buildConfigField 'String', 'FIREBASE_API_KEY', '"AIzaSyA-iOJ7Sx0pENh5EKh3gPSYEnibjIGVdnA"'
+        buildConfigField 'String', 'FIREBASE_STORAGE_BUCKET', '"gen-lang-client-0720723059.firebasestorage.app"'
+        buildConfigField 'String', 'FIREBASE_MESSAGING_SENDER_ID', '"1062585678016"'
+        buildConfigField 'String', 'WEB_CLIENT_ID', '"1062585678016-avs4bdtvu58q64rqnbor32jhaa3f8p3e.apps.googleusercontent.com"'
+        buildConfigField 'String', 'API_BASE_URL', '"https://dera-shanwari-super-app-46906385646.asia-south1.run.app"'
+        buildConfigField 'String', 'WEB_PORTAL_URL', '"https://derashanwariss.cc.cd"'
+        buildConfigField 'String', 'PRIMARY_OWNER_EMAIL', '"derashanwariresturantfastfood@gmail.com"'
+        buildConfigField 'String', 'RAWBT_PACKAGE', '"ru.a402d.rawbtprinter"'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+        debug {
+            minifyEnabled false
+            debuggable true
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    buildFeatures {
+        compose true
+        buildConfig true
+    }
+
+    composeOptions {
+        kotlinCompilerExtensionVersion '1.5.14'
+    }
+
+    packaging {
+        resources {
+            excludes += '/META-INF/{AL2.0,LGPL2.1}'
+        }
+    }
+}
+
+dependencies {
+    def composeBom = platform('androidx.compose:compose-bom:2024.06.00')
+    implementation composeBom
+    androidTestImplementation composeBom
+
+    implementation 'androidx.core:core-ktx:1.13.1'
+    implementation 'androidx.activity:activity-compose:1.9.0'
+    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.8.3'
+    implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.8.3'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.8.3'
+
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.ui:ui-graphics'
+    implementation 'androidx.compose.ui:ui-tooling-preview'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-extended'
+    implementation 'androidx.navigation:navigation-compose:2.7.7'
+
+    // Coroutines & Background Sync
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1'
+    implementation 'androidx.work:work-runtime-ktx:2.9.1'
+
+    // Networking
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+
+    // Firebase (BOM 33.7.0)
+    implementation platform('com.google.firebase:firebase-bom:33.7.0')
+    implementation 'com.google.firebase:firebase-auth-ktx'
+    implementation 'com.google.firebase:firebase-firestore-ktx'
+    implementation 'com.google.firebase:firebase-messaging-ktx'
+    implementation 'com.google.android.gms:play-services-auth:21.2.0'
+
+    debugImplementation 'androidx.compose.ui:ui-tooling'
+}

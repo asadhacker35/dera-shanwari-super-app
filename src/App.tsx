@@ -94,9 +94,10 @@ function detectInitialMode(): AppMode {
     if (modeParam === 'admin' || path === '/admin' || path.endsWith('/admin')) {
       return 'admin';
     }
-    // Never redirect a customer scanning a Dine-In table QR code
+    // Never redirect a customer scanning a Dine-In table QR code or opening an isolated ?session= tab
     const hasTableQrParam = Boolean(params.get('tableId') || params.get('table'));
-    if (!hasTableQrParam) {
+    const hasExplicitSession = Boolean(params.get('session') || params.get('account'));
+    if (!hasTableQrParam && !hasExplicitSession) {
       const lastPortal = readLastUsedPortal();
       if (lastPortal && lastPortal !== 'customer') {
         return lastPortal;
@@ -166,7 +167,13 @@ export default function App() {
       document.documentElement.dir = 'ltr';
       document.documentElement.lang = 'en';
     } else {
-      saveLastUsedPortal(activeDisplayMode);
+      const hasExplicitSession =
+        typeof window !== 'undefined' &&
+        (new URLSearchParams(window.location.search).has('session') ||
+          new URLSearchParams(window.location.search).has('account'));
+      if (!hasExplicitSession) {
+        saveLastUsedPortal(activeDisplayMode);
+      }
     }
   }, [appMode]);
 

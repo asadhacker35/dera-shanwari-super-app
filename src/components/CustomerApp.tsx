@@ -1,7 +1,7 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AnimatePresence, MotionConfig, motion} from 'framer-motion';
 import {DS_EASE, DS_SPRING_SNAPPY, FoodCardImage} from './ui';
-import {PortalAiChatBot} from './PortalAiChatBot';
+import {PortalAiChatBot} from './LazyPortalAiChatBot';
 import {
   findBestMenuItemMatch,
   normalizePortalUiOverrides,
@@ -3884,9 +3884,9 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
 
   return (
     <MotionConfig reducedMotion="user">
-    <div className="customer-surface min-h-screen bg-[radial-gradient(circle_at_top_left,#FFF0E5_0%,#FFFDFB_48%,#EEFBF5_100%)] text-stone-900 pb-28 lg:pb-12 overflow-x-clip transition-colors duration-200">
-      {/* Clean Minimal Restaurant Header */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-stone-200/70">
+    <div className="customer-surface min-h-screen bg-[var(--ds-bg)] text-[var(--ds-text)] pb-28 lg:pb-12 overflow-x-clip transition-colors duration-200">
+      {/* Clean Gustov-Inspired Bento Restaurant Header */}
+      <header className="sticky top-0 z-30 bg-[var(--ds-surface-solid)]/95 backdrop-blur-md border-b border-[var(--ds-border)]">
         <div className="max-w-7xl mx-auto px-3.5 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-3">
           {/* Zone 1: Brand Logo & Full Restaurant Name */}
           <div className="min-w-0 flex items-center gap-2.5">
@@ -3906,9 +3906,9 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                     target.src = './branding/customer/customer-logo-original.png';
                   }
                 }}
-                className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg object-cover border border-stone-200 bg-stone-950 shrink-0"
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg object-cover border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] shrink-0"
               />
-              <span className="text-base sm:text-lg font-extrabold tracking-tight text-stone-950 truncate font-display">
+              <span className="text-base sm:text-lg font-extrabold tracking-tight text-[var(--ds-text)] truncate font-display">
                 {settings.name || 'Dera Shanwari'}
               </span>
             </button>
@@ -3931,8 +3931,8 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               onClick={() => setView('home')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer ${
                 view === 'home'
-                  ? 'text-stone-950 border-orange-600'
-                  : 'border-transparent hover:text-stone-950'
+                  ? 'text-[var(--ds-text)] border-[var(--ds-accent)]'
+                  : 'text-[var(--ds-text-muted)] border-transparent hover:text-[var(--ds-text)]'
               }`}
             >
               Menu
@@ -3943,11 +3943,11 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               onClick={() => setView('ai_chat')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer inline-flex items-center gap-1.5 ${
                 view === 'ai_chat'
-                  ? 'text-amber-700 border-amber-500 font-bold'
-                  : 'border-transparent hover:text-stone-950'
+                  ? 'text-[var(--ds-accent-text)] border-[var(--ds-accent)] font-bold'
+                  : 'text-[var(--ds-text-muted)] border-transparent hover:text-[var(--ds-text)]'
               }`}
             >
-              <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+              <Sparkles className="w-3.5 h-3.5 text-[var(--ds-accent-text)]" />
               <span>AI Chat</span>
             </button>
             <button
@@ -3955,13 +3955,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               onClick={() => setView('offers')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer inline-flex items-center gap-1.5 ${
                 view === 'offers'
-                  ? 'text-stone-950 border-orange-600'
-                  : 'border-transparent hover:text-stone-950'
+                  ? 'text-[var(--ds-text)] border-[var(--ds-accent)]'
+                  : 'text-[var(--ds-text-muted)] border-transparent hover:text-[var(--ds-text)]'
               }`}
             >
               <span>Offers</span>
               {activeValidOffers.length > 0 && (
-                <span className="px-1.5 py-0.5 rounded-full bg-orange-600 text-white text-[10px] font-bold leading-none">
+                <span className="px-1.5 py-0.5 rounded-full bg-[var(--ds-accent)] text-white text-[10px] font-bold leading-none tabular-nums">
                   {activeValidOffers.length}
                 </span>
               )}
@@ -3971,8 +3971,8 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               onClick={() => setView('favorites')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer ${
                 view === 'favorites'
-                  ? 'text-stone-950 border-orange-600'
-                  : 'border-transparent hover:text-stone-950'
+                  ? 'text-[var(--ds-text)] border-[var(--ds-accent)]'
+                  : 'text-[var(--ds-text-muted)] border-transparent hover:text-[var(--ds-text)]'
               }`}
             >
               Favorites{favorites.length > 0 ? ` (${favorites.length})` : ''}
@@ -3982,8 +3982,8 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               onClick={() => setView('track')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer ${
                 view === 'track'
-                  ? 'text-stone-950 border-orange-600'
-                  : 'border-transparent hover:text-stone-950'
+                  ? 'text-[var(--ds-text)] border-[var(--ds-accent)]'
+                  : 'text-[var(--ds-text-muted)] border-transparent hover:text-[var(--ds-text)]'
               }`}
             >
               Orders
@@ -3993,8 +3993,8 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               onClick={() => setView('settings')}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition cursor-pointer ${
                 view === 'settings'
-                  ? 'text-stone-950 border-orange-600'
-                  : 'border-transparent hover:text-stone-950'
+                  ? 'text-[var(--ds-text)] border-[var(--ds-accent)]'
+                  : 'text-[var(--ds-text-muted)] border-transparent hover:text-[var(--ds-text)]'
               }`}
             >
               Settings

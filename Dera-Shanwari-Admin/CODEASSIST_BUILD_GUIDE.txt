@@ -1,0 +1,25 @@
+DERA SHANWARI ADMIN — CODEASSIST BUILD GUIDE
+===========================================
+
+1. Import Project
+   - Open CodeAssist / Android Studio on your device.
+   - Select the folder: Dera-Shanwari-Admin/
+
+2. Verify Tooling Versions
+   - Gradle: 8.7 (gradle/wrapper/gradle-wrapper.properties)
+   - AGP: 8.5.2
+   - Kotlin: 1.9.24
+   - Compose Compiler Extension: 1.5.14
+   - Compose BOM: 2024.06.00
+   - compileSdk / targetSdk: 35, minSdk: 24, Java 17
+
+3. Firebase Configuration (Optional for UI preview, required for Google Sign-In)
+   - Copy app/google-services.json.example -> app/google-services.json
+   - Replace placeholder mobilesdk_app_id and API key with values from Firebase Console.
+   - Add your debug SHA-1 fingerprint to the Android app `com.derashanwari.admin`.
+   - Note: `app/build.gradle` conditionally applies `com.google.gms.google-services`
+     only when `app/google-services.json` exists.
+
+4. Build
+   - Run Gradle sync and build a Debug APK from CodeAssist.
+   - Do NOT commit app/google-services.json or any .jks/.keystore files.

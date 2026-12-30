@@ -1,0 +1,23 @@
+#!/bin/sh
+#
+# Gradle start up script for POSIX
+#
+APP_HOME=$(cd -P "$(dirname "$0")" && pwd)
+CLASSPATH="$APP_HOME/gradle/wrapper/gradle-wrapper.jar"
+
+if [ -n "$JAVA_HOME" ]; then
+    JAVACMD="$JAVA_HOME/bin/java"
+else
+    JAVACMD="java"
+fi
+
+if [ ! -f "$CLASSPATH" ]; then
+    echo "Warning: gradle/wrapper/gradle-wrapper.jar not found; falling back to system gradle." >&2
+    exec gradle "$@"
+fi
+
+exec "$JAVACMD" -Xmx64m -Xms64m \
+    "-Dorg.gradle.appname=gradlew" \
+    -classpath "$CLASSPATH" \
+    org.gradle.wrapper.GradleWrapperMain \
+    "$@"

@@ -1,6 +1,7 @@
-import {getApp, getApps, initializeApp} from 'firebase/app';
+import {getApps, initializeApp, type FirebaseApp} from 'firebase/app';
 import {
   browserLocalPersistence,
+  browserSessionPersistence,
   getAuth,
   GoogleAuthProvider,
   indexedDBLocalPersistence,
@@ -16,9 +17,31 @@ import {
 } from 'firebase/firestore';
 import {getStorage} from 'firebase/storage';
 import firebaseConfig from '../firebase-applet-config.json';
+import {getActiveSessionFromWindow, type ActiveSessionContext} from './lib/multiSessionAuth';
 
-// Singleton Firebase App initialization (prevents duplicate app instances across HMR / re-mounts)
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+// Resolve isolated session context so each portal (admin, counter, waiter, rider, kitchen, customer)
+// and any explicit ?session=<slot> tab runs its own independent Firebase Auth session.
+export const activeSession: ActiveSessionContext = getActiveSessionFromWindow();
+
+if (typeof document !== 'undefined') {
+  document.documentElement.dataset.sessionScope = activeSession.storageScope;
+  document.documentElement.dataset.sessionApp = activeSession.firebaseAppName;
+  if (activeSession.slot) {
+    document.documentElement.dataset.sessionSlot = activeSession.slot;
+  }
+}
+
+function getOrCreateFirebaseApp(appName: string): FirebaseApp {
+  if (appName === '[DEFAULT]') {
+    const existingDefault = getApps().find((a) => a.name === '[DEFAULT]');
+    return existingDefault ?? initializeApp(firebaseConfig);
+  }
+  const existing = getApps().find((a) => a.name === appName);
+  return existing ?? initializeApp(firebaseConfig, appName);
+}
+
+// Singleton Firebase App scoped to active portal/session (prevents duplicate instances across HMR / re-mounts)
+const app = getOrCreateFirebaseApp(activeSession.firebaseAppName);
 
 function createFirestoreInstance() {
   // Uses memoryLocalCache() to prevent multi-tab IndexedDB assertion crashes (ID: b815 / ca9)
@@ -56,15 +79,24 @@ if (typeof window !== 'undefined') {
 
 export const auth = getAuth(app);
 
-// Explicit persistent Firebase Auth session across app restarts and browser relaunches.
-// Prefer IndexedDB persistence with automatic fallback to localStorage persistence.
+// Explicit Firebase Auth persistence:
+// - Explicit ?session=<slot> tabs use browserSessionPersistence so 2 people can even open
+//   the SAME portal in 2 tabs of the same browser with 2 different Gmail accounts.
+// - Default per-portal apps use indexedDB/localStorage keyed by Firebase app name so Admin,
+//   Counter, Waiter, Rider, Kitchen, and Customer never overwrite each other's login.
 export const authPersistenceReady: Promise<void> =
   typeof window !== 'undefined'
-    ? setPersistence(auth, indexedDBLocalPersistence)
-        .catch(() => setPersistence(auth, browserLocalPersistence))
-        .catch(() => {
-          // Fallback to default SDK persistence if storage APIs are restricted
-        })
+    ? activeSession.useTabSessionPersistence
+      ? setPersistence(auth, browserSessionPersistence)
+          .catch(() => setPersistence(auth, browserLocalPersistence))
+          .catch(() => {
+            // Fallback to default SDK persistence if storage APIs are restricted
+          })
+      : setPersistence(auth, indexedDBLocalPersistence)
+          .catch(() => setPersistence(auth, browserLocalPersistence))
+          .catch(() => {
+            // Fallback to default SDK persistence if storage APIs are restricted
+          })
     : Promise.resolve();
 
 export const googleProvider = new GoogleAuthProvider();

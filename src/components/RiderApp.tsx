@@ -1,7 +1,7 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AnimatePresence, motion} from 'framer-motion';
 import {DS_SPRING_SNAPPY, OrderTimeline} from './ui';
-import {PortalAiChatBot} from './PortalAiChatBot';
+import {PortalAiChatBot} from './LazyPortalAiChatBot';
 import type {AgentActionPayload, AgentActionResult} from '../lib/portalAiAgent';
 import {
   deleteUser,
@@ -21,7 +21,6 @@ import {
   Clock,
   Download,
   ExternalLink,
-  LayoutGrid,
   LogOut,
   MapPin,
   MessageCircle,
@@ -32,10 +31,10 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
-  Store,
   Trash2,
   Truck,
   User as UserIcon,
+  UserPlus,
   Volume2,
   Wifi,
   WifiOff,
@@ -54,6 +53,7 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  activeSession,
   auth,
   authPersistenceReady,
   db,
@@ -63,6 +63,7 @@ import {
   logFirestoreDiagnostic,
   OperationType,
 } from '../firebase';
+import {buildIsolatedSessionUrl, generateSessionSlotId} from '../lib/multiSessionAuth';
 import {
   compareDateDesc,
   formatKarachiTime,
@@ -139,7 +140,6 @@ import {
 } from '../lib/fastAuthSession';
 import {Skeleton} from '../design';
 import type {AuthorizedStaffEmail, PortalKey, RiderAssignment, RiderRecord} from '../types';
-import {PortalSwitcherModal} from './PortalSwitcherModal';
 import {LiveDeliveryMap} from './LiveDeliveryMap';
 import {LocationShareControls} from './LocationShareControls';
 import {recordOpsError} from '../lib/opsDiagnostics';
@@ -250,7 +250,6 @@ function saveStoredRiderPhoneSession(session: RiderPhoneSession | null): void {
 export const RiderApp: React.FC<RiderAppProps> = ({
   onBackToCustomer,
   onOpenCustomerMenu,
-  onSwitchPortal,
 }) => {
   const pwaInstall = usePWAInstall();
   const [user, setUser] = useState<User | null>(null);
@@ -288,9 +287,11 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [notificationsModalOpen, setNotificationsModalOpen] = useState(false);
   const [soundPickerOpen, setSoundPickerOpen] = useState(false);
-  const [portalSwitcherOpen, setPortalSwitcherOpen] = useState(false);
   const [confirmDeleteProfile, setConfirmDeleteProfile] = useState(false);
   const [isDeletingProfile, setIsDeletingProfile] = useState(false);
+  const [profilePhoneDraft, setProfilePhoneDraft] = useState('');
+  const [profilePhoneSaving, setProfilePhoneSaving] = useState(false);
+  const [profilePhoneError, setProfilePhoneError] = useState<string | null>(null);
 
   // Registration form
   const [regName, setRegName] = useState('');
@@ -1581,6 +1582,107 @@ export const RiderApp: React.FC<RiderAppProps> = ({
     }
   };
 
+  const handleSaveRiderProfilePhone = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!user || isPhoneMode) return;
+    const raw = profilePhoneDraft.trim();
+    const cleanPhone = normalizePkPhone(raw).slice(0, 32);
+    if (cleanPhone.length < 10) {
+      setProfilePhoneError('Enter a valid mobile number (e.g. 0300-1234567).');
+      return;
+    }
+    setProfilePhoneError(null);
+    setProfilePhoneSaving(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const targetId = profile?.id || user.uid;
+      if (profile?.id) {
+        await updateDoc(doc(db, 'riders', targetId), {
+          phone: cleanPhone,
+          updatedAt: nowIso,
+        });
+        const updatedProfile: RiderRecord = {
+          ...profile,
+          phone: cleanPhone,
+          updatedAt: nowIso,
+        };
+        setProfile(updatedProfile);
+        if (updatedProfile.email) saveCachedGoogleRiderProfile(updatedProfile.email, updatedProfile);
+      } else {
+        const isOwner = isPrimaryOwnerEmail(user.email);
+        const riderEffectiveRoles = gmailAuthEntry ? resolveEffectiveRoles(gmailAuthEntry) : [];
+        const isGmailPreAuthorizedRider =
+          gmailAuthEntry?.active === true &&
+          gmailAuthEntry.status === 'active' &&
+          (riderEffectiveRoles.includes('rider') || riderEffectiveRoles.includes('owner'));
+        const newProfile: RiderRecord = {
+          id: user.uid,
+          uid: user.uid,
+          email: (user.email || '').trim().toLowerCase().slice(0, 200),
+          name: (user.displayName || gmailAuthEntry?.name || 'Rider').trim().slice(0, 120),
+          phone: cleanPhone,
+          vehicleType: 'Bike',
+          plateNumber: '',
+          status: isOwner || isGmailPreAuthorizedRider ? 'approved' : 'pending',
+          isOnline: false,
+          totalDeliveries: 0,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        await setDoc(doc(db, 'riders', user.uid), newProfile, {merge: true});
+        setProfile(newProfile);
+        if (newProfile.email) saveCachedGoogleRiderProfile(newProfile.email, newProfile);
+      }
+      setRegPhone(cleanPhone);
+
+      // Update riderPhone on any active assigned deliveries so customers see the new number immediately
+      const activeToSync = assignments.filter(
+        (a) => !['delivered', 'completed', 'cancelled', 'failed', 'declined'].includes(String(a.status || '').toLowerCase()),
+      );
+      for (const a of activeToSync) {
+        try {
+          await updateDoc(doc(db, 'riderAssignments', a.id), {
+            riderPhone: cleanPhone,
+            updatedAt: nowIso,
+          });
+        } catch {
+          // non-fatal per assignment sync
+        }
+      }
+
+      // Sync phone to backend Supabase rider_availability (and active order tracking)
+      const idToken = await user.getIdToken().catch(() => null);
+      if (idToken) {
+        void fetch(apiUrl('/api/automation/riders/heartbeat'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            isOnline: Boolean(profile?.isOnline),
+            lat: profile?.lastLat ?? null,
+            lng: profile?.lastLng ?? null,
+            status: profile?.status || 'approved',
+            riderName: profile?.name || user.displayName || 'Rider',
+            riderPhone: cleanPhone,
+            orderIds: activeToSync.map((a) => a.orderId).filter(Boolean),
+          }),
+        }).catch(() => {});
+      }
+
+      showToast('success', 'Mobile number saved. Customers will see this number on assigned orders.');
+    } catch (err) {
+      logFirestoreDiagnostic(OperationType.UPDATE, `riders/${profile?.id || user.uid}`, err);
+      recordOpsError('rider_profile_phone_save', err);
+      const msg = formatStaffFriendlyError(err, 'Unable to save phone number. Please try again.');
+      setProfilePhoneError(msg);
+      showToast('error', msg);
+    } finally {
+      setProfilePhoneSaving(false);
+    }
+  };
+
   const handleToggleOnline = async () => {
     if (!isEffectiveApproved) {
       showToast('error', 'Your rider account is not approved yet. Ask Admin to approve it first.');
@@ -2252,7 +2354,7 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               type="submit"
               data-testid="rider-send-request-btn"
               disabled={phoneBusy}
-              className="w-full h-12 rounded-xl bg-[var(--ds-primary)] hover:opacity-95 text-[var(--ds-primary-text)] font-bold text-sm cursor-pointer disabled:opacity-60 transition"
+              className="w-full h-12 rounded-xl bg-[var(--ds-accent)] hover:bg-[var(--ds-accent-hover)] text-white font-bold text-sm cursor-pointer disabled:opacity-60 transition"
             >
               {phoneBusy ? 'Sending Request...' : 'Send Admin Request'}
             </button>
@@ -2270,21 +2372,27 @@ export const RiderApp: React.FC<RiderAppProps> = ({
             >
               {authBusy ? 'Signing in...' : 'Or sign in with Google'}
             </button>
+            <a
+              href={buildIsolatedSessionUrl({
+                baseHref: typeof window !== 'undefined' ? window.location.href : 'http://localhost:3000/',
+                portal: 'rider',
+                slot: generateSessionSlotId('r'),
+              })}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full min-h-[40px] px-3 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-2)] hover:border-[var(--ds-accent)] text-[var(--ds-text)] text-xs font-medium inline-flex items-center justify-center gap-1.5 transition"
+            >
+              <UserPlus className="w-3.5 h-3.5 text-[var(--ds-accent)]" />
+              <span>Open Separate Gmail Tab (Multi-Login)</span>
+              <ExternalLink className="w-3 h-3 text-[var(--ds-text-muted)]" />
+            </a>
+            <p className="text-[10px] text-center text-[var(--ds-text-muted)] font-mono">
+              Session: {activeSession.displayLabel}
+            </p>
             {authError && (
               <p role="alert" className="text-xs text-[var(--ds-danger)] text-center">
                 {authError}
               </p>
-            )}
-            {(onBackToCustomer || onOpenCustomerMenu) && (
-              <div className="flex items-center justify-center">
-                <button
-                  type="button"
-                  onClick={onBackToCustomer || onOpenCustomerMenu}
-                  className="min-h-[44px] px-4 text-xs font-medium text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] underline cursor-pointer"
-                >
-                  Back to Menu
-                </button>
-              </div>
             )}
           </div>
         </div>
@@ -2557,6 +2665,8 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               type="button"
               data-testid="rider-profile-menu-btn"
               onClick={() => {
+                setProfilePhoneDraft(activeProfile.phone || '');
+                setProfilePhoneError(null);
                 setProfileModalOpen(true);
                 setConfirmDeleteProfile(false);
               }}
@@ -2607,6 +2717,36 @@ export const RiderApp: React.FC<RiderAppProps> = ({
           </div>
         </div>
       ) : null}
+
+      {/* Prompt Google-signed-in riders without a phone number to add one for customers */}
+      {!isPhoneMode && user && isEffectiveApproved && !String(activeProfile.phone || '').trim() && (
+        <div className="max-w-3xl mx-auto px-3 sm:px-5 pt-3">
+          <div
+            data-testid="rider-missing-phone-banner"
+            className="rounded-2xl bg-[var(--ds-accent-soft)] border border-[var(--ds-accent)]/40 px-4 py-3 text-xs text-[var(--ds-text)] flex flex-wrap items-center justify-between gap-2.5"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Phone className="w-4 h-4 text-[var(--ds-accent)] shrink-0" />
+              <span className="font-medium">
+                Add your mobile number in Profile so customers can call you on assigned deliveries.
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="rider-add-phone-banner-btn"
+              onClick={() => {
+                setProfilePhoneDraft('');
+                setProfilePhoneError(null);
+                setProfileModalOpen(true);
+                setConfirmDeleteProfile(false);
+              }}
+              className="min-h-[34px] px-3 rounded-lg bg-[var(--ds-accent)] hover:bg-[var(--ds-accent-hover)] text-white text-xs font-semibold shrink-0 cursor-pointer transition"
+            >
+              Add Number
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Toast */}
       <AnimatePresence>
@@ -3536,36 +3676,63 @@ export const RiderApp: React.FC<RiderAppProps> = ({
               </div>
             </div>
 
-            {/* Clean Quick Controls Inside Menu */}
-            <div className="space-y-2">
-              {(onSwitchPortal || onBackToCustomer || onOpenCustomerMenu) && (
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    data-testid="rider-back-to-menu-btn"
-                    onClick={() => {
-                      setProfileModalOpen(false);
-                      if (onSwitchPortal) onSwitchPortal('customer');
-                      else (onBackToCustomer || onOpenCustomerMenu)?.();
-                    }}
-                    className="h-11 px-3 rounded-2xl bg-emerald-500/15 border border-emerald-500/40 hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-100 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+            {/* Editable phone number for Google-signed-in riders (synced to customers on assigned orders) */}
+            {!isPhoneMode && user && (
+              <form
+                onSubmit={(e) => void handleSaveRiderProfilePhone(e)}
+                className="rounded-2xl bg-[var(--ds-surface-2)] border border-[var(--ds-border)] p-3.5 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="rider-profile-phone-input"
+                    className="text-xs font-semibold text-[var(--ds-text)] flex items-center gap-1.5"
                   >
-                    <Store className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" />
-                    <span className="truncate">Customer Menu</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProfileModalOpen(false);
-                      setPortalSwitcherOpen(true);
+                    <Phone className="w-3.5 h-3.5 text-[var(--ds-accent)] shrink-0" />
+                    <span>Delivery Mobile Number</span>
+                  </label>
+                  {!String(activeProfile.phone || '').trim() && (
+                    <span className="text-[10px] font-semibold text-[var(--ds-accent)]">
+                      Required for customers
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="rider-profile-phone-input"
+                    data-testid="rider-profile-phone-input"
+                    type="tel"
+                    inputMode="tel"
+                    value={profilePhoneDraft}
+                    onChange={(e) => {
+                      setProfilePhoneDraft(e.target.value);
+                      if (profilePhoneError) setProfilePhoneError(null);
                     }}
-                    className="h-11 px-3 rounded-2xl ds-glass-btn text-[var(--ds-text)] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                    placeholder="0300-1234567"
+                    className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-[var(--ds-surface-solid)] border border-[var(--ds-border)] text-xs font-mono text-[var(--ds-text)] focus:outline-none focus:border-[var(--ds-accent)]"
+                  />
+                  <button
+                    type="submit"
+                    data-testid="rider-save-phone-btn"
+                    disabled={profilePhoneSaving}
+                    className="h-10 px-3.5 rounded-xl bg-[var(--ds-accent)] hover:bg-[var(--ds-accent-hover)] text-white text-xs font-semibold shrink-0 cursor-pointer disabled:opacity-60 transition"
                   >
-                    <LayoutGrid className="w-4 h-4 text-[var(--ds-accent-text)] shrink-0" />
-                    <span className="truncate">Switch App</span>
+                    {profilePhoneSaving ? 'Saving...' : 'Save'}
                   </button>
                 </div>
-              )}
+                {profilePhoneError ? (
+                  <p role="alert" className="text-[11px] text-[var(--ds-danger)]">
+                    {profilePhoneError}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-[var(--ds-text-muted)]">
+                    Customers see this number when an order is assigned to you.
+                  </p>
+                )}
+              </form>
+            )}
+
+            {/* Clean Quick Controls Inside Menu */}
+            <div className="space-y-2">
 
               {!pwaInstall.isInstalled && pwaInstall.isInstallable && (
                 <button
@@ -3760,17 +3927,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         portal="rider"
         open={soundPickerOpen}
         onClose={() => setSoundPickerOpen(false)}
-      />
-
-      <PortalSwitcherModal
-        open={portalSwitcherOpen}
-        currentPortal="rider"
-        tone="default"
-        onClose={() => setPortalSwitcherOpen(false)}
-        onSelectPortal={(portal) => {
-          if (onSwitchPortal) onSwitchPortal(portal);
-          else if (portal === 'customer') (onBackToCustomer || onOpenCustomerMenu)?.();
-        }}
       />
     </div>
   );

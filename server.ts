@@ -75,6 +75,7 @@ import {
   listSupabaseRiderAssignmentsForUi,
   nextSupabaseDailyOrderSequence,
   syncActiveRiderGpsToSupabaseOrders,
+  syncActiveRiderPhoneToSupabaseOrders,
   upsertSupabaseOrderFromUiRecord,
   upsertSupabasePrintJobFromUi,
   upsertSupabaseRiderAssignmentFromUi,
@@ -428,6 +429,7 @@ export function __setServerAuthTestHooks(hooks: ServerAuthTestHooks | null) {
 export function __resetServerAuthTestHooks() {
   serverAuthTestHooks = null;
   orderIdempotencyCache.clear();
+  inFlightOrderCreates.clear();
   orderPhoneRateMap.clear();
   rateWindowMap.clear();
 }
@@ -1770,6 +1772,7 @@ const orderIdempotencyCache = new Map<
     response: Record<string, unknown>;
   }
 >();
+const inFlightOrderCreates = new Map<string, Promise<Record<string, unknown>>>();
 const ORDER_PHONE_WINDOW_MS = 10 * 60_000;
 const ORDER_PHONE_MAX = 6;
 const ORDER_IDEMPOTENCY_TTL_MS = 15 * 60_000;
@@ -1947,7 +1950,48 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
         res.status(200).json({...cached.response, duplicate: true});
         return;
       }
+      const pending = inFlightOrderCreates.get(idSeed);
+      if (pending) {
+        const resolved = await pending;
+        res.status(200).json({...resolved, duplicate: true});
+        return;
+      }
     }
+
+    const inFlightDeferred: {
+      resolve?: (value: Record<string, unknown>) => void;
+      reject?: (err: unknown) => void;
+    } = {};
+    if (hasClientOrderId) {
+      const flightPromise = new Promise<Record<string, unknown>>((resolve, reject) => {
+        inFlightDeferred.resolve = resolve;
+        inFlightDeferred.reject = reject;
+      });
+      flightPromise.catch(() => {});
+      inFlightOrderCreates.set(idSeed, flightPromise);
+    }
+    const clearInFlightError = (err: unknown) => {
+      if (hasClientOrderId) {
+        inFlightOrderCreates.delete(idSeed);
+        inFlightDeferred.reject?.(err);
+      }
+    };
+    const finishEarlyWithResponse = (payload: Record<string, unknown>) => {
+      if (hasClientOrderId) {
+        inFlightOrderCreates.delete(idSeed);
+        inFlightDeferred.resolve?.(payload);
+      }
+    };
+    res.once('close', () => {
+      if (hasClientOrderId && inFlightOrderCreates.has(idSeed) && !res.writableEnded) {
+        clearInFlightError(new Error('Client disconnected during order creation.'));
+      }
+    });
+    res.once('finish', () => {
+      if (hasClientOrderId && inFlightOrderCreates.has(idSeed)) {
+        clearInFlightError(new Error('Order creation did not complete.'));
+      }
+    });
 
     const orderType =
       body.orderType === 'takeaway'
@@ -2074,6 +2118,7 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
         items: Array.isArray(existingOrder.items) ? existingOrder.items : undefined,
       };
       orderIdempotencyCache.set(idSeed, {expiresAt: nowMs + ORDER_IDEMPOTENCY_TTL_MS, response: dupPayload});
+      finishEarlyWithResponse(dupPayload);
       res.status(200).json(dupPayload);
       return;
     }
@@ -2525,10 +2570,15 @@ app.post('/api/orders/create', createRateLimiter(20, 60_000), async (req: Reques
       expiresAt: nowMs + ORDER_IDEMPOTENCY_TTL_MS,
       response: responseBody,
     });
+    finishEarlyWithResponse(responseBody);
 
     res.status(201).json(responseBody);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unable to create order.';
+    const earlySeed = String((req.body as {clientOrderId?: unknown})?.clientOrderId || req.headers['x-idempotency-key'] || '').trim();
+    if (/^[a-zA-Z0-9_-]{8,80}$/.test(earlySeed)) {
+      inFlightOrderCreates.delete(earlySeed);
+    }
     const isPerm = /permission_denied|permission|could not load the default credentials|default credentials/i.test(
       message,
     );
@@ -6405,6 +6455,14 @@ app.post('/api/automation/riders/heartbeat', requireAuth, async (req: AuthReques
         orderIds: hbOrderIds,
       }).catch(() => {});
       // Rider GPS is served directly from Supabase orders & rider_availability (no Firestore publicOrderTracking writes)
+    } else if (hbPhone) {
+      void syncActiveRiderPhoneToSupabaseOrders({
+        riderUid: targetRiderUid,
+        riderName: hbName,
+        riderPhone: hbPhone,
+        updatedAt: nowIso,
+        orderIds: hbOrderIds,
+      }).catch(() => {});
     }
 
     if (body.isOnline === true) {
@@ -6457,10 +6515,14 @@ export async function startServer() {
     'dera-shanwari-super-app-updated.zip',
     'dera-shanwari-customer-github.zip',
     'dera-shanwari-counter-github.zip',
-    'dera-shanwari-counter-android-codeassist.zip',
     'dera-shanwari-waiter-github.zip',
     'dera-shanwari-rider-github.zip',
     'dera-shanwari-admin-github.zip',
+    'dera-shanwari-customer-android-codeassist.zip',
+    'dera-shanwari-counter-android-codeassist.zip',
+    'dera-shanwari-waiter-android-codeassist.zip',
+    'dera-shanwari-rider-android-codeassist.zip',
+    'dera-shanwari-admin-android-codeassist.zip',
   ]);
   app.get('/downloads/:filename', (req: Request, res: Response) => {
     const filename = path.basename(String(req.params.filename || '').trim());

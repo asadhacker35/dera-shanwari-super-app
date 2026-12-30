@@ -999,12 +999,12 @@ test('18. Server CORS allows dhacker35.github.io and rejects untrusted origins',
   assert.equal(isAllowedCorsOrigin(undefined), false);
 });
 
-test('19. Firestore client uses singleton app + memoryLocalCache (prevents b815/ca9 IndexedDB crash)', () => {
+test('19. Firestore client uses singleton app per session + memoryLocalCache (prevents b815/ca9 IndexedDB crash)', () => {
   const firebaseSrc = fs
     .readFileSync(path.resolve(process.cwd(), 'src/firebase.ts'), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/\/\/.*$/gm, '');
-  assert.match(firebaseSrc, /getApps\(\)\.length\s*>\s*0\s*\?\s*getApp\(\)\s*:\s*initializeApp/);
+  assert.match(firebaseSrc, /getApps\(\)\.find\([\s\S]*initializeApp\(/);
   assert.match(firebaseSrc, /localCache:\s*memoryLocalCache\(\)/);
   assert.match(firebaseSrc, /firebaseConfig\.firestoreDatabaseId/);
   assert.equal(firebaseSrc.includes('persistentMultipleTabManager'), false);

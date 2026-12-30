@@ -480,4 +480,67 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
 }
 
 fs.rmSync(STAGING_ROOT, {recursive: true, force: true});
-console.log(JSON.stringify({ok: true, bundles: summary}, null, 2));
+
+// Also package the 5 native Kotlin + Jetpack Compose CodeAssist Android projects
+const ANDROID_CODEASSIST_PROJECTS = [
+  {id: 'customer', dir: 'Dera-Shanwari-Customer', zipName: 'dera-shanwari-customer-android-codeassist.zip'},
+  {id: 'counter', dir: 'Dera-Shanwari-Counter', zipName: 'dera-shanwari-counter-android-codeassist.zip'},
+  {id: 'waiter', dir: 'Dera-Shanwari-Waiter', zipName: 'dera-shanwari-waiter-android-codeassist.zip'},
+  {id: 'rider', dir: 'Dera-Shanwari-Rider', zipName: 'dera-shanwari-rider-android-codeassist.zip'},
+  {id: 'admin', dir: 'Dera-Shanwari-Admin', zipName: 'dera-shanwari-admin-android-codeassist.zip'},
+];
+
+const ANDROID_SKIP_RE = /(?:^|\/)(?:\.gradle|build|\.idea|captures|screenshots-tmp)(?:\/|$)|(?:^|\/)local\.properties$|(?:^|\/)google-services\.json$|\.(?:apk|aab|jks|keystore|pem|key|p12)$/i;
+const androidSummary = [];
+
+for (const proj of ANDROID_CODEASSIST_PROJECTS) {
+  const projRoot = path.join(ROOT, proj.dir);
+  if (!fs.existsSync(projRoot)) continue;
+  const zipPath = path.join(OUT_DIR, proj.zipName);
+  if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
+
+  const countStr = execFileSync(
+    'python3',
+    [
+      '-c',
+      `import os, re, sys, zipfile
+root_dir, folder_name, out_zip, skip_pat, sec_pat = sys.argv[1:6]
+skip_re = re.compile(skip_pat, re.I)
+sec_re = re.compile(sec_pat)
+count = 0
+with zipfile.ZipFile(out_zip, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    for cur, dirs, files in os.walk(root_dir):
+        dirs[:] = sorted([d for d in dirs if d not in {'.gradle', 'build', '.idea', 'captures', 'screenshots-tmp'}])
+        for fn in sorted(files):
+            full = os.path.join(cur, fn)
+            rel = os.path.relpath(full, root_dir).replace(os.sep, '/')
+            if skip_re.search(rel):
+                continue
+            if re.search(r'\\.(kt|kts|gradle|xml|properties|json|md|txt|pro)$', fn, re.I):
+                txt = open(full, 'r', encoding='utf-8', errors='ignore').read()
+                if sec_re.search(txt):
+                    raise SystemExit(f'SECURITY ABORT: Secret pattern detected in {folder_name}/{rel}')
+            zf.write(full, f'{folder_name}/{rel}')
+            count += 1
+print(count)
+`,
+      projRoot,
+      proj.dir,
+      zipPath,
+      ANDROID_SKIP_RE.source,
+      FORBIDDEN_SECRET_REGEX.source,
+    ],
+    {encoding: 'utf8'},
+  ).trim();
+
+  const stat = fs.statSync(zipPath);
+  androidSummary.push({
+    portal: proj.id,
+    dir: proj.dir,
+    zip: `public/downloads/${proj.zipName}`,
+    files: Number(countStr) || 0,
+    sizeKb: Math.round(stat.size / 1024),
+  });
+}
+
+console.log(JSON.stringify({ok: true, bundles: summary, androidCodeAssist: androidSummary}, null, 2));
