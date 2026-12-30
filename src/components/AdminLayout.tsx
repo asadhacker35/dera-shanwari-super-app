@@ -1,4 +1,4 @@
-import React, {createContext, useContext, useEffect, useMemo, useState, lazy, Suspense} from 'react';
+import React, {createContext, useContext, useEffect, useMemo, useState} from 'react';
 import {AnimatePresence, motion} from 'framer-motion';
 import {DS_EASE, DS_SPRING_SNAPPY} from './ui';
 import {
@@ -37,23 +37,7 @@ import {ReceiptPrintPreviewModal} from './ReceiptPrintPreviewModal';
 import {ReceiptScannerModal} from './ReceiptScannerModal';
 import {PortalSwitcherModal} from './PortalSwitcherModal';
 import {PortalExitButton} from './PortalExitButton';
-import type {PortalAiChatBotProps} from './PortalAiChatBot';
-// J10 perf: chatbot sirf ai_chat tab par khulta hai, is liye 232KB chunk
-// portal ke pehle load ke saath nahi, tab khulne par aata hai.
-const LazyPortalAiChatBot = lazy(() =>
-  import('./PortalAiChatBot').then((m) => ({default: m.PortalAiChatBot})),
-);
-const PortalAiChatBot = (props: PortalAiChatBotProps) => (
-  <Suspense
-    fallback={
-      <div className="flex min-h-[300px] items-center justify-center text-sm font-semibold opacity-70">
-        Loading… / لوڈ ہو رہا ہے
-      </div>
-    }
-  >
-    <LazyPortalAiChatBot {...props} />
-  </Suspense>
-);
+import {PortalAiChatBot} from './PortalAiChatBot';
 import {
   addNoteToMemory,
   applyPortalUiEditAction,
@@ -155,9 +139,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     dismissToast,
     riderSOS,
     waiters,
-    riders,
-    authorizedEmails,
-    notifications,
     attendance,
     orders,
     menuItems,
@@ -519,27 +500,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     return Array.from(byId.values()).slice(0, 6);
   })();
   const openSosCount = riderSOS.filter((s) => s.status === 'open').length;
-  // Chaaron apps ki pending darkhwast Admin badge mein nazar aaye.
-  const pendingApprovalsCount = (() => {
-    const keys = new Set<string>();
-    for (const entry of authorizedEmails) {
-      if (entry.status === 'pending') keys.add((entry.email || entry.id).toLowerCase());
-    }
-    for (const w of waiters) {
-      if (w.status === 'pending') keys.add((w.email || w.id).toLowerCase());
-    }
-    for (const r of riders) {
-      if (r.status === 'pending') keys.add((r.email || r.id).toLowerCase());
-    }
-    return keys.size;
-  })();
-  const unreadStaffApprovalNotifications = notifications.filter(
-    (n) => n.type === 'staff_approval_request' && !n.read,
-  ).length;
-  const pendingWaiterApprovalsCount = Math.max(
-    pendingApprovalsCount,
-    unreadStaffApprovalNotifications,
-  );
+  const pendingWaiterApprovalsCount = waiters.filter((w) => w.status === 'pending').length;
   const activeAlarms = overdueKitchenOrders.filter((o) => !dismissedAlarmIds.includes(o.id));
   const logoSrc = safeExternalUrl(settings.logoUrl);
 
@@ -1018,7 +979,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         {/* Main Content Shell */}
         <div className="flex-1 min-w-0 flex flex-col">
           {/* Executive 3-Zone Glassmorphic Header */}
-          <header className="sticky top-0 z-30 ds-glass-header border-b px-2.5 sm:px-5 min-h-14 py-1.5 flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 no-print">
+          <header className="sticky top-0 z-30 ds-glass-header border-b px-2.5 sm:px-5 h-14 flex items-center justify-between gap-1.5 sm:gap-2 no-print overflow-hidden">
             {/* Left: Top-Left Exit Button + Mobile Drawer Toggle + Page Title + Shift */}
             <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden">
               <PortalExitButton onClick={onOpenCustomerStorefront} compact />
@@ -1033,7 +994,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               </button>
 
               <div className="min-w-0 flex items-center gap-2.5 overflow-hidden">
-                <h1 className="hidden sm:block text-sm sm:text-base font-bold text-[var(--ds-text)] truncate min-w-0">
+                <h1 className="text-sm sm:text-base font-bold text-[var(--ds-text)] truncate min-w-0">
                   {currentNav ? t(currentNav.en, currentNav.ur, language) : 'Admin'}
                 </h1>
                 <button
@@ -1466,7 +1427,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                   <motion.span
                     layoutId="admin-mobile-nav-active"
                     transition={DS_SPRING_SNAPPY}
-                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-orange-700 dark:bg-orange-500"
+                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-orange-600 dark:bg-orange-500"
                   />
                 )}
                 <span className="relative">
@@ -1503,7 +1464,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               <motion.span
                 layoutId="admin-mobile-nav-active"
                 transition={DS_SPRING_SNAPPY}
-                className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-orange-700 dark:bg-orange-500"
+                className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-orange-600 dark:bg-orange-500"
               />
             )}
             <Sparkles className="w-5 h-5" />
@@ -1530,7 +1491,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                   <motion.span
                     layoutId="admin-mobile-nav-active"
                     transition={DS_SPRING_SNAPPY}
-                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-orange-700 dark:bg-orange-500"
+                    className="absolute top-0 inset-x-3 h-[3px] rounded-b-full bg-orange-600 dark:bg-orange-500"
                   />
                 )}
                 <span className="relative">

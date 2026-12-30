@@ -196,7 +196,7 @@ public class LoginActivity extends AppCompatActivity {
     private void onAuthResolved(RiderAuthManager.AuthResolution res) {
         setLoading(false);
         if (res.state == RiderAuthManager.SessionState.APPROVED && res.profile != null) {
-            Toast.makeText(this, this.getString(R.string.java_welcome, FormatUtils.safeText(res.profile.name, this.getString(R.string.java_rider))), Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Welcome, " + FormatUtils.safeText(res.profile.name, "Rider"), Toast.LENGTH_SHORT).show();
             Intent i = new Intent(this, MainActivity.class);
             i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             startActivity(i);

@@ -78,7 +78,8 @@ export function isRecordActive(
   record?: Pick<AuthorizedStaffEmail, 'active' | 'status'> | null,
 ): boolean {
   if (!record) return false;
-  return record.active === true && (!record.status || record.status === 'active');
+  const st = String(record.status || '').trim().toLowerCase();
+  return record.active === true && (!st || st === 'active' || st === 'approved');
 }
 
 export function isRecordPending(

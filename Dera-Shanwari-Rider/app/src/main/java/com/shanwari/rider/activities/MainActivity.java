@@ -104,10 +104,10 @@ public class MainActivity extends AppCompatActivity {
                     if (granted && pendingStartGpsAfterPermission) {
                         pendingStartGpsAfterPermission = false;
                         RiderLocationService.start(this);
-                        Toast.makeText(this, R.string.java_live_gps_sharing_started, Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "Live GPS sharing started", Toast.LENGTH_SHORT).show();
                     } else if (pendingStartGpsAfterPermission) {
                         pendingStartGpsAfterPermission = false;
-                        Toast.makeText(this, R.string.java_location_permission_is_required_for_live_gps_sharing, Toast.LENGTH_LONG).show();
+                        Toast.makeText(this, "Location permission is required for live GPS sharing.", Toast.LENGTH_LONG).show();
                     }
                 }
         );
@@ -211,15 +211,16 @@ public class MainActivity extends AppCompatActivity {
             switchOnlineHeader.setText(profile.isOnline ? R.string.status_online : R.string.status_offline);
             suppressOnlineSwitchEvent = false;
 
-            tvToolbarSubtitle.setText(tvToolbarSubtitle.getContext().getString(R.string.java_text, FormatUtils.safeText(profile.name, tvToolbarSubtitle.getContext().getString(R.string.java_dera_rider)), FormatUtils.safeText(profile.vehicleType, tvToolbarSubtitle.getContext().getString(R.string.ui_bike))));
+            tvToolbarSubtitle.setText(FormatUtils.safeText(profile.name, "Dera Rider")
+                    + " • " + FormatUtils.safeText(profile.vehicleType, "Bike"));
 
             View header = navigationView.getHeaderView(0);
             if (header != null) {
                 TextView tvName = header.findViewById(R.id.tvDrawerRiderName);
                 TextView tvMeta = header.findViewById(R.id.tvDrawerRiderMeta);
-                tvName.setText(FormatUtils.safeText(profile.name, tvName.getContext().getString(R.string.app_name)));
+                tvName.setText(FormatUtils.safeText(profile.name, "Dera Shanwari Rider"));
                 tvMeta.setText(FormatUtils.safeText(profile.email,
-                        FormatUtils.safeText(profile.phone, tvMeta.getContext().getString(R.string.ui_delivery_portal))));
+                        FormatUtils.safeText(profile.phone, "Delivery Portal")));
             }
 
             repo.observePendingCount(profile.riderId).observe(this, count -> {
@@ -232,13 +233,13 @@ public class MainActivity extends AppCompatActivity {
     private void updateSyncBanner() {
         if (!isOnlineNetwork && pendingOpsCount > 0) {
             bannerSyncStatus.setVisibility(View.VISIBLE);
-            tvSyncBannerText.setText(tvSyncBannerText.getContext().getString(R.string.java_offline_update_s_pending_sync, pendingOpsCount));
+            tvSyncBannerText.setText("Offline — " + pendingOpsCount + " update(s) Pending Sync");
         } else if (!isOnlineNetwork) {
             bannerSyncStatus.setVisibility(View.VISIBLE);
-            tvSyncBannerText.setText(R.string.java_offline_mode_showing_cached_deliveries);
+            tvSyncBannerText.setText("Offline Mode — showing cached deliveries");
         } else if (pendingOpsCount > 0) {
             bannerSyncStatus.setVisibility(View.VISIBLE);
-            tvSyncBannerText.setText(tvSyncBannerText.getContext().getString(R.string.java_syncing_pending_update_s, pendingOpsCount));
+            tvSyncBannerText.setText("Syncing " + pendingOpsCount + " pending update(s)...");
         } else {
             bannerSyncStatus.setVisibility(View.GONE);
         }
@@ -274,7 +275,7 @@ public class MainActivity extends AppCompatActivity {
     public void ensureLocationPermissionAndStartGps() {
         if (RiderLocationService.hasLocationPermission(this)) {
             RiderLocationService.start(this);
-            Toast.makeText(this, R.string.java_live_gps_sharing_started, Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Live GPS sharing started", Toast.LENGTH_SHORT).show();
             return;
         }
         pendingStartGpsAfterPermission = true;
@@ -305,12 +306,12 @@ public class MainActivity extends AppCompatActivity {
 
     public void confirmAndSignOut() {
         new AlertDialog.Builder(this)
-                .setTitle(R.string.dlg_sign_out)
-                .setMessage(R.string.dlg_sign_out_rider_msg)
-                .setPositiveButton(R.string.dlg_sign_out, (d, w) ->
+                .setTitle("Sign Out")
+                .setMessage("Sign out of Dera Shanwari Rider? Live GPS sharing will stop immediately.")
+                .setPositiveButton("Sign Out", (d, w) ->
                         RiderAuthManager.getInstance(this).signOutAsync(() ->
                                 redirectToLogin(RiderAuthManager.SessionState.SIGNED_OUT, "")))
-                .setNegativeButton(R.string.dlg_cancel, null)
+                .setNegativeButton("Cancel", null)
                 .show();
     }
 

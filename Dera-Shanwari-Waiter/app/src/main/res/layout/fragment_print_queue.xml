@@ -17,7 +17,7 @@
             android:id="@+id/tvRawBtStatus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="@string/ui_rawbt_status_checking"
+            android:text="RawBT Status: Checking..."
             android:textColor="@color/text_primary"
             android:textSize="14sp"
             android:textStyle="bold" />
@@ -27,7 +27,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="@string/ui_bluetooth_checking"
+            android:text="Bluetooth: Checking..."
             android:textColor="@color/text_secondary"
             android:textSize="12sp" />
 
@@ -37,7 +37,7 @@
             android:layout_height="44dp"
             android:layout_marginTop="10dp"
             android:backgroundTint="@color/brand_primary"
-            android:text="@string/ui_print_offline_test_kot"
+            android:text="Print Offline Test KOT"
             android:textAllCaps="false"
             android:textColor="@color/text_on_primary"
             android:textStyle="bold" />
@@ -56,7 +56,7 @@
         android:layout_height="wrap_content"
         android:gravity="center"
         android:padding="20dp"
-        android:text="@string/ui_no_print_jobs_yet_kitchen_tickets_and_reprints_a"
+        android:text="No print jobs yet. Kitchen tickets and reprints appear here."
         android:textColor="@color/text_secondary"
         android:textSize="13sp"
         android:visibility="gone" />

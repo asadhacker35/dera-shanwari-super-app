@@ -80,15 +80,15 @@ public class SettingsFragment extends Fragment {
         });
 
         view.findViewById(R.id.btnCheckHealth).setOnClickListener(v -> {
-            Toast.makeText(requireContext(), R.string.java_checking_backend_connection, Toast.LENGTH_SHORT).show();
+            Toast.makeText(requireContext(), "Checking backend connection...", Toast.LENGTH_SHORT).show();
             RiderDatabase.IO_EXECUTOR.execute(() -> {
                 ApiClient.ApiResponse resp = ApiClient.getInstance(requireContext()).getJson("/health", false, false);
                 if (!isAdded()) return;
                 requireActivity().runOnUiThread(() -> {
                     if (resp.ok) {
-                        Toast.makeText(requireContext(), requireContext().getString(R.string.java_backend_online_http, resp.statusCode), Toast.LENGTH_SHORT).show();
+                        Toast.makeText(requireContext(), "Backend Online (HTTP " + resp.statusCode + ")", Toast.LENGTH_SHORT).show();
                     } else {
-                        Toast.makeText(requireContext(), requireContext().getString(R.string.java_backend_unreachable, resp.error), Toast.LENGTH_LONG).show();
+                        Toast.makeText(requireContext(), "Backend unreachable: " + resp.error, Toast.LENGTH_LONG).show();
                     }
                 });
             });
@@ -108,7 +108,9 @@ public class SettingsFragment extends Fragment {
                 int pending = count != null ? count : 0;
                 long lastSync = prefs.getLastSyncMs();
                 String lastSyncText = lastSync > 0 ? FormatUtils.formatTimestampMs(lastSync) : "Not synced yet";
-                tvSyncSummary.setText((pending == 0 ? tvSyncSummary.getContext().getString(R.string.java_all_synced_last_server_sync, lastSyncText) : tvSyncSummary.getContext().getString(R.string.java_pending_offline_operation_s_queued_last_sync, pending, lastSyncText)));
+                tvSyncSummary.setText(pending == 0
+                        ? "All synced • Last server sync: " + lastSyncText
+                        : pending + " pending offline operation(s) queued • Last sync: " + lastSyncText);
             });
             repo.observeSyncHistory(profile.riderId).observe(getViewLifecycleOwner(), syncAdapter::submitList);
         });

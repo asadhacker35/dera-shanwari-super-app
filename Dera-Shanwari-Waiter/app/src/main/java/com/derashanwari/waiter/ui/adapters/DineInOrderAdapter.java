@@ -60,28 +60,30 @@ public class DineInOrderAdapter extends RecyclerView.Adapter<DineInOrderAdapter.
         Context ctx = h.itemView.getContext();
         DineInOrderEntity o = orders.get(position);
 
-        h.tvHeader.setText(h.tvHeader.getContext().getString(R.string.java_text_2, (o.tableLabel == null ? h.tvHeader.getContext().getString(R.string.java_table) : o.tableLabel), o.orderNumber));
-        String statusText = o.isServed ? ctx.getString(R.string.status_served_upper) : FormatUtils.humanizeOrderStatus(ctx, o.status).toUpperCase();
+        h.tvHeader.setText((o.tableLabel == null ? "Table" : o.tableLabel) + " • " + o.orderNumber);
+        String statusText = o.isServed ? "SERVED" : FormatUtils.humanizeOrderStatus(o.status).toUpperCase();
         h.tvBadge.setText(statusText);
 
         if (o.isServed) {
             h.tvBadge.setTextColor(ContextCompat.getColor(ctx, R.color.status_served));
             h.tvBadge.setBackgroundColor(ContextCompat.getColor(ctx, R.color.status_served_bg));
             h.btnMarkServed.setEnabled(false);
-            h.btnMarkServed.setText(R.string.java_served);
+            h.btnMarkServed.setText("Served");
         } else if ("ready".equalsIgnoreCase(o.status)) {
             h.tvBadge.setTextColor(ContextCompat.getColor(ctx, R.color.status_ready));
             h.tvBadge.setBackgroundColor(ContextCompat.getColor(ctx, R.color.status_ready_bg));
             h.btnMarkServed.setEnabled(true);
-            h.btnMarkServed.setText(R.string.ui_mark_served);
+            h.btnMarkServed.setText("Mark Served");
         } else {
             h.tvBadge.setTextColor(ContextCompat.getColor(ctx, R.color.status_occupied));
             h.tvBadge.setBackgroundColor(ContextCompat.getColor(ctx, R.color.status_occupied_bg));
             h.btnMarkServed.setEnabled(true);
-            h.btnMarkServed.setText(R.string.ui_mark_served);
+            h.btnMarkServed.setText("Mark Served");
         }
 
-        h.tvMeta.setText(h.tvMeta.getContext().getString(R.string.java_guests, o.guestCount, (o.serverName == null ? h.tvMeta.getContext().getString(R.string.java_waiter) : o.serverName), FormatUtils.humanizeSyncState(h.tvMeta.getContext(), o.syncState)));
+        h.tvMeta.setText(o.guestCount + " guests • " + (o.serverName == null ? "Waiter" : o.serverName)
+                + " • " + FormatUtils.formatPkr(o.totalPkr)
+                + " • " + FormatUtils.humanizeSyncState(o.syncState));
 
         h.tvItems.setText(summarizeItems(o.itemsJson));
 

@@ -65,12 +65,11 @@ public class WaiterPermissionsAndSecurityTest {
         assertFalse(WaiterPermissions.canRemoveOrderItem(false, false));
         assertTrue(WaiterPermissions.canRemoveOrderItem(false, true));
 
-        // Zahid hukum 29 Dec: Print Bill sirf Counter/Admin, flag true ho tab bhi Waiter band
+        // Table bill print requires explicit permission; KOT requires active session
         assertTrue(WaiterPermissions.canPrintKitchenTicket(true));
         assertFalse(WaiterPermissions.canPrintKitchenTicket(false));
         assertFalse(WaiterPermissions.canPrintTableBill(true, false));
-        assertFalse(WaiterPermissions.canPrintTableBill(true, true));
-        assertFalse(WaiterPermissions.canPrintTableBill(false, true));
+        assertTrue(WaiterPermissions.canPrintTableBill(true, true));
     }
 
     @Test

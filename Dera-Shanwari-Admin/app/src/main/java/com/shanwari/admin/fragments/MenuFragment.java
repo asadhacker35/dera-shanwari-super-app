@@ -48,7 +48,7 @@ public class MenuFragment extends Fragment implements MainActivity.RefreshableFr
         RecyclerView rv = v.findViewById(R.id.recyclerList);
         EditText edtSearch = v.findViewById(R.id.edtSearch);
         edtSearch.setVisibility(View.VISIBLE);
-        edtSearch.setHint(R.string.dlg_search_dishes);
+        edtSearch.setHint("Search dishes or categories...");
 
         FloatingActionButton fab = v.findViewById(R.id.fabAdd);
         fab.setVisibility(View.VISIBLE);
@@ -141,9 +141,9 @@ public class MenuFragment extends Fragment implements MainActivity.RefreshableFr
         form.addView(edtDesc); form.addView(edtImg);
 
         new AlertDialog.Builder(requireContext())
-                .setTitle(existing == null ? R.string.dlg_add_dish : R.string.dlg_edit_dish)
+                .setTitle(existing == null ? "Add Dish" : "Edit Dish")
                 .setView(form)
-                .setPositiveButton(R.string.dlg_save, (d, w) -> {
+                .setPositiveButton("Save", (d, w) -> {
                     MenuItem item = existing != null ? existing : new MenuItem();
                     item.name = edtName.getText().toString().trim();
                     item.categoryName = edtCat.getText().toString().trim();
@@ -154,12 +154,12 @@ public class MenuFragment extends Fragment implements MainActivity.RefreshableFr
                     item.description = edtDesc.getText().toString().trim();
                     item.imageUrl = edtImg.getText().toString().trim();
                     if (item.name.isEmpty()) {
-                        Toast.makeText(getContext(), R.string.java_dish_name_is_required, Toast.LENGTH_SHORT).show();
+                        Toast.makeText(getContext(), "Dish name is required.", Toast.LENGTH_SHORT).show();
                         return;
                     }
                     menuRepo.saveMenuItem(item, new MenuRepository.SaveCallback() {
                         @Override public void onSuccess() {
-                            Toast.makeText(getContext(), R.string.java_dish_saved, Toast.LENGTH_SHORT).show();
+                            Toast.makeText(getContext(), "Dish saved.", Toast.LENGTH_SHORT).show();
                             loadMenu();
                         }
                         @Override public void onError(String message) {
@@ -167,7 +167,7 @@ public class MenuFragment extends Fragment implements MainActivity.RefreshableFr
                         }
                     });
                 })
-                .setNegativeButton(R.string.dlg_cancel, null)
+                .setNegativeButton("Cancel", null)
                 .show();
     }
 

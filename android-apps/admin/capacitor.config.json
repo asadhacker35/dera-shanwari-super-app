@@ -1,1 +1,0 @@
-{"appId":"pk.derashanwari.admin","appName":"Dera Shanwari admin","webDir":"../../dist","server":{"androidScheme":"https"},"plugins":{"PushNotifications":{"presentationOptions":["badge","sound","alert"]}}}

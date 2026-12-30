@@ -53,7 +53,7 @@ public class PrintJobAdapter extends RecyclerView.Adapter<PrintJobAdapter.VH> {
         PrintJobEntity j = jobs.get(position);
         String docLabel = (j.documentType == null ? "KOT" : j.documentType.replace("_", " ").toUpperCase(Locale.US));
         h.tvTitle.setText(docLabel + " • " + (j.orderNumber == null ? j.localOrderId : j.orderNumber));
-        h.tvStatus.setText(FormatUtils.humanizePrintStatus(h.tvStatus.getContext(), j.status));
+        h.tvStatus.setText(FormatUtils.humanizePrintStatus(j.status));
 
         if (RawBtPrinterManager.STATUS_COMPLETED.equals(j.status)
                 || RawBtPrinterManager.STATUS_SUBMITTED_TO_RAWBT.equals(j.status)) {
@@ -68,7 +68,8 @@ public class PrintJobAdapter extends RecyclerView.Adapter<PrintJobAdapter.VH> {
             h.tvStatus.setBackgroundColor(ContextCompat.getColor(ctx, R.color.status_occupied_bg));
         }
 
-        h.tvMeta.setText(h.tvMeta.getContext().getString(R.string.java_text_3, j.paperWidth, j.channel, FormatUtils.formatDateTime(j.updatedAtMs), (j.retryCount > 0 ? h.tvMeta.getContext().getString(R.string.java_retries, j.retryCount) : "")));
+        h.tvMeta.setText(j.paperWidth + " • " + j.channel + " • " + FormatUtils.formatDateTime(j.updatedAtMs)
+                + (j.retryCount > 0 ? (" • Retries: " + j.retryCount) : ""));
 
         if (j.lastError != null && !j.lastError.trim().isEmpty()) {
             h.tvError.setVisibility(View.VISIBLE);

@@ -20,7 +20,7 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/ui_counter_staff_account"
+                android:text="Counter Staff Account"
                 android:textColor="@color/text_primary"
                 android:textSize="15sp"
                 android:textStyle="bold" />
@@ -46,7 +46,7 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/ui_thermal_printer_rawbt_configuration"
+                android:text="Thermal Printer &amp; RawBT Configuration"
                 android:textColor="@color/text_primary"
                 android:textSize="15sp"
                 android:textStyle="bold" />
@@ -55,7 +55,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="@string/ui_paper_width"
+                android:text="Paper Width"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
@@ -69,21 +69,21 @@
                     android:id="@+id/rb58mm"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="@string/ui_58mm_32_cols" />
+                    android:text="58mm (32 cols)" />
 
                 <RadioButton
                     android:id="@+id/rb80mm"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="16dp"
-                    android:text="@string/ui_80mm_48_cols" />
+                    android:text="80mm (48 cols)" />
             </RadioGroup>
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="@string/ui_print_transport"
+                android:text="Print Transport"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
@@ -97,19 +97,19 @@
                     android:id="@+id/rbChannelRawBtIntent"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="@string/ui_rawbt_app_bluetooth_usb_offline_recommended" />
+                    android:text="RawBT App (Bluetooth / USB — Offline Recommended)" />
 
                 <RadioButton
                     android:id="@+id/rbChannelRawBtWs"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="@string/ui_rawbt_local_websocket_ws_localhost_40213" />
+                    android:text="RawBT Local WebSocket (ws://localhost:40213)" />
 
                 <RadioButton
                     android:id="@+id/rbChannelLanTcp"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="@string/ui_direct_lan_wi_fi_thermal_printer_tcp_9100" />
+                    android:text="Direct LAN Wi-Fi Thermal Printer (TCP 9100)" />
             </RadioGroup>
 
             <EditText
@@ -117,7 +117,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:hint="@string/ui_lan_printer_ip_e_g_192_168_1_100"
+                android:hint="LAN Printer IP (e.g. 192.168.1.100)"
                 android:inputType="text"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp" />
@@ -127,14 +127,14 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="@string/ui_auto_queue_kitchen_kot_on_new_pos_order" />
+                android:text="Auto-queue Kitchen KOT on new POS order" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnSavePrinterSettings"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="@string/ui_save_printer_preferences"
+                android:text="Save Printer Preferences"
                 android:textAllCaps="false" />
         </LinearLayout>
 
@@ -150,7 +150,7 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/ui_display_theme_notifications"
+                android:text="Display Theme &amp; Notifications"
                 android:textColor="@color/text_primary"
                 android:textSize="15sp"
                 android:textStyle="bold" />
@@ -166,21 +166,21 @@
                     android:id="@+id/rbThemeSystem"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="@string/ui_system" />
+                    android:text="System" />
 
                 <RadioButton
                     android:id="@+id/rbThemeLight"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="12dp"
-                    android:text="@string/ui_light" />
+                    android:text="Light" />
 
                 <RadioButton
                     android:id="@+id/rbThemeDark"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="12dp"
-                    android:text="@string/ui_dark" />
+                    android:text="Dark" />
             </RadioGroup>
 
             <androidx.appcompat.widget.SwitchCompat
@@ -188,7 +188,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="@string/ui_new_order_push_notifications" />
+                android:text="New Order Push Notifications" />
         </LinearLayout>
 
         <com.google.android.material.button.MaterialButton
@@ -197,7 +197,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
-            android:text="@string/ui_sign_out_of_counter_app"
+            android:text="Sign Out of Counter App"
             android:textAllCaps="false"
             android:textColor="@color/status_offline" />
 

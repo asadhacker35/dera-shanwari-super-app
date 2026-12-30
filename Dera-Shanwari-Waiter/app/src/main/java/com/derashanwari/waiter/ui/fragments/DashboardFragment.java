@@ -74,12 +74,12 @@ public class DashboardFragment extends Fragment {
 
         v.findViewById(R.id.btnQuickSyncNow).setOnClickListener(btn -> {
             repository.triggerSilentSync();
-            Toast.makeText(requireContext(), R.string.java_background_sync_triggered, Toast.LENGTH_SHORT).show();
+            Toast.makeText(requireContext(), "Background sync triggered.", Toast.LENGTH_SHORT).show();
         });
 
         repository.observeSession().observe(getViewLifecycleOwner(), s -> {
             currentSession = s;
-            if (s != null) tvWelcome.setText(tvWelcome.getContext().getString(R.string.java_welcome, s.displayName));
+            if (s != null) tvWelcome.setText("Welcome, " + s.displayName);
             recomputeMetrics();
         });
 
@@ -134,6 +134,6 @@ public class DashboardFragment extends Fragment {
         tvMyTables.setText(String.valueOf(myTablesCount));
 
         long lastSync = repository.getPrefs().getLastSyncAtMs();
-        tvLastSync.setText(tvLastSync.getContext().getString(R.string.java_last_synced, (lastSync > 0 ? FormatUtils.formatDateTime(lastSync) : tvLastSync.getContext().getString(R.string.java_not_synced_yet))));
+        tvLastSync.setText("Last synced: " + (lastSync > 0 ? FormatUtils.formatDateTime(lastSync) : "Not synced yet"));
     }
 }

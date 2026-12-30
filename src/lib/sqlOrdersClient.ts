@@ -257,8 +257,6 @@ export async function sqlMergeCustomerTableItems(payload: {
   tableId?: string;
   guestCount?: number;
   notes?: string;
-  qrTableToken?: string;
-  idempotencyKey?: string;
   items: Array<Record<string, unknown>>;
 }): Promise<{
   ok: boolean;
@@ -634,6 +632,33 @@ async function directUpsertOrPatchRiderAssignment(
           if (String(res.error.code || '') === '23502' && /null value in column "total_pkr"/i.test(errText) && working.total_pkr === undefined) {
             working.total_pkr = 0;
             continue;
+          }
+          if (String(res.error.code || '') === '23502' && /null value in column "rider_id"/i.test(errText) && working.rider_id === undefined) {
+            let resolvedRiderId: string | null = null;
+            if (isValidUuidString(riderUid)) {
+              resolvedRiderId = riderUid;
+            } else {
+              const { data: rByUid } = await sb.from('riders').select('id').eq('firebase_uid', riderUid).limit(1).maybeSingle();
+              if (rByUid?.id) resolvedRiderId = String(rByUid.id);
+              const riderEmail = payload.riderEmail ? String(payload.riderEmail).trim().toLowerCase() : '';
+              if (!resolvedRiderId && riderEmail) {
+                const { data: rByEmail } = await sb.from('riders').select('id').eq('email', riderEmail).limit(1).maybeSingle();
+                if (rByEmail?.id) resolvedRiderId = String(rByEmail.id);
+              }
+              const riderPhone = payload.riderPhone ? String(payload.riderPhone).trim() : '';
+              if (!resolvedRiderId && riderPhone) {
+                const { data: rByPhone } = await sb.from('riders').select('id').eq('phone', riderPhone).limit(1).maybeSingle();
+                if (rByPhone?.id) resolvedRiderId = String(rByPhone.id);
+              }
+              if (!resolvedRiderId) {
+                const { data: pByUid } = await sb.from('profiles').select('id').eq('firebase_uid', riderUid).limit(1).maybeSingle();
+                if (pByUid?.id) resolvedRiderId = String(pByUid.id);
+              }
+            }
+            if (resolvedRiderId) {
+              working.rider_id = resolvedRiderId;
+              continue;
+            }
           }
           return res.error;
         }

@@ -5,8 +5,6 @@ import {Button, EmptyState, StatusBadge} from '../design';
 import {ThemeSegmentedControl} from '../design/theme';
 import {computeStartPreparingPatch} from '../lib/orderFlowHardening';
 import {StaffLoginShell} from './staff-ui/StaffLoginShell';
-import {StaffApprovalPendingScreen} from './StaffApprovalPendingScreen';
-import {isTestMode} from '../lib/testMode';
 import {StaffLoadingScreen} from './staff-ui/StaffDesignSystem';
 import {PortalExitButton} from './PortalExitButton';
 import {PortalSwitcherModal} from './PortalSwitcherModal';
@@ -41,9 +39,6 @@ export const KitchenDisplayView: React.FC<{
   const authorized = useMemo(() => {
     if (!user) return false;
     if (isOwner) return true;
-    // Pending/rejected ko kitchen ticket bhi nahi, sirf pending page.
-    if (currentAuthRecord && currentAuthRecord.status !== 'active') return false;
-    if (currentAuthRecord && !currentAuthRecord.active) return false;
     const role = String(currentAuthRecord?.role || (adminProfile?.active ? adminProfile.role : '') || '').toLowerCase();
     const rawRoles = Array.isArray(currentAuthRecord?.roles)
       ? currentAuthRecord.roles
@@ -55,35 +50,21 @@ export const KitchenDisplayView: React.FC<{
       roles.some((r) => ['owner', 'admin', 'manager', 'kitchen', 'counter'].includes(r));
   }, [user, isOwner, adminProfile, currentAuthRecord]);
 
-  // Zahid hukum 27 Dec: Kitchen sirf chal raha ticket dekhe, complete/purana
-  // order aur payment hisaab Kitchen par nahi, sirf Admin mein.
   const tickets = useMemo(() => {
     return orders
-      .filter(
-        (o) =>
-          !o.deletedAt &&
-          ['new', 'pending', 'accepted', 'confirmed', 'preparing'].includes(
-            String(o.status || '').toLowerCase(),
-          ),
+      .filter((o) =>
+        ['new', 'pending', 'accepted', 'confirmed', 'preparing'].includes(
+          String(o.status || '').toLowerCase(),
+        ),
       )
       .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
   }, [orders]);
 
-  if (!authReady && !isTestMode()) {
+  if (!authReady) {
     return <StaffLoadingScreen label="Loading kitchen screen..." />;
   }
 
-  if (!authorized && !isTestMode()) {
-    if (user && currentAuthRecord?.status === 'pending') {
-      return (
-        <StaffApprovalPendingScreen
-          portal="kitchen"
-          email={user.email}
-          name={currentAuthRecord.name || user.displayName}
-          onSignOut={() => void logout()}
-        />
-      );
-    }
+  if (!authorized) {
     return (
       <StaffLoginShell
         portal="counter"
@@ -128,7 +109,7 @@ export const KitchenDisplayView: React.FC<{
 
   return (
     <div className="staff-portal-root ds-glass-canvas min-h-screen text-[var(--ds-text)] flex flex-col">
-      <header className="sticky top-0 z-20 min-h-14 px-3 sm:px-4 py-2 ds-glass-header border-b flex flex-wrap items-center justify-between gap-2">
+      <header className="sticky top-0 z-20 h-14 px-3 sm:px-4 ds-glass-header border-b flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
           <PortalExitButton onClick={onBackToCustomer} compact />
           <ChefHat className="w-5 h-5 text-[var(--ds-accent-text)] shrink-0" />
@@ -149,7 +130,7 @@ export const KitchenDisplayView: React.FC<{
               Apps
             </Button>
           )}
-          <div className="hidden sm:block w-[230px] shrink-0"><ThemeSegmentedControl /></div>
+          <ThemeSegmentedControl />
           <Button variant="ghost" size="sm" onClick={() => void logout()} leftIcon={<LogOut className="w-4 h-4" />}>
             Sign out
           </Button>
@@ -185,7 +166,11 @@ export const KitchenDisplayView: React.FC<{
                         <span className="tabular-nums">{ageMin}m</span>
                       </div>
                     </div>
-                    <StatusBadge status={order.status} operationalState={order.operationalState} />
+                    <StatusBadge
+                      status={order.status}
+                      operationalState={order.operationalState}
+                      paymentStatus={order.paymentStatus}
+                    />
                   </div>
 
                   <div className="flex-1 divide-y divide-[var(--ds-border)] border-t border-[var(--ds-border)] pt-2">

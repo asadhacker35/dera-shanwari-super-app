@@ -302,35 +302,8 @@ export function guardAgainstStaleOrderSyncPatch(
   delete safeClone.acceptedAt;
   delete safeClone.acceptedBy;
 
-  if (isStaleRevision) {
-    // Purani offline copy naye order ko nahi harayegi: stale revision ke
-    // items, paisa aur asal createdAt live record par nahi lagenge.
-    // Admin ke paas date/time aur item record naya wala hi rahega.
-    delete safeClone.items;
-    delete safeClone.subtotalPkr;
-    delete safeClone.totalPkr;
-    delete safeClone.discountPkr;
-    delete safeClone.taxPkr;
-    delete safeClone.deliveryFeePkr;
-    delete safeClone.extraChargesPkr;
-    delete safeClone.paidPkr;
-    delete safeClone.remainingBalancePkr;
-    delete safeClone.paymentLedger;
-    delete safeClone.paymentStatus;
-    delete safeClone.paymentState;
-    delete safeClone.paymentStateNormalized;
-    delete safeClone.paymentMethod;
-    delete safeClone.createdAt;
-    delete safeClone.orderNumber;
-  }
-
   const remainingMeaningfulKeys = Object.keys(safeClone ?? {}).filter(
-    (k) =>
-      k !== 'updatedAt' &&
-      k !== 'updatedBy' &&
-      k !== 'pendingSync' &&
-      k !== 'id' &&
-      k !== 'firestoreDocId',
+    (k) => k !== 'updatedAt' && k !== 'updatedBy' && k !== 'pendingSync',
   );
   if (remainingMeaningfulKeys.length === 0) {
     return null;

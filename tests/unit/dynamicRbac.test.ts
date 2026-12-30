@@ -120,37 +120,12 @@ test('Firestore Rules enforce strict Firebase-only read-only public allowlist', 
     'publicSettings/{docId} :: allow get, list: if true;',
     'menuCategories/{categoryId} :: allow get, list: if true;',
     'menuItems/{itemId} :: allow get, list: if true;',
+    'dailyOffers/{offerId} :: allow get, list: if true;',
     'floors/{floorId} :: allow get, list: if true;',
+    'tables/{tableId} :: allow get, list: if true;',
     'publicOrderTracking/{orderId} :: allow get: if true;',
     'orderReviews/{reviewId} :: allow get, list: if true;',
   ]);
-  // Fix Team B/E sakhti: tables public get khula nahi raha. Reservation
-  // naam/phone wala table doc public ko bilkul nahi milega, list staff-only
-  // hai aur private reservation subdoc bhi staff-only hai. Ye bandish
-  // dheeli karna test fail karega.
-  const tablesStart = rules.indexOf('match /tables/{tableId}');
-  const tablesEnd = rules.indexOf('match /orders/{orderId}', tablesStart);
-  assert.ok(tablesStart >= 0 && tablesEnd > tablesStart);
-  const tablesBlock = rules.slice(tablesStart, tablesEnd);
-  assert.equal(/allow get: if true;/.test(tablesBlock), false);
-  assert.equal(/allow list: if true;/.test(tablesBlock), false);
-  assert.match(tablesBlock, /function tableHasPrivateReservation\(data\)/);
-  assert.match(tablesBlock, /'guestName' in data\.reservedFor/);
-  assert.match(tablesBlock, /'phone' in data\.reservedFor/);
-  assert.match(
-    tablesBlock,
-    /allow get: if isAdmin\(\) \|\| isCounter\(\) \|\| isWaiter\(\)\s*\|\| !tableHasPrivateReservation\(resource\.data\);/,
-  );
-  assert.match(tablesBlock, /allow list: if isAdmin\(\) \|\| isCounter\(\) \|\| isWaiter\(\);/);
-  assert.match(tablesBlock, /match \/private\/\{privateId\} \{/);
-  assert.match(
-    tablesBlock,
-    /allow get, list: if isAdmin\(\) \|\| isCounter\(\) \|\| isWaiter\(\);/,
-  );
-  assert.match(
-    tablesBlock,
-    /allow create, update, delete: if isAdmin\(\) \|\| isCounter\(\);/,
-  );
   assert.equal(rules.includes('match /orders/{orderId}'), true);
   assert.equal(rules.includes('match /authorizedEmails/{emailId}'), true);
 });

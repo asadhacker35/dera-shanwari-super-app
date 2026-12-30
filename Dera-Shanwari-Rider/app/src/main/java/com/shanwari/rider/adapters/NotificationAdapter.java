@@ -43,7 +43,7 @@ public class NotificationAdapter extends RecyclerView.Adapter<NotificationAdapte
     @Override
     public void onBindViewHolder(@NonNull VH h, int position) {
         RiderNotificationEntity n = items.get(position);
-        h.tvTitle.setText(FormatUtils.safeText(n.title, h.tvTitle.getContext().getString(R.string.java_delivery_alert)));
+        h.tvTitle.setText(FormatUtils.safeText(n.title, "Delivery Alert"));
         h.tvBody.setText(FormatUtils.safeText(n.body, ""));
         h.tvTime.setText(FormatUtils.formatTimestampMs(n.createdAtMs));
         h.viewDot.setVisibility(n.read ? View.GONE : View.VISIBLE);

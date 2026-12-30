@@ -1,7 +1,6 @@
 import React, {Suspense, lazy, useEffect, useState} from 'react';
 import {AdminLayout} from './AdminLayout';
 import {LoginScreen} from './LoginScreen';
-import {isTestMode} from '../lib/testMode';
 import {StaffLoadingScreen} from './staff-ui/StaffDesignSystem';
 import {Skeleton} from '../design';
 import {auth} from '../firebase';
@@ -148,11 +147,11 @@ export const AdminPortalShell: React.FC<{
     );
   }
 
-  if (!authReady && !isTestMode()) {
+  if (!authReady) {
     return <StaffLoadingScreen label="Connecting to Dera Shanwari Admin..." />;
   }
 
-  if (!isAuthorizedAdmin && !isTestMode()) {
+  if (!isAuthorizedAdmin) {
     return <LoginScreen onBackToCustomer={onOpenCustomerStorefront} />;
   }
 

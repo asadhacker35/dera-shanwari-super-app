@@ -1,13 +1,5 @@
 plugins {
     id 'com.android.application'
-    id 'org.jetbrains.kotlin.android'
-    id 'com.google.devtools.ksp'
-}
-
-// Room 2.7.2 runtime is Kotlin-based; keep Kotlin JVM target in step with Java 17
-// so compileDebugKotlin / compileDebugJavaWithJavac do not clash.
-kotlinOptions {
-    jvmTarget = '17'
 }
 
 if (file('google-services.json').exists()) {
@@ -67,16 +59,11 @@ android {
 
 configurations.all {
     resolutionStrategy {
-        // All Room artifacts pinned to ONE version (2.7.2). Compiler (KSP) and runtime
-        // must match: a newer compiler emits code referencing ByteArrayWrapper, which
-        // only exists in room-runtime-android 2.7.0-alpha10+. Mixing an older runtime
-        // with a 2.7+ compiler crashes KSP (CodeAssist: cannot find ByteArrayWrapper).
-        force 'androidx.room:room-common:2.7.2'
-        force 'androidx.room:room-runtime:2.7.2'
-        force 'androidx.room:room-runtime-android:2.7.2'
-        force 'androidx.room:room-compiler:2.7.2'
-        force 'androidx.room:room-ktx:2.7.2'
-        force 'androidx.room:room-migration:2.7.2'
+        force 'androidx.room:room-common:2.6.1'
+        force 'androidx.room:room-runtime:2.6.1'
+        force 'androidx.room:room-compiler:2.6.1'
+        force 'androidx.room:room-ktx:2.6.1'
+        force 'androidx.room:room-migration:2.6.1'
     }
 }
 
@@ -93,15 +80,10 @@ dependencies {
     implementation 'androidx.lifecycle:lifecycle-livedata:2.8.7'
     implementation 'androidx.lifecycle:lifecycle-viewmodel:2.8.7'
 
-    // Room Database (Offline-First Waiter — Room 2.7.2 + KSP, compiler/runtime version match lazmi)
-    implementation 'androidx.room:room-common:2.7.2'
-    implementation 'androidx.room:room-runtime:2.7.2'
-    // Explicit Android variant: carries ByteArrayWrapper; do not rely on KMP
-    // variant resolution alone (CodeAssist resolver may miss it otherwise).
-    implementation 'androidx.room:room-runtime-android:2.7.2'
-    implementation 'androidx.room:room-ktx:2.7.2'
-    // KSP only, no annotationProcessor: running both generates duplicate Room impls.
-    ksp 'androidx.room:room-compiler:2.7.2'
+    // Room Database (Offline-First Waiter — pinned to 2.6.1 for pure Java + CodeAssist compatibility)
+    implementation 'androidx.room:room-common:2.6.1'
+    implementation 'androidx.room:room-runtime:2.6.1'
+    annotationProcessor 'androidx.room:room-compiler:2.6.1'
 
     // WorkManager (Reliable Background Synchronization)
     implementation 'androidx.work:work-runtime:2.9.1'

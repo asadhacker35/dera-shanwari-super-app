@@ -26,14 +26,6 @@
     <script>
       (function () {
         try {
-          var savedLanguage = localStorage.getItem('dera_language_v1');
-          if (savedLanguage === 'ur') {
-            document.documentElement.lang = 'ur';
-            document.documentElement.dir = 'rtl';
-          } else {
-            document.documentElement.lang = 'en';
-            document.documentElement.dir = 'ltr';
-          }
           var saved = localStorage.getItem('dera_theme_mode_v2') || localStorage.getItem('dera_theme_mode_v1');
           var mode = saved === 'dark' || saved === 'light' || saved === 'system' ? saved : 'light';
           var prefersDark = false;

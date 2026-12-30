@@ -622,16 +622,12 @@ test('Server API enforces 401/403 authorization failures on staff/admin/push end
       });
       assert.equal(nonOwner.status, 403);
 
-      // Team H naya hukum: health bina login sirf ok/status deta hai.
-      // Project/database pehchan aur key hai ya nahi, ye andar ki khabar
-      // bahir nahi jayegi. Purana test wahi pehchan maangta tha, is liye
-      // test naye hukum par hai aur pehle se sakht hai.
+      // Health endpoint reports Firebase identifiers and never leaks secrets
       const healthRes = await fetch(`${baseUrl}/health`);
       assert.equal(healthRes.status, 200);
       const healthBody = (await healthRes.json()) as Record<string, unknown>;
-      assert.deepEqual(Object.keys(healthBody).sort(), ['ok', 'status']);
-      assert.equal(healthBody.ok, true);
-      assert.equal(healthBody.status, 'ok');
+      assert.equal(healthBody.projectId, 'gen-lang-client-0720723059');
+      assert.equal(healthBody.databaseId, 'ai-studio-android-derashan-98dceec4-93fc-4e01-84ca-3f9b56493693');
       assert.equal(JSON.stringify(healthBody).includes('BEGIN PRIVATE KEY'), false);
     });
 

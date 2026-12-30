@@ -21,7 +21,7 @@
             android:layout_height="wrap_content"
             android:minWidth="0dp"
             android:padding="8dp"
-            android:text="@string/ui_back"
+            android:text="Back"
             android:textAllCaps="false"
             android:textColor="@color/text_on_primary" />
 
@@ -36,7 +36,7 @@
                 android:id="@+id/tvTableTitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="@string/ui_table_1"
+                android:text="Table 1"
                 android:textColor="@color/text_on_primary"
                 android:textSize="18sp"
                 android:textStyle="bold" />
@@ -45,7 +45,7 @@
                 android:id="@+id/tvTableOrderMeta"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="@string/ui_new_dine_in_order"
+                android:text="New Dine-In Order"
                 android:textColor="@color/brand_gold"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -59,7 +59,7 @@
             android:paddingTop="4dp"
             android:paddingEnd="8dp"
             android:paddingBottom="4dp"
-            android:text="@string/ui_draft"
+            android:text="DRAFT"
             android:textColor="@color/text_on_primary"
             android:textSize="11sp"
             android:textStyle="bold" />
@@ -107,7 +107,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="@string/ui_guests"
+                        android:text="Guests:"
                         android:textColor="@color/text_primary"
                         android:textSize="13sp"
                         android:textStyle="bold" />
@@ -159,7 +159,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:background="@color/bg_surface_alt"
-                    android:hint="@string/ui_kitchen_note_e_g_less_oil_serve_starter_first"
+                    android:hint="Kitchen note (e.g. Less oil, serve starter first)"
                     android:inputType="textCapSentences"
                     android:padding="10dp"
                     android:textColor="@color/text_primary"
@@ -195,7 +195,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="@string/ui_table_order_items"
+                        android:text="Table Order Items"
                         android:textColor="@color/text_primary"
                         android:textSize="15sp"
                         android:textStyle="bold" />
@@ -204,7 +204,7 @@
                         android:id="@+id/tvOrderSubtotal"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="@string/ui_rs_0"
+                        android:text="Rs 0"
                         android:textColor="@color/brand_primary"
                         android:textSize="16sp"
                         android:textStyle="bold" />
@@ -216,7 +216,7 @@
                     android:layout_height="wrap_content"
                     android:paddingTop="8dp"
                     android:paddingBottom="4dp"
-                    android:text="@string/ui_tap_menu_dishes_below_to_add_them_to_this_table"
+                    android:text="Tap menu dishes below to add them to this table."
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
 
@@ -243,7 +243,7 @@
                     android:layout_width="0dp"
                     android:layout_height="42dp"
                     android:layout_weight="1"
-                    android:text="@string/ui_mark_served"
+                    android:text="Mark Served"
                     android:textAllCaps="false"
                     android:textSize="12sp" />
 
@@ -254,10 +254,21 @@
                     android:layout_height="42dp"
                     android:layout_marginStart="6dp"
                     android:layout_weight="1"
-                    android:text="@string/ui_bump_kitchen"
+                    android:text="Bump Kitchen"
                     android:textAllCaps="false"
                     android:textSize="12sp" />
 
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnPrintTableBill"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:text="Print Bill"
+                    android:textAllCaps="false"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
             </LinearLayout>
 
             <!-- Cached Offline Menu Search & Categories -->
@@ -265,7 +276,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
-                android:text="@string/ui_add_dishes_cached_offline_menu"
+                android:text="Add Dishes (Cached Offline Menu)"
                 android:textColor="@color/text_primary"
                 android:textSize="15sp"
                 android:textStyle="bold" />
@@ -276,7 +287,7 @@
                 android:layout_height="44dp"
                 android:layout_marginTop="6dp"
                 android:background="@drawable/bg_card_rounded"
-                android:hint="@string/ui_search_karahi_bbq_handi_naan_drinks"
+                android:hint="Search karahi, BBQ, handi, naan, drinks..."
                 android:inputType="text"
                 android:paddingStart="12dp"
                 android:paddingEnd="12dp"
@@ -320,7 +331,7 @@
             android:layout_width="0dp"
             android:layout_height="48dp"
             android:layout_weight="1"
-            android:text="@string/ui_save"
+            android:text="Save"
             android:textAllCaps="false"
             android:textStyle="bold" />
 
@@ -331,7 +342,7 @@
             android:layout_marginStart="8dp"
             android:layout_weight="1.8"
             android:backgroundTint="@color/brand_primary"
-            android:text="@string/ui_save_print_kot"
+            android:text="Save &amp; Print KOT"
             android:textAllCaps="false"
             android:textColor="@color/text_on_primary"
             android:textStyle="bold" />

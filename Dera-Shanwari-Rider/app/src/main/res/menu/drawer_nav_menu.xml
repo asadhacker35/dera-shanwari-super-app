@@ -15,7 +15,6 @@
             android:title="@string/nav_active_deliveries" />
         <item
             android:id="@+id/drawer_history"
-        android:visible="false"
             android:icon="@drawable/ic_history"
             android:title="@string/nav_history" />
         <item
@@ -32,7 +31,7 @@
             android:title="@string/nav_settings" />
     </group>
 
-    <item android:title="@string/ui_session">
+    <item android:title="Session">
         <menu>
             <item
                 android:id="@+id/drawer_sign_out"

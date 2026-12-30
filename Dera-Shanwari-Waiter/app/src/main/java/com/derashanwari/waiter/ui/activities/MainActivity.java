@@ -1,9 +1,6 @@
 package com.derashanwari.waiter.ui.activities;
 
-import android.Manifest;
 import android.content.Intent;
-import android.content.pm.PackageManager;
-import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.ImageButton;
@@ -11,7 +8,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.GravityCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
@@ -45,14 +41,6 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
-        // Android 13+ notification permission, warna naya order alert band rahega
-        if (Build.VERSION.SDK_INT >= 33
-                && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                        != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(this,
-                    new String[]{Manifest.permission.POST_NOTIFICATIONS}, 101);
-        }
-
         repository = WaiterApp.getInstance().getRepository();
         authManager = new WaiterAuthManager(this);
 
@@ -72,7 +60,7 @@ public class MainActivity extends AppCompatActivity {
         if (btnTopSync != null) {
             btnTopSync.setOnClickListener(v -> {
                 repository.triggerSilentSync();
-                Toast.makeText(this, R.string.java_syncing_tables_orders, Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "Syncing tables & orders...", Toast.LENGTH_SHORT).show();
             });
         }
 
@@ -110,7 +98,7 @@ public class MainActivity extends AppCompatActivity {
     private void setupObservers() {
         WaiterApp.getInstance().getNetworkMonitor().observeOnline().observe(this, online -> {
             boolean isOnline = Boolean.TRUE.equals(online);
-            tvConnectivityChip.setText((isOnline ? R.string.java_online : R.string.java_offline));
+            tvConnectivityChip.setText(isOnline ? "ONLINE" : "OFFLINE");
             tvConnectivityChip.setBackgroundColor(ContextCompat.getColor(
                     this, isOnline ? R.color.brand_primary_dark : R.color.status_offline_bg
             ));
@@ -121,7 +109,7 @@ public class MainActivity extends AppCompatActivity {
             int n = count == null ? 0 : count;
             if (n > 0) {
                 tvPendingSyncChip.setVisibility(View.VISIBLE);
-                tvPendingSyncChip.setText(tvPendingSyncChip.getContext().getString(R.string.java_text, n, tvPendingSyncChip.getContext().getString((n == 1 ? R.string.java_pending : R.string.java_pending))));
+                tvPendingSyncChip.setText(n + (n == 1 ? " pending" : " pending"));
             } else {
                 tvPendingSyncChip.setVisibility(View.GONE);
             }
@@ -129,7 +117,7 @@ public class MainActivity extends AppCompatActivity {
 
         repository.observeSession().observe(this, session -> {
             if (session != null) {
-                tvToolbarSubtitle.setText(tvToolbarSubtitle.getContext().getString(R.string.java_floor_service, session.displayName));
+                tvToolbarSubtitle.setText(session.displayName + " • Floor Service");
                 View header = navigationView.getHeaderView(0);
                 if (header != null) {
                     TextView tvName = header.findViewById(R.id.tvDrawerName);

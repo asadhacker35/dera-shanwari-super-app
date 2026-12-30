@@ -187,7 +187,7 @@ export async function uploadOfferImageToStorage(
   file: File,
   offerId: string,
 ): Promise<{imageUrl: string; storagePath: string}> {
-  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+  if (!file.type.startsWith('image/')) {
     throw new Error('Only image files (JPG, PNG, WebP) are supported for offers.');
   }
   if (file.size > 5 * 1024 * 1024) {

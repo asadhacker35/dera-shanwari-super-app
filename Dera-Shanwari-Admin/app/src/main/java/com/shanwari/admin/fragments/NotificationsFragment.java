@@ -49,7 +49,7 @@ public class NotificationsFragment extends Fragment implements MainActivity.Refr
         txtEmpty = v.findViewById(R.id.txtEmptyState);
         txtBanner = v.findViewById(R.id.txtListBanner);
         txtBanner.setVisibility(View.VISIBLE);
-        txtBanner.setText(R.string.java_checking_push_notification_service_status);
+        txtBanner.setText("Checking push notification service status...");
 
         RecyclerView rv = v.findViewById(R.id.recyclerList);
         adapter = new GenericRowAdapter(row -> {
@@ -84,7 +84,7 @@ public class NotificationsFragment extends Fragment implements MainActivity.Refr
                 txtBanner.setVisibility(View.VISIBLE);
                 txtBanner.setBackgroundColor(ContextCompat.getColor(requireContext(), R.color.status_success_bg));
                 txtBanner.setTextColor(ContextCompat.getColor(requireContext(), R.color.status_success));
-                txtBanner.setText(txtBanner.getContext().getString(R.string.java_push_notifications_connected_http, code));
+                txtBanner.setText("Push notifications connected (HTTP " + code + ").");
             }
 
             @Override
@@ -93,7 +93,7 @@ public class NotificationsFragment extends Fragment implements MainActivity.Refr
                 txtBanner.setVisibility(View.VISIBLE);
                 txtBanner.setBackgroundColor(ContextCompat.getColor(requireContext(), R.color.status_warning_bg));
                 txtBanner.setTextColor(ContextCompat.getColor(requireContext(), R.color.status_warning));
-                txtBanner.setText(txtBanner.getContext().getString(R.string.java_push_status_unavailable_showing_cached_history, (code > 0 ? txtBanner.getContext().getString(R.string.java_http, code) : txtBanner.getContext().getString(R.string.java_offline_2))));
+                txtBanner.setText("Push status unavailable (" + (code > 0 ? "HTTP " + code : "offline") + "). Showing cached history.");
             }
         });
     }
@@ -139,7 +139,7 @@ public class NotificationsFragment extends Fragment implements MainActivity.Refr
                 adapter.submitList(rows);
                 if (rows.isEmpty()) {
                     txtEmpty.setVisibility(View.VISIBLE);
-                    txtEmpty.setText(R.string.java_no_notifications_yet);
+                    txtEmpty.setText("No notifications yet.");
                 } else {
                     txtEmpty.setVisibility(View.GONE);
                 }
@@ -150,7 +150,7 @@ public class NotificationsFragment extends Fragment implements MainActivity.Refr
                 if (!isAdded()) return;
                 swipe.setRefreshing(false);
                 txtEmpty.setVisibility(View.VISIBLE);
-                txtEmpty.setText(FormatUtils.safeText(message, txtEmpty.getContext().getString(R.string.java_unable_to_load_notifications)));
+                txtEmpty.setText(FormatUtils.safeText(message, "Unable to load notifications."));
                 Toast.makeText(requireContext(), message, Toast.LENGTH_SHORT).show();
             }
         });
@@ -165,9 +165,9 @@ public class NotificationsFragment extends Fragment implements MainActivity.Refr
             return;
         }
         new AlertDialog.Builder(requireContext())
-                .setTitle(FormatUtils.safeText(item.title, getString(R.string.dlg_notification)))
-                .setMessage(FormatUtils.safeText(item.body, getString(R.string.dlg_no_additional_details)))
-                .setPositiveButton(R.string.dlg_ok, null)
+                .setTitle(FormatUtils.safeText(item.title, "Notification"))
+                .setMessage(FormatUtils.safeText(item.body, "No additional details."))
+                .setPositiveButton("OK", null)
                 .show();
     }
 }

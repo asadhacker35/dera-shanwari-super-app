@@ -15,11 +15,9 @@ import java.util.Locale;
  * - Kitchen Order Ticket (KOT)
  * - Add-On Kitchen Ticket (new round items only)
  * - Updated Order Ticket
- * - Controlled Reprint (kitchen ticket only)
+ * - Permitted Table Bill (only when Waiter has printReceipts permission)
+ * - Controlled Reprint
  *
- * STRICT RULE (Zahid hukum 29 Dec): Waiter app mein table bill hai hi nahi,
- * bill sirf Counter/Admin print karta hai. Koi bhi ghair-kitchen document type
- * (maslan purana "table_bill") kitchen ticket ban kar niklega, qeemat/total kabhi nahi.
  * Kitchen tickets strictly NEVER print PKR prices or totals.
  */
 public final class EscPosFormatter {
@@ -27,6 +25,7 @@ public final class EscPosFormatter {
     public static final String DOC_KITCHEN_TICKET = "kitchen_ticket";
     public static final String DOC_KITCHEN_ADDON = "kitchen_addon_ticket";
     public static final String DOC_UPDATED_ORDER = "updated_order_ticket";
+    public static final String DOC_TABLE_BILL = "table_bill";
     public static final String DOC_REPRINT = "duplicate_ticket";
 
     public static final String WIDTH_58MM = "58mm";
@@ -44,6 +43,9 @@ public final class EscPosFormatter {
 
     public static final class WaiterSlipData {
         public String restaurantName = "DERA SHANWARI";
+        public String restaurantSubtitle = "Restaurant & Fast Food";
+        public String restaurantPhone = "";
+        public String footerText = "Thank you for dining with Dera Shanwari!";
 
         public String orderNumber = "";
         public String tableLabel = "";
@@ -55,6 +57,8 @@ public final class EscPosFormatter {
         public int orderRevision = 1;
         public boolean isReprint = false;
 
+        public double subtotalPkr = 0;
+        public double totalPkr = 0;
         public String itemsJson = "[]";
     }
 
@@ -73,23 +77,6 @@ public final class EscPosFormatter {
     }
 
     private EscPosFormatter() {}
-
-    /** Sirf kitchen document hi Waiter print kar sakta hai, bill kabhi nahi. */
-    public static boolean isKitchenDocument(String documentType) {
-        if (documentType == null) return false;
-        String doc = documentType.trim().toLowerCase(Locale.US);
-        return DOC_KITCHEN_TICKET.equals(doc)
-                || DOC_KITCHEN_ADDON.equals(doc)
-                || DOC_UPDATED_ORDER.equals(doc)
-                || DOC_REPRINT.equals(doc);
-    }
-
-    /** Ghair-kitchen type (purana table_bill samet) hamesha kitchen ticket par girta hai. */
-    public static String normalizeWaiterDocument(String documentType) {
-        return isKitchenDocument(documentType)
-                ? documentType.trim().toLowerCase(Locale.US)
-                : DOC_KITCHEN_TICKET;
-    }
 
     public static int resolveColumns(String paperWidth) {
         return WIDTH_80MM.equalsIgnoreCase(paperWidth) ? 48 : 32;
@@ -143,7 +130,9 @@ public final class EscPosFormatter {
 
     public static FormattedPayload buildPayload(WaiterSlipData data, String documentType, String paperWidth) {
         int cols = resolveColumns(paperWidth);
-        String doc = normalizeWaiterDocument(documentType);
+        String doc = documentType == null ? DOC_KITCHEN_TICKET : documentType.trim().toLowerCase(Locale.US);
+        boolean isBill = DOC_TABLE_BILL.equals(doc);
+        boolean isKitchen = !isBill;
 
         String divider = repeatChar('-', cols);
         String strongDivider = repeatChar('=', cols);
@@ -159,12 +148,18 @@ public final class EscPosFormatter {
             writeLine(out, plain, "ADD-ON KOT");
         } else if (DOC_UPDATED_ORDER.equals(doc)) {
             writeLine(out, plain, "UPDATED KOT");
+        } else if (isBill) {
+            writeLine(out, plain, sanitizeAscii(data.restaurantName));
         } else {
             writeLine(out, plain, "KITCHEN KOT");
         }
 
         writeBytes(out, CMD_NORMAL_SIZE);
         writeBytes(out, CMD_BOLD_OFF);
+
+        if (isBill && !sanitizeAscii(data.restaurantSubtitle).isEmpty()) {
+            writeLine(out, plain, sanitizeAscii(data.restaurantSubtitle));
+        }
 
         String banner;
         if (data.isReprint || DOC_REPRINT.equals(doc)) {
@@ -173,6 +168,8 @@ public final class EscPosFormatter {
             banner = "EXTRA ITEMS (REV " + data.orderRevision + ")";
         } else if (DOC_UPDATED_ORDER.equals(doc)) {
             banner = "UPDATED ORDER (REV " + data.orderRevision + ")";
+        } else if (isBill) {
+            banner = "DINE-IN TABLE BILL";
         } else {
             banner = "WAITER KITCHEN TICKET";
         }
@@ -197,13 +194,15 @@ public final class EscPosFormatter {
         if (!sanitizeAscii(data.formattedTime).isEmpty()) {
             writeLine(out, plain, "Time:   " + sanitizeAscii(data.formattedTime));
         }
-        if (!sanitizeAscii(data.spiceLevel).isEmpty()) {
+        if (isKitchen && !sanitizeAscii(data.spiceLevel).isEmpty()) {
             writeLine(out, plain, "Spice:  " + sanitizeAscii(data.spiceLevel));
         }
 
         writeLine(out, plain, divider);
         writeBytes(out, CMD_BOLD_ON);
-        writeLine(out, plain, padRightLeft("QTY  DISH", "PREP", cols));
+        writeLine(out, plain, isKitchen
+                ? padRightLeft("QTY  DISH", "PREP", cols)
+                : padRightLeft("ITEM (QTY)", "AMOUNT", cols));
         writeBytes(out, CMD_BOLD_OFF);
         writeLine(out, plain, divider);
 
@@ -215,15 +214,28 @@ public final class EscPosFormatter {
                 String name = sanitizeAscii(item.optString("name", "Item"));
                 String variant = sanitizeAscii(item.optString("variant", ""));
                 int qty = Math.max(1, item.optInt("quantity", 1));
+                double unitPrice = item.optDouble("price", item.optDouble("unitPricePkr", 0));
+                double lineTotal = item.optDouble("lineTotal", unitPrice * qty);
                 String note = sanitizeAscii(item.optString("notes", ""));
 
                 String fullName = variant.isEmpty() ? name : (name + " (" + variant + ")");
-                writeBytes(out, CMD_BOLD_ON);
-                writeLine(out, plain, qty + "x " + fullName);
-                writeBytes(out, CMD_BOLD_OFF);
-                if (!note.isEmpty()) {
-                    for (String nl : wrapText("  >> " + note, cols)) {
-                        writeLine(out, plain, nl);
+                if (isKitchen) {
+                    writeBytes(out, CMD_BOLD_ON);
+                    writeLine(out, plain, qty + "x " + fullName);
+                    writeBytes(out, CMD_BOLD_OFF);
+                    if (!note.isEmpty()) {
+                        for (String nl : wrapText("  >> " + note, cols)) {
+                            writeLine(out, plain, nl);
+                        }
+                    }
+                } else {
+                    String qtyLabel = qty + "x " + fullName;
+                    String amt = String.format(Locale.US, "Rs %.0f", lineTotal);
+                    if (qtyLabel.length() + amt.length() + 1 <= cols) {
+                        writeLine(out, plain, padRightLeft(qtyLabel, amt, cols));
+                    } else {
+                        for (String nl : wrapText(qtyLabel, cols)) writeLine(out, plain, nl);
+                        writeLine(out, plain, padRightLeft("   " + qty + " @ " + String.format(Locale.US, "%.0f", unitPrice), amt, cols));
                     }
                 }
             }
@@ -238,9 +250,20 @@ public final class EscPosFormatter {
             }
         }
 
-        writeLine(out, plain, strongDivider);
-        writeBytes(out, CMD_ALIGN_CENTER);
-        writeLine(out, plain, "-- END OF KITCHEN TICKET --");
+        if (isBill) {
+            writeLine(out, plain, strongDivider);
+            writeBytes(out, CMD_BOLD_ON);
+            writeLine(out, plain, padRightLeft("ESTIMATED BILL", String.format(Locale.US, "Rs %.0f", Math.max(0, data.totalPkr)), cols));
+            writeBytes(out, CMD_BOLD_OFF);
+            writeLine(out, plain, divider);
+            writeBytes(out, CMD_ALIGN_CENTER);
+            writeLine(out, plain, "Please settle bill at Counter.");
+            for (String fl : wrapText(data.footerText, cols)) writeLine(out, plain, fl);
+        } else {
+            writeLine(out, plain, strongDivider);
+            writeBytes(out, CMD_ALIGN_CENTER);
+            writeLine(out, plain, "-- END OF KITCHEN TICKET --");
+        }
 
         writeBytes(out, CMD_FEED_4);
         writeBytes(out, CMD_PARTIAL_CUT);

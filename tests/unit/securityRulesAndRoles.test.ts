@@ -353,7 +353,7 @@ test('storage.rules, firestore.indexes.json, and firebase.json: static security 
   assert.ok(storageRules.includes('match /dailyOffers/{offerId}/{fileName}'));
   assert.ok(storageRules.includes('match /menu/{allPaths=**}'));
   assert.ok(storageRules.includes('request.resource.size < 5 * 1024 * 1024'));
-  assert.ok(storageRules.includes("request.resource.contentType.matches('image/(png|jpeg|webp)')"));
+  assert.ok(storageRules.includes("request.resource.contentType.matches('image/.*')"));
   assert.equal(storageRules.includes('derashanwarirestaurantfastfood@gmail.com'), false);
   assert.ok(storageRules.includes("'derashanwariresturantfastfood@gmail.com'"));
   assert.ok(storageRules.includes('allow read, write: if false;'));

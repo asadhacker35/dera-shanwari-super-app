@@ -17,7 +17,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
-        android:text="@string/app_name"
+        android:text="Dera Shanwari Rider"
         android:textColor="@color/text_on_brand"
         android:textSize="17sp"
         android:textStyle="bold" />
@@ -27,7 +27,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
-        android:text="@string/ui_delivery_portal"
+        android:text="Delivery Portal"
         android:textColor="@color/brand_gold"
         android:textSize="12sp" />
 </LinearLayout>

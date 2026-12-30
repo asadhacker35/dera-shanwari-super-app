@@ -18,7 +18,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="@string/ui_kitchen_kot_ds_w120501"
+            android:text="KITCHEN KOT • DS-W120501"
             android:textColor="@color/text_primary"
             android:textSize="14sp"
             android:textStyle="bold" />
@@ -32,7 +32,7 @@
             android:paddingTop="3dp"
             android:paddingEnd="7dp"
             android:paddingBottom="3dp"
-            android:text="@string/ui_submitted"
+            android:text="SUBMITTED"
             android:textSize="10sp"
             android:textStyle="bold" />
     </LinearLayout>
@@ -42,7 +42,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:text="@string/ui_58mm_rawbt_intent_12_05_pm"
+        android:text="58mm • RawBT Intent • 12:05 PM"
         android:textColor="@color/text_secondary"
         android:textSize="11sp" />
 
@@ -69,7 +69,7 @@
             android:layout_weight="1"
             android:insetTop="0dp"
             android:insetBottom="0dp"
-            android:text="@string/ui_preview"
+            android:text="Preview"
             android:textAllCaps="false"
             android:textSize="12sp" />
 
@@ -82,7 +82,7 @@
             android:backgroundTint="@color/brand_primary"
             android:insetTop="0dp"
             android:insetBottom="0dp"
-            android:text="@string/ui_retry_reprint"
+            android:text="Retry / Reprint"
             android:textAllCaps="false"
             android:textColor="@color/text_on_primary"
             android:textSize="12sp" />

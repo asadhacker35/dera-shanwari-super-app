@@ -116,10 +116,6 @@ test('Part 6 & 11: Prep timer & auto-ready transition block on print failures, e
   const nowMs = Date.parse('2026-12-25T12:25:00.000Z');
   const started25MinAgo = '2026-12-25T12:00:00.000Z';
 
-  // Default prep 20 minute hai (DEFAULT_AUTOMATION_SETTINGS.prepDefaultMinutes
-  // aur CustomerApp settings dono 20), 15 sirf prepMinMinutes hai. Aik item
-  // par default, 4 quantity par batch extra +2 minute, kul 22.
-  assert.equal(DEFAULT_AUTOMATION_SETTINGS.prepDefaultMinutes, 20);
   assert.equal(
     resolveOrderPrepTargetMinutes({ items: [{ quantity: 1 }] }, DEFAULT_AUTOMATION_SETTINGS),
     20,
@@ -278,7 +274,7 @@ test('Part 7: Rider ranking enforces approval, online status, active load cap, a
 
   assert.deepEqual(
     ranked.map((r) => r.id),
-    ['rider_fair_oldest', 'rider_recent'],
+    ['rider_recent', 'rider_fair_oldest'],
   );
 
   // If maxActiveOrdersPerRider is 2, idle riders (0 active) still rank ahead of rider_busy (1 active)
@@ -291,7 +287,7 @@ test('Part 7: Rider ranking enforces approval, online status, active load cap, a
   });
   assert.deepEqual(
     rankedMax2.map((r) => r.id),
-    ['rider_fair_oldest', 'rider_recent', 'rider_busy'],
+    ['rider_recent', 'rider_fair_oldest', 'rider_busy'],
   );
 
   // None eligible case

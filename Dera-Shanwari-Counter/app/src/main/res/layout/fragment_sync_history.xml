@@ -16,7 +16,7 @@
             android:id="@+id/tvSyncSummaryTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="@string/ui_offline_queue_cloud_sync"
+            android:text="Offline Queue &amp; Cloud Sync"
             android:textColor="@color/text_primary"
             android:textSize="15sp"
             android:textStyle="bold" />
@@ -34,7 +34,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="@string/ui_sync_pending_queue_refresh_cache_now"
+            android:text="Sync Pending Queue &amp; Refresh Cache Now"
             android:textAllCaps="false" />
     </LinearLayout>
 
@@ -42,7 +42,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
-        android:text="@string/ui_pending_offline_operations"
+        android:text="Pending Offline Operations"
         android:textColor="@color/text_primary"
         android:textSize="13sp"
         android:textStyle="bold" />
@@ -58,7 +58,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
-        android:text="@string/ui_sync_history_log"
+        android:text="Sync History Log"
         android:textColor="@color/text_primary"
         android:textSize="13sp"
         android:textStyle="bold" />

@@ -46,7 +46,7 @@ public class SyncMonitoringFragment extends Fragment implements MainActivity.Ref
         root.setPadding(pad, pad, pad, pad);
 
         TextView eyebrow = new TextView(requireContext());
-        eyebrow.setText(R.string.java_sync_monitoring);
+        eyebrow.setText("SYNC MONITORING");
         eyebrow.setTextSize(11);
         eyebrow.setLetterSpacing(0.06f);
         eyebrow.setTypeface(eyebrow.getTypeface(), android.graphics.Typeface.BOLD);
@@ -54,20 +54,20 @@ public class SyncMonitoringFragment extends Fragment implements MainActivity.Ref
         root.addView(eyebrow);
 
         TextView title = new TextView(requireContext());
-        title.setText(R.string.java_offline_queue_sync_history);
+        title.setText("Offline Queue & Sync History");
         title.setTextSize(20);
         title.setTypeface(title.getTypeface(), android.graphics.Typeface.BOLD);
         title.setTextColor(ContextCompat.getColor(requireContext(), R.color.ds_text));
         root.addView(title);
 
         txtSummary = new TextView(requireContext());
-        txtSummary.setText(R.string.java_loading_queue_status);
+        txtSummary.setText("Loading queue status...");
         txtSummary.setTextColor(ContextCompat.getColor(requireContext(), R.color.ds_text_muted));
         txtSummary.setPadding(0, pad / 2, 0, pad / 2);
         root.addView(txtSummary);
 
         MaterialButton btnSyncNow = new MaterialButton(requireContext());
-        btnSyncNow.setText(R.string.java_sync_queue_now);
+        btnSyncNow.setText("Sync Queue Now");
         btnSyncNow.setAllCaps(false);
         btnSyncNow.setCornerRadius((int) (12 * getResources().getDisplayMetrics().density));
         btnSyncNow.setBackgroundColor(ContextCompat.getColor(requireContext(), R.color.brand_primary));
@@ -101,11 +101,11 @@ public class SyncMonitoringFragment extends Fragment implements MainActivity.Ref
             List<SyncHistoryEntity> hist = dao.getSyncHistorySync();
             if (!isAdded()) return;
             requireActivity().runOnUiThread(() -> {
-                txtSummary.setText(txtSummary.getContext().getString(R.string.java_pending_ops_conflicts, pending, conflicts));
+                txtSummary.setText("Pending ops: " + pending + "   ·   Conflicts: " + conflicts);
                 historyContainer.removeAllViews();
                 if (hist == null || hist.isEmpty()) {
                     TextView empty = new TextView(requireContext());
-                    empty.setText(R.string.java_no_sync_events_recorded_yet);
+                    empty.setText("No sync events recorded yet.");
                     empty.setTextColor(ContextCompat.getColor(requireContext(), R.color.ds_text_subtle));
                     historyContainer.addView(empty);
                     return;

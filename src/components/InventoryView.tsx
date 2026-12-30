@@ -1,18 +1,17 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {AlertTriangle, ChefHat, Download, FileText, Package, Play, Plus, Trash2} from 'lucide-react';
-import {doc, onSnapshot, runTransaction} from 'firebase/firestore';
+import {doc, onSnapshot} from 'firebase/firestore';
 import {db} from '../firebase';
 import {useAdminData} from '../context/AdminDataContext';
 import {formatKarachiTime, formatPkr, getKarachiDateKey, sanitizeId} from '../lib/format';
 import {exportCsvFile} from '../lib/reports';
 import {
-  areRecipeUnitsCompatible,
   buildDailyStockConsumptionReport,
   buildDailyStockPdfHtml,
   buildMenuItemRecipeOptions,
-  planCancelledOrderRecipeReversal,
-  planOrderRecipeDeduction,
-  validateRecipeQty,
+  buildOrderDeductionMarker,
+  computeOrderRecipeDeductions,
+  isOrderAlreadyDeducted,
   type MenuRecipe,
   type RecipeIngredientLine,
   type RecipeUnit,
@@ -78,7 +77,7 @@ export const InventoryView: React.FC = () => {
   const selectedRecipe = selectedMenuId ? recipes[selectedMenuId] || null : null;
 
   const lowStockItems = useMemo(
-    () => inventoryItems.filter((i) => i.currentStock <= i.minThreshold && (i.minThreshold > 0 || i.currentStock < 0)),
+    () => inventoryItems.filter((i) => i.currentStock <= i.minThreshold),
     [inventoryItems],
   );
 
@@ -104,11 +103,6 @@ export const InventoryView: React.FC = () => {
     const qty = Number(recipeIngQty);
     if (!menuOpt || !inv || !Number.isFinite(qty) || qty <= 0) {
       pushToast('warning', 'Select a menu item, ingredient, and positive quantity.');
-      return;
-    }
-    const qtyError = validateRecipeQty(qty, recipeIngUnit);
-    if (qtyError || !areRecipeUnitsCompatible(recipeIngUnit, inv.unit)) {
-      pushToast('warning', qtyError || `${inv.name} is stocked in ${inv.unit}. Enter the recipe quantity in a matching unit.`);
       return;
     }
     const existing = recipes[menuOpt.id];
@@ -151,86 +145,42 @@ export const InventoryView: React.FC = () => {
     setAutoDeducting(true);
     try {
       const todayKey = getKarachiDateKey();
+      const stockMap = new Map(inventoryItems.map((i) => [i.id, Number(i.currentStock) || 0]));
       let ordersDeducted = 0;
-      let ordersReversed = 0;
-      let ordersBlocked = 0;
       let linesWritten = 0;
       const nowIso = new Date().toISOString();
-      const actorEmail = user?.email || 'admin';
-      // Wahi plan aur wahi deterministic movement ID jo Admin AI automatic
-      // minus istemal karta hai, aur poora order aik transaction mein:
-      // stock aur movement saath save, race/fail par double minus nahi.
-      const applyPlanTx = async (movements: StockMovement[]): Promise<boolean> => {
-        let applied = false;
-        await runTransaction(db, async (tx) => {
-          const movementRefs = movements.map((m) => doc(db, 'stockMovements', m.id));
-          const movementSnaps = await Promise.all(movementRefs.map((r) => tx.get(r)));
-          if (movementSnaps.some((snap) => snap.exists())) return;
-          const itemRefs = movements.map((m) => doc(db, 'inventoryItems', m.inventoryItemId));
-          const itemSnaps = await Promise.all(itemRefs.map((r) => tx.get(r)));
-          for (let i = 0; i < movements.length; i += 1) {
-            if (!itemSnaps[i].exists()) {
-              throw new Error('Inventory item missing, stock not changed.');
-            }
-            const current = Number((itemSnaps[i].data() as {currentStock?: number}).currentStock) || 0;
-            tx.update(itemRefs[i], {
-              currentStock: Number((current + movements[i].quantityDelta).toFixed(3)),
-              updatedAt: nowIso,
-            });
-            tx.set(movementRefs[i], movements[i] as unknown as Record<string, unknown>);
-          }
-          applied = true;
-        });
-        return applied;
-      };
-      const localMovements: StockMovement[] = [...stockMovements];
       for (const ord of orders) {
+        if (ord.status === 'cancelled') continue;
         if (getKarachiDateKey(new Date(ord.createdAt)) !== todayKey) continue;
-        const ordStatus = String(ord.status || '').toLowerCase();
-        if (ordStatus === 'cancelled' || ordStatus === 'rejected') {
-          const reversal = planCancelledOrderRecipeReversal({
-            order: ord,
-            inventoryItems,
-            stockMovements: localMovements,
-            actorEmail,
-            nowIso,
+        if (isOrderAlreadyDeducted(ord.id, stockMovements)) continue;
+        const deltas = computeOrderRecipeDeductions(ord, recipes, inventoryItems);
+        if (deltas.length === 0) continue;
+        for (const d of deltas) {
+          const prev = stockMap.get(d.inventoryItemId) ?? 0;
+          const next = Number((prev + d.deltaInStockUnit).toFixed(3));
+          stockMap.set(d.inventoryItemId, next);
+          await safeUpdateDoc('inventoryItems', d.inventoryItemId, {
+            currentStock: next,
+            updatedAt: nowIso,
           });
-          if (reversal.status === 'reversed' && (await applyPlanTx(reversal.movements))) {
-            localMovements.push(...reversal.movements);
-            linesWritten += reversal.movements.length;
-            ordersReversed += 1;
-          }
-          continue;
+          await safeSetDoc('stockMovements', `mov_rec_${ord.id}_${d.inventoryItemId}`.slice(0, 90), {
+            inventoryItemId: d.inventoryItemId,
+            itemName: d.ingredientName,
+            type: 'consumption',
+            quantityDelta: d.deltaInStockUnit,
+            unitCostPkr: inventoryItems.find((i) => i.id === d.inventoryItemId)?.costPerUnitPkr || 0,
+            notes: `${buildOrderDeductionMarker(ord.id)} Order #${ord.orderNumber || ord.id} (${d.rawSummary})`,
+            actorEmail: user?.email || 'admin',
+            createdAt: nowIso,
+          });
+          linesWritten += 1;
         }
-        const plan = planOrderRecipeDeduction({
-          order: ord,
-          recipes,
-          inventoryItems,
-          stockMovements: localMovements,
-          actorEmail,
-          nowIso,
-        });
-        if (plan.status === 'blocked_incomplete') {
-          ordersBlocked += 1;
-          continue;
-        }
-        if (plan.status === 'deducted' && (await applyPlanTx(plan.movements))) {
-          localMovements.push(...plan.movements);
-          linesWritten += plan.movements.length;
-          ordersDeducted += 1;
-        }
+        ordersDeducted += 1;
       }
-      if (ordersDeducted === 0 && ordersReversed === 0 && ordersBlocked === 0) {
+      if (ordersDeducted === 0) {
         pushToast('info', 'All matching orders today are already deducted (no double-deduction).');
       } else {
-        pushToast(
-          ordersBlocked > 0 ? 'warning' : 'success',
-          `Auto-deducted ${linesWritten} ingredient entries from ${ordersDeducted} order(s)` +
-            (ordersReversed > 0 ? `, cancel reversal se ${ordersReversed} order ka stock wapas` : '') +
-            (ordersBlocked > 0
-              ? `. ${ordersBlocked} order ka minus roka gaya, recipe ingredient ya unit theek karo, partial minus nahi hua.`
-              : '.'),
-        );
+        pushToast('success', `Auto-deducted ${linesWritten} ingredient entries from ${ordersDeducted} order(s).`);
       }
     } finally {
       setAutoDeducting(false);

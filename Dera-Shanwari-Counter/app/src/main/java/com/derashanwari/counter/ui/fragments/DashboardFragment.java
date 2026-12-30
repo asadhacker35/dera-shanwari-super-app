@@ -56,14 +56,14 @@ public class DashboardFragment extends Fragment {
 
         boolean rawBtInstalled = repo.getPrinterManager().isRawBtInstalled();
         String btState = repo.getPrinterManager().getBluetoothStatusLabel();
-        tvRawBt.setText(tvRawBt.getContext().getString(R.string.java_rawbt, tvRawBt.getContext().getString((rawBtInstalled ? R.string.java_installed : R.string.java_not_installed)), btState));
+        tvRawBt.setText("RawBT: " + (rawBtInstalled ? "Installed" : "Not Installed") + " • " + btState);
 
         long lastSync = repo.getPrefs().getLastSyncAtMs();
-        tvSyncInfo.setText(tvSyncInfo.getContext().getString(R.string.java_last_cloud_sync, (lastSync > 0 ? FormatUtils.formatDateTime(lastSync) : tvSyncInfo.getContext().getString(R.string.java_not_synced_yet_offline_cache_active))));
+        tvSyncInfo.setText("Last cloud sync: " + (lastSync > 0 ? FormatUtils.formatDateTime(lastSync) : "Not synced yet (offline cache active)"));
 
         repo.observeSession().observe(getViewLifecycleOwner(), session -> {
             if (session != null) {
-                tvGreeting.setText(tvGreeting.getContext().getString(R.string.java_counter_desk, session.displayName));
+                tvGreeting.setText("Counter Desk • " + session.displayName);
             }
         });
 
@@ -113,7 +113,7 @@ public class DashboardFragment extends Fragment {
         swipe.setOnRefreshListener(() -> repo.refreshAllFromServerAsync((ok, summary) -> {
             swipe.setRefreshing(false);
             long ts = repo.getPrefs().getLastSyncAtMs();
-            tvSyncInfo.setText(tvSyncInfo.getContext().getString(R.string.java_last_cloud_sync, (ts > 0 ? FormatUtils.formatDateTime(ts) : "--")));
+            tvSyncInfo.setText("Last cloud sync: " + (ts > 0 ? FormatUtils.formatDateTime(ts) : "--"));
             if (getContext() != null) Toast.makeText(getContext(), summary, Toast.LENGTH_SHORT).show();
         }));
     }

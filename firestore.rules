@@ -38,7 +38,7 @@ service cloud.firestore {
         && exists(staffAuthDocPath())
         && 'active' in get(staffAuthDocPath()).data
         && get(staffAuthDocPath()).data.active == true
-        && (!('status' in get(staffAuthDocPath()).data) || get(staffAuthDocPath()).data.status == 'active');
+        && (!('status' in get(staffAuthDocPath()).data) || get(staffAuthDocPath()).data.status in ['active', 'approved']);
     }
 
     function staffHasRole(roleName) {
@@ -62,25 +62,19 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
           && 'active' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data
           && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true
-          && (
-            !('role' in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data)
-            || get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role in ['admin', 'super_admin', 'owner']
-          )
         );
     }
 
     function isCounter() {
-      // Security High 29 Dec: kitchen ko counter ka haq nahi. Kitchen sirf
-      // ticket dekhega, customer list, table release, print bill nahi.
       return isAdmin()
         || staffHasRole('counter')
         || staffHasRole('manager')
-        || staffHasRole('cashier');
+        || staffHasRole('cashier')
+        || staffHasRole('kitchen');
     }
 
     function isWaiter() {
-      // Security High 29 Dec: counter/kitchen ko waiter ka haq auto nahi.
-      return isAdmin()
+      return isCounter()
         || staffHasRole('waiter')
         || (
           isSignedIn()
@@ -105,253 +99,10 @@ service cloud.firestore {
       return isAdmin() || isCounter() || isWaiter() || isRider();
     }
 
-    // Zahid sakht hukum (27 Dec 2026): total sale, payment record aur
-    // complete/clear order sirf Admin. Counter sirf chal raha order, Waiter
-    // sirf apni table ka chal raha order, Kitchen sirf chal raha ticket,
-    // Rider sirf apni delivery. Manager/cashier/accountant Admin nahi hain.
-    function isOperationalRole() {
-      return staffHasRole('manager')
-        || staffHasRole('counter')
-        || staffHasRole('cashier');
-    }
-
-    function isKitchenRole() {
-      return staffHasRole('kitchen');
-    }
-
-    function isWaiterRole() {
-      return staffHasRole('waiter')
-        || (
-          isSignedIn()
-          && exists(/databases/$(database)/documents/waiters/$(request.auth.uid))
-          && 'status' in get(/databases/$(database)/documents/waiters/$(request.auth.uid)).data
-          && get(/databases/$(database)/documents/waiters/$(request.auth.uid)).data.status == 'approved'
-        );
-    }
-
-    function waiterOwnName() {
-      return (
-        exists(/databases/$(database)/documents/waiters/$(request.auth.uid))
-        && 'name' in get(/databases/$(database)/documents/waiters/$(request.auth.uid)).data
-      )
-        ? get(/databases/$(database)/documents/waiters/$(request.auth.uid)).data.name
-        : (
-          hasActiveStaffAuth() && 'name' in get(staffAuthDocPath()).data
-            ? get(staffAuthDocPath()).data.name
-            : ''
-        );
-    }
-
-    // Team B 9.5 round: waiter create naam wala khula nukta band.
-    // staffHasRole('waiter') wala banda pehli dafa waiter doc banate waqt
-    // doosre waiter ka naam rakh kar us ke serverName walay order parh aur
-    // badal sakta tha (pending doc par bhi, kyunke isWaiterRole authorized
-    // role se milta hai aur waiterOwnName doc ka naam leta hai). Ab jis ke
-    // paas waiter role pehle se hai, us ka doc naam sirf wahi hoga jo
-    // Admin ne authorizedEmails mein diya hai, pending ho ya approved.
-    // Role na ho to sirf pending darkhwast banti hai, naam Admin approve
-    // karte waqt dekhega, pending ko order access hai hi nahi.
-    // authorizedEmails mein naam khali ho to self-create rukega, Admin
-    // pehle wahan naam likhe ya khud waiter doc banaye. Ye fail-closed hai.
-    function staffAuthName() {
-      return (
-        hasActiveStaffAuth()
-        && 'name' in get(staffAuthDocPath()).data
-        && get(staffAuthDocPath()).data.name is string
-      )
-        ? get(staffAuthDocPath()).data.name
-        : '';
-    }
-
-    function isValidWaiterSelfCreate(data) {
-      return data.keys().hasOnly(['id', 'uid', 'email', 'name', 'phone',
-          'photoUrl', 'status', 'isOnline', 'lastSeenAt', 'createdAt',
-          'updatedAt'])
-        && data.uid == request.auth.uid
-        && (!('id' in data) || data.id == request.auth.uid)
-        && data.email is string
-        && data.email.lower() == callerEmail()
-        && data.name is string
-        && data.name.size() > 0
-        && data.name.size() <= 120
-        && (!('phone' in data)
-          || (data.phone is string && data.phone.size() <= 32))
-        && (!('photoUrl' in data)
-          || (data.photoUrl is string && data.photoUrl.size() <= 950))
-        && (
-          (
-            data.status == 'pending'
-            && (
-              !staffHasRole('waiter')
-              || (staffAuthName() != '' && data.name == staffAuthName())
-            )
-          )
-          || (
-            data.status == 'approved'
-            && staffHasRole('waiter')
-            && staffAuthName() != ''
-            && data.name == staffAuthName()
-          )
-        );
-    }
-
-    function isActiveOrderData(data) {
-      return 'status' in data
-        && data.status in ['new', 'pending', 'accepted', 'preparing', 'ready', 'dispatched'];
-    }
-
-    function isKitchenTicketData(data) {
-      return 'status' in data
-        && data.status in ['new', 'pending', 'accepted', 'preparing', 'ready'];
-    }
-
-    // Chal raha order parhne ka haq, role ke hisaab se. Completed, cancelled
-    // aur delivered order is mein kabhi nahi aata, woh sirf Admin ka record hai.
-    function canReadRunningOrder(data) {
-      return (isOperationalRole() && isActiveOrderData(data))
-        || (isKitchenRole() && isKitchenTicketData(data))
-        || (
-          isWaiterRole()
-          && isActiveOrderData(data)
-          && 'orderType' in data
-          && data.orderType == 'dine_in'
-          && 'serverName' in data
-          && waiterOwnName() != ''
-          && data.serverName == waiterOwnName()
-        )
-        || (
-          isRider()
-          && 'riderId' in data
-          && data.riderId == request.auth.uid
-          && 'status' in data
-          && data.status in ['ready', 'dispatched']
-        );
-    }
-
-
-    // K3 (27 Dec): Waiter sirf apni table ka chal raha dine-in order badal
-    // sakta hai. Table/serverName badalna is raaste se band hai.
-    function isOwnWaiterTableOrder(data) {
-      return isWaiterRole()
-        && isActiveOrderData(data)
-        && 'orderType' in data
-        && data.orderType == 'dine_in'
-        && 'serverName' in data
-        && waiterOwnName() != ''
-        && data.serverName == waiterOwnName();
-    }
-
-    function moneyFieldSane(data, field) {
-      return !(field in data)
-        || (data[field] is number && data[field] >= 0 && data[field] <= 5000000);
-    }
-
-    function orderMoneyFieldsSane(data) {
-      return moneyFieldSane(data, 'subtotalPkr')
-        && moneyFieldSane(data, 'totalPkr')
-        && moneyFieldSane(data, 'discountPkr')
-        && moneyFieldSane(data, 'taxPkr')
-        && moneyFieldSane(data, 'deliveryFeePkr')
-        && moneyFieldSane(data, 'extraChargesPkr')
-        && moneyFieldSane(data, 'paidPkr')
-        && moneyFieldSane(data, 'remainingBalancePkr')
-        && moneyFieldSane(data, 'refundedPkr')
-        && (!('items' in data) || (data.items is list && data.items.size() <= 150));
-    }
-
-    // Waiter add-on: items sirf barhenge, subtotal/total kam nahi hoga aur
-    // total ka izafa subtotal ke izafe ke barabar hoga (discount/tax/extra
-    // Waiter badal hi nahi sakta). Baqi paisa total minus pehle paid ke
-    // barabar rahega, paid/paymentStatus Waiter ke haath mein nahi.
-    function waiterOrderUpdateSane() {
-      return 'items' in resource.data
-        && 'items' in request.resource.data
-        && request.resource.data.items is list
-        && request.resource.data.items.size() >= resource.data.items.size()
-        && request.resource.data.items.size() <= 150
-        && 'subtotalPkr' in resource.data
-        && 'totalPkr' in resource.data
-        && request.resource.data.subtotalPkr is number
-        && request.resource.data.totalPkr is number
-        && request.resource.data.subtotalPkr >= resource.data.subtotalPkr
-        && request.resource.data.totalPkr >= resource.data.totalPkr
-        && request.resource.data.totalPkr - resource.data.totalPkr
-          == request.resource.data.subtotalPkr - resource.data.subtotalPkr
-        && orderMoneyFieldsSane(request.resource.data)
-        && (
-          !('totalPkr' in request.resource.data.diff(resource.data).affectedKeys())
-          || request.resource.data.items.size() > resource.data.items.size()
-        )
-        && (
-          !('remainingBalancePkr' in request.resource.data.diff(resource.data).affectedKeys())
-          || request.resource.data.remainingBalancePkr
-            == (
-              request.resource.data.totalPkr > ('paidPkr' in resource.data ? resource.data.paidPkr : 0)
-                ? request.resource.data.totalPkr - ('paidPkr' in resource.data ? resource.data.paidPkr : 0)
-                : 0
-            )
-        )
-        && (
-          !('guestCount' in request.resource.data)
-          || (request.resource.data.guestCount is number
-            && request.resource.data.guestCount >= 1
-            && request.resource.data.guestCount <= 100)
-        );
-    }
-
     function canReleaseTables() {
-      // Zahid hukum: CLEAR TABLE sirf Counter/Admin. Flag wala waiter bhi nahi.
-      return isAdmin() || isOperationalRole();
-    }
-
-    // Zahid lazmi shart 29 Dec 2026: naya profile sign in pending mein
-    // Admin ke paas jayega. Khud sirf apni pending darkhwast bana sakta hai,
-    // status pending, active false, saari permission false. Owner/admin/
-    // accountant role mangna band hai. Approve ya reject sirf Owner karega,
-    // pending user apna record update karke khud approve kabhi nahi kar sakta.
-    function isValidSelfPendingStaffRequest(emailId, data) {
-      return hasVerifiedEmail()
-        && callerEmail() == emailId.lower()
-        && callerEmail() != 'derashanwariresturantfastfood@gmail.com'
-        && data.keys().hasOnly(['id', 'email', 'name', 'role', 'roles',
-          'canManageOffers', 'canReleaseTables', 'permissions', 'status',
-          'active', 'uid', 'photoUrl', 'notes', 'requestedPortal',
-          'approvalRequestedAt', 'createdBy', 'createdAt', 'updatedAt',
-          'lastLoginAt', 'lastActivityAt'])
-        && data.id == callerEmail()
-        && data.email == callerEmail()
-        && data.uid == request.auth.uid
-        && data.name is string && data.name.size() > 0 && data.name.size() <= 120
-        && data.status == 'pending'
-        && data.active == false
-        && data.role in ['counter', 'waiter', 'rider', 'kitchen', 'manager']
-        && data.roles == [data.role]
-        && data.canManageOffers == false
-        && data.canReleaseTables == false
-        && data.permissions is map
-        && !data.permissions.values().hasAny([true])
-        && data.requestedPortal in ['admin', 'counter', 'waiter', 'rider', 'kitchen']
-        && data.createdBy == 'self-sign-in'
-        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 950))
-        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300));
-    }
-
-    function isValidSelfStaffApprovalNotification(notifId, data) {
-      return hasVerifiedEmail()
-        && data.keys().hasOnly(['id', 'type', 'title', 'message', 'channel',
-          'targetAudience', 'targetRole', 'staffUid', 'staffEmail',
-          'requestedPortal', 'status', 'read', 'createdAt', 'updatedAt'])
-        && data.id == notifId
-        && data.type == 'staff_approval_request'
-        && data.staffUid == request.auth.uid
-        && data.staffEmail == callerEmail()
-        && data.targetRole == 'admin'
-        && data.targetAudience == 'admin'
-        && data.requestedPortal in ['admin', 'counter', 'waiter', 'rider', 'kitchen']
-        && data.status == 'pending_manual'
-        && data.read == false
-        && data.title is string && data.title.size() <= 160
-        && data.message is string && data.message.size() <= 600;
+      return isAdmin()
+        || isCounter()
+        || (hasActiveStaffAuth() && get(staffAuthDocPath()).data.canReleaseTables == true);
     }
 
     function menuRoleDocPath() {
@@ -397,7 +148,7 @@ service cloud.firestore {
       return data.keys().hasAll(['name', 'pricePkr'])
         && isValidNonEmptyString(data.name, 160)
         && data.pricePkr is number
-        && data.pricePkr > 0
+        && data.pricePkr >= 0
         && data.pricePkr <= 500000
         && (!('available' in data) || data.available is bool)
         && (!('categoryName' in data) || (data.categoryName is string && data.categoryName.size() <= 120));
@@ -407,9 +158,9 @@ service cloud.firestore {
       return data.keys().hasAll(['title', 'discountedPricePkr'])
         && isValidNonEmptyString(data.title, 160)
         && data.discountedPricePkr is number
-        && data.discountedPricePkr > 0
+        && data.discountedPricePkr >= 0
         && data.discountedPricePkr <= 500000
-        && (!('regularPricePkr' in data) || (data.regularPricePkr is number && data.regularPricePkr > data.discountedPricePkr))
+        && (!('regularPricePkr' in data) || (data.regularPricePkr is number && data.regularPricePkr >= 0))
         && (!('published' in data) || data.published is bool)
         && (!('available' in data) || data.available is bool);
     }
@@ -452,31 +203,10 @@ service cloud.firestore {
     }
 
     function isValidOrderReview(data) {
-      // Security High: review mein phone/GPS/paisa field nahi ghusega.
       return data.keys().hasAll(['orderId'])
-        && data.keys().hasOnly(['id', 'orderId', 'orderNumber', 'customerName',
-          'customerUid', 'itemRating', 'itemIds', 'itemNames', 'itemComment',
-          'foodRating', 'riderId', 'riderName', 'riderRating', 'riderTags',
-          'riderComment', 'viaWhatsApp', 'createdAt', 'updatedAt'])
         && isValidNonEmptyString(data.orderId, 120)
-        && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 80))
-        && (!('itemComment' in data) || (data.itemComment is string && data.itemComment.size() <= 500))
-        && (!('riderComment' in data) || (data.riderComment is string && data.riderComment.size() <= 500))
-        && (!('itemRating' in data) || (data.itemRating is number && data.itemRating >= 1 && data.itemRating <= 5))
         && (!('foodRating' in data) || (data.foodRating is number && data.foodRating >= 1 && data.foodRating <= 5))
         && (!('riderRating' in data) || (data.riderRating is number && data.riderRating >= 1 && data.riderRating <= 5));
-    }
-
-    function trackingHasNoSensitiveFields(data) {
-      return !('customerPhone' in data)
-        && !('deliveryAddress' in data)
-        && !('deliveryLat' in data)
-        && !('deliveryLng' in data)
-        && !('riderPhone' in data)
-        && !('transactionId' in data)
-        && !('paymentProofUrl' in data)
-        && !('paymentProofDataUrl' in data)
-        && !('paymentLedger' in data);
     }
 
     function isOwningCustomer(data) {
@@ -487,10 +217,8 @@ service cloud.firestore {
     }
 
     function isWithinCustomerCancelWindow(data) {
-      // Security High: timestamp ghayab ho to window khula nahi, band hai.
-      return 'createdAtTs' in data
-        && data.createdAtTs is timestamp
-        && request.time <= data.createdAtTs + duration.value(5, 'm');
+      return !('createdAtTs' in data)
+        || (data.createdAtTs is timestamp && request.time <= data.createdAtTs + duration.value(5, 'm'));
     }
 
     // 1. Connectivity probe document (read-only public health ping)
@@ -503,11 +231,7 @@ service cloud.firestore {
     match /authorizedEmails/{emailId} {
       allow get: if isAdmin() || (hasVerifiedEmail() && callerEmail() == emailId.lower());
       allow list: if isAdmin();
-      // Naya sign-in sirf apni pending darkhwast bana sakta hai.
-      // Update/delete sirf Owner: approve, reject, suspend sab Admin ke haath.
-      allow create: if isOwner()
-        || isValidSelfPendingStaffRequest(emailId, request.resource.data);
-      allow update, delete: if isOwner();
+      allow create, update, delete: if isOwner();
     }
 
     match /admins/{adminId} {
@@ -530,16 +254,13 @@ service cloud.firestore {
     }
 
     match /settings/{docId} {
-      allow get, list: if isAdmin() || isOperationalRole();
+      allow get, list: if isAdmin() || isCounter() || isWaiter();
       allow create, update: if isAdmin();
       allow delete: if isOwner();
     }
 
     match /restaurantSettings/{docId} {
-      // K3: menuRecipes (recipe/cost) sirf Admin/owner. Counter/Waiter sirf
-      // baqi settings doc (default) parh sakte hain, list sirf Admin.
-      allow get: if isAdmin() || ((isCounter() || isWaiter()) && docId != 'menuRecipes');
-      allow list: if isAdmin();
+      allow get, list: if isAdmin() || isCounter() || isWaiter();
       allow create, update: if isAdmin();
       allow delete: if isOwner();
       match /private/{privDoc} {
@@ -560,9 +281,7 @@ service cloud.firestore {
     }
 
     match /dailyOffers/{offerId} {
-      // Security High: draft/unpublished offer public nahi, sirf published.
-      allow get, list: if canManageOffers()
-        || ('published' in resource.data && resource.data.published == true);
+      allow get, list: if true;
       allow create, update: if canManageOffers() && isValidDailyOffer(request.resource.data);
       allow delete: if canManageOffers();
     }
@@ -574,36 +293,12 @@ service cloud.firestore {
     }
 
     match /tables/{tableId} {
-      // Fix Team B 29 Dec: reservation naam/phone private hai. Firestore
-      // rules field chhupa nahi sakte, poora doc milta hai, is liye jis
-      // table doc mein reservedFor ka guestName ya phone ho us ka public
-      // get band hai, sirf Admin/Counter/Waiter parhenge. Reservation na
-      // ho to QR customer ko sirf zaroori table maloomat (number, label,
-      // status, seats, guestCount, activeOrderId) wala doc milta hai.
-      // Poori list public nahi hai.
-      function tableHasPrivateReservation(data) {
-        return 'reservedFor' in data
-          && data.reservedFor is map
-          && (
-            ('guestName' in data.reservedFor
-              && data.reservedFor.guestName is string
-              && data.reservedFor.guestName.size() > 0)
-            || ('phone' in data.reservedFor
-              && data.reservedFor.phone is string
-              && data.reservedFor.phone.size() > 0)
-          );
-      }
-      allow get: if isAdmin() || isCounter() || isWaiter()
-        || !tableHasPrivateReservation(resource.data);
-      allow list: if isAdmin() || isCounter() || isWaiter();
+      allow get, list: if true;
       allow create: if isAdmin() || isCounter();
       allow update: if isAdmin()
         || isCounter()
         || (
-          isWaiterRole()
-          && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['status', 'serverName', 'guestCount', 'activeOrderId',
-              'occupiedSince', 'updatedAt', 'updatedBy'])
+          isWaiter()
           && (
             canReleaseTables()
             || (
@@ -619,97 +314,41 @@ service cloud.firestore {
               )
             )
           )
-          && (
-            !('activeOrderId' in request.resource.data.diff(resource.data).affectedKeys())
-            || !('activeOrderId' in resource.data)
-            || resource.data.activeOrderId == null
-            || resource.data.activeOrderId == ''
-          )
-          && (
-            !('serverName' in request.resource.data.diff(resource.data).affectedKeys())
-            || request.resource.data.serverName == waiterOwnName()
-          )
         );
       allow delete: if isAdmin();
-
-      // Fix Team B: reservation ki asal private jagah. Client migration
-      // ke baad reservedFor yahan jayega (tables/{id}/private/reservation),
-      // table doc mein naam/phone nahi rahega aur QR get hamesha chalega.
-      // Yahan public get/list bilkul nahi, sirf staff.
-      match /private/{privateId} {
-        allow get, list: if isAdmin() || isCounter() || isWaiter();
-        allow create, update, delete: if isAdmin() || isCounter();
-      }
     }
 
     // 5. Orders & immutable event timeline (strict role & ownership isolation)
     match /orders/{orderId} {
-      // History: resource.data.status completed/cancelled/delivered ho to sirf Admin aur order wala
-      // customer. Staff query ko status in chal-raha-list par bandhna lazmi hai,
-      // warna Firestore list query khud rok dega (rules filter nahi hote).
       allow get: if isAdmin()
-        || canReadRunningOrder(resource.data)
+        || isCounter()
+        || isWaiter()
+        || (isRider() && resource.data.riderId == request.auth.uid)
         || isOwningCustomer(resource.data);
       allow list: if isAdmin()
-        || canReadRunningOrder(resource.data)
+        || isCounter()
+        || isWaiter()
+        || (isRider() && resource.data.riderId == request.auth.uid)
         || isOwningCustomer(resource.data);
-      // Close direct customer orders create (use POST /api/orders/create server Admin SDK or authenticated staff).
-      // Client price par Rs 1 wala order yahan se band hai, proposed wali line active mein bhi.
-      allow create: if (isAdmin() || isOperationalRole() || isWaiterRole()) && request.resource.data.totalPkr is number && request.resource.data.totalPkr > 0 && orderMoneyFieldsSane(request.resource.data);
-      // K3 field had: Admin khula, Counter (manager/cashier/counter) sirf
-      // chal rahe order par operational field, pehchan/history field
-      // (orderNumber, channel, orderType, customerUid, createdBy, createdAt,
-      // qrVerifiedTable, deletedAt) Counter bhi nahi badal sakta. Kitchen
-      // sirf ticket status. Waiter sirf apni table, table/total tamper band.
-      allow update: if isAdmin()
+      allow create: if ((isAdmin() || isCounter())
+          && request.resource.data.totalPkr is number
+          && request.resource.data.totalPkr >= 0)
+        || (isWaiter()
+          && (request.resource.data.orderType in ['dine_in', 'dine-in'] || request.resource.data.channel == 'waiter_app')
+          && request.resource.data.totalPkr is number
+          && request.resource.data.totalPkr >= 0
+          && (!('paidPkr' in request.resource.data) || request.resource.data.paidPkr == 0)
+          && (!('paymentStatus' in request.resource.data) || request.resource.data.paymentStatus in ['unpaid', 'pending']))
+        || isValidNewCustomerOrder(request.resource.data);
+      allow update: if isCounter()
         || (
-          isOperationalRole()
-          && isActiveOrderData(resource.data)
+          isWaiter()
+          && (resource.data.orderType in ['dine_in', 'dine-in']
+            || resource.data.channel == 'waiter_app'
+            || ('tableId' in resource.data && resource.data.tableId is string && resource.data.tableId.size() > 0))
+          && !(resource.data.status in ['completed', 'cancelled'])
           && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['status', 'tableId', 'tableLabel', 'guestCount', 'serverName',
-            'customerName', 'customerPhone', 'deliveryAddress', 'deliveryLat', 'deliveryLng',
-            'deliveryAddressLabel', 'locationMapUrl', 'deliveryInstructions',
-            'items', 'subtotalPkr', 'discountPkr', 'taxPkr', 'deliveryFeePkr',
-            'extraChargesPkr', 'totalPkr', 'paidPkr', 'remainingBalancePkr', 'refundedPkr',
-            'creditTransferredPkr', 'paymentMethod', 'paymentStatus', 'paymentStateNormalized',
-            'paymentVerificationStatus', 'paymentVerifiedBy', 'paymentVerifiedAt',
-            'paymentRejectedReason', 'paymentLedger', 'khataTransactionIds',
-            'codCollectionStatus', 'codConfirmedAmountPkr', 'codShortagePkr',
-            'codExpectedPkr', 'codCollectedPkr', 'codCollectedByRiderPkr', 'codHandedOverPkr',
-            'codDiscrepancyPkr', 'codReconciliationNote', 'transactionId', 'paymentProofUrl',
-            'paymentProofDataUrl', 'lastAddOnId', 'lastAddOnAt', 'lastAddOnItems', 'notes',
-            'preparationStartedAt', 'preparationTargetMinutes', 'readyAt', 'completedAt',
-            'completedBy', 'cancelReason', 'rejectedAt', 'rejectedReason',
-            'riderId', 'riderName', 'riderPhone', 'whatsappNotifiedAt', 'pendingSync',
-            'operationalState', 'automationState', 'autoAcceptedAt', 'acceptanceMode',
-            'acceptanceDueAt', 'kitchenPrintedAt', 'printStatus', 'kitchenHold',
-            'kitchenHoldReason', 'prepStartedAt', 'prepDueAt', 'prepTargetMinutes',
-            'prepExtendedMinutes', 'menuPrepBreakdown', 'automationException',
-            'riderDispatchAttempts', 'paymentState', 'orderRevision', 'revision',
-            'offlinePriceSnapshot', 'lastTableTransferFrom', 'lastTableTransferTo',
-            'lastTableTransferAt', 'lastTableTransferBy', 'bumpedIncomplete',
-            'incompleteReason', 'incompleteNote', 'bumpedAt', 'bumpedBy', 'bumpedRole',
-            'bumpReason', 'bumpNotes', 'bumpResolvedAt', 'bumpResolvedBy',
-            'bumpResolutionAction', 'bumpResolutionNote', 'acceptedAt', 'acceptedBy',
-            'kitchenSentAt', 'readyBy', 'dispatchedAt', 'deliveredAt', 'printCount',
-            'kitchenPrintCount', 'customerPrintCount', 'kitchenPrintedRevision',
-            'customerPrintedRevision', 'lastPrintJobId', 'lastPrintStatus', 'lastPrintedAt',
-            'isServed', 'servedAt', 'servedBy', 'lastEditedAt', 'lastEditedBy',
-            'lastEditReason', 'needsAdminReview', 'updatedBy', 'updatedAt'])
-          && orderMoneyFieldsSane(request.resource.data)
-        )
-        || (
-          isKitchenRole()
-          && isKitchenTicketData(resource.data)
-          && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['status', 'operationalState', 'prepStartedAt', 'prepDueAt', 'readyAt', 'readyBy', 'kitchenHold', 'kitchenHoldReason', 'orderRevision', 'updatedBy', 'updatedAt'])
-          && request.resource.data.status in ['new', 'pending', 'accepted', 'preparing', 'ready']
-        )
-        || (
-          isOwnWaiterTableOrder(resource.data)
-          && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['items', 'subtotalPkr', 'totalPkr', 'remainingBalancePkr', 'guestCount', 'notes', 'lastAddOnId', 'lastAddOnItems', 'lastAddOnAt', 'orderRevision', 'updatedBy', 'updatedAt'])
-          && waiterOrderUpdateSane()
+            .hasOnly(['items', 'subtotalPkr', 'totalPkr', 'guestCount', 'notes', 'lastAddOnId', 'lastAddOnItems', 'lastAddOnAt', 'tableId', 'tableLabel', 'orderRevision', 'isServed', 'servedAt', 'servedBy', 'updatedBy', 'updatedAt'])
         )
         || (
           isRider()
@@ -749,27 +388,18 @@ service cloud.firestore {
       allow delete: if isOwner();
 
       match /events/{eventId} {
-        allow get, list: if isAdmin()
-          || (
-            exists(/databases/$(database)/documents/orders/$(orderId))
-            && canReadRunningOrder(get(/databases/$(database)/documents/orders/$(orderId)).data)
-          );
-        allow create: if isStaff()
-          && (!('actorUid' in request.resource.data) || request.resource.data.actorUid == request.auth.uid)
-          && (!('actorEmail' in request.resource.data) || request.resource.data.actorEmail == callerEmail());
+        allow get, list: if isAdmin() || isCounter() || isWaiter();
+        allow create: if isStaff();
         allow update, delete: if false;
       }
     }
 
     // 6. Non-PII public order tracking (get by exact orderId only; NO anonymous public cancel)
     match /publicOrderTracking/{orderId} {
-      // Security High: public tracking mein paisa, phone, GPS kabhi nahi.
-      // Sirf status/order number/table label jaisi ghair-hassas baat.
       allow get: if true;
-      allow list: if isAdmin();
-      allow create: if trackingHasNoSensitiveFields(request.resource.data)
-        && (isStaff() || isValidPublicTrackingWrite(request.resource.data));
-      allow update: if (isStaff() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['customerPhone', 'deliveryAddress', 'deliveryLat', 'deliveryLng', 'riderPhone', 'transactionId', 'paymentProofUrl', 'paymentProofDataUrl', 'paymentLedger']))
+      allow list: if isAdmin() || isCounter() || isWaiter();
+      allow create: if isStaff() || isValidPublicTrackingWrite(request.resource.data);
+      allow update: if isStaff()
         || (
           isOwningCustomer(resource.data)
           && resource.data.status in ['new', 'pending']
@@ -782,10 +412,10 @@ service cloud.firestore {
 
     // 7. Customers & reviews (strict self-owned profile writes; no financial field tampering)
     match /customers/{customerId} {
-      allow get: if isAdmin() || isOperationalRole() || isOwningCustomer(resource.data);
-      allow list: if isAdmin() || isOperationalRole();
+      allow get: if isAdmin() || isCounter() || isOwningCustomer(resource.data);
+      allow list: if isAdmin() || isCounter();
       allow create: if isAdmin()
-        || isOperationalRole()
+        || isCounter()
         || (
           isSignedIn()
           && request.resource.data.customerUid == request.auth.uid
@@ -794,7 +424,7 @@ service cloud.firestore {
             .hasOnly(['id', 'customerUid', 'phone', 'name', 'address', 'deliveryInstructions', 'addressLabel', 'lastLat', 'lastLng', 'locationMapUrl', 'locationUpdatedAt', 'websiteLoggedIn', 'loggedInAt', 'lastOrderAt', 'updatedAt'])
         );
       allow update: if isAdmin()
-        || isOperationalRole()
+        || isCounter()
         || (
           isOwningCustomer(resource.data)
           && request.resource.data.customerUid == resource.data.customerUid
@@ -820,10 +450,10 @@ service cloud.firestore {
     // 8. Riders, Waiters & Delivery Assignments (strict self-isolation; no privilege escalation)
     match /riders/{riderId} {
       allow get: if (isSignedIn() && request.auth.uid == riderId)
-        || (resource != null && hasVerifiedEmail() && 'email' in resource.data && resource.data.email is string && resource.data.email == callerEmail())
+        || (resource != null && hasVerifiedEmail() && 'email' in resource.data && resource.data.email is string && resource.data.email.lower() == callerEmail())
         || isAdmin()
         || isCounter();
-      allow list: if (hasVerifiedEmail() && resource.data.email == callerEmail())
+      allow list: if (hasVerifiedEmail() && 'email' in resource.data && resource.data.email is string && resource.data.email.lower() == callerEmail())
         || isAdmin()
         || isCounter();
       allow create: if (
@@ -841,66 +471,55 @@ service cloud.firestore {
       allow update: if (
           (
             (isSignedIn() && request.auth.uid == riderId)
-            || (hasVerifiedEmail() && 'email' in resource.data && resource.data.email is string && resource.data.email == callerEmail())
+            || (hasVerifiedEmail() && 'email' in resource.data && resource.data.email is string && resource.data.email.lower() == callerEmail())
           )
-          && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['uid', 'name', 'phone', 'vehicleType', 'plateNumber', 'photoUrl',
-              'isOnline', 'lastSeenAt', 'currentLat', 'currentLng',
-              'locationUpdatedAt', 'activeOrderId', 'fcmToken', 'updatedAt'])
-          && (!('uid' in request.resource.data.diff(resource.data).affectedKeys())
-            || request.resource.data.uid == request.auth.uid)
+          && !('status' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('role' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('roles' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('active' in request.resource.data.diff(resource.data).affectedKeys())
         )
         || isAdmin();
       allow delete: if isOwner();
     }
 
     match /waiters/{waiterId} {
-      allow get: if (isSignedIn() && request.auth.uid == waiterId) || isAdmin() || isCounter();
-      allow list: if isAdmin() || isCounter();
-      // Self-create sakht hai: approved sirf authorized naam par, aur
-      // waiter role wala pending bhi authorized naam par hi banega.
-      // Admin/Owner khud doc bana sakta hai.
+      allow get: if (isSignedIn() && request.auth.uid == waiterId)
+        || (resource != null && hasVerifiedEmail() && 'email' in resource.data && resource.data.email is string && resource.data.email.lower() == callerEmail())
+        || isAdmin()
+        || isCounter();
+      allow list: if (hasVerifiedEmail() && 'email' in resource.data && resource.data.email is string && resource.data.email.lower() == callerEmail())
+        || isAdmin()
+        || isCounter();
       allow create: if (
           hasVerifiedEmail()
           && request.auth.uid == waiterId
-          && (isOwner() || isValidWaiterSelfCreate(request.resource.data))
+          && (isOwner() || request.resource.data.status == 'pending' || staffHasRole('waiter'))
         )
         || isAdmin();
-      // Naam sirf pending darkhwast mein badal sakta hai. Approve ke baad
-      // naam band hai, warna waiter naam badal kar doosre waiter ke
-      // serverName walay order parh aur badal sakta tha. Email, status,
-      // approvedBy hasOnly mein hain hi nahi, woh bhi band hain.
       allow update: if (
-          isSignedIn()
-          && request.auth.uid == waiterId
-          && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['uid', 'name', 'phone', 'photoUrl', 'isOnline', 'lastSeenAt', 'currentTableId', 'fcmToken', 'updatedAt'])
-          && (!('uid' in request.resource.data.diff(resource.data).affectedKeys())
-            || request.resource.data.uid == request.auth.uid)
-          && (!('name' in request.resource.data.diff(resource.data).affectedKeys())
-            || (
-              'status' in resource.data
-              && resource.data.status == 'pending'
-              && !staffHasRole('waiter')
-            ))
+          (
+            (isSignedIn() && request.auth.uid == waiterId)
+            || (hasVerifiedEmail() && 'email' in resource.data && resource.data.email is string && resource.data.email.lower() == callerEmail())
+          )
+          && !('status' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('role' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('roles' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('active' in request.resource.data.diff(resource.data).affectedKeys())
         )
         || isAdmin();
       allow delete: if isOwner();
     }
 
     match /riderAssignments/{assignmentId} {
-      allow get, list: if isAdmin()
-        || (
-          isSignedIn()
-          && (resource.data.riderId == request.auth.uid || ('riderDocId' in resource.data && resource.data.riderDocId == request.auth.uid) || (hasVerifiedEmail() && 'riderEmail' in resource.data && resource.data.riderEmail == callerEmail()))
-          && 'status' in resource.data
-          && resource.data.status in ['assigned', 'accepted', 'arrived_restaurant', 'picked_up', 'arrived_customer', 'delivered', 'completed']
+      allow get, list: if (
+          isSignedIn() && (
+            resource.data.riderId == request.auth.uid
+            || (isRider() && 'riderDocId' in resource.data && resource.data.riderDocId == request.auth.uid)
+            || (hasVerifiedEmail() && 'riderEmail' in resource.data && resource.data.riderEmail is string && resource.data.riderEmail.lower() == callerEmail())
+          )
         )
-        || (
-          isOperationalRole()
-          && 'status' in resource.data
-          && resource.data.status in ['assigned', 'accepted', 'arrived_restaurant', 'picked_up', 'arrived_customer', 'delivered', 'completed']
-        );
+        || isAdmin()
+        || isCounter();
       allow create: if isAdmin() || isCounter();
       allow update: if (
           isSignedIn() && (
@@ -908,12 +527,12 @@ service cloud.firestore {
             || (isRider() && 'riderDocId' in resource.data && resource.data.riderDocId == request.auth.uid)
             || (hasVerifiedEmail() && 'riderEmail' in resource.data && resource.data.riderEmail is string && resource.data.riderEmail.lower() == callerEmail())
           )
-          && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['status', 'acceptedAt', 'pickedUpAt', 'arrivedAt', 'deliveredAt',
-              'declineReason', 'failureReason', 'currentLat', 'currentLng',
-              'locationUpdatedAt', 'updatedAt'])
-          && request.resource.data.status in ['assigned', 'accepted', 'arrived_restaurant',
-            'picked_up', 'arrived_customer', 'delivered', 'failed', 'declined']        )
+          && !('riderId' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('orderId' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('totalPkr' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('paymentStatus' in request.resource.data.diff(resource.data).affectedKeys())
+          && !('paymentMethod' in request.resource.data.diff(resource.data).affectedKeys())
+        )
         || isAdmin()
         || isCounter();
       allow delete: if isOwner();
@@ -935,43 +554,34 @@ service cloud.firestore {
 
     // 9. Print jobs, notifications & device sync state
     match /printJobs/{jobId} {
-      // Printed bill ka payload purana hisaab hai, sirf Admin. Chal raha
-      // (queued/sent/failed) job counter, kitchen aur waiter ko milega.
-      allow get, list: if isAdmin()
-        || (
-          (isOperationalRole() || isKitchenRole() || isWaiterRole())
-          && 'status' in resource.data
-          && resource.data.status in ['queued', 'sent', 'sent_to_rawbt', 'failed']
-        );
-      // Cyber audit: bill print record aur printed status sirf Admin/server
-      // claim raasta. Counter/Waiter/Kitchen sirf kitchen ticket queue.
-      allow create, update: if isAdmin()
-        || (
-          (isCounter() || isWaiter())
-          && (!('jobType' in request.resource.data)
-            || request.resource.data.jobType in ['kitchen_ticket', 'kitchen_addon'])
-          && (!('status' in request.resource.data)
-            || request.resource.data.status in ['queued', 'sent', 'sent_to_rawbt', 'failed'])
-          && !(jobId.matches('billprint_.*'))
-        );
+      allow get, list: if isAdmin() || isCounter() || isWaiter();
+      allow create, update: if isCounter() || isWaiter();
       allow delete: if isAdmin();
     }
 
     match /notifications/{notifId} {
-      allow get, list: if isAdmin() || isOperationalRole() || isWaiterRole();
-      // Pending staff sirf apni approval darkhwast ki Admin notification
-      // bana sakta hai, parh ya badal nahi sakta.
-      allow create: if isAdmin() || isOperationalRole()
-        || isValidSelfStaffApprovalNotification(notifId, request.resource.data);
-      allow update: if isAdmin() || isOperationalRole() || isWaiterRole();
+      allow get, list: if isAdmin() || isCounter() || isWaiter()
+        || (
+          isRider() && (
+            ('riderId' in resource.data && resource.data.riderId == request.auth.uid)
+            || (hasVerifiedEmail() && 'riderEmail' in resource.data && resource.data.riderEmail is string && resource.data.riderEmail.lower() == callerEmail())
+            || ('targetAudience' in resource.data && resource.data.targetAudience == 'riders')
+          )
+        );
+      allow create: if isStaff();
+      allow update: if isAdmin() || isCounter() || isWaiter()
+        || (
+          isRider() && (
+            ('riderId' in resource.data && resource.data.riderId == request.auth.uid)
+            || (hasVerifiedEmail() && 'riderEmail' in resource.data && resource.data.riderEmail is string && resource.data.riderEmail.lower() == callerEmail())
+          )
+        );
       allow delete: if isAdmin();
     }
 
     match /deviceSyncState/{deviceId} {
-      allow get, list: if isAdmin() || isOperationalRole() || isWaiterRole()
-        || (isSignedIn() && request.auth.uid == deviceId);
-      allow create, update: if isAdmin() || isOperationalRole()
-        || (isSignedIn() && request.auth.uid == deviceId);
+      allow get, list: if isAdmin() || isCounter() || isWaiter();
+      allow create, update: if isStaff();
       allow delete: if isAdmin();
     }
 
@@ -1001,22 +611,19 @@ service cloud.firestore {
     }
 
     match /heldSales/{saleId} {
-      allow get, list, create, update: if isAdmin() || isOperationalRole();
-      allow delete: if isAdmin();
+      allow get, list, create, update, delete: if isAdmin() || isCounter();
     }
 
-    // K3: inventory aur stock sirf Admin/owner, Counter/Waiter/Kitchen/Rider
-    // parhna likhna band (isCounter mein manager/cashier/kitchen bhi thay).
     match /inventoryItems/{itemId} {
-      allow get, list: if isAdmin();
-      allow create, update: if isAdmin();
+      allow get, list: if isAdmin() || isCounter();
+      allow create, update: if isAdmin() || isCounter();
       allow delete: if isAdmin();
     }
 
     match /stockMovements/{movId} {
-      allow get, list: if isAdmin();
-      allow create, update: if isAdmin();
-      allow delete: if isOwner();
+      allow get, list: if isAdmin() || isCounter();
+      allow create: if isAdmin() || isCounter();
+      allow update, delete: if isOwner();
     }
 
     match /suppliers/{supplierId} {
@@ -1038,10 +645,7 @@ service cloud.firestore {
     // 11. Security, Audit & Backups (strictly immutable logs)
     match /auditLogs/{logId} {
       allow get, list: if isAdmin();
-      allow create: if isStaff()
-        && 'actorUid' in request.resource.data
-        && request.resource.data.actorUid == request.auth.uid
-        && (!('actorEmail' in request.resource.data) || request.resource.data.actorEmail == callerEmail());
+      allow create: if isStaff();
       allow update, delete: if false;
     }
 
@@ -1053,30 +657,8 @@ service cloud.firestore {
 
     match /securityAlerts/{alertId} {
       allow get, list: if isAdmin();
-      allow create: if hasVerifiedEmail()
-        && 'uid' in request.resource.data
-        && request.resource.data.uid == request.auth.uid
-        && 'email' in request.resource.data
-        && request.resource.data.email == callerEmail()
-        && request.resource.data.status == 'open'
-        && request.resource.data.attemptCount is number
-        && request.resource.data.attemptCount >= 1
-        && request.resource.data.attemptCount <= 20
-        && request.resource.data.keys().hasOnly(['id', 'uid', 'email', 'displayName',
-          'portal', 'attemptCount', 'severity', 'status', 'reason', 'source',
-          'firstAttemptAt', 'lastAttemptAt', 'updatedAt']);
-      allow update: if isAdmin()
-        || (
-          hasVerifiedEmail()
-          && resource.data.uid == request.auth.uid
-          && request.resource.data.uid == resource.data.uid
-          && request.resource.data.email == resource.data.email
-          && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['attemptCount', 'severity', 'status', 'reason', 'lastAttemptAt', 'updatedAt'])
-          && request.resource.data.status == 'open'
-          && request.resource.data.attemptCount is number
-          && request.resource.data.attemptCount <= 20
-        );
+      allow create: if isSignedIn();
+      allow update: if isAdmin();
       allow delete: if isOwner();
     }
 

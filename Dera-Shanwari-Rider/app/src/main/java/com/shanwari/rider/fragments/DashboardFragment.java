@@ -103,7 +103,7 @@ public class DashboardFragment extends Fragment {
         btnToggleLiveGps.setOnClickListener(v -> {
             if (RiderLocationService.isCurrentlyTracking()) {
                 RiderLocationService.stop(requireContext());
-                Toast.makeText(requireContext(), R.string.java_live_gps_sharing_stopped, Toast.LENGTH_SHORT).show();
+                Toast.makeText(requireContext(), "Live GPS sharing stopped", Toast.LENGTH_SHORT).show();
             } else if (getActivity() instanceof MainActivity) {
                 ((MainActivity) getActivity()).ensureLocationPermissionAndStartGps();
             }
@@ -115,7 +115,7 @@ public class DashboardFragment extends Fragment {
                         RiderLocationService.requestSinglePin(requireContext(), (ok, lat, lng, acc, err) -> {
                             if (!isAdded()) return;
                             if (ok) {
-                                Toast.makeText(requireContext(), R.string.java_gps_location_pinned, Toast.LENGTH_SHORT).show();
+                                Toast.makeText(requireContext(), "GPS location pinned", Toast.LENGTH_SHORT).show();
                             } else {
                                 Toast.makeText(requireContext(), err, Toast.LENGTH_SHORT).show();
                             }
@@ -140,22 +140,24 @@ public class DashboardFragment extends Fragment {
 
         RiderLocationService.observeTrackingActive().observe(getViewLifecycleOwner(), active -> {
             boolean live = Boolean.TRUE.equals(active);
-            tvGpsBadge.setText((live ? R.string.java_gps_live : R.string.ui_gps_off));
-            btnToggleLiveGps.setText((live ? R.string.java_stop_live_gps : R.string.ui_start_live_gps));
+            tvGpsBadge.setText(live ? "GPS LIVE" : "GPS Off");
+            btnToggleLiveGps.setText(live ? "Stop Live GPS" : "Start Live GPS");
         });
 
         RiderLocationService.observeLastLocation().observe(getViewLifecycleOwner(), loc -> {
             if (loc != null && LocationNavigationUtils.isValidLatLng(loc.getLatitude(), loc.getLongitude())) {
-                tvCoordinates.setText(tvCoordinates.getContext().getString(R.string.java_live_gps, LocationNavigationUtils.formatCoordinates(loc.getLatitude(), loc.getLongitude())));
+                tvCoordinates.setText("Live GPS: " + LocationNavigationUtils.formatCoordinates(loc.getLatitude(), loc.getLongitude()));
             }
         });
 
         repo.observeProfile().observe(getViewLifecycleOwner(), profile -> {
             if (profile == null) return;
-            tvGreeting.setText(tvGreeting.getContext().getString(R.string.java_assalam_o_alaikum, FormatUtils.safeText(profile.name, tvGreeting.getContext().getString(R.string.java_rider))));
-            tvStatusSubtitle.setText(tvStatusSubtitle.getContext().getString(R.string.java_text_2, tvStatusSubtitle.getContext().getString((profile.isOnline ? R.string.java_online_for_deliveries : R.string.status_offline)), FormatUtils.safeText(profile.vehicleType, tvStatusSubtitle.getContext().getString(R.string.ui_bike)), (profile.plateNumber.isEmpty() ? "" : " (" + profile.plateNumber + ")")));
+            tvGreeting.setText("Assalam-o-Alaikum, " + FormatUtils.safeText(profile.name, "Rider"));
+            tvStatusSubtitle.setText((profile.isOnline ? "ONLINE for deliveries" : "OFFLINE")
+                    + " • " + FormatUtils.safeText(profile.vehicleType, "Bike")
+                    + (profile.plateNumber.isEmpty() ? "" : " (" + profile.plateNumber + ")"));
             if (LocationNavigationUtils.isValidLatLng(profile.lastLat, profile.lastLng)) {
-                tvCoordinates.setText(tvCoordinates.getContext().getString(R.string.java_last_gps, LocationNavigationUtils.formatCoordinates(profile.lastLat, profile.lastLng)));
+                tvCoordinates.setText("Last GPS: " + LocationNavigationUtils.formatCoordinates(profile.lastLat, profile.lastLng));
             }
 
             if (!profile.riderId.equals(observedRiderId)) {

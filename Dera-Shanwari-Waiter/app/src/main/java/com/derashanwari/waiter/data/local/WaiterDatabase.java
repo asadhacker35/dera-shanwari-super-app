@@ -19,7 +19,7 @@ import androidx.room.RoomDatabase;
         WaiterNotificationEntity.class,
         OperationalSettingEntity.class
     },
-    version = 2,
+    version = 1,
     exportSchema = false
 )
 public abstract class WaiterDatabase extends RoomDatabase {

@@ -216,7 +216,7 @@ test('CounterTablesPanel occupied table sheet exposes ONLY ADD ITEM, CLEAR TABLE
   const source = fs.readFileSync(panelPath, 'utf8');
 
   const sheetStart = source.indexOf('data-testid="occupied-table-simple-sheet"');
-  const sheetEnd = source.indexOf('Baqi feature ghayab nahi'); // primary sheet sirf 3 action, Admin collapsed alag hai
+  const sheetEnd = source.indexOf('Sub-mode: Clear Table Confirmation Dialog');
   assert.equal(sheetStart > 0, true);
   assert.equal(sheetEnd > sheetStart, true);
 

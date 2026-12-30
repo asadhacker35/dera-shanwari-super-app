@@ -44,7 +44,7 @@ public class FinanceFragment extends Fragment implements MainActivity.Refreshabl
         if (!RolePermissionHelper.canViewFinance(AuthSessionManager.getVerifiedRole(), AuthSessionManager.isVerifiedOwner())) {
             TextView denied = new TextView(requireContext());
             denied.setPadding(48, 96, 48, 48);
-            denied.setText(R.string.java_access_restricted_only_authorized_admin_owner_or_accountant);
+            denied.setText("Access restricted: Only authorized Admin/Owner or Accountant accounts can view financial reports.");
             return denied;
         }
         View v = inflater.inflate(R.layout.fragment_finance, container, false);
@@ -75,7 +75,9 @@ public class FinanceFragment extends Fragment implements MainActivity.Refreshabl
                 if (!isAdded()) return;
                 swipe.setRefreshing(false);
                 txtNet.setText(FormatUtils.formatPkr(s.getNetProfitPkr()));
-                txtBreakdown.setText(txtBreakdown.getContext().getString(R.string.java_revenue_expenses_orders_completed_cancelled, FormatUtils.formatPkr(s.totalRevenuePkr), FormatUtils.formatPkr(s.totalExpensesPkr), s.totalOrders, s.completedOrders, s.cancelledOrders));
+                txtBreakdown.setText("Revenue: " + FormatUtils.formatPkr(s.totalRevenuePkr)
+                        + "  ·  Expenses: " + FormatUtils.formatPkr(s.totalExpensesPkr)
+                        + "\nOrders: " + s.totalOrders + " (" + s.completedOrders + " completed, " + s.cancelledOrders + " cancelled)");
                 chartPayments.setEntries(Arrays.asList(
                         new SimpleBarChartView.BarEntry("Cash / COD", (float) s.codTotalPkr, FormatUtils.formatPkr(s.codTotalPkr), ContextCompat.getColor(requireContext(), R.color.brand_primary)),
                         new SimpleBarChartView.BarEntry("JazzCash", (float) s.jazzCashTotalPkr, FormatUtils.formatPkr(s.jazzCashTotalPkr), ContextCompat.getColor(requireContext(), R.color.status_warning)),
@@ -109,14 +111,14 @@ public class FinanceFragment extends Fragment implements MainActivity.Refreshabl
         LinearLayout form = new LinearLayout(requireContext());
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(48, 24, 48, 8);
-        EditText edtTitle = new EditText(requireContext()); edtTitle.setHint(R.string.dlg_expense_title);
-        EditText edtCat = new EditText(requireContext()); edtCat.setHint(R.string.dlg_category_hint); edtCat.setText("Kitchen");
-        EditText edtAmt = new EditText(requireContext()); edtAmt.setHint(R.string.dlg_amount_pkr); edtAmt.setInputType(InputType.TYPE_CLASS_NUMBER);
+        EditText edtTitle = new EditText(requireContext()); edtTitle.setHint("Expense title");
+        EditText edtCat = new EditText(requireContext()); edtCat.setHint("Category (Kitchen, Gas, Staff)"); edtCat.setText("Kitchen");
+        EditText edtAmt = new EditText(requireContext()); edtAmt.setHint("Amount (PKR)"); edtAmt.setInputType(InputType.TYPE_CLASS_NUMBER);
         form.addView(edtTitle); form.addView(edtCat); form.addView(edtAmt);
         new AlertDialog.Builder(requireContext())
-                .setTitle(R.string.dlg_add_expense)
+                .setTitle("Add Expense")
                 .setView(form)
-                .setPositiveButton(R.string.dlg_save, (d, w) -> {
+                .setPositiveButton("Save", (d, w) -> {
                     ExpenseRecord er = new ExpenseRecord();
                     er.title = edtTitle.getText().toString().trim();
                     er.category = edtCat.getText().toString().trim();
@@ -129,7 +131,7 @@ public class FinanceFragment extends Fragment implements MainActivity.Refreshabl
                         }
                     });
                 })
-                .setNegativeButton(R.string.dlg_cancel, null)
+                .setNegativeButton("Cancel", null)
                 .show();
     }
 }

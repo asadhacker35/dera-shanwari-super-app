@@ -142,8 +142,8 @@ public final class RiderRepository {
         String normalizedTarget = DeliveryStateMachine.normalizeStatus(targetStatus);
         String effectiveCurrent = assignment.getEffectiveStatus();
         if (!DeliveryStateMachine.canTransition(effectiveCurrent, normalizedTarget)) {
-            postResult(cb, false, "Transition from " + DeliveryStateMachine.humanLabel(appContext, effectiveCurrent)
-                    + " to " + DeliveryStateMachine.humanLabel(appContext, normalizedTarget) + " is not allowed.");
+            postResult(cb, false, "Transition from " + DeliveryStateMachine.humanLabel(effectiveCurrent)
+                    + " to " + DeliveryStateMachine.humanLabel(normalizedTarget) + " is not allowed.");
             return;
         }
 
@@ -196,8 +196,8 @@ public final class RiderRepository {
             SyncScheduler.enqueueImmediateSync(appContext);
             boolean online = NetworkMonitor.getInstance(appContext).isOnlineNow();
             postResult(cb, true, online
-                    ? "Updated to " + DeliveryStateMachine.humanLabel(appContext, normalizedTarget) + " — syncing..."
-                    : "Saved offline (" + DeliveryStateMachine.humanLabel(appContext, normalizedTarget) + ") — Pending Sync");
+                    ? "Updated to " + DeliveryStateMachine.humanLabel(normalizedTarget) + " — syncing..."
+                    : "Saved offline (" + DeliveryStateMachine.humanLabel(normalizedTarget) + ") — Pending Sync");
         });
     }
 
@@ -396,9 +396,7 @@ public final class RiderRepository {
             // Always merge Firestore riderAssignments so Counter Firestore mirrors show up even when SQL is empty/unreachable
             String profileEmail = (profile != null && profile.email != null)
                     ? profile.email.trim().toLowerCase(Locale.US) : "";
-            String profileUid = (profile != null && profile.uid != null) ? profile.uid.trim() : "";
-            List<DeliveryAssignmentEntity> fsFetched =
-                    fetchAssignmentsFromFirestoreBlocking(riderId, profileEmail, profileUid);
+            List<DeliveryAssignmentEntity> fsFetched = fetchAssignmentsFromFirestoreBlocking(riderId, profileEmail);
             if (fetched == null && fsFetched == null) {
                 return false;
             }
@@ -426,31 +424,35 @@ public final class RiderRepository {
         return true;
     }
 
-    private List<DeliveryAssignmentEntity> fetchAssignmentsFromFirestoreBlocking(
-            String riderId, String riderEmail, String riderUid) {
+    private List<DeliveryAssignmentEntity> fetchAssignmentsFromFirestoreBlocking(String riderId, String riderEmail) {
         FirebaseFirestore fs = RiderApp.getFirestore();
         if (fs == null) return null;
         Map<String, DeliveryAssignmentEntity> byId = new HashMap<>();
         boolean anyOk = false;
         long nowMs = System.currentTimeMillis();
-        // Rider assign bug fix: teen pehchan se dhoondo, doc id, Gmail uid, email.
-        // Delivered/completed par koi status filter nahi, deliver ke baad ghayab nahi hoga.
-        String[][] queries = {
-                {"riderId", riderId},
-                {"riderId", riderUid},
-                {"riderEmail", riderEmail},
-        };
-        java.util.Set<String> seenQueries = new java.util.HashSet<>();
-        for (String[] q : queries) {
-            if (q[1] == null || q[1].trim().isEmpty()) continue;
-            if (!seenQueries.add(q[0] + "=" + q[1].trim())) continue;
+        try {
+            QuerySnapshot qs = Tasks.await(
+                    fs.collection("riderAssignments").whereEqualTo("riderId", riderId).get(),
+                    10, TimeUnit.SECONDS
+            );
+            anyOk = true;
+            for (DocumentSnapshot doc : qs.getDocuments()) {
+                Map<String, Object> rawMap = doc.getData();
+                if (rawMap == null) continue;
+                JSONObject clean = RiderDataSanitizer.stripFinancialAndSecretFields(new JSONObject(rawMap));
+                DeliveryAssignmentEntity entity = mapJsonToEntity(clean, doc.getId(), riderId, nowMs);
+                if (entity != null) byId.put(entity.id, entity);
+            }
+        } catch (Exception ignored) {
+        }
+        if (riderEmail != null && !riderEmail.isEmpty()) {
             try {
-                QuerySnapshot qs = Tasks.await(
-                        fs.collection("riderAssignments").whereEqualTo(q[0], q[1].trim()).get(),
+                QuerySnapshot qsEmail = Tasks.await(
+                        fs.collection("riderAssignments").whereEqualTo("riderEmail", riderEmail).get(),
                         10, TimeUnit.SECONDS
                 );
                 anyOk = true;
-                for (DocumentSnapshot doc : qs.getDocuments()) {
+                for (DocumentSnapshot doc : qsEmail.getDocuments()) {
                     Map<String, Object> rawMap = doc.getData();
                     if (rawMap == null) continue;
                     JSONObject clean = RiderDataSanitizer.stripFinancialAndSecretFields(new JSONObject(rawMap));
@@ -461,20 +463,6 @@ public final class RiderRepository {
             }
         }
         return anyOk ? new ArrayList<>(byId.values()) : null;
-    }
-
-    /** Sirf baqi COD parho. Paid online par server codDue/remaining 0 bhejta hai. */
-    private long readCodDuePkr(JSONObject j) {
-        String[] keys = {"codDuePkr", "cod_due_pkr", "remainingBalancePkr", "remaining_balance_pkr"};
-        for (String k : keys) {
-            if (j.has(k) && !j.isNull(k)) {
-                double v = j.optDouble(k, Double.NaN);
-                if (!Double.isNaN(v) && !Double.isInfinite(v)) {
-                    return Math.max(0L, Math.round(v));
-                }
-            }
-        }
-        return 0L;
     }
 
     private void mergeFetchedAssignmentsIntoRoom(String riderId, List<DeliveryAssignmentEntity> serverList) {
@@ -903,15 +891,11 @@ public final class RiderRepository {
                 j.optString("order_number", j.optString("orderNumber", "")),
                 "#" + (e.orderId.length() > 6 ? e.orderId.substring(e.orderId.length() - 6).toUpperCase(Locale.US) : e.orderId)
         );
-        // Rider assign bug fix (29 Dec): assignment par riderId kabhi Admin doc id,
-        // kabhi Gmail uid hota hai. Room ki pehchan hamesha login profile wali
-        // defaultRiderId rakho, warna DAO observeForRider order ghayab kar deta hai.
-        // Assignment wala asal id riderDocId mein mehfooz rehta hai.
-        String assignmentRiderId = j.optString("rider_firebase_uid",
-                j.optString("riderId", j.optString("rider_id", "")));
-        e.riderId = defaultRiderId;
-        e.riderDocId = FormatUtils.safeText(
-                j.optString("rider_doc_id", j.optString("riderDocId", "")), assignmentRiderId);
+        e.riderId = FormatUtils.safeText(
+                j.optString("rider_firebase_uid", j.optString("riderId", j.optString("rider_id", ""))),
+                defaultRiderId
+        );
+        e.riderDocId = j.optString("rider_doc_id", j.optString("riderDocId", ""));
         e.riderName = j.optString("rider_name", j.optString("riderName", ""));
 
         e.customerName = j.optString("customer_name", j.optString("customerName", ""));
@@ -936,9 +920,6 @@ public final class RiderRepository {
         e.status = DeliveryStateMachine.normalizeStatus(
                 j.optString("assignment_status", j.optString("status", DeliveryStateMachine.STATUS_ASSIGNED))
         );
-        // Sirf baqi COD: pehle codDuePkr, phir remainingBalancePkr. Total minus
-        // paid kabhi nahi, total sale rider ke paas aati hi nahi.
-        e.codDuePkr = readCodDuePkr(j);
         e.declineReason = j.optString("decline_reason", j.optString("declineReason", ""));
         e.failureReason = j.optString("failure_reason", j.optString("failureReason", ""));
 

@@ -1,23 +1,7 @@
-import React, {useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {AnimatePresence, motion} from 'framer-motion';
 import {DS_SPRING_SNAPPY} from './ui';
-import type {PortalAiChatBotProps} from './PortalAiChatBot';
-// J10 perf: chatbot sirf ai_chat tab par khulta hai, is liye 232KB chunk
-// portal ke pehle load ke saath nahi, tab khulne par aata hai.
-const LazyPortalAiChatBot = lazy(() =>
-  import('./PortalAiChatBot').then((m) => ({default: m.PortalAiChatBot})),
-);
-const PortalAiChatBot = (props: PortalAiChatBotProps) => (
-  <Suspense
-    fallback={
-      <div className="flex min-h-[300px] items-center justify-center text-sm font-semibold opacity-70">
-        Loading… / لوڈ ہو رہا ہے
-      </div>
-    }
-  >
-    <LazyPortalAiChatBot {...props} />
-  </Suspense>
-);
+import {PortalAiChatBot} from './PortalAiChatBot';
 import {
   findBestMenuItemMatch,
   findBestOrderMatch,
@@ -37,15 +21,14 @@ import {
   type AutomationSettingsConfig,
 } from '../lib/onlineAutomation';
 import {apiUrl} from '../lib/apiClient';
-import {isTestMode} from '../lib/testMode';
-import {rankCounterMenu} from '../lib/counterQuickSearch';
-import {pushCartHistory, readCounterRushMode, saveCounterRushMode, undoCart} from '../lib/counterRushMode';
 import {
   Bell,
   Bike,
   Bot,
   CheckCircle2,
+  Download,
   FileText,
+  History,
   Home,
   LayoutGrid,
   LogOut,
@@ -56,7 +39,6 @@ import {
   Printer,
   RefreshCw,
   Search,
-  ShieldCheck,
   Sparkles,
   Tag,
   Trash2,
@@ -66,6 +48,7 @@ import {
 } from 'lucide-react';
 import {deleteUser} from 'firebase/auth';
 import {useAdminData} from '../context/AdminDataContext';
+import {usePWAInstall} from '../hooks/usePWA';
 import {auth} from '../firebase';
 import {
   clearFastSessionMarker,
@@ -78,15 +61,17 @@ import {
   compareDateDesc,
   formatPkr,
   formatTimeOnly,
+  getKarachiDateKey,
 } from '../lib/format';
 import {
   BUMP_QUICK_REASONS,
+  computeDailyItemCounts,
+  filterOnlineOrdersForCounterPipeline,
   getActiveOrdersByStage,
   buildOptimisticStagePatch,
   getCounterNonTableActiveCount,
   getTableActiveOrder,
   isTableOrderForCounter,
-  filterOnlineOrdersForCounterPipeline,
   mergeOptimisticCounterOrders,
   resolveCounterInitialOrderStage,
   type CounterPipelineStage,
@@ -140,30 +125,13 @@ import {
 } from '../types';
 import {LocationShareControls} from './LocationShareControls';
 import {OffersManagerView} from './OffersManagerView';
-import {
-  CounterTablesPanel,
-  type CounterAddItemSelection,
-  type CounterPrintBillResult,
-} from './CounterTablesPanel';
-import {sqlMergeCustomerTableItems} from '../lib/sqlOrdersClient';
+import {CounterTablesPanel} from './CounterTablesPanel';
 import {WhatsAppOrderBotView} from './WhatsAppOrderBotView';
 import {AlertSoundPickerModal} from './AlertSoundPickerModal';
+import {PortalSyncHistoryModal} from './PortalSyncHistoryModal';
 import {NotificationSettingsPanel} from './NotificationSettingsPanel';
-import {CounterDevicePairingPanel} from './DevicePairingPanel';
-import {
-  readLocalPairingState,
-  verifyPairingWithServer,
-  type LocalPairingState,
-} from '../lib/devicePairing';
 import {PortalSwitcherModal} from './PortalSwitcherModal';
 import {patchSyncHistoryEntry, recordSyncHistoryEntry} from '../lib/offlineSyncEngine';
-import {
-  enqueueOfflineOp,
-  getOfflineOps,
-  requeueDeadLetterOps,
-  summarizeOfflineOps,
-} from '../lib/offlineQueue';
-import {createTableAddItemsOp} from '../lib/offlinePosSession';
 import {getNotificationPermissionState} from '../lib/notifications';
 import {
   subscribeForegroundFcmMessages,
@@ -178,15 +146,6 @@ import {
   shouldBlockDuplicatePrint,
 } from '../lib/printOnceGuard';
 import {
-  buildPrintOrderSnapshot,
-  drainPrintPending,
-  enqueuePrintPending,
-  listPrintPending,
-  printPendingBannerText,
-  removePrintPending,
-  type PrintPendingEntry,
-} from '../lib/printPendingQueue';
-import {
   sqlClaimBillPrintJob,
   sqlFinalizeBillPrintJob,
 } from '../lib/sqlOrdersClient';
@@ -195,7 +154,6 @@ import {
   StaffLoadingScreen,
 } from './staff-ui/StaffDesignSystem';
 import {StaffLoginShell} from './staff-ui/StaffLoginShell';
-import {StaffApprovalPendingScreen} from './StaffApprovalPendingScreen';
 import {PortalExitButton} from './PortalExitButton';
 import {PrinterSetupPanel} from './PrinterSetupPanel';
 import {
@@ -209,8 +167,7 @@ import {
 
 type ThemeMode = 'dark' | 'light';
 type PrintMode = 'rawbt' | 'wifi_lan_tcp' | 'browser';
-// Zahid hukum 27 Dec: Counter par total sale / item-count report nahi, sirf chal raha order.
-type PipelineTab = CounterPipelineStage;
+type PipelineTab = CounterPipelineStage | 'item_counts';
 
 const THEME_STORAGE_KEY = 'dera_counter_pos_theme_v2';
 const PRINT_MODE_STORAGE_KEY = 'dera_print_mode_v1';
@@ -223,6 +180,7 @@ const PIPELINE_TABS: readonly {id: PipelineTab; label: string}[] = [
   {id: 'ready', label: 'Ready'},
   {id: 'on_way', label: 'On Way'},
   {id: 'cod_unpaid', label: 'COD Collect'},
+  {id: 'item_counts', label: 'Item Counts'},
 ];
 
 function readInitialTheme(): ThemeMode {
@@ -232,7 +190,7 @@ function readInitialTheme(): ThemeMode {
   } catch {
     // ignore storage errors
   }
-  return 'light'; // Safed Dera staff default, Team C 9.5
+  return 'dark';
 }
 
 function readOrInitShiftStartMs(): number {
@@ -349,6 +307,7 @@ export const CounterApp: React.FC<{
   } = useAdminData();
 
   // Theme & Printer preferences
+  const pwaInstall = usePWAInstall();
   const [themeMode, setThemeMode] = useState<ThemeMode>(readInitialTheme);
   const [printMode, setPrintMode] = useState<PrintMode>(readInitialPrintMode);
   const [paperWidth, setPaperWidth] = useState<'58mm' | '80mm'>(() => getPaperWidthSetting());
@@ -357,21 +316,6 @@ export const CounterApp: React.FC<{
   const [operatorName, setOperatorName] = useState<string>(readInitialCashierName);
   const [operatorDraft, setOperatorDraft] = useState<string>(readInitialCashierName);
   const [browserPrintText, setBrowserPrintText] = useState<string>('');
-  // Printer na ho to print baqi list, POS kaam ruka nahi (Zahid hukum 27 Dec raat).
-  const [printPendingEntries, setPrintPendingEntries] = useState<PrintPendingEntry[]>(() =>
-    listPrintPending(),
-  );
-  const printDrainingRef = useRef(false);
-  // Bill printer ko gaya lekin kagaz pakka nahi (RawBT sent ya browser dialog).
-  // Staff confirm kare tab hi printed, cancel/fail par retry. Jhoot printed nahi.
-  const [pendingBillConfirm, setPendingBillConfirm] = useState<{
-    orderId: string;
-    orderNumber: string;
-    tableId?: string;
-    order: OrderRecord;
-  } | null>(null);
-  const [billConfirmBusy, setBillConfirmBusy] = useState(false);
-  const lastAutoPrintDrainRef = useRef(0);
   const [shiftStarted, setShiftStarted] = useState<boolean>(false);
   const [counterScreen, setCounterScreen] = useState<'pos' | 'ai_chat'>('pos');
   const [fastCounterOk] = useState<boolean>(() =>
@@ -425,16 +369,6 @@ export const CounterApp: React.FC<{
   const [orderNote, setOrderNote] = useState<string>('');
   const [posPayStatus, setPosPayStatus] = useState<'unpaid' | 'paid'>('unpaid');
   const [cart, setCart] = useState<OrderLineItem[]>([]);
-  // Team O rush mode: bare button, choice yaad. Ghalti wapas: cart history.
-  const [rushMode, setRushMode] = useState<boolean>(() => readCounterRushMode());
-  const [cartHistory, setCartHistory] = useState<OrderLineItem[][]>([]);
-  const rememberCart = () => setCartHistory((prev) => pushCartHistory(prev, cart));
-  const handleUndoCart = () => {
-    const undone = undoCart(cartHistory);
-    if (!undone) return;
-    setCart(undone.cart);
-    setCartHistory(undone.history);
-  };
   const [submittingOrder, setSubmittingOrder] = useState<boolean>(false);
   const [busyOrderId] = useState<string | null>(null);
   const [printingBillOrderId, setPrintingBillOrderId] = useState<string | null>(null);
@@ -447,37 +381,6 @@ export const CounterApp: React.FC<{
   const [tableDetailId, setTableDetailId] = useState<string | null>(null);
   const [soundPickerOpen, setSoundPickerOpen] = useState<boolean>(false);
   const [mobileHeaderMenuOpen, setMobileHeaderMenuOpen] = useState<boolean>(false);
-  // Offline POS ishara: kitne record baqi hain, kitne ruk gaye. Sirf count,
-  // total sale ya purana hisaab Counter par kabhi nahi, woh sirf Admin ka hai.
-  const [offlineSummary, setOfflineSummary] = useState<{
-    pending: number;
-    deadLetter: number;
-    otherOwner: number;
-  }>({pending: 0, deadLetter: 0, otherOwner: 0});
-  useEffect(() => {
-    let alive = true;
-    const refresh = async () => {
-      try {
-        const ops = await getOfflineOps();
-        if (alive) setOfflineSummary(summarizeOfflineOps(ops, user?.uid));
-      } catch {
-        // banner na mile to bhi queue mehfooz hai
-      }
-    };
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 5000);
-    const onSaveFailed = (ev: Event) => {
-      const message = (ev as CustomEvent<{message?: string}>).detail?.message;
-      pushToast('error', message || 'Offline record save nahi ho saka. Admin ko batao.');
-      void refresh();
-    };
-    window.addEventListener('dera:offline-save-failed', onSaveFailed);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-      window.removeEventListener('dera:offline-save-failed', onSaveFailed);
-    };
-  }, [user?.uid, pendingSyncCount, isOnline, pushToast]);
 
   const [bumpTarget, setBumpTarget] = useState<{
     tableLabel: string;
@@ -498,26 +401,8 @@ export const CounterApp: React.FC<{
   const [profileModalOpen, setProfileModalOpen] = useState<boolean>(false);
   const [offersModalOpen, setOffersModalOpen] = useState<boolean>(false);
   const [whatsappBotOpen, setWhatsappBotOpen] = useState<boolean>(false);
+  const [syncHistoryOpen, setSyncHistoryOpen] = useState<boolean>(false);
   const [notificationsModalOpen, setNotificationsModalOpen] = useState<boolean>(false);
-  const [pairingModalOpen, setPairingModalOpen] = useState<boolean>(false);
-  const [pairingState, setPairingState] = useState<LocalPairingState>(() =>
-    readLocalPairingState(),
-  );
-
-  // Device pairing haalat: khulne par aur network aane par server se pakki
-  // karo. Band ya pending device ka sync rukega, ordering aur cache nahi.
-  useEffect(() => {
-    if (!isOnline) return;
-    let cancelled = false;
-    void verifyPairingWithServer(async () =>
-      auth.currentUser ? auth.currentUser.getIdToken().catch(() => null) : null,
-    ).then((result) => {
-      if (!cancelled) setPairingState(result.state);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [isOnline]);
   const [portalSwitcherOpen, setPortalSwitcherOpen] = useState<boolean>(false);
   const [highlightedOrderId, setHighlightedOrderId] = useState<string | null>(null);
 
@@ -585,15 +470,13 @@ export const CounterApp: React.FC<{
   // Report unauthorized Counter access attempts directly to Admin Security Alerts
   useEffect(() => {
     if (!authReady || !user || isCounterAuthorized || !user.emailVerified || !user.email) return;
-    // Pending darkhwast asal approval flow hai, security alert nahi.
-    if (currentAuthRecord?.status === 'pending') return;
     void reportUnauthorizedAccessAttempt({
       user,
       portal: 'counter',
       reason: `Unauthorized Gmail (${user.email}) attempted to enter the Counter Portal.`,
       source: 'counter_login_gate',
     });
-  }, [authReady, user, isCounterAuthorized, currentAuthRecord?.status]);
+  }, [authReady, user, isCounterAuthorized]);
 
   // Auto-register Counter FCM token when permission is already granted & subscribe to foreground dedup
   useEffect(() => {
@@ -743,6 +626,23 @@ export const CounterApp: React.FC<{
     [sortedTables, effectiveOrders, orderType, selectedTableId],
   );
 
+  const todayDateKey = getKarachiDateKey();
+  const todayOrderCount = useMemo(
+    () =>
+      effectiveOrders.filter(
+        (o) =>
+          o.status !== 'cancelled' &&
+          o.operationalState !== 'CANCELLED' &&
+          getKarachiDateKey(o.createdAt) === todayDateKey,
+      ).length,
+    [effectiveOrders, todayDateKey],
+  );
+
+  const dailyItemCounts = useMemo(
+    () => computeDailyItemCounts(orders, todayDateKey),
+    [orders, todayDateKey],
+  );
+
   const selectedTableObj = useMemo(
     () => sortedTables.find((t) => t.id === selectedTableId) || null,
     [sortedTables, selectedTableId],
@@ -787,7 +687,8 @@ export const CounterApp: React.FC<{
   }, [menuItems]);
 
   const filteredMenu = useMemo(() => {
-    const inCategory = menuItems.filter((item) => {
+    const q = searchQuery.trim().toLowerCase();
+    return menuItems.filter((item) => {
       if (item.available === false) return false;
       const cat = String(item.categoryName || 'Specials').trim();
       if (selectedCategory === '🥤 Drinks / Bar') {
@@ -795,11 +696,13 @@ export const CounterApp: React.FC<{
       } else if (selectedCategory !== 'All Menu' && cat !== selectedCategory) {
         return false;
       }
-      return true;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        cat.toLowerCase().includes(q) ||
+        (item.description || '').toLowerCase().includes(q)
+      );
     });
-    // Team L tez search: har lafz match, naam shuru wala upar,
-    // pasandeeda (asal orderCount/tag) tie-break aur bina query upar.
-    return rankCounterMenu(inCategory, searchQuery);
   }, [menuItems, selectedCategory, searchQuery]);
 
   // Cart Calculations
@@ -826,7 +729,6 @@ export const CounterApp: React.FC<{
 
   // Cart helpers
   const addItemToCart = (item: MenuItem, variant?: MenuItemVariant) => {
-    rememberCart();
     const unitPrice = variant ? resolveVariantPricePkr(item.pricePkr, variant) : item.pricePkr;
     const labelName = variant ? `${item.name} (${variant.name})` : item.name;
     const lineKey = variant ? `${item.id}__${variant.id || variant.name}` : item.id;
@@ -856,7 +758,6 @@ export const CounterApp: React.FC<{
   };
 
   const updateCartLineQty = (lineId: string, delta: number) => {
-    rememberCart();
     setCart((prev) =>
       prev
         .map((li) => {
@@ -890,28 +791,6 @@ export const CounterApp: React.FC<{
     addItemToCart(item);
   };
 
-  const notePrintPending = (entry: {
-    orderId: string;
-    orderNumber: string;
-    slipType: 'kitchen' | 'bill';
-    orderRevision: number;
-    addOnId?: string;
-    tableId?: string;
-    kind: 'slip' | 'bill_claim';
-    reason: string;
-    orderSnapshot?: OrderRecord;
-  }) => {
-    setPrintPendingEntries(enqueuePrintPending(entry));
-  };
-  const notePrintDone = (target: {
-    orderId: string;
-    slipType: 'kitchen' | 'bill';
-    orderRevision: number;
-    addOnId?: string;
-  }) => {
-    setPrintPendingEntries(removePrintPending(buildPrintOnceKey(target)));
-  };
-
   // Strict Print-Once + Instant Local Printing helper (RawBT Direct + Browser Print fallback)
   const triggerSlipPrint = async (
     order: OrderRecord,
@@ -940,8 +819,6 @@ export const CounterApp: React.FC<{
         explicitReprint,
       })
     ) {
-      lastHonestPrintResultRef.current.set(orderDocId, 'printed');
-      notePrintDone(printTarget);
       pushToast(
         'info',
         `${slipType === 'kitchen' ? 'Kitchen KOT' : 'Bill'} already printed for #${order.orderNumber}.`,
@@ -1004,20 +881,13 @@ export const CounterApp: React.FC<{
         slipType === 'kitchen'
           ? buildKitchenPrintTrackingPatch(order, orderDocId, nowIso)
           : {shouldPromote: false, orderPatch: {}, trackingPatch: null};
-      const formatted =
-        slipType === 'kitchen'
-          ? formatThermalKitchenTicket(order, paperWidth)
-          : formatThermalCustomerReceipt(order, settings, {paperWidth, isReprint: explicitReprint});
-      // Browser print dialog cancel honay ka pakka signal browser deta hi
-      // nahi (afterprint print aur cancel dono par aata hai). Is liye yahan
-      // printed mark, print count aur kitchen promotion bilkul nahi:
-      // haalat sent/unconfirmed hai. Bill par staff confirm bar se
-      // "print ho gaya" kahe tab backend confirm + local printed mark hoga,
-      // "nahi hua" kahe to backend fail + retry. Cancel par BILL PRINTED
-      // jhoot kabhi nahi lagega.
-      lastHonestPrintResultRef.current.set(orderDocId, 'sent_to_rawbt');
-      setBrowserPrintText(formatted);
+
       if (printMode === 'browser') {
+        const formatted =
+          slipType === 'kitchen'
+            ? formatThermalKitchenTicket(order, paperWidth)
+            : formatThermalCustomerReceipt(order, settings, {paperWidth, isReprint: explicitReprint});
+        setBrowserPrintText(formatted);
         try {
           await new Promise<void>((resolve) => {
             window.setTimeout(() => {
@@ -1039,132 +909,186 @@ export const CounterApp: React.FC<{
           pushToast('error', `Print failed for #${order.orderNumber}. Please try again.`);
           return false;
         }
-      const browserPrintOutcome = 'sent_to_rawbt' as const;
-      void browserPrintOutcome;
-      pushToast(
-        'info',
-        slipType === 'bill'
-          ? `Print dialog opened for bill #${order.orderNumber}. Confirm below only if the paper came out. / پرنٹ ڈائیلاگ کھل گیا ہے۔ کاغذ نکلے تو نیچے تصدیق کریں۔`
-          : `Print dialog opened for Kitchen KOT #${order.orderNumber}. It is not marked printed until paper comes out.`,
-      );
-      return true;
-    }
 
-    const jobType = slipType === 'kitchen' ? 'kitchen_ticket' : 'customer_receipt';
-    const result = await dispatchRawBtPrint({
-      order,
-      settings,
-      jobType,
-      paperWidth,
-      requestedByRole: 'counter',
-      requestedByEmail: actor,
-      deviceId: getOrCreateDeviceId(),
-      explicitReprint,
-      connectionMode: printMode,
-    });
-
-    if (result.duplicateBlocked) {
-      notePrintDone(printTarget);
-      if (kitchenPromotion.shouldPromote && kitchenPromotion.trackingPatch) {
-        void safeUpdateDoc('orders', orderDocId, kitchenPromotion.orderPatch).catch(() => {});
-        void safeSetDoc('publicOrderTracking', orderDocId, kitchenPromotion.trackingPatch).catch(() => {});
+        markSlipPrintedOnce(printTarget);
+        const printRevisionPatch =
+          slipType === 'kitchen'
+            ? {
+                kitchenPrintCount: (order.kitchenPrintCount || 0) + 1,
+                kitchenPrintedRevision: currentRev,
+                kitchenPrintedAt: nowIso,
+                ...kitchenPromotion.orderPatch,
+              }
+            : {
+                customerPrintCount: (order.customerPrintCount || 0) + 1,
+                customerPrintedRevision: currentRev,
+                billPrintedAt: nowIso,
+                billPrintedBy: actor,
+              };
+        setOptimisticOrderPatches((prev) => ({
+          ...prev,
+          [orderDocId]: {
+            ...(prev[orderDocId] || {}),
+            lastPrintedAt: nowIso,
+            ...printRevisionPatch,
+            updatedAt: nowIso,
+          },
+        }));
+        void safeUpdateDoc('orders', orderDocId, {
+          lastPrintedAt: nowIso,
+          ...printRevisionPatch,
+          updatedAt: nowIso,
+        }).catch(() => {});
+        if (slipType === 'bill' && claimedIdempotencyKey) {
+          void sqlFinalizeBillPrintJob({
+            idempotencyKey: claimedIdempotencyKey,
+            orderId: orderDocId,
+            orderRevision: currentRev,
+            outcome: 'printed',
+            printerChannel: 'browser_print',
+          });
+        }
+        if (kitchenPromotion.shouldPromote && kitchenPromotion.trackingPatch) {
+          void safeSetDoc('publicOrderTracking', orderDocId, kitchenPromotion.trackingPatch).catch(() => {});
+          void safeSetDoc(`orders/${orderDocId}/events`, `evt_kot_prep_${Date.now()}`, {
+            action: 'kitchen_kot_preparing',
+            note: `Kitchen Parchi printed by ${actor} — status auto-updated to PREPARING`,
+            actorEmail: actor,
+            createdAt: nowIso,
+          }).catch(() => {});
+        }
+        pushToast(
+          'success',
+          kitchenPromotion.shouldPromote
+            ? `Kitchen Parchi printed — #${order.orderNumber} updated to Preparing.`
+            : `${slipType === 'kitchen' ? 'Kitchen KOT' : 'Bill'} printed for #${order.orderNumber}.`,
+        );
+        return true;
       }
-      pushToast(
-        'info',
-        `Already printed (${slipType === 'kitchen' ? 'KOT' : 'Bill'}) for rev #${currentRev}.`,
+
+      const jobType = slipType === 'kitchen' ? 'kitchen_ticket' : 'customer_receipt';
+      const result = await dispatchRawBtPrint({
+        order,
+        settings,
+        jobType,
+        paperWidth,
+        requestedByRole: 'counter',
+        requestedByEmail: actor,
+        deviceId: getOrCreateDeviceId(),
+        explicitReprint,
+        connectionMode: printMode,
+      });
+
+      if (result.duplicateBlocked) {
+        if (kitchenPromotion.shouldPromote && kitchenPromotion.trackingPatch) {
+          void safeUpdateDoc('orders', orderDocId, kitchenPromotion.orderPatch).catch(() => {});
+          void safeSetDoc('publicOrderTracking', orderDocId, kitchenPromotion.trackingPatch).catch(() => {});
+        }
+        pushToast(
+          'info',
+          `Already printed (${slipType === 'kitchen' ? 'KOT' : 'Bill'}) for rev #${currentRev}.`,
+        );
+        return true;
+      }
+
+      const isConfirmedPrinted = result.ok && result.honestStatus === 'printed';
+      const isSentToRawBt = result.ok && result.honestStatus === 'sent_to_rawbt';
+      const isBillSuccess = slipType === 'bill' && result.ok;
+      lastHonestPrintResultRef.current.set(
+        orderDocId,
+        isConfirmedPrinted || isBillSuccess ? 'printed' : isSentToRawBt ? 'sent_to_rawbt' : 'failed',
       );
-      return true;
-    }
 
-    const isConfirmedPrinted = result.ok && result.honestStatus === 'printed';
-    const isSentToRawBt = result.ok && result.honestStatus === 'sent_to_rawbt';
-    lastHonestPrintResultRef.current.set(orderDocId, isConfirmedPrinted ? 'printed' : isSentToRawBt ? 'sent_to_rawbt' : 'failed');
+      if (slipType === 'bill' && claimedIdempotencyKey) {
+        void sqlFinalizeBillPrintJob({
+          idempotencyKey: claimedIdempotencyKey,
+          orderId: orderDocId,
+          orderRevision: currentRev,
+          outcome: isBillSuccess ? 'printed' : 'failed',
+          printerChannel: result.channel,
+          errorMessage: isBillSuccess ? undefined : result.message || result.job.lastError || 'Printer failed',
+          clientJobId: result.job.id,
+        });
+      }
 
-    const rawBtRevisionPatch =
-      jobType === 'kitchen_ticket'
-        ? isConfirmedPrinted
-          ? {
-              kitchenPrintCount: (order.kitchenPrintCount || 0) + 1,
-              kitchenPrintedRevision: currentRev,
-              kitchenPrintedAt: nowIso,
-              printStatus: 'printed' as const,
-              ...kitchenPromotion.orderPatch,
-            }
-          : {
-              printStatus: (isSentToRawBt ? 'sent_to_rawbt' : 'failed') as 'sent_to_rawbt' | 'failed',
-            }
-        : isConfirmedPrinted
-          ? {
-              customerPrintCount: (order.customerPrintCount || 0) + 1,
-              customerPrintedRevision: currentRev,
-            }
-          : {};
-    setOptimisticOrderPatches((prev) => ({
-      ...prev,
-      [orderDocId]: {
-        ...(prev[orderDocId] || {}),
+      const rawBtRevisionPatch =
+        jobType === 'kitchen_ticket'
+          ? isConfirmedPrinted
+            ? {
+                kitchenPrintCount: (order.kitchenPrintCount || 0) + 1,
+                kitchenPrintedRevision: currentRev,
+                kitchenPrintedAt: nowIso,
+                printStatus: 'printed' as const,
+                ...kitchenPromotion.orderPatch,
+              }
+            : {
+                printStatus: (isSentToRawBt ? 'sent_to_rawbt' : 'failed') as 'sent_to_rawbt' | 'failed',
+              }
+          : isBillSuccess
+            ? {
+                customerPrintCount: (order.customerPrintCount || 0) + 1,
+                customerPrintedRevision: currentRev,
+                billPrintedAt: nowIso,
+                billPrintedBy: actor,
+              }
+            : {};
+
+      setOptimisticOrderPatches((prev) => ({
+        ...prev,
+        [orderDocId]: {
+          ...(prev[orderDocId] || {}),
+          lastPrintJobId: result.job.id,
+          lastPrintStatus: isBillSuccess ? 'printed' : result.honestStatus,
+          ...(isConfirmedPrinted || isBillSuccess ? {lastPrintedAt: nowIso} : {}),
+          ...rawBtRevisionPatch,
+          updatedAt: nowIso,
+        },
+      }));
+
+      void safeSetDoc('printJobs', result.job.id, {
+        ...(result.job as unknown as Record<string, unknown>),
+        ...(slipType === 'bill' ? {status: isBillSuccess ? 'printed' : 'failed'} : {}),
+      });
+      void safeUpdateDoc('orders', orderDocId, {
         lastPrintJobId: result.job.id,
-        lastPrintStatus: result.honestStatus,
-        ...(isConfirmedPrinted ? {lastPrintedAt: nowIso} : {}),
+        lastPrintStatus: isBillSuccess ? 'printed' : result.honestStatus,
+        ...(isConfirmedPrinted || isBillSuccess ? {lastPrintedAt: nowIso} : {}),
         ...rawBtRevisionPatch,
         updatedAt: nowIso,
-      },
-    }));
-
-    void safeSetDoc('printJobs', result.job.id, result.job as unknown as Record<string, unknown>);
-    void safeUpdateDoc('orders', orderDocId, {
-      lastPrintJobId: result.job.id,
-      lastPrintStatus: result.honestStatus,
-      ...(isConfirmedPrinted ? {lastPrintedAt: nowIso} : {}),
-      ...rawBtRevisionPatch,
-      updatedAt: nowIso,
-    }).catch(() => {});
-
-    if (isConfirmedPrinted && kitchenPromotion.shouldPromote && kitchenPromotion.trackingPatch) {
-      void safeSetDoc('publicOrderTracking', orderDocId, kitchenPromotion.trackingPatch).catch(() => {});
-      void safeSetDoc(`orders/${orderDocId}/events`, `evt_kot_prep_${Date.now()}`, {
-        action: 'kitchen_kot_preparing',
-        note: `Kitchen Parchi confirmed printed by ${actor} — status auto-updated to PREPARING`,
-        actorEmail: actor,
-        createdAt: nowIso,
       }).catch(() => {});
-    }
 
-    if (isConfirmedPrinted) {
-      markSlipPrintedOnce(printTarget);
-      notePrintDone(printTarget);
+      if (isConfirmedPrinted && kitchenPromotion.shouldPromote && kitchenPromotion.trackingPatch) {
+        void safeSetDoc('publicOrderTracking', orderDocId, kitchenPromotion.trackingPatch).catch(() => {});
+        void safeSetDoc(`orders/${orderDocId}/events`, `evt_kot_prep_${Date.now()}`, {
+          action: 'kitchen_kot_preparing',
+          note: `Kitchen Parchi confirmed printed by ${actor} — status auto-updated to PREPARING`,
+          actorEmail: actor,
+          createdAt: nowIso,
+        }).catch(() => {});
+      }
+
+      if (isConfirmedPrinted || isBillSuccess) {
+        markSlipPrintedOnce(printTarget);
+        pushToast(
+          'success',
+          kitchenPromotion.shouldPromote
+            ? `Printed & confirmed: #${order.orderNumber} (Kitchen Parchi · Preparing).`
+            : `Bill printed for #${order.orderNumber}.`,
+        );
+        return true;
+      }
+      if (isSentToRawBt) {
+        pushToast(
+          'info',
+          `Sent to RawBT for #${order.orderNumber}. Tap "Confirm Printed" once the receipt finishes printing.`,
+        );
+        return true;
+      }
       pushToast(
-        'success',
-        kitchenPromotion.shouldPromote
-          ? `Printed & confirmed: #${order.orderNumber} (Kitchen Parchi · Preparing).`
-          : `Printed: #${order.orderNumber} (${slipType === 'kitchen' ? 'Kitchen Parchi' : 'Bill'}).`,
-      );
-      return true;
-    }
-    if (isSentToRawBt) {
-      notePrintDone(printTarget);
-      pushToast(
-        'info',
-        `Sent to RawBT for #${order.orderNumber}. Tap "Confirm Printed" once the receipt finishes printing.`,
+        'error',
+        result.message || `Print failed for #${order.orderNumber} — tap Print Bill to retry.`,
       );
       return false;
-    }
-    notePrintPending({
-      orderId: orderDocId,
-      orderNumber: String(order.orderNumber || orderDocId),
-      slipType,
-      orderRevision: currentRev,
-      addOnId: printTarget.addOnId,
-      tableId: order.tableId || undefined,
-      kind: slipType === 'bill' ? 'bill_claim' : 'slip',
-      reason: result.message || 'printer_failed',
-      orderSnapshot: buildPrintOrderSnapshot(order),
-    });
-    pushToast(
-      'error',
-      `Print pending for #${order.orderNumber}. Work is not stopped. Orders and payments can continue. / پرنٹ باقی ہے۔ کام رکا نہیں ہے۔`,
-    );
-    return false;
     } finally {
       if (slipType === 'bill') {
         releaseInFlightPrintLock(lockKey);
@@ -1172,473 +1096,6 @@ export const CounterApp: React.FC<{
       }
     }
   };
-
-
-  // ---- Table action: ADD ITEM seedha purane table order mein, price asal catalog se ----
-  // Client sirf itemId/variantId/quantity bhejta hai. Backend catalog se price karega;
-  // backend fail ho to client-price fallback nahi chalega, add ruk jayega.
-  const handleAddItemsToTableOrder = async (
-    tbl: DiningTable,
-    ord: OrderRecord,
-    selections: CounterAddItemSelection[],
-    idempotencyKey: string,
-  ): Promise<{totalPkr: number; addedCount: number}> => {
-    if (selections.length === 0) throw new Error('Pehle koi item chunein.');
-    const snapshotLines: Array<{
-      itemId: string;
-      variantId?: string;
-      variantLabel?: string;
-      quantity: number;
-      name: string;
-      unitPricePkr: number;
-    }> = [];
-    for (const sel of selections) {
-      const item = menuItems.find((m) => m.id === sel.itemId);
-      if (!item || item.available === false) {
-        throw new Error('Chuna hua item menu mein available nahi hai. Add roka gaya hai.');
-      }
-      const options = getSelectableDishOptions(item);
-      const matched = sel.variantId
-        ? options.find((o) => (o.variant?.id || o.key) === sel.variantId || o.label === sel.variantLabel)
-        : undefined;
-      if (sel.variantId && !matched) {
-        throw new Error(`${item.name} ka variant menu se match nahi hua. Add roka gaya hai.`);
-      }
-      const unitPricePkr = matched ? matched.pricePkr : Math.max(0, Math.round(item.pricePkr || 0));
-      if (unitPricePkr <= 0) {
-        throw new Error(`${item.name} ki menu price saaf nahi hai. Add roka gaya hai, Admin se price theek karwayen.`);
-      }
-      if (!Number.isFinite(sel.quantity) || sel.quantity < 1 || sel.quantity > 99) {
-        throw new Error('Quantity saheeh nahi hai.');
-      }
-      snapshotLines.push({
-        itemId: sel.itemId,
-        variantId: sel.variantId,
-        variantLabel: sel.variantLabel,
-        quantity: sel.quantity,
-        name: item.name,
-        unitPricePkr,
-      });
-    }
-
-    const orderDocId = resolveOrderDocId(ord);
-    const addedCountOffline = selections.reduce((sum, sel) => sum + sel.quantity, 0);
-    const snapshotTotalPkr =
-      ord.totalPkr +
-      snapshotLines.reduce((sum, line) => sum + line.unitPricePkr * line.quantity, 0);
-
-    // Offline ADD ITEM cache mein mehfooz: network aate hi wahi idempotencyKey
-    // se server catalog price par sync hoga, duplicate nahi banega, app band
-    // ya phone restart ho to bhi item ghayab nahi hoga.
-    const queueOfflineAdd = async (): Promise<{totalPkr: number; addedCount: number}> => {
-      const nowIso = new Date().toISOString();
-      await enqueueOfflineOp(
-        createTableAddItemsOp({
-          orderId: orderDocId,
-          tableId: tbl.id,
-          tableLabel: tbl.label || `Table T${tbl.number}`,
-          items: snapshotLines,
-          idempotencyKey,
-          ownerUid: user?.uid,
-          staffName: operatorName || adminProfile?.name,
-          createdAt: nowIso,
-        }),
-      );
-      setOptimisticOrderPatches((prev) => {
-        const existingPatch = prev[orderDocId] || {};
-        const baseItems = Array.isArray(existingPatch.items) ? existingPatch.items : ord.items;
-        if (baseItems.some((line) => line.batchId === idempotencyKey)) return prev;
-        return {
-          ...prev,
-          [orderDocId]: {
-            ...existingPatch,
-            items: [
-              ...baseItems,
-              ...snapshotLines.map((line, idx) => ({
-                lineId: `${idempotencyKey}_${idx}`,
-                itemId: line.itemId,
-                name: line.variantLabel ? `${line.name} (${line.variantLabel})` : line.name,
-                unitPricePkr: line.unitPricePkr,
-                quantity: line.quantity,
-                lineTotalPkr: line.unitPricePkr * line.quantity,
-                addedAt: nowIso,
-                source: 'counter_app' as const,
-                batchId: idempotencyKey,
-              })),
-            ],
-            totalPkr: snapshotTotalPkr,
-            orderRevision: (ord.orderRevision || 1) + 1,
-            updatedAt: nowIso,
-          },
-        };
-      });
-      void recordSyncHistoryEntry({
-        eventId: orderDocId,
-        localRecordId: orderDocId,
-        orderNumber: ord.orderNumber,
-        portal: 'counter',
-        operationType: 'table_add_items',
-        source: 'counter',
-        tableLabel: tbl.label || `Table T${tbl.number}`,
-        deviceId: getOrCreateDeviceId(),
-        syncStatus: 'waiting_for_internet',
-        printStatus: 'not_printed',
-        bumpSyncStatus: 'none',
-        retryCount: 0,
-        staffName: operatorName || adminProfile?.name,
-        ownerUid: user?.uid,
-        createdAt: nowIso,
-      });
-      pushToast(
-        'info',
-        'Network nahi hai, item offline save ho gaya hai. Network aate hi Admin ko khud sync ho jayega.',
-      );
-      return {totalPkr: snapshotTotalPkr, addedCount: addedCountOffline};
-    };
-
-    if (!isOnline) {
-      return queueOfflineAdd();
-    }
-    const mergeRes = await sqlMergeCustomerTableItems({
-      orderId: orderDocId,
-      tableId: tbl.id,
-      idempotencyKey,
-      items: selections.map((sel) => ({
-        itemId: sel.itemId,
-        variantId: sel.variantId,
-        variantLabel: sel.variantLabel,
-        quantity: sel.quantity,
-      })),
-    } as Parameters<typeof sqlMergeCustomerTableItems>[0]);
-
-    if (!mergeRes.ok) {
-      // Network ya endpoint gira hai to offline queue, lekin catalog ne item
-      // reject kiya hai to price safety ke liye add rukega, queue nahi hoga.
-      if (mergeRes.fallbackAllowed) {
-        return queueOfflineAdd();
-      }
-      throw new Error(
-        mergeRes.error ||
-          'Item add nahi ho saka. Server se asal price confirm nahi hui, is liye add roka gaya hai.',
-      );
-    }
-
-    const addedCount = selections.reduce((sum, sel) => sum + sel.quantity, 0);
-    const nextTotalPkr =
-      typeof mergeRes.totalPkr === 'number' && Number.isFinite(mergeRes.totalPkr)
-        ? Math.round(mergeRes.totalPkr)
-        : ord.totalPkr;
-    if (Array.isArray(mergeRes.items) && mergeRes.items.length > 0) {
-      setOptimisticOrderPatches((prev) => ({
-        ...prev,
-        [orderDocId]: {
-          ...(prev[orderDocId] || {}),
-          items: mergeRes.items,
-          totalPkr: nextTotalPkr,
-          orderRevision: (ord.orderRevision || 1) + 1,
-          updatedAt: new Date().toISOString(),
-        },
-      }));
-    }
-    void refreshOrdersNow().catch(() => {});
-    return {totalPkr: nextTotalPkr, addedCount};
-  };
-
-  // ---- Table action: PRINT BILL, pehle backend claim, phir printer, phir confirm/fail ----
-  // Contract master chatbox mein likha hai. billPrintClient na mile to print rukega,
-  // claim ke baghair bill nahi niklega.
-  const billPrintInFlightRef = useRef<Set<string>>(new Set());
-  const lastBillPrintIdRef = useRef<Map<string, string>>(new Map());
-  // Counter ke SAB bill raaste isi handler se: table PRINT BILL, pipeline
-  // Print Bill, POS submit bill, AI bill print, pending drain bill.
-  // Claim ke baghair bill kahin se nahi niklega. Table na ho (takeaway,
-  // delivery, clear ho chuki table) to bhi claim orderId se chalta hai.
-  const handlePrintBillWithClaim = async (
-    tbl: DiningTable | {id?: string} | null,
-    ord: OrderRecord,
-    action: 'print' | 'confirm_sent_printed' | 'sent_failed_retry' = 'print',
-    opts?: {showConfirmBar?: boolean},
-  ): Promise<CounterPrintBillResult> => {
-    const orderDocId = resolveOrderDocId(ord);
-    const claimTableId = tbl?.id || ord.tableId || '';
-    const queueBillPending = (reason: string) =>
-      notePrintPending({
-        orderId: orderDocId,
-        orderNumber: String(ord.orderNumber || orderDocId),
-        slipType: 'bill',
-        orderRevision: Math.max(1, Math.floor(Number(ord.orderRevision || 1))),
-        tableId: claimTableId || undefined,
-        kind: 'bill_claim',
-        reason,
-        orderSnapshot: buildPrintOrderSnapshot(ord),
-      });
-    const markBillPrintedLocally = () => {
-      const rev = Math.max(1, Math.floor(Number(ord.orderRevision || 1)));
-      const nowIso = new Date().toISOString();
-      markSlipPrintedOnce({orderId: orderDocId, slipType: 'bill', orderRevision: rev});
-      notePrintDone({orderId: orderDocId, slipType: 'bill', orderRevision: rev});
-      const patch = {
-        customerPrintCount: (ord.customerPrintCount || 0) + 1,
-        customerPrintedRevision: rev,
-        lastPrintedAt: nowIso,
-        lastPrintStatus: 'printed' as const,
-        updatedAt: nowIso,
-      };
-      setOptimisticOrderPatches((prev) => ({
-        ...prev,
-        [orderDocId]: {...(prev[orderDocId] || {}), ...patch},
-      }));
-      void safeUpdateDoc('orders', orderDocId, patch).catch(() => {});
-      setPendingBillConfirm((prev) => (prev?.orderId === orderDocId ? null : prev));
-    };
-    const revision = Math.max(1, Math.floor(Number(ord.orderRevision || 1)));
-    const flightKey = `${orderDocId}:${revision}`;
-    if (billPrintInFlightRef.current.has(flightKey)) {
-      return {status: 'failed', message: 'Print pehle se chal raha hai, dobara na dabayen.'};
-    }
-    billPrintInFlightRef.current.add(flightKey);
-    try {
-      const loaders = import.meta.glob('../lib/billPrintClient.ts');
-      const loader = Object.values(loaders)[0] as
-        | (() => Promise<Record<string, unknown>>)
-        | undefined;
-      if (!loader) {
-        queueBillPending('bill_print_backend_missing');
-        return {
-          status: 'failed',
-          message: 'Print backend tayyar nahi hai, is liye bill roka gaya hai. Coordinator ko batayen.',
-        };
-      }
-      const client = (await loader()) as {
-        claimBillPrint?: (input: {
-          orderId: string;
-          tableId: string;
-          orderRevision: number;
-          totalPkr: number;
-        }) => Promise<{
-          ok: boolean;
-          printId?: string;
-          status?: string;
-          alreadyPrinted?: boolean;
-          revised?: boolean;
-          message?: string;
-        }>;
-        confirmBillPrint?: (input: {
-          printId: string;
-          orderId: string;
-          status: 'printed' | 'sent_to_rawbt';
-        }) => Promise<unknown>;
-        failBillPrint?: (input: {
-          printId: string;
-          orderId: string;
-          reason: string;
-        }) => Promise<unknown>;
-      };
-      if (!client.claimBillPrint || !client.confirmBillPrint || !client.failBillPrint) {
-        queueBillPending('bill_print_contract_missing');
-        return {
-          status: 'failed',
-          message: 'Print backend contract adhoora hai, is liye bill roka gaya hai. Coordinator ko batayen.',
-        };
-      }
-
-      const previousPrintId = lastBillPrintIdRef.current.get(flightKey);
-      if (action === 'confirm_sent_printed') {
-        // Staff ne kagaz nikla dekh kar confirm kiya, tab hi printed mark.
-        if (previousPrintId) {
-          await client.confirmBillPrint({printId: previousPrintId, orderId: orderDocId, status: 'printed'});
-        }
-        markBillPrintedLocally();
-        void patchSyncHistoryEntry(orderDocId, {printStatus: 'printed_locally'});
-        return {status: 'printed', printId: previousPrintId};
-      }
-      if (action === 'sent_failed_retry' && previousPrintId) {
-        // Pehle backend ko fail batao, phir naya claim, taake duplicate rok sach rahe.
-        await client
-          .failBillPrint({printId: previousPrintId, orderId: orderDocId, reason: 'sent_not_printed'})
-          .catch(() => {});
-        lastBillPrintIdRef.current.delete(flightKey);
-      }
-
-      const claim = await client.claimBillPrint({
-        orderId: orderDocId,
-        tableId: claimTableId,
-        orderRevision: revision,
-        totalPkr: ord.totalPkr,
-      });
-      if (claim.alreadyPrinted || claim.status === 'printed') {
-        notePrintDone({orderId: orderDocId, slipType: 'bill', orderRevision: revision});
-        setPendingBillConfirm((prev) => (prev?.orderId === orderDocId ? null : prev));
-        return {status: 'printed', printId: claim.printId, message: claim.message};
-      }
-      if (!claim.ok || !claim.printId) {
-        // Print halat cache (IndexedDB) mein mehfooz, app band ho to bhi rahegi.
-        void patchSyncHistoryEntry(orderDocId, {
-          printStatus: 'print_failed',
-          failureReason: isOnline
-            ? 'Bill print claim nahi ho saka'
-            : 'Network nahi tha, bill print ruka hai, order mehfooz hai',
-        });
-        queueBillPending(claim.message || 'bill_claim_failed');
-        return {
-          status: 'failed',
-          message:
-            claim.message ||
-            (isOnline
-              ? 'Bill print claim nahi ho saka. Dobara koshish karein.'
-              : 'Network nahi hai, bill abhi print nahi hoga. Order mehfooz hai, network aane par PRINT BILL dabayen.'),
-        };
-      }
-
-      lastBillPrintIdRef.current.set(flightKey, claim.printId);
-      const ok = await triggerSlipPrint(ord, 'bill', false);
-      const honest = lastHonestPrintResultRef.current.get(orderDocId) || (ok ? 'sent_to_rawbt' : 'failed');
-      if (ok && honest === 'printed') {
-        await client.confirmBillPrint({printId: claim.printId, orderId: orderDocId, status: 'printed'});
-        void patchSyncHistoryEntry(orderDocId, {printStatus: 'printed_locally'});
-        setPendingBillConfirm((prev) => (prev?.orderId === orderDocId ? null : prev));
-        return {status: 'printed', printId: claim.printId};
-      }
-      if (ok && honest === 'sent_to_rawbt') {
-        // Sent printed nahi hai: backend claim printing rehta hai, staff
-        // kagaz dekh kar confirm kare ya fail/retry kare.
-        await client.confirmBillPrint({printId: claim.printId, orderId: orderDocId, status: 'sent_to_rawbt'});
-        if (opts?.showConfirmBar) {
-          setPendingBillConfirm({
-            orderId: orderDocId,
-            orderNumber: String(ord.orderNumber || orderDocId),
-            tableId: claimTableId || undefined,
-            order: ord,
-          });
-        }
-        return {
-          status: 'sent',
-          printId: claim.printId,
-          message: 'Bill printer ko bhej diya gaya hai. Kagaz nikle to confirm karein.',
-        };
-      }
-      await client
-        .failBillPrint({printId: claim.printId, orderId: orderDocId, reason: 'printer_failed'})
-        .catch(() => {});
-      void patchSyncHistoryEntry(orderDocId, {
-        printStatus: 'print_failed',
-        failureReason: 'Printer se bill nahi nikla',
-      });
-      queueBillPending('printer_failed');
-      setPendingBillConfirm((prev) => (prev?.orderId === orderDocId ? null : prev));
-      return {
-        status: 'failed',
-        printId: claim.printId,
-        message: 'Bill print nahi ho saka. Printer check karke RETRY PRINT dabayen.',
-      };
-    } catch (err) {
-      queueBillPending('bill_print_exception');
-      void patchSyncHistoryEntry(orderDocId, {
-        printStatus: 'print_failed',
-        failureReason: isOnline ? 'Bill print fail' : 'Network nahi tha, bill print ruka hai',
-      });
-      return {
-        status: 'failed',
-        message:
-          err instanceof Error
-            ? err.message
-            : 'Bill print nahi ho saka. Dobara koshish karein.',
-      };
-    } finally {
-      billPrintInFlightRef.current.delete(flightKey);
-    }
-  };
-
-  // Table sheet ke bahir ke sab bill button isi se claim raaste par jate hain.
-  const printBillViaClaim = async (ord: OrderRecord): Promise<CounterPrintBillResult> => {
-    const tbl = tables.find((t) => t.id === ord.tableId) || {id: ord.tableId};
-    const result = await handlePrintBillWithClaim(tbl, ord, 'print', {showConfirmBar: true});
-    if (result.status === 'failed') {
-      pushToast(
-        'error',
-        result.message ||
-          'Bill print nahi ho saka. Print pending list mein mehfooz hai, kaam ruka nahi hai.',
-      );
-    } else if (result.status === 'printed' && result.message) {
-      pushToast('info', result.message);
-    }
-    return result;
-  };
-
-  // Printer wapas aaye to baqi print aik dafa: bill backend claim se,
-  // parchi seedha printer se. Duplicate print-once guard rokta hai.
-  const drainPendingPrints = async (manual: boolean) => {
-    if (printDrainingRef.current) return;
-    if (listPrintPending().length === 0) return;
-    printDrainingRef.current = true;
-    try {
-      const result = await drainPrintPending({
-        printEntry: async (entry) => {
-          const liveOrd = orders.find(
-            (o) => resolveOrderDocId(o) === entry.orderId || o.id === entry.orderId,
-          );
-          // Table clear ya order complete ho kar list se nikal gaya ho to
-          // snapshot se print karo, entry atki na rahe. Snapshot bhi na ho
-          // (purani entry) to skip karo: baqi print chalenge, ye entry list
-          // mein mehfooz rahegi, khamoshi se delete nahi hogi.
-          const ord = liveOrd || entry.orderSnapshot;
-          if (!ord) return 'skipped' as const;
-          if (entry.kind === 'bill_claim' || entry.slipType === 'bill') {
-            const tbl =
-              tables.find((t) => t.id === entry.tableId) ||
-              tables.find((t) => t.id === ord.tableId) ||
-              {id: entry.tableId || ord.tableId};
-            const claimResult = await handlePrintBillWithClaim(tbl, ord, 'print', {
-              showConfirmBar: true,
-            });
-            return claimResult.status === 'printed' || claimResult.status === 'sent';
-          }
-          // Snapshot wali kitchen parchi completed order ko preparing par
-          // wapas na le jaye, is liye promotion band rakho.
-          const slipOrder = liveOrd ? ord : {...ord, status: 'preparing' as const};
-          return triggerSlipPrint(slipOrder, entry.slipType, false);
-        },
-      });
-      setPrintPendingEntries(result.remaining);
-      if (result.printedKeys.length > 0) {
-        pushToast(
-          'success',
-          `Printed ${result.printedKeys.length} pending print(s). / باقی پرنٹ مکمل ہو گیا۔`,
-        );
-      }
-      if (result.skippedKeys.length > 0) {
-        pushToast(
-          'error',
-          `${result.skippedKeys.length} pending print order not found in Counter list. It is saved in the pending list, tell Admin. Other prints were not stopped. / کچھ باقی پرنٹ کا آرڈر نہیں ملا۔ وہ فہرست میں محفوظ ہے، ایڈمن کو بتائیں۔ باقی پرنٹ نہیں رکے۔`,
-        );
-      } else if (manual && result.printedKeys.length === 0 && result.remaining.length > 0) {
-        pushToast(
-          'error',
-          'Printer still not printing. Print is saved as pending. Work is not stopped. / پرنٹر ابھی نہیں چل رہا۔ پرنٹ باقی محفوظ ہے۔ کام رکا نہیں ہے۔',
-        );
-      }
-    } finally {
-      printDrainingRef.current = false;
-    }
-  };
-
-  // Auto koshish sirf har 5 minute, taake band printer par RawBT baar baar na khule.
-  // Staff banner ke bare button se kabhi bhi print kar sakta hai.
-  useEffect(() => {
-    if (printPendingEntries.length === 0 || printMode === 'browser') return;
-    const timer = window.setInterval(() => {
-      if (Date.now() - lastAutoPrintDrainRef.current < 5 * 60_000) return;
-      void checkRawBtAvailability().then((status) => {
-        setRawbtStatus(status);
-        if (!status.rawbtInstalled) return;
-        lastAutoPrintDrainRef.current = Date.now();
-        void drainPendingPrints(false);
-      });
-    }, 30_000);
-    return () => window.clearInterval(timer);
-    // drainPendingPrints har render naya banta hai, pending count hi trigger hai.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [printPendingEntries.length, printMode]);
 
   // Submit Counter Order (new Dine-In / append to busy Table / Takeaway / Delivery)
   const submitCounterOrder = async (
@@ -1795,6 +1252,16 @@ export const CounterApp: React.FC<{
           updatedAt: nowIso,
         };
 
+        if (!options?.skipPrint) {
+          if (options?.printBothKitchenAndBill) {
+            void triggerSlipPrint(printOrder, 'kitchen', false).then(() =>
+              triggerSlipPrint(printOrder, 'bill', false),
+            );
+          } else {
+            void triggerSlipPrint(printOrder, slipType, false);
+          }
+        }
+
         const preview: DirectSlipPreview = {
           title: options?.printBothKitchenAndBill
             ? 'Kitchen + Customer Slip'
@@ -1823,7 +1290,7 @@ export const CounterApp: React.FC<{
           `Added ${addedQty} item(s) to Table T${targetTable.number} (#${existingTableOrder.orderNumber}) · New Bill ${formatPkr(nextTotal)}.`,
         );
 
-        const addOnSyncPromise = Promise.allSettled([
+        void Promise.allSettled([
           safeUpdateDoc('orders', orderDocId, addOnOrderPatch),
           safeUpdateDoc('tables', targetTable.id, {
             status: 'occupied',
@@ -1839,14 +1306,6 @@ export const CounterApp: React.FC<{
             createdAt: nowIso,
           }),
         ]);
-        if (slipType === 'bill') {
-          // Revised bill ka claim server ke taza order par ho, purana bill
-          // na nikle. Sync fail/offline ho to claim fail par bill pending
-          // snapshot ke saath mehfooz rahega, POS ruke ga nahi.
-          void addOnSyncPromise.then(() => printBillViaClaim(printOrder));
-        } else if (!options?.skipPrint) {
-          void triggerSlipPrint(printOrder, slipType, false);
-        }
         return preview;
       }
 
@@ -1935,7 +1394,6 @@ export const CounterApp: React.FC<{
         paymentVerificationStatus: isPaidNow ? 'verified' : 'not_required',
         codExpectedPkr: orderType === 'delivery' && !isPaidNow ? paySummary.remainingBalancePkr : 0,
         offlinePriceSnapshot: !isOnline,
-        syncStatus: isOnline ? 'syncing' : 'waiting_for_internet',
         createdByUid: user?.uid,
         createdByRole: 'counter',
         createdDeviceId: getOrCreateDeviceId(),
@@ -2012,39 +1470,33 @@ export const CounterApp: React.FC<{
         createdAt: nowIso,
       });
 
-      if (slipType === 'bill') {
-        // Bill hamesha backend claim se. Naya order server tak pohanchne ko
-        // zara waqt do, phir claim; na mile to bill pending snapshot ke
-        // saath mehfooz, order aur POS kaam ruka nahi.
-        void new Promise((resolve) => window.setTimeout(resolve, 900))
-          .then(() => printBillViaClaim(newOrder))
-          .then((billResult) => {
-            void patchSyncHistoryEntry(orderId, {
-              printStatus:
-                billResult.status === 'printed'
-                  ? 'printed_locally'
-                  : billResult.status === 'sent'
-                    ? 'printing'
-                    : 'print_failed',
-              ...(billResult.status === 'failed'
-                ? {failureReason: 'Bill claim/print nahi hua, baqi list mein hai'}
-                : {}),
+      if (!options?.skipPrint) {
+        if (options?.printBothKitchenAndBill) {
+          void triggerSlipPrint(newOrder, 'kitchen', false)
+            .then(() => triggerSlipPrint(newOrder, 'bill', false))
+            .then(() => {
+              void patchSyncHistoryEntry(orderId, {printStatus: 'printed_locally'});
             });
+        } else {
+          void triggerSlipPrint(newOrder, slipType, false).then(() => {
+            void patchSyncHistoryEntry(orderId, {printStatus: 'printed_locally'});
           });
-      } else {
-        void triggerSlipPrint(newOrder, slipType, false).then((printedOk) => {
-          const honest = lastHonestPrintResultRef.current.get(orderId);
-          void patchSyncHistoryEntry(orderId, {
-            printStatus:
-              printedOk && honest === 'printed'
-                ? 'printed_locally'
-                : printedOk
-                  ? 'printing'
-                  : 'print_failed',
-            ...(printedOk ? {} : {failureReason: 'Printer se print nahi nikla, baqi list mein hai'}),
-          });
-        });
+        }
       }
+
+      const preview: DirectSlipPreview = {
+        title: options?.printBothKitchenAndBill
+          ? 'Kitchen + Customer Slip'
+          : `Preparing · ${settings.prepTargetMinutes || 20} min`,
+        orderNumber,
+        orderTypeLabel: orderTypeToLabel(orderType),
+        tableLabel: targetTable ? `Table ${targetTable.number}` : undefined,
+        paymentMethod: resolvedPayMethod,
+        lines: cart.map((l) => ({qty: l.quantity, name: l.name, totalPkr: l.lineTotalPkr})),
+        note: orderNote.trim() || undefined,
+        discountPkr: extraDiscount,
+        totalPkr: netOrderTotal,
+      };
 
       setCart([]);
       setOrderNote('');
@@ -2067,17 +1519,7 @@ export const CounterApp: React.FC<{
           ? `Order #${orderNumber} saved on Table T${targetTable.number} (${slipType === 'kitchen' ? 'Kitchen Parchi' : 'Bill'}).`
           : `Local POS Order #${orderNumber} saved & sent to printer!`,
       );
-      return {
-        title: slipType === 'kitchen' ? 'Kitchen KOT' : 'Customer Bill',
-        orderNumber,
-        orderTypeLabel: targetTable ? 'Dine-In' : orderType === 'delivery' ? 'Delivery' : 'Takeaway',
-        tableLabel: targetTable ? `Table ${targetTable.number}` : undefined,
-        paymentMethod: resolvedPayMethod,
-        lines: (newOrder.items || []).map((l) => ({qty: l.quantity, name: l.name, totalPkr: l.lineTotalPkr})),
-        note: orderNote.trim() || undefined,
-        discountPkr: extraDiscount,
-        totalPkr: netOrderTotal,
-      };
+      return preview;
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : 'Could not save order.');
       return null;
@@ -3022,26 +2464,12 @@ export const CounterApp: React.FC<{
         const slip = act.slipType === 'bill' ? 'bill' : 'kitchen';
         const matched = findBestOrderMatch(act.orderRef, orders);
         if (matched) {
-          if (slip === 'bill') {
-            const billResult = await printBillViaClaim(matched);
-            results.push({
-              type: act.type,
-              ok: billResult.status !== 'failed',
-              summary:
-                billResult.status === 'printed'
-                  ? `Bill printed for #${matched.orderNumber}`
-                  : billResult.status === 'sent'
-                    ? `Bill sent to printer for #${matched.orderNumber}, confirm paper on Counter`
-                    : `Bill could not print for #${matched.orderNumber}, saved as pending`,
-            });
-          } else {
-            await triggerSlipPrint(matched, slip, true);
-            results.push({
-              type: act.type,
-              ok: true,
-              summary: `Printed Kitchen KOT for #${matched.orderNumber}`,
-            });
-          }
+          await triggerSlipPrint(matched, slip, true);
+          results.push({
+            type: act.type,
+            ok: true,
+            summary: `Printed ${slip === 'kitchen' ? 'Kitchen KOT' : 'Bill'} for #${matched.orderNumber}`,
+          });
         } else if (cart.length > 0) {
           counterAiSubmitRef.current = {pending: true, slipType: slip};
           setCounterAiSubmitTick((n) => n + 1);
@@ -3424,37 +2852,12 @@ export const CounterApp: React.FC<{
   }
 
   // Loading Screen (first login only)
-  if (!authReady && !isTestMode()) {
+  if (!authReady) {
     return <StaffLoadingScreen label="Starting Dera Shanwari Counter POS..." />;
   }
 
   // Strict Firebase Google RBAC Auth Gate (Unified Enterprise POS Shell)
-  if (!isCounterAuthorized && !isTestMode()) {
-    // Naya sign-in pending page par hi rahega jab tak Admin approve na kare.
-    if (user && currentAuthRecord?.status === 'pending') {
-      return (
-        <StaffApprovalPendingScreen
-          portal="counter"
-          email={user.email}
-          name={currentAuthRecord.name || user.displayName}
-          onSignOut={() => void logout()}
-        />
-      );
-    }
-    if (
-      user &&
-      (currentAuthRecord?.status === 'revoked' || currentAuthRecord?.status === 'suspended')
-    ) {
-      return (
-        <StaffApprovalPendingScreen
-          portal="counter"
-          email={user.email}
-          name={currentAuthRecord.name || user.displayName}
-          rejected
-          onSignOut={() => void logout()}
-        />
-      );
-    }
+  if (!isCounterAuthorized) {
     const counterAlerts = (
       <div className="space-y-2.5">
         {authError && (
@@ -3664,7 +3067,7 @@ export const CounterApp: React.FC<{
                 <button
                   type="button"
                   onClick={() => handlePipelineTransition(order, 'PREPARING', true)}
-                  className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-orange-700 hover:bg-orange-800 text-white font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer"
+                  className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer"
                 >
                   Start preparing
                 </button>
@@ -3749,7 +3152,7 @@ export const CounterApp: React.FC<{
                   <button
                     type="button"
                     disabled={billDone}
-                    onClick={() => void printBillViaClaim(order)}
+                    onClick={() => void triggerSlipPrint(order, 'bill', false)}
                     className={`${order.orderType === 'dine_in' && order.tableId ? '' : 'col-span-2'} min-h-[44px] px-2.5 py-1.5 rounded-xl font-bold text-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${ui.neutralBtn}`}
                   >
                     {billDone ? 'Bill Printed ✓' : 'Print Bill'}
@@ -3763,7 +3166,7 @@ export const CounterApp: React.FC<{
             <>
               {order.orderType === 'delivery' ? (
                 order.riderId ? (
-                  <div className="col-span-2 rounded-xl border border-orange-700/40 bg-orange-700/10 px-3 py-2 text-xs font-bold text-orange-700 dark:text-orange-400 flex items-center justify-between gap-2">
+                  <div className="col-span-2 rounded-xl border border-orange-600/40 bg-orange-600/10 px-3 py-2 text-xs font-bold text-orange-700 dark:text-orange-400 flex items-center justify-between gap-2">
                     <span className="truncate">
                       Assigned: {order.riderName || 'Rider'} · Waiting pickup
                     </span>
@@ -3779,7 +3182,7 @@ export const CounterApp: React.FC<{
                   <button
                     type="button"
                     onClick={() => setAssignRiderOrder(order)}
-                    className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-orange-700 hover:bg-orange-800 text-white font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer whitespace-nowrap"
+                    className="col-span-2 min-h-[48px] px-3 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white font-extrabold text-sm shadow-xs transition active:scale-[0.98] cursor-pointer whitespace-nowrap"
                   >
                     Assign Rider
                   </button>
@@ -3837,7 +3240,7 @@ export const CounterApp: React.FC<{
                   <button
                     type="button"
                     disabled={billDone}
-                    onClick={() => void printBillViaClaim(order)}
+                    onClick={() => void triggerSlipPrint(order, 'bill', false)}
                     className={`${order.orderType === 'dine_in' && order.tableId ? '' : 'col-span-2'} min-h-[42px] py-1.5 rounded-[11px] font-extrabold text-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${ui.neutralBtn}`}
                   >
                     {billDone ? 'Bill Printed ✓' : 'Print Bill'}
@@ -3895,7 +3298,7 @@ export const CounterApp: React.FC<{
                   <button
                     type="button"
                     disabled={billDone}
-                    onClick={() => void printBillViaClaim(order)}
+                    onClick={() => void triggerSlipPrint(order, 'bill', false)}
                     className={`col-span-2 min-h-[42px] py-1.5 rounded-[11px] font-extrabold text-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${ui.neutralBtn}`}
                   >
                     {billDone ? 'Bill Printed ✓' : 'Print Bill'}
@@ -3913,7 +3316,7 @@ export const CounterApp: React.FC<{
               <button
                 type="button"
                 onClick={() => void callCounterAutomationOverride(docId, 'accept_manual')}
-                className="px-2.5 py-1.5 rounded-lg bg-orange-700 text-white text-[10px] font-extrabold cursor-pointer shadow-xs"
+                className="px-2.5 py-1.5 rounded-lg bg-orange-600 text-white text-[10px] font-extrabold cursor-pointer shadow-xs"
               >
                 Accept Now
               </button>
@@ -3929,7 +3332,7 @@ export const CounterApp: React.FC<{
                     note: 'Counter PRINT ORDER action',
                   });
                 }}
-                className="px-2.5 py-1.5 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-[10px] font-extrabold cursor-pointer shadow-xs"
+                className="px-2.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-[10px] font-extrabold cursor-pointer shadow-xs"
               >
                 PRINT ORDER
               </button>
@@ -4042,240 +3445,322 @@ export const CounterApp: React.FC<{
       data-theme={themeMode}
       className={`min-h-screen ${ui.canvas} pb-28 overflow-x-hidden transition-colors duration-200`}
     >
-      {/* STICKY TOP HEADER */}
-      <header
-        className={`sticky top-0 z-40 h-16 px-3 sm:px-4 border-b shadow-[0_8px_28px_-16px_rgba(15,23,42,0.35)] flex items-center justify-between gap-2 backdrop-blur-md ${ui.glass}`}
-      >
-        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-          <PortalExitButton onClick={onOpenCustomerMenu} compact />
-          <div className="w-[36px] h-[36px] rounded-xl bg-[var(--ds-primary)] text-[var(--ds-primary-text)] flex items-center justify-center shrink-0 shadow-sm">
-            <UtensilsCrossed className="w-[18px] h-[18px]" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <h1 className="text-[14px] sm:text-[15px] font-bold tracking-tight whitespace-nowrap truncate">
+      {/* STICKY ROYAL NAVY COUNTER POS TOP SHELL */}
+      <div className={`sticky top-0 z-40 border-b ${ui.glass}`}>
+        <div className="max-w-[1180px] mx-auto">
+          {/* ROW 1: Brand Emblem + Dera Shanwari + 5 Signature 38x38 Rounded-11px Icon Buttons */}
+          <header className="flex items-center gap-2 px-3.5 pt-2.5 pb-1.5">
+            <PortalExitButton onClick={onOpenCustomerMenu} compact />
+
+            <span
+              aria-hidden="true"
+              className="w-[34px] h-[34px] rounded-full border-[1.5px] border-[var(--cpos-logo-ring)] bg-[var(--cpos-logo-bg)] grid place-items-center shrink-0 shadow-xs overflow-hidden"
+            >
+              <img
+                src="./branding/counter/counter-logo.svg"
+                alt=""
+                onError={(e) => {
+                  e.currentTarget.style.display = 'none';
+                }}
+                className="w-6 h-6 object-contain"
+              />
+            </span>
+
+            <div className="flex-1 min-w-0">
+              <h1 className="text-[15px] sm:text-base font-extrabold tracking-tight truncate">
                 Dera Shanwari
               </h1>
-              <span
-                title={isOnline ? (isSyncing ? 'Syncing' : 'Online') : 'Offline'}
-                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                  isOnline ? 'ds-live-dot bg-emerald-600 text-emerald-500' : 'bg-amber-500'
-                }`}
-              />
             </div>
-            <div className="flex items-center gap-1.5 mt-0.5 text-[11px] font-medium text-[var(--ds-text-muted)] truncate">
-              <span className="text-[var(--ds-accent-text)] font-semibold whitespace-nowrap">
-                {orderTypeToLabel(orderType)}
-              </span>
-              {orderType === 'dine_in' && selectedTableObj && (
-                <span>
-                  · T{selectedTableObj.number} ({activeGuestsValue}g)
-                </span>
-              )}
-              {pendingSyncCount > 0 && (
-                <span className="text-amber-700 dark:text-amber-400 font-semibold">
-                  · {pendingSyncCount} Queued
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
 
-        <div className="relative flex items-center gap-1.5 shrink-0">
-          {/* Orders Pipeline Button (NON-TABLE orders only — Tables lives exclusively in Bottom Navigation) */}
-          <motion.button
-            type="button"
-            whileTap={{scale: 0.94}}
-            transition={DS_SPRING_SNAPPY}
-            onClick={() => setOrdersModalOpen(true)}
-            title="Orders Pipeline (Takeaway & Delivery)"
-            className={`relative flex flex-col items-center justify-center min-w-[50px] sm:min-w-[58px] h-[44px] px-2 rounded-xl border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors whitespace-nowrap ${ui.surface} ${ui.border} hover:border-[var(--ds-accent)]`}
-          >
-            <FileText className="w-[16px] h-[16px]" />
-            <motion.span
-              key={nonTableActiveCount}
-              initial={{scale: 0.7}}
-              animate={{scale: 1}}
-              transition={DS_SPRING_SNAPPY}
-              className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--ds-primary)] text-[var(--ds-primary-text)] text-[10px] font-bold flex items-center justify-center tabular-nums"
-            >
-              {nonTableActiveCount}
-            </motion.span>
-            <span>Orders</span>
-          </motion.button>
-
-          {/* AI Chat Board Toggle Button */}
-          <motion.button
-            type="button"
-            data-testid="counter-header-ai-chat"
-            whileTap={{scale: 0.94}}
-            transition={DS_SPRING_SNAPPY}
-            onClick={() => setCounterScreen((s) => (s === 'ai_chat' ? 'pos' : 'ai_chat'))}
-            title="Open Counter AI Chat Board"
-            className={`relative hidden sm:flex flex-col items-center justify-center min-w-[56px] h-[44px] px-2 rounded-xl border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors whitespace-nowrap ${
-              counterScreen === 'ai_chat'
-                ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-[var(--ds-accent-ink)]'
-                : `${ui.surface} ${ui.border} hover:border-[var(--ds-accent)]`
-            }`}
-          >
-            <Sparkles className="w-[16px] h-[16px]" />
-            <span>AI Chat</span>
-            {autopilotConfig.enabled && (
-              <span
-                className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-400 border border-[var(--ds-surface)]"
-                title="Online Autopilot ON"
-              />
-            )}
-          </motion.button>
-
-          {/* Unified More Menu (WhatsApp Bot, Start Shift/Alerts, Alert Sound, Printer & Profile). Purana order/sync history yahan nahi, sirf Admin. */}
-          <button
-            type="button"
-            data-testid="counter-more-menu-btn"
-            aria-label="More Counter Options"
-            aria-expanded={mobileHeaderMenuOpen}
-            onClick={() => setMobileHeaderMenuOpen((v) => !v)}
-            title="More Counter Options"
-            className={`relative flex flex-col items-center justify-center min-w-[46px] h-[42px] sm:h-[44px] px-2 rounded-lg border text-[10px] font-semibold gap-0.5 cursor-pointer transition-colors whitespace-nowrap ${ui.surface} ${ui.border} hover:border-[var(--ds-accent)]`}
-          >
-            <MoreVertical className="w-[16px] h-[16px]" />
-            <span>More</span>
-            {(!audioUnlocked || pendingSyncCount > 0) && (
-              <span
-                aria-hidden="true"
-                className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-[var(--ds-warning)] border border-[var(--ds-surface)]"
-              />
-            )}
-          </button>
-
-          {mobileHeaderMenuOpen && (
-            <>
-              <div
-                className="fixed inset-0 z-40"
-                onClick={() => setMobileHeaderMenuOpen(false)}
-              />
-              <div
-                role="menu"
-                className={`absolute right-0 top-[50px] z-50 w-64 max-w-[calc(100vw-24px)] rounded-[var(--ds-radius-card)] border shadow-xl p-1.5 space-y-1 ${ui.modalBg} ${ui.border}`}
+            <div className="relative flex items-center gap-1.5 shrink-0">
+              {/* 1. Account / Profile */}
+              <button
+                type="button"
+                aria-label="Account"
+                title="Operator Profile & Settings"
+                onClick={() => void openProfileModal()}
+                className="cpos-ib cpos-dot"
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="counter-whatsapp-bot-tab"
-                  onClick={() => {
-                    setMobileHeaderMenuOpen(false);
-                    setWhatsappBotOpen(true);
-                  }}
-                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer text-left"
-                >
-                  <Bot className="w-4 h-4 shrink-0 text-[var(--ds-accent-text)]" />
-                  <span className="truncate">WhatsApp Bot</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="counter-notifications-btn"
-                  onClick={() => {
-                    setMobileHeaderMenuOpen(false);
-                    if (!audioUnlocked && !shiftStarted) {
-                      void handleStartShift();
-                    } else {
-                      setNotificationsModalOpen(true);
-                    }
-                  }}
-                  className="w-full min-h-[44px] flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer text-left"
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Bell className={`w-4 h-4 shrink-0 ${audioUnlocked ? 'text-[var(--ds-success)]' : 'text-[var(--ds-warning)]'}`} />
-                    <span className="truncate">{audioUnlocked ? 'Alerts & Push' : 'Start shift / Alerts'}</span>
+                <svg viewBox="0 0 24 24" className="w-[19px] h-[19px]" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="7" r="4" />
+                  <path d="M5 21a7 7 0 0 1 14 0" />
+                </svg>
+              </button>
+
+              {/* 2. Kitchen / Live Orders Pipeline */}
+              <button
+                type="button"
+                aria-label="Kitchen & Orders Pipeline"
+                title="Live Orders Pipeline (New → Preparing → Ready → On Way → COD)"
+                onClick={() => {
+                  setCounterScreen('pos');
+                  setOrdersModalOpen(true);
+                }}
+                className={`cpos-ib ${ordersModalOpen ? 'is-on' : ''}`}
+              >
+                <svg viewBox="0 0 24 24" className="w-[19px] h-[19px]" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M7 14a4 4 0 1 1 1-8 4 4 0 0 1 8 0 4 4 0 1 1 1 8v6H7zM7 17h10" />
+                </svg>
+                {nonTableActiveCount > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--cpos-g)] text-[var(--cpos-ink-dark)] text-[10px] font-black flex items-center justify-center tabular-nums shadow-xs">
+                    {nonTableActiveCount}
                   </span>
-                  {!audioUnlocked && (
-                    <span className="w-2 h-2 rounded-full bg-[var(--ds-warning)] shrink-0" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="counter-bell-sound-btn"
-                  onClick={() => {
-                    setMobileHeaderMenuOpen(false);
-                    unlockAudio();
-                    setSoundPickerOpen(true);
-                  }}
-                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer text-left"
-                >
-                  <Volume2 className="w-4 h-4 shrink-0 text-[var(--ds-accent-text)]" />
-                  <span className="truncate">Alert Sound (10 Bells)</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="counter-device-pairing-btn"
-                  onClick={() => {
-                    setMobileHeaderMenuOpen(false);
-                    setPairingModalOpen(true);
-                  }}
-                  className="w-full min-h-[44px] flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer text-left"
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <ShieldCheck className="w-4 h-4 shrink-0 text-[var(--ds-accent-text)]" />
-                    <span className="truncate">Device Pairing</span>
-                  </span>
-                  {(pairingState.status === 'pending' || pairingState.status === 'revoked') && (
-                    <span className="w-2 h-2 rounded-full bg-[var(--ds-warning)] shrink-0" />
-                  )}
-                </button>
-                <div className="my-1 border-t border-[var(--ds-border)]" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="counter-printer-profile-btn"
-                  onClick={() => {
-                    setMobileHeaderMenuOpen(false);
-                    void openProfileModal();
-                  }}
-                  className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer text-left"
-                >
-                  <Printer className="w-4 h-4 shrink-0 text-[var(--ds-accent-text)]" />
-                  <span className="truncate">Printer &amp; Profile</span>
-                </button>
-                {(onSwitchPortal || onOpenCustomerMenu) && (
-                  <>
-                    <div className="my-1 border-t border-[var(--ds-border)]" />
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="counter-back-to-menu-btn"
-                      onClick={() => {
-                        setMobileHeaderMenuOpen(false);
-                        if (onSwitchPortal) onSwitchPortal('customer');
-                        else if (onOpenCustomerMenu) onOpenCustomerMenu();
-                      }}
-                      className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer text-left"
-                    >
-                      <Home className="w-4 h-4 shrink-0 text-[var(--ds-accent-text)]" />
-                      <span className="truncate">Customer Menu (Main Website)</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="counter-switch-app-btn"
-                      onClick={() => {
-                        setMobileHeaderMenuOpen(false);
-                        setPortalSwitcherOpen(true);
-                      }}
-                      className="w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold hover:bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] cursor-pointer text-left"
-                    >
-                      <LayoutGrid className="w-4 h-4 shrink-0 text-[var(--ds-accent-text)]" />
-                      <span className="truncate">Switch App (All Portals)</span>
-                    </button>
-                  </>
                 )}
-              </div>
-            </>
-          )}
-        </div>
-      </header>
+              </button>
+
+              {/* 3. Direct Order Sheet (Clipboard Icon from Counter POS Theme) */}
+              <button
+                type="button"
+                aria-label="Direct Order"
+                title="Open Direct Order POS Sheet"
+                onClick={() => {
+                  setCounterScreen('pos');
+                  setPosSheet('direct');
+                }}
+                className={`cpos-ib ${posSheet === 'direct' ? 'is-on' : ''}`}
+              >
+                <svg viewBox="0 0 24 24" className="w-[19px] h-[19px]" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M9 4H5v18h14V4h-4M9 2h6v4H9zM9 11h.1M12 11h3M9 16h.1M12 16h3" />
+                </svg>
+              </button>
+
+              {/* 4. Print / RawBT Active Indicator */}
+              <button
+                type="button"
+                aria-label="Print Settings"
+                title={`Thermal Printer (${printMode.toUpperCase()} · ${paperWidth})`}
+                onClick={() => void openProfileModal()}
+                className="cpos-ib is-on cpos-dot"
+              >
+                <svg viewBox="0 0 24 24" className="w-[19px] h-[19px]" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M7 8V2h10v6M7 17H3V8h18v9h-4M7 14h10v8H7z" />
+                </svg>
+              </button>
+
+              {/* 5. More Counter Options */}
+              <button
+                type="button"
+                data-testid="counter-more-menu-btn"
+                aria-label="More Counter Options"
+                aria-expanded={mobileHeaderMenuOpen}
+                onClick={() => setMobileHeaderMenuOpen((v) => !v)}
+                title="More Counter Options"
+                className={`cpos-ib ${mobileHeaderMenuOpen ? 'is-on' : ''}`}
+              >
+                <MoreVertical className="w-[18px] h-[18px]" />
+                {(!audioUnlocked || pendingSyncCount > 0 || failedOrderOpsCount > 0) && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1 right-1 w-2 h-2 rounded-full bg-amber-400"
+                  />
+                )}
+              </button>
+
+              {mobileHeaderMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setMobileHeaderMenuOpen(false)}
+                  />
+                  <div
+                    role="menu"
+                    className={`absolute right-0 top-[46px] z-50 w-64 max-w-[calc(100vw-24px)] rounded-2xl border shadow-2xl p-1.5 space-y-1 ${ui.surface} ${ui.border}`}
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMobileHeaderMenuOpen(false);
+                        setCounterScreen('pos');
+                        setPosSheet('direct');
+                      }}
+                      className="w-full min-h-[42px] flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold hover:bg-white/10 cursor-pointer text-left"
+                    >
+                      <FileText className="w-4 h-4 shrink-0 text-[var(--cpos-cyan)]" />
+                      <span className="truncate">🛍 Direct Order (Kitchen Print)</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="counter-open-tables-btn"
+                      onClick={() => {
+                        setMobileHeaderMenuOpen(false);
+                        setTablesModalOpen(true);
+                      }}
+                      className="w-full min-h-[42px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-bold hover:bg-white/10 cursor-pointer text-left"
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <LayoutGrid className="w-4 h-4 shrink-0 text-[var(--cpos-g)]" />
+                        <span className="truncate">All Tables (3D &amp; Split)</span>
+                      </span>
+                      {activeTablesCount > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-[var(--cpos-g)] text-[var(--cpos-ink-dark)] text-[10px] font-black tabular-nums">
+                          {activeTablesCount}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="counter-header-ai-chat"
+                      onClick={() => {
+                        setMobileHeaderMenuOpen(false);
+                        setCounterScreen((s) => (s === 'ai_chat' ? 'pos' : 'ai_chat'));
+                      }}
+                      className="w-full min-h-[42px] flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold hover:bg-white/10 cursor-pointer text-left"
+                    >
+                      <Sparkles className="w-4 h-4 shrink-0 text-[var(--cpos-g)]" />
+                      <span className="truncate">
+                        {counterScreen === 'ai_chat' ? 'Back to POS Menu' : 'Counter AI Assistant'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="counter-whatsapp-bot-tab"
+                      onClick={() => {
+                        setMobileHeaderMenuOpen(false);
+                        setWhatsappBotOpen(true);
+                      }}
+                      className="w-full min-h-[42px] flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold hover:bg-white/10 cursor-pointer text-left"
+                    >
+                      <Bot className="w-4 h-4 shrink-0 text-[var(--cpos-g)]" />
+                      <span className="truncate">WhatsApp Bot Import</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="counter-sync-history-btn"
+                      onClick={() => {
+                        setMobileHeaderMenuOpen(false);
+                        setSyncHistoryOpen(true);
+                      }}
+                      className="w-full min-h-[42px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-bold hover:bg-white/10 cursor-pointer text-left"
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <History className="w-4 h-4 shrink-0 text-blue-200" />
+                        <span className="truncate">Sync history</span>
+                      </span>
+                      {pendingSyncCount > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black tabular-nums">
+                          {pendingSyncCount}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="counter-notifications-btn"
+                      onClick={() => {
+                        setMobileHeaderMenuOpen(false);
+                        if (!audioUnlocked && !shiftStarted) {
+                          void handleStartShift();
+                        } else {
+                          setNotificationsModalOpen(true);
+                        }
+                      }}
+                      className="w-full min-h-[42px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-bold hover:bg-white/10 cursor-pointer text-left"
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Bell className={`w-4 h-4 shrink-0 ${audioUnlocked ? 'text-[var(--cpos-g)]' : 'text-amber-400'}`} />
+                        <span className="truncate">{audioUnlocked ? 'Alerts & Push' : 'Start shift / Alerts'}</span>
+                      </span>
+                      {!audioUnlocked && (
+                        <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="counter-bell-sound-btn"
+                      onClick={() => {
+                        setMobileHeaderMenuOpen(false);
+                        unlockAudio();
+                        setSoundPickerOpen(true);
+                      }}
+                      className="w-full min-h-[42px] flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold hover:bg-white/10 cursor-pointer text-left"
+                    >
+                      <Volume2 className="w-4 h-4 shrink-0 text-[var(--cpos-g)]" />
+                      <span className="truncate">Alert Sound (10 Bells)</span>
+                    </button>
+                    <div className={`my-1 border-t ${ui.border}`} />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="counter-printer-profile-btn"
+                      onClick={() => {
+                        setMobileHeaderMenuOpen(false);
+                        void openProfileModal();
+                      }}
+                      className="w-full min-h-[42px] flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold hover:bg-white/10 cursor-pointer text-left"
+                    >
+                      <Printer className="w-4 h-4 shrink-0 text-[var(--cpos-g)]" />
+                      <span className="truncate">Printer &amp; Profile</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMobileHeaderMenuOpen(false);
+                        setPosSheet('about');
+                      }}
+                      className="w-full min-h-[42px] flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold hover:bg-white/10 cursor-pointer text-left"
+                    >
+                      <RefreshCw className="w-4 h-4 shrink-0 text-[var(--cpos-cyan)]" />
+                      <span className="truncate">About POS &amp; Check Updates</span>
+                    </button>
+                    {(onSwitchPortal || onOpenCustomerMenu) && (
+                      <>
+                        <div className={`my-1 border-t ${ui.border}`} />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="counter-back-to-menu-btn"
+                          onClick={() => {
+                            setMobileHeaderMenuOpen(false);
+                            if (onSwitchPortal) onSwitchPortal('customer');
+                            else if (onOpenCustomerMenu) onOpenCustomerMenu();
+                          }}
+                          className="w-full min-h-[42px] flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold hover:bg-white/10 cursor-pointer text-left"
+                        >
+                          <Home className="w-4 h-4 shrink-0 text-[var(--cpos-g)]" />
+                          <span className="truncate">Customer Menu (Main Website)</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="counter-switch-app-btn"
+                          onClick={() => {
+                            setMobileHeaderMenuOpen(false);
+                            setPortalSwitcherOpen(true);
+                          }}
+                          className="w-full min-h-[42px] flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold hover:bg-white/10 cursor-pointer text-left"
+                        >
+                          <LayoutGrid className="w-4 h-4 shrink-0 text-[var(--cpos-g)]" />
+                          <span className="truncate">Switch App (All Portals)</span>
+                        </button>
+                        {!pwaInstall.isInstalled && pwaInstall.isInstallable && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-testid="counter-install-app-btn"
+                            onClick={() => {
+                              setMobileHeaderMenuOpen(false);
+                              void pwaInstall.install();
+                            }}
+                            className="w-full min-h-[42px] flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 cursor-pointer text-left"
+                          >
+                            <Download className="w-4 h-4 shrink-0" />
+                            <span className="truncate">Install Counter App</span>
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          </header>
 
           {/* ROW 2: Live Shift Pill + Sync Status + WiFi / Sync Trigger */}
           <div className="flex items-center justify-between gap-2 px-3.5 py-1.5">
@@ -4286,7 +3771,7 @@ export const CounterApp: React.FC<{
                   if (!audioUnlocked && !shiftStarted) {
                     void handleStartShift();
                   } else {
-                    void flushSyncQueue(true);
+                    setSyncHistoryOpen(true);
                   }
                 }}
                 className="inline-flex items-center gap-1.5 rounded-full bg-[var(--cpos-l)] text-[var(--cpos-ink-dark)] px-3 py-1.5 text-xs font-bold tabular-nums shadow-xs cursor-pointer active:scale-95 transition"
@@ -4346,171 +3831,8 @@ export const CounterApp: React.FC<{
               </button>
             </div>
           </div>
-
-      {/* Pairing ishara: band ya pending device ka sync ruka hai, order cache mein mehfooz */}
-      {(pairingState.status === 'pending' || pairingState.status === 'revoked') && (
-        <div className="px-3 pt-3" data-testid="counter-pairing-banner">
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-[13px] font-semibold text-amber-800 dark:text-amber-200">
-            <span className="min-w-0 flex-1">
-              {pairingState.status === 'pending'
-                ? 'Device pairing Admin approve ka intezaar kar raha hai. Order cache mein save ho rahe hain, approve hote hi sync ho jayenge.'
-                : 'Ye device Admin ne band kar diya hai, sync ruka hai. Order cache mein mehfooz hain, Admin se naya pairing code lo.'}
-            </span>
-            <button
-              type="button"
-              className="min-h-[44px] rounded-lg bg-amber-600 px-3 text-[13px] font-bold text-white cursor-pointer"
-              onClick={() => setPairingModalOpen(true)}
-            >
-              Pairing Kholo
-            </button>
-          </div>
         </div>
-      )}
-
-      {/* Offline POS ishara: sirf baqi count, total sale Counter par nahi */}
-      {(offlineSummary.pending > 0 ||
-        offlineSummary.deadLetter > 0 ||
-        offlineSummary.otherOwner > 0 ||
-        !isOnline) && (
-        <div className="px-3 pt-3 space-y-2" data-testid="counter-offline-banner">
-          {(!isOnline || offlineSummary.pending > 0) && (
-            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-[13px] font-semibold text-amber-800 dark:text-amber-200">
-              {isOnline
-                ? `${offlineSummary.pending} offline record Admin ko sync ho rahe hain, baqi ${offlineSummary.pending} hain.`
-                : `Network nahi hai. Order phone mein save hota rahega, ${offlineSummary.pending} record baqi hain, network aate hi Admin ko khud sync ho jayenge.`}
-            </div>
-          )}
-          {(offlineSummary.deadLetter > 0 || offlineSummary.otherOwner > 0) && (
-            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-rose-500/50 bg-rose-500/10 px-3 py-2.5 text-[13px] font-semibold text-rose-800 dark:text-rose-200">
-              <span className="min-w-0 flex-1">
-                {offlineSummary.deadLetter + offlineSummary.otherOwner} offline record sync ruk
-                gaya hai, phone par mehfooz hai, delete nahi hua. Admin ko batao.
-              </span>
-              <button
-                type="button"
-                className="min-h-[44px] rounded-lg bg-rose-600 px-3 text-[13px] font-bold text-white"
-                onClick={async () => {
-                  if (!user?.uid) {
-                    pushToast('error', 'Pehle login karo, phir retry hoga.');
-                    return;
-                  }
-                  const count = await requeueDeadLetterOps(
-                    user.uid,
-                    operatorName || adminProfile?.name,
-                  );
-                  pushToast(
-                    'info',
-                    count > 0
-                      ? `${count} record dobara sync ke liye tayyar hai.`
-                      : 'Retry ke liye koi ruka record nahi mila.',
-                  );
-                  if (isOnline) void flushSyncQueue(true);
-                }}
-              >
-                Dobara Try Karo
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Printer na ho to print baqi, kaam ruka nahi (English + Urdu script) */}
-      {printPendingEntries.length > 0 && (
-        <div className="px-3 pt-3" data-testid="counter-print-pending-banner">
-          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/50 bg-amber-500/10 px-3 py-3 text-amber-900 dark:text-amber-100">
-            <div className="min-w-0 flex-1">
-              <div className="text-[15px] font-black leading-snug">
-                {printPendingBannerText(printPendingEntries.length).en}
-              </div>
-              <div dir="rtl" lang="ur" className="text-[15px] font-bold leading-relaxed text-right">
-                {printPendingBannerText(printPendingEntries.length).ur}
-              </div>
-              <div className="mt-1 text-[12px] font-semibold opacity-80">
-                {printPendingEntries
-                  .map((entry) => `#${entry.orderNumber} ${entry.slipType === 'bill' ? 'Bill' : 'Kitchen'}`)
-                  .join(' · ')}
-              </div>
-            </div>
-            <button
-              type="button"
-              data-testid="counter-print-pending-retry"
-              className="min-h-[52px] shrink-0 rounded-xl bg-amber-600 px-4 text-[15px] font-black text-white cursor-pointer"
-              onClick={() => void drainPendingPrints(true)}
-            >
-              Print now / ابھی پرنٹ کریں
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Bill printer ko gaya, kagaz pakka nahi: staff confirm kare tab printed */}
-      {pendingBillConfirm && (
-        <div className="px-3 pt-3" data-testid="counter-bill-confirm-bar">
-          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-sky-500/50 bg-sky-500/10 px-3 py-3 text-sky-950 dark:text-sky-100">
-            <div className="min-w-0 flex-1">
-              <div className="text-[15px] font-black leading-snug">
-                Bill #{pendingBillConfirm.orderNumber} sent to printer. Did the paper come out?
-              </div>
-              <div dir="rtl" lang="ur" className="text-[15px] font-bold leading-relaxed text-right">
-                بل پرنٹر کو بھیج دیا گیا ہے۔ کیا کاغذ نکل آیا؟
-              </div>
-            </div>
-            <button
-              type="button"
-              data-testid="counter-bill-confirm-printed"
-              disabled={billConfirmBusy}
-              className="min-h-[52px] shrink-0 rounded-xl bg-emerald-600 px-4 text-[15px] font-black text-white cursor-pointer disabled:opacity-60"
-              onClick={() => {
-                if (billConfirmBusy) return;
-                setBillConfirmBusy(true);
-                void handlePrintBillWithClaim(
-                  {id: pendingBillConfirm.tableId},
-                  pendingBillConfirm.order,
-                  'confirm_sent_printed',
-                  {showConfirmBar: true},
-                )
-                  .then((result) => {
-                    if (result.status === 'printed') {
-                      pushToast('success', `Bill #${pendingBillConfirm.orderNumber} printed confirmed.`);
-                    }
-                  })
-                  .finally(() => setBillConfirmBusy(false));
-              }}
-            >
-              Paper came out / کاغذ نکل آیا
-            </button>
-            <button
-              type="button"
-              data-testid="counter-bill-confirm-retry"
-              disabled={billConfirmBusy}
-              className="min-h-[52px] shrink-0 rounded-xl bg-red-600 px-4 text-[15px] font-black text-white cursor-pointer disabled:opacity-60"
-              onClick={() => {
-                if (billConfirmBusy) return;
-                setBillConfirmBusy(true);
-                void handlePrintBillWithClaim(
-                  {id: pendingBillConfirm.tableId},
-                  pendingBillConfirm.order,
-                  'sent_failed_retry',
-                  {showConfirmBar: true},
-                )
-                  .then((result) => {
-                    if (result.status === 'failed') {
-                      setPendingBillConfirm(null);
-                      pushToast(
-                        'error',
-                        result.message ||
-                          'Bill print nahi ho saka. Print pending list mein mehfooz hai.',
-                      );
-                    }
-                  })
-                  .finally(() => setBillConfirmBusy(false));
-              }}
-            >
-              No paper, retry / کاغذ نہیں نکلا، دوبارہ
-            </button>
-          </div>
-        </div>
-      )}
+      </div>
 
       {/* One-time background alerts setup checklist (Counter device) */}
       <div className="max-w-[1180px] mx-auto px-3.5 pt-2.5 empty:hidden">
@@ -4646,6 +3968,7 @@ export const CounterApp: React.FC<{
                   </button>
                 )}
               </label>
+
               <button
                 type="button"
                 aria-label="Quick WhatsApp or Direct Order"
@@ -4658,32 +3981,6 @@ export const CounterApp: React.FC<{
                 </svg>
               </button>
             </div>
-
-        {/* Team O rush mode + ghalti wapas */}
-        <div className="flex gap-2 pt-3">
-          <button
-            type="button"
-            data-testid="counter-rush-toggle"
-            aria-pressed={rushMode}
-            onClick={() => {
-              const next = !rushMode;
-              setRushMode(next);
-              saveCounterRushMode(next);
-            }}
-            className={`flex-1 min-h-[52px] rounded-xl border text-sm font-extrabold cursor-pointer ${rushMode ? 'bg-[var(--ds-accent)] border-[var(--ds-accent)] text-white' : `${ui.surface} ${ui.border}`}`}
-          >
-            {rushMode ? 'Rush Mode ON / رش موڈ آن' : 'Rush Mode / رش موڈ'}
-          </button>
-          <button
-            type="button"
-            data-testid="counter-undo-cart"
-            disabled={cartHistory.length === 0}
-            onClick={handleUndoCart}
-            className={`flex-1 min-h-[52px] rounded-xl border text-sm font-extrabold cursor-pointer disabled:opacity-40 ${ui.surface} ${ui.border}`}
-          >
-            Undo / واپس
-          </button>
-        </div>
 
             {/* Compact Customer Details Strip when Takeaway / Delivery is selected */}
             {orderType !== 'dine_in' && (
@@ -4838,11 +4135,12 @@ export const CounterApp: React.FC<{
                               e.stopPropagation();
                               updateCartSimpleItemQty(item, -1);
                             }}
-                            className="absolute left-2 bottom-2 w-[44px] h-[44px] rounded-[10px] bg-[var(--cpos-badge-dark)] border border-white/25 text-white grid place-items-center cursor-pointer active:scale-90"
+                            className="absolute left-2 bottom-2 w-[32px] h-[32px] rounded-[10px] bg-[var(--cpos-badge-dark)] border border-white/25 text-white grid place-items-center cursor-pointer active:scale-90"
                           >
                             <Minus className="w-3.5 h-3.5" />
                           </button>
                         )}
+
                         <button
                           type="button"
                           aria-label={`Add ${item.name}`}
@@ -4850,7 +4148,7 @@ export const CounterApp: React.FC<{
                             e.stopPropagation();
                             handleTapDish(item);
                           }}
-                          className="absolute right-2 bottom-2 min-w-[44px] h-[44px] px-2 rounded-[11px] bg-[var(--cpos-g)] hover:bg-[var(--cpos-g-hover)] text-[var(--cpos-ink-dark)] text-[15px] font-black grid place-items-center shadow-md cursor-pointer active:scale-90 tabular-nums"
+                          className="absolute right-2 bottom-2 min-w-[34px] h-[34px] px-2 rounded-[11px] bg-[var(--cpos-g)] hover:bg-[var(--cpos-g-hover)] text-[var(--cpos-ink-dark)] text-[15px] font-black grid place-items-center shadow-md cursor-pointer active:scale-90 tabular-nums"
                         >
                           {qty > 0 ? qty : <Plus className="w-4 h-4 stroke-[2.6]" />}
                         </button>
@@ -4969,7 +4267,7 @@ export const CounterApp: React.FC<{
           <div className={`flex gap-1.5 overflow-x-auto px-3.5 py-2.5 border-b shrink-0 no-scrollbar ${ui.border}`}>
             {PIPELINE_TABS.map((tab) => {
               const active = ordersStageTab === tab.id;
-              const cnt = stageBuckets[tab.id].length;
+              const cnt = tab.id === 'item_counts' ? null : stageBuckets[tab.id].length;
               return (
                 <button
                   key={tab.id}
@@ -4982,13 +4280,15 @@ export const CounterApp: React.FC<{
                   }`}
                 >
                   <span>{tab.label}</span>
-                  <span
-                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-                      active ? 'bg-black/25 text-white' : ui.elevated
-                    }`}
-                  >
-                    {cnt}
-                  </span>
+                  {cnt !== null && (
+                    <span
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
+                        active ? 'bg-black/25 text-white' : ui.elevated
+                      }`}
+                    >
+                      {cnt}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -5034,6 +4334,43 @@ export const CounterApp: React.FC<{
               );
             })}
 
+            {/* Today's Item Counts Pane */}
+            <section
+              data-pane="item_counts"
+              className={`shrink-0 w-[92%] max-w-[440px] md:w-[360px] h-full flex flex-col snap-start rounded-[20px] border overflow-hidden ${ui.paneCard}`}
+            >
+              <div className={`flex items-center justify-between px-3.5 py-3 border-b text-[13px] font-extrabold ${ui.elevated} ${ui.border}`}>
+                <strong>Today&apos;s Item Counts</strong>
+                <span className="px-2.5 py-0.5 rounded-full bg-[var(--ds-accent)]/20 text-[var(--ds-accent-text)] text-[11px] font-extrabold">
+                  {dailyItemCounts.reduce((s, x) => s + x.qty, 0)} sold
+                </span>
+              </div>
+              <div className="flex-1 overflow-y-auto p-3 space-y-2">
+                {dailyItemCounts.length === 0 ? (
+                  <div className={`text-center py-10 text-xs ${ui.muted}`}>
+                    No items recorded today yet.
+                  </div>
+                ) : (
+                  dailyItemCounts.map((row) => (
+                    <div
+                      key={row.key}
+                      className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border ${ui.orderCard}`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold truncate">{row.name}</div>
+                        {row.variantLabel && (
+                          <div className={`text-[10px] ${ui.muted}`}>{row.variantLabel}</div>
+                        )}
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-sm font-black text-[var(--ds-accent-text)]">{row.qty}x</div>
+                        <div className={`text-[10px] font-semibold ${ui.muted}`}>items</div>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </section>
           </div>
         </div>
       )}
@@ -5069,19 +4406,22 @@ export const CounterApp: React.FC<{
           setGuestCount(tbl.seats || 2);
           pushToast('info', `Selected ${tbl.label || `Table T${tbl.number}`} — pick items to start order.`);
         }}
-        menuItems={menuItems}
-        onAddItemsToTableOrder={handleAddItemsToTableOrder}
-        onPrintBill={handlePrintBillWithClaim}
+        onAddItemsToTable={(tbl, ord) => {
+          setOrderType('dine_in');
+          setSelectedTableId(tbl.id);
+          setAddOnTableId(tbl.id);
+          setGuestCount(tbl.guestCount || ord.guestCount || 2);
+          setViewOrderModalOpen(false);
+          setTablesModalOpen(false);
+          setTableDetailId(null);
+          pushToast('info', `Adding dishes to ${tbl.label || `Table T${tbl.number}`} (#${ord.orderNumber}).`);
+        }}
         onSendCartToTable={async (tbl) => {
           setOrderType('dine_in');
           setSelectedTableId(tbl.id);
           await submitCounterOrder('kitchen', tbl.id);
         }}
         onPrintSlip={async (ord, type, duplicate = false) => {
-          if (type === 'bill') {
-            await printBillViaClaim(ord);
-            return;
-          }
           await triggerSlipPrint(ord, type, duplicate);
         }}
         onSettleTable={handleSettleTableUnified}
@@ -5573,9 +4913,9 @@ export const CounterApp: React.FC<{
               {/* Stats Pair */}
               <div className="grid grid-cols-2 gap-2.5">
                 <div className={`p-3 rounded-[14px] border text-center ${ui.surface} ${ui.border}`}>
-                  <span className={`text-[11px] block ${ui.muted}`}>Running Orders</span>
+                  <span className={`text-[11px] block ${ui.muted}`}>Today&apos;s Orders</span>
                   <strong className="text-xl font-black text-[var(--ds-accent-text)] block mt-0.5">
-                    {activeTablesCount + nonTableActiveCount}
+                    {todayOrderCount}
                   </strong>
                 </div>
                 <div className={`p-3 rounded-[14px] border text-center ${ui.surface} ${ui.border}`}>
@@ -5894,6 +5234,29 @@ export const CounterApp: React.FC<{
         </div>
       )}
 
+      {/* COUNTER SYNC & PRINT HISTORY MODAL */}
+      <PortalSyncHistoryModal
+        open={syncHistoryOpen}
+        onClose={() => setSyncHistoryOpen(false)}
+        portal="counter"
+        title="Counter Sync & Print History"
+        onRetryPrint={(entry) => {
+          const matchedOrder = orders.find(
+            (o) =>
+              o.id === entry.localRecordId ||
+              o.id === entry.serverRecordId ||
+              o.orderNumber === entry.orderNumber,
+          );
+          if (matchedOrder) {
+            void triggerSlipPrint(matchedOrder, 'kitchen', false).then(() => {
+              void patchSyncHistoryEntry(entry.eventId, {printStatus: 'printed_locally'});
+            });
+          } else {
+            pushToast('warning', 'Order record is not loaded locally for reprint.');
+          }
+        }}
+      />
+
       {/* DAILY OFFERS MODAL */}
       {offersModalOpen && (
         <div
@@ -5954,36 +5317,6 @@ export const CounterApp: React.FC<{
         </div>
       )}
 
-      {/* DEVICE PAIRING MODAL */}
-      {pairingModalOpen && (
-        <div
-          className={`fixed inset-0 z-50 ${ui.backdrop} backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4`}
-          onClick={() => setPairingModalOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-[600px] max-h-[90vh] rounded-t-[24px] sm:rounded-[24px] border flex flex-col overflow-hidden ${ui.modalBg} ${ui.border}`}
-          >
-            <div className={`flex items-center justify-between px-4 py-3.5 border-b ${ui.glass}`}>
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-[var(--ds-accent-text)]" />
-                <h3 className="text-base font-extrabold">Device Pairing</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPairingModalOpen(false)}
-                className={`w-[34px] h-[34px] rounded-[11px] border flex items-center justify-center cursor-pointer ${ui.surface} ${ui.border}`}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-4 overflow-y-auto flex-1">
-              <CounterDevicePairingPanel onStateChange={setPairingState} />
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* CUSTOM 10-SOUND ORDER ALERT PICKER */}
       <AlertSoundPickerModal
         portal="counter"
@@ -6037,7 +5370,7 @@ export const CounterApp: React.FC<{
       {/* FIXED COUNTER BOTTOM NAVIGATION BAR: POS | TABLES | ORDERS | AI CHAT */}
       <nav
         aria-label="Counter bottom navigation"
-        className={`fixed bottom-0 inset-x-0 z-40 h-16 border-t shadow-[0_-8px_28px_-12px_rgba(15,23,42,0.35)] grid grid-cols-4 px-1 pb-safe no-print backdrop-blur-md ${ui.glass} ${ui.border}`}
+        className={`fixed bottom-0 inset-x-0 z-40 h-16 border-t shadow-[0_-6px_22px_rgba(0,0,0,0.35)] grid grid-cols-4 px-1 pb-safe no-print ${ui.glass}`}
         style={{paddingBottom: 'env(safe-area-inset-bottom, 0px)'}}
       >
         <button
@@ -6063,7 +5396,6 @@ export const CounterApp: React.FC<{
 
         <button
           type="button"
-          data-testid="counter-open-tables-btn"
           onClick={() => {
             setOrdersModalOpen(false);
             setCounterScreen('pos');

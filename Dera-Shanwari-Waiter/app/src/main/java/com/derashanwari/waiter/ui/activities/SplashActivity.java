@@ -2,6 +2,8 @@ package com.derashanwari.waiter.ui.activities;
 
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 
 import androidx.appcompat.app.AppCompatActivity;
 
@@ -21,21 +23,21 @@ public class SplashActivity extends AppCompatActivity {
         setContentView(R.layout.activity_splash);
 
         WaiterAuthManager authManager = new WaiterAuthManager(this);
-        // Zahid hukum: cached session ho to direct open, loading delay nahi.
-        authManager.checkCachedSessionForInstantLaunch(new WaiterAuthManager.AuthCallback() {
-            @Override
-            public void onSuccess(WaiterSessionEntity session) {
-                if (isFinishing() || isDestroyed()) return;
-                startActivity(new Intent(SplashActivity.this, MainActivity.class));
-                finish();
-            }
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            authManager.checkCachedSessionForInstantLaunch(new WaiterAuthManager.AuthCallback() {
+                @Override
+                public void onSuccess(WaiterSessionEntity session) {
+                    startActivity(new Intent(SplashActivity.this, MainActivity.class));
+                    finish();
+                }
 
-            @Override
-            public void onError(String message) {
-                if (isFinishing() || isDestroyed()) return;
-                startActivity(new Intent(SplashActivity.this, LoginActivity.class));
-                finish();
-            }
-        });
+                @Override
+                public void onError(String message) {
+                    startActivity(new Intent(SplashActivity.this, LoginActivity.class));
+                    finish();
+                }
+            });
+        }, 350);
     }
 }

@@ -92,7 +92,9 @@ public class MainActivity extends AppCompatActivity {
         TextView txtEmail = header.findViewById(R.id.txtNavEmail);
         TextView txtRole = header.findViewById(R.id.txtNavRole);
         txtEmail.setText(AuthSessionManager.getVerifiedEmail());
-        txtRole.setText((AuthSessionManager.isVerifiedOwner() ? txtRole.getContext().getString(R.string.java_super_admin_owner) : AuthSessionManager.getVerifiedRole().toUpperCase()));
+        txtRole.setText(AuthSessionManager.isVerifiedOwner()
+                ? "SUPER ADMIN / OWNER"
+                : AuthSessionManager.getVerifiedRole().toUpperCase());
 
         navView.setNavigationItemSelectedListener(item -> {
             drawerLayout.closeDrawer(GravityCompat.START);
@@ -133,7 +135,7 @@ public class MainActivity extends AppCompatActivity {
         if (AdminApp.getInstance() != null && AdminApp.getInstance().getNetworkMonitor() != null) {
             AdminApp.getInstance().getNetworkMonitor().observeOnline().observe(this, online -> {
                 boolean isOnline = Boolean.TRUE.equals(online);
-                txtOnlineBadge.setText((isOnline ? R.string.ui_online : R.string.java_offline));
+                txtOnlineBadge.setText(isOnline ? "● Online" : "● Offline");
                 txtOnlineBadge.setTextColor(ContextCompat.getColor(this, isOnline ? R.color.status_success : R.color.status_danger));
                 txtOnlineBadge.setBackgroundColor(ContextCompat.getColor(this, isOnline ? R.color.status_success_bg : R.color.status_danger_bg));
             });

@@ -40,15 +40,16 @@ public class TableAdapter extends RecyclerView.Adapter<TableAdapter.VH> {
         DiningTable t = items.get(position);
         h.txtLabel.setText(FormatUtils.safeText(t.label, t.tableCode));
         boolean occupied = t.isOccupied();
-        h.txtStatus.setText((occupied ? R.string.java_occupied : R.string.ui_free));
+        h.txtStatus.setText(occupied ? "OCCUPIED" : "FREE");
         h.txtStatus.setBackgroundColor(ContextCompat.getColor(h.itemView.getContext(),
                 occupied ? R.color.status_warning_bg : R.color.status_success_bg));
         h.txtStatus.setTextColor(ContextCompat.getColor(h.itemView.getContext(),
                 occupied ? R.color.status_warning : R.color.status_success));
         if (occupied) {
-            h.txtInfo.setText(h.txtInfo.getContext().getString(R.string.java_text, (t.activeOrderNumber.isEmpty() ? h.txtInfo.getContext().getString(R.string.java_active_order) : "#" + t.activeOrderNumber), (t.activeBillPkr > 0 ? "\n" + FormatUtils.formatPkr(t.activeBillPkr) : "")));
+            h.txtInfo.setText((t.activeOrderNumber.isEmpty() ? "Active order" : "#" + t.activeOrderNumber)
+                    + (t.activeBillPkr > 0 ? "\n" + FormatUtils.formatPkr(t.activeBillPkr) : ""));
         } else {
-            h.txtInfo.setText(h.txtInfo.getContext().getString(R.string.java_seats, t.seats, t.floorName));
+            h.txtInfo.setText(t.seats + " seats · " + t.floorName);
         }
         h.itemView.setOnClickListener(v -> listener.onClick(t));
     }

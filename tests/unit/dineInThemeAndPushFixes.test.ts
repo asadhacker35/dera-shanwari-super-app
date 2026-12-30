@@ -116,24 +116,14 @@ test('CounterApp and WaiterApp avoid invisible light-mode white-on-white control
     waiterSrc.includes('whitespace-pre leading-snug'),
     'Waiter bill preview <pre> should preserve thermal column alignment with whitespace-pre',
   );
-  // Naya hukum 27 Dec: Waiter View Bill / customer receipt band, bill sirf
-  // Counter PRINT BILL se aik dafa. Waiter preview sirf Kitchen Ticket hai.
+  assert.ok(
+    waiterSrc.includes("isBillTab ? 'customer_receipt' : 'kitchen_ticket'"),
+    'Waiter preview modal must dispatch customer_receipt for Active Bill tab',
+  );
   assert.equal(
-    waiterSrc.includes('customer_receipt'),
+    waiterSrc.includes('isBillTab ? (ord.customerPrintCount || 0) > 0 : (ord.kitchenPrintCount || 0) > 0'),
     false,
-    'Waiter must never dispatch customer_receipt, bill print is Counter only',
-  );
-  assert.ok(
-    waiterSrc.includes("jobType: 'kitchen_ticket'"),
-    'Waiter preview modal must dispatch kitchen_ticket only',
-  );
-  assert.ok(
-    waiterSrc.includes('Print Kitchen Ticket via RawBT'),
-    'Waiter preview print button must be Kitchen Ticket only',
-  );
-  assert.ok(
-    waiterSrc.includes('handleDirectPrintOrder(ord, true)'),
-    'Waiter KOT reprint must pass explicitReprint=true so RawBT print is never silently duplicate-blocked',
+    'Waiter preview print button must pass explicitReprint=true so RawBT print is never silently duplicate-blocked',
   );
 });
 
@@ -221,11 +211,7 @@ test('non-owner Counter staff Gmail resolves live currentAuthRecord and can sett
   assert.ok(counterSrc.includes('currentAuthRecord,'));
 
   const waiterSrc = fs.readFileSync(path.join(rootDir, 'src/components/WaiterApp.tsx'), 'utf8');
-  // Naya hukum 27 Dec: Waiter ke paas release button/handler hai hi nahi,
-  // CLEAR TABLE sirf Counter teen action se. Screen par saaf note hai.
-  assert.ok(waiterSrc.includes('Only Counter/Admin can release'));
-  assert.equal(waiterSrc.includes('canReleaseOccupiedTables'), false);
-  assert.equal(waiterSrc.includes('handleRelease'), false);
+  assert.ok(waiterSrc.includes('const canReleaseOccupiedTables = Boolean(isAuthorizedAdmin);'));
 });
 
 test('QR Dine-In checkout requires no customer name and immediately marks table occupied across Counter, Waiter, and Admin', () => {

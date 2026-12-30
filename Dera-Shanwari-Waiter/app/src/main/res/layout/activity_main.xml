@@ -28,7 +28,7 @@
                 android:layout_width="38dp"
                 android:layout_height="38dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/ui_menu"
+                android:contentDescription="Menu"
                 android:src="@drawable/ic_menu"
                 app:tint="@color/text_primary" />
 
@@ -38,7 +38,7 @@
                 android:layout_marginStart="4dp"
                 android:background="@color/brand_primary"
                 android:gravity="center"
-                android:text="@string/ui_wt"
+                android:text="WT"
                 android:textColor="@color/text_on_primary"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -67,7 +67,7 @@
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="@string/ui_waiter_floor_service"
+                    android:text="Waiter Floor Service"
                     android:textColor="@color/text_muted"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -82,7 +82,7 @@
                 android:paddingTop="3dp"
                 android:paddingEnd="8dp"
                 android:paddingBottom="3dp"
-                android:text="@string/ui_0_pending"
+                android:text="0 pending"
                 android:textColor="@color/status_ready"
                 android:textSize="10sp"
                 android:textStyle="bold"
@@ -97,7 +97,7 @@
                 android:paddingTop="4dp"
                 android:paddingEnd="8dp"
                 android:paddingBottom="4dp"
-                android:text="@string/ui_online"
+                android:text="● ONLINE"
                 android:textColor="@color/status_free"
                 android:textSize="10sp"
                 android:textStyle="bold" />
@@ -108,7 +108,7 @@
                 android:layout_height="36dp"
                 android:layout_marginStart="2dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/ui_sync_now"
+                android:contentDescription="Sync Now"
                 android:src="@drawable/ic_sync"
                 app:tint="@color/text_primary" />
         </LinearLayout>

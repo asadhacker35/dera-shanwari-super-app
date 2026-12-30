@@ -37,8 +37,8 @@ public class SyncRecordAdapter extends RecyclerView.Adapter<SyncRecordAdapter.VH
     public void onBindViewHolder(@NonNull VH h, int position) {
         SyncHistoryEntity item = items.get(position);
         Context ctx = h.itemView.getContext();
-        h.tvSummary.setText(FormatUtils.safeText(item.summary, h.tvSummary.getContext().getString(R.string.ui_sync_event)));
-        h.tvOutcome.setText(FormatUtils.safeText(item.outcome, h.tvOutcome.getContext().getString(R.string.java_info)));
+        h.tvSummary.setText(FormatUtils.safeText(item.summary, "Sync event"));
+        h.tvOutcome.setText(FormatUtils.safeText(item.outcome, "INFO"));
         h.tvDetails.setText(FormatUtils.safeText(item.details, ""));
         h.tvTime.setText(FormatUtils.formatTimestampMs(item.timestampMs));
 

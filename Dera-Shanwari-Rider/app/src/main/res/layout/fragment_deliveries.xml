@@ -27,28 +27,28 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:checked="true"
-                android:text="@string/ui_all_active" />
+                android:text="All Active" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipNewAssigned"
                 style="@style/Widget.MaterialComponents.Chip.Choice"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="@string/nav_new_assigned" />
+                android:text="New Assigned" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipAccepted"
                 style="@style/Widget.MaterialComponents.Chip.Choice"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="@string/ui_accepted" />
+                android:text="Accepted" />
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chipOnWay"
                 style="@style/Widget.MaterialComponents.Chip.Choice"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="@string/ui_on_the_way" />
+                android:text="On The Way" />
         </com.google.android.material.chip.ChipGroup>
     </HorizontalScrollView>
 

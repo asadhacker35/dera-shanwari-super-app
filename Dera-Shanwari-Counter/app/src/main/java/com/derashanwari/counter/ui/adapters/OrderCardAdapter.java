@@ -54,7 +54,7 @@ public class OrderCardAdapter extends RecyclerView.Adapter<OrderCardAdapter.VH> 
                 ? (o.tableLabel + " • " + o.orderNumber)
                 : o.orderNumber;
         holder.tvNumber.setText(header);
-        holder.tvStatus.setText(FormatUtils.humanizeStatus(holder.tvStatus.getContext(), o.status));
+        holder.tvStatus.setText(FormatUtils.humanizeStatus(o.status));
 
         String meta = (o.orderType != null ? o.orderType.toUpperCase(Locale.US) : "ORDER")
                 + " • " + (o.customerName != null && !o.customerName.isEmpty() ? o.customerName : "Walk-in")
@@ -65,12 +65,12 @@ public class OrderCardAdapter extends RecyclerView.Adapter<OrderCardAdapter.VH> 
         holder.tvMeta.setText(meta);
         holder.tvItemsPreview.setText(buildItemsSummary(o.itemsJson));
         holder.tvTotal.setText(FormatUtils.formatPkr(o.totalPkr));
-        holder.tvSync.setText(FormatUtils.humanizeSyncState(holder.tvSync.getContext(), o.syncState));
+        holder.tvSync.setText(FormatUtils.humanizeSyncState(o.syncState));
 
         String nextStatus = resolveQuickNextStatus(o.status);
         if (nextStatus != null) {
             holder.btnQuickAction.setVisibility(View.VISIBLE);
-            holder.btnQuickAction.setText(holder.btnQuickAction.getContext().getString(R.string.java_mark, FormatUtils.humanizeStatus(holder.btnQuickAction.getContext(), nextStatus)));
+            holder.btnQuickAction.setText("Mark " + FormatUtils.humanizeStatus(nextStatus));
             holder.btnQuickAction.setOnClickListener(v -> {
                 if (listener != null) listener.onQuickAdvanceClicked(o, nextStatus);
             });

@@ -58,67 +58,6 @@ export function hasCachedCounterAccess(adminProfile: AdminUser | null | undefine
   return false;
 }
 
-export interface OfflineTableAddItemLine {
-  itemId: string;
-  variantId?: string;
-  variantLabel?: string;
-  quantity: number;
-  /** Menu snapshot sirf Counter dikhawa aur Admin record ke liye hai.
-   *  Sync par server catalog se asal price dobara lagegi. */
-  name: string;
-  unitPricePkr: number;
-}
-
-export interface OfflineTableAddItemsPayload {
-  orderId: string;
-  tableId: string;
-  tableLabel?: string;
-  items: OfflineTableAddItemLine[];
-  staffName?: string;
-  createdAt: string;
-}
-
-/**
- * Offline ADD ITEM ki queue op. Unique ID aur idempotencyKey aik hi hai,
- * retry par wahi key server ko jayegi taake item do dafa na lage.
- */
-export function createTableAddItemsOp(params: {
-  orderId: string;
-  tableId: string;
-  tableLabel?: string;
-  items: OfflineTableAddItemLine[];
-  idempotencyKey: string;
-  ownerUid?: string;
-  staffName?: string;
-  createdAt?: string;
-}): Omit<OfflineQueuedOp, 'attempts'> {
-  const createdAt = params.createdAt || new Date().toISOString();
-  return {
-    id: `table_add_items_${params.idempotencyKey}`,
-    idempotencyKey: params.idempotencyKey,
-    collectionName: 'orders',
-    docId: params.orderId,
-    action: 'table_add_items',
-    payload: {
-      orderId: params.orderId,
-      tableId: params.tableId,
-      tableLabel: params.tableLabel,
-      items: params.items,
-      staffName: params.staffName,
-      createdAt,
-    } as unknown as Record<string, unknown>,
-    createdAt,
-    ownerUid: params.ownerUid,
-    staffName: params.staffName,
-    status: 'pending',
-  };
-}
-
-function orderRevisionOf(rec: {orderRevision?: unknown; revision?: unknown} | undefined): number {
-  const rev = Number(rec?.orderRevision ?? rec?.revision ?? 0);
-  return Number.isFinite(rev) ? rev : 0;
-}
-
 function compareOpsAsc(a: OfflineQueuedOp, b: OfflineQueuedOp): number {
   const tA = Date.parse(a.createdAt || '') || 0;
   const tB = Date.parse(b.createdAt || '') || 0;
@@ -176,60 +115,12 @@ export function mergePendingOfflineOpsIntoOrders(
       }
       continue;
     }
-    if (op.action === 'table_add_items' && op.payload) {
-      const p = op.payload as unknown as OfflineTableAddItemsPayload;
-      const existing = byId.get(op.docId);
-      if (existing && Array.isArray(p.items)) {
-        const batchId = op.idempotencyKey;
-        const alreadyApplied = (existing.items || []).some((line) => line.batchId === batchId);
-        if (!alreadyApplied) {
-          const addedLines = p.items.map((line, idx) => ({
-            lineId: `${batchId}_${idx}`,
-            itemId: line.itemId,
-            name: line.variantLabel ? `${line.name} (${line.variantLabel})` : line.name,
-            unitPricePkr: Math.max(0, Math.round(line.unitPricePkr || 0)),
-            quantity: Math.max(1, Math.floor(line.quantity || 1)),
-            lineTotalPkr:
-              Math.max(0, Math.round(line.unitPricePkr || 0)) *
-              Math.max(1, Math.floor(line.quantity || 1)),
-            addedAt: p.createdAt || op.createdAt,
-            source: 'counter_app' as const,
-            batchId,
-          }));
-          const addedTotal = addedLines.reduce((sum, line) => sum + line.lineTotalPkr, 0);
-          byId.set(op.docId, {
-            ...existing,
-            items: [...(existing.items || []), ...addedLines],
-            subtotalPkr: (existing.subtotalPkr || 0) + addedTotal,
-            totalPkr: (existing.totalPkr || 0) + addedTotal,
-            remainingBalancePkr: (existing.remainingBalancePkr || 0) + addedTotal,
-            orderRevision: orderRevisionOf(existing) + 1,
-            updatedAt: p.createdAt || op.createdAt,
-            pendingSync: true,
-          });
-        } else {
-          byId.set(op.docId, {...existing, pendingSync: true});
-        }
-      }
-      continue;
-    }
     if (!op.payload || (op.action !== 'set' && op.action !== 'update')) continue;
     const existing = byId.get(op.docId);
     if (existing) {
-      // Purana offline payload nayi haalat ko nahi harayega: revision peeche
-      // ho, ya revision barabar aur waqt peeche ho, to local nayi haalat rahegi.
-      const payloadRec = op.payload as Partial<OrderRecord>;
-      const existingRev = orderRevisionOf(existing);
-      const payloadRev = orderRevisionOf(payloadRec);
-      const existingTs = Date.parse(existing.updatedAt || '') || 0;
-      const payloadTs = Date.parse(String(payloadRec.updatedAt || op.createdAt || '')) || 0;
-      if (payloadRev < existingRev || (payloadRev === existingRev && payloadTs < existingTs)) {
-        byId.set(op.docId, {...existing, pendingSync: true});
-        continue;
-      }
       byId.set(op.docId, {
         ...existing,
-        ...payloadRec,
+        ...(op.payload as Partial<OrderRecord>),
         id: op.docId,
         firestoreDocId: op.docId,
         pendingSync: true,
@@ -303,16 +194,9 @@ export function mergePendingOfflineOpsIntoTables(
     if (!op.payload || (op.action !== 'set' && op.action !== 'update')) continue;
     const existing = byId.get(op.docId);
     if (existing) {
-      const payloadRec = op.payload as Partial<DiningTable>;
-      const existingTs = Date.parse(existing.updatedAt || '') || 0;
-      const payloadTs = Date.parse(String(payloadRec.updatedAt || op.createdAt || '')) || 0;
-      if (payloadTs < existingTs) {
-        byId.set(op.docId, {...existing, pendingSync: true} as DiningTable);
-        continue;
-      }
       byId.set(op.docId, {
         ...existing,
-        ...payloadRec,
+        ...(op.payload as Partial<DiningTable>),
         id: op.docId,
         pendingSync: true,
       } as DiningTable);

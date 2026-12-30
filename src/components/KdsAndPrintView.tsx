@@ -167,13 +167,6 @@ export const KdsAndPrintView: React.FC = () => {
   };
 
   const retryPrintJob = async (job: PrintJob) => {
-    // Print aik dafa hukum: printed/sent job dobara nahi chalega, warna
-    // customer bill claim guard bypass karke duplicate nikal sakta hai.
-    // Retry sirf failed ya queued (kagaz na nikla) job ke liye hai.
-    if (job.status !== 'failed' && job.status !== 'queued') {
-      pushToast('info', `${job.orderNumber} already printed. Retry is only for failed print jobs.`);
-      return;
-    }
     const idToken = await auth.currentUser?.getIdToken().catch(() => undefined);
     if (connectionMode !== 'browser') {
       const dispatchRes = await dispatchRawBtTextPrint({
@@ -688,18 +681,14 @@ export const KdsAndPrintView: React.FC = () => {
                       {formatKarachiTime(job.createdAt)}
                     </td>
                     <td className="py-2 px-3 text-right">
-                      {job.status === 'failed' || job.status === 'queued' ? (
-                        <button
-                          type="button"
-                          onClick={() => retryPrintJob(job)}
-                          className="h-7 px-2.5 rounded-lg bg-[#F8FAFC] dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 hover:bg-slate-100 text-[#2563EB] dark:text-blue-300 font-semibold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <RefreshCw className="w-3 h-3" />
-                          <span>Retry</span>
-                        </button>
-                      ) : (
-                        <span className="text-[var(--ds-text-muted)]">Printed</span>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => retryPrintJob(job)}
+                        className="h-7 px-2.5 rounded-lg bg-[#F8FAFC] dark:bg-slate-800 border border-[#E5E7EB] dark:border-slate-700 hover:bg-slate-100 text-[#2563EB] dark:text-blue-300 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>Retry</span>
+                      </button>
                     </td>
                   </tr>
                 ))}

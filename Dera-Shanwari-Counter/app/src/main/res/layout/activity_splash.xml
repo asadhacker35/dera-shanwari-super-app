@@ -28,14 +28,14 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
         android:gravity="center"
-        android:text="@string/ui_loading_local_pos_cache"
-        android:textColor="#FFE8D6"
+        android:text="Loading local POS cache..."
+        android:textColor="#BBF7D0"
         android:textSize="13sp" />
 
     <ProgressBar
         android:layout_width="32dp"
         android:layout_height="32dp"
         android:layout_marginTop="20dp"
-        android:indeterminateTint="#FFFFFF" />
+        android:indeterminateTint="#F59E0B" />
 
 </LinearLayout>

@@ -26,7 +26,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="@string/ui_appearance_alerts"
+                    android:text="Appearance &amp; Alerts"
                     android:textColor="@color/text_primary"
                     android:textSize="16sp"
                     android:textStyle="bold" />
@@ -43,21 +43,21 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="@string/ui_system" />
+                        android:text="System" />
 
                     <RadioButton
                         android:id="@+id/rbThemeLight"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="@string/ui_light" />
+                        android:text="Light" />
 
                     <RadioButton
                         android:id="@+id/rbThemeDark"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="@string/ui_dark" />
+                        android:text="Dark" />
                 </RadioGroup>
 
                 <com.google.android.material.switchmaterial.SwitchMaterial
@@ -65,14 +65,14 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="@string/ui_enable_delivery_push_notifications"
+                    android:text="Enable Delivery Push Notifications"
                     android:textColor="@color/text_primary" />
 
                 <com.google.android.material.switchmaterial.SwitchMaterial
                     android:id="@+id/switchAlertSound"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="@string/ui_play_sound_on_new_delivery_alert"
+                    android:text="Play Sound on New Delivery Alert"
                     android:textColor="@color/text_primary" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
@@ -93,7 +93,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="@string/ui_offline_queue_synchronization"
+                    android:text="Offline Queue &amp; Synchronization"
                     android:textColor="@color/text_primary"
                     android:textSize="16sp"
                     android:textStyle="bold" />
@@ -129,14 +129,14 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="6dp"
                         android:layout_weight="1"
-                        android:text="@string/ui_server_check" />
+                        android:text="Server Check" />
                 </LinearLayout>
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"
-                    android:text="@string/ui_recent_sync_activity"
+                    android:text="Recent Sync Activity"
                     android:textColor="@color/text_primary"
                     android:textSize="14sp"
                     android:textStyle="bold" />

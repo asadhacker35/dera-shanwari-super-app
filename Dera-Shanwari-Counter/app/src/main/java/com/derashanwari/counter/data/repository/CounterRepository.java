@@ -352,7 +352,7 @@ public class CounterRepository {
                 if (networkMonitor.isOnline()) {
                     SyncScheduler.enqueueImmediateSync(appContext);
                 }
-                postOrderCallback(callback, true, order, "Order marked " + FormatUtils.humanizeStatus(appContext, order.status) + ".");
+                postOrderCallback(callback, true, order, "Order marked " + FormatUtils.humanizeStatus(order.status) + ".");
             } catch (Exception e) {
                 postOrderCallback(callback, false, null, "Status update failed: " + e.getMessage());
             }

@@ -55,11 +55,11 @@ public class InventoryFragment extends Fragment implements MainActivity.Refresha
         txtBanner = v.findViewById(R.id.txtListBanner);
         edtSearch = v.findViewById(R.id.edtSearch);
         edtSearch.setVisibility(View.VISIBLE);
-        edtSearch.setHint(R.string.dlg_search_inventory);
+        edtSearch.setHint("Search inventory items or category...");
 
         FloatingActionButton fab = v.findViewById(R.id.fabAdd);
         fab.setVisibility(View.VISIBLE);
-        fab.setContentDescription(getString(R.string.dlg_add_inventory_item));
+        fab.setContentDescription("Add inventory item");
         fab.setOnClickListener(view -> openInventoryEditor(null));
 
         RecyclerView rv = v.findViewById(R.id.recyclerList);
@@ -111,7 +111,7 @@ public class InventoryFragment extends Fragment implements MainActivity.Refresha
                 if (!isAdded()) return;
                 swipe.setRefreshing(false);
                 txtEmpty.setVisibility(View.VISIBLE);
-                txtEmpty.setText(FormatUtils.safeText(message, txtEmpty.getContext().getString(R.string.java_unable_to_load_inventory)));
+                txtEmpty.setText(FormatUtils.safeText(message, "Unable to load inventory."));
                 Toast.makeText(requireContext(), message, Toast.LENGTH_SHORT).show();
             }
         });
@@ -144,7 +144,7 @@ public class InventoryFragment extends Fragment implements MainActivity.Refresha
 
         if (lowCount > 0) {
             txtBanner.setVisibility(View.VISIBLE);
-            txtBanner.setText(txtBanner.getContext().getString(R.string.java_at_or_below_minimum_stock_threshold, lowCount, txtBanner.getContext().getString((lowCount == 1 ? R.string.java_item_is : R.string.java_items_are))));
+            txtBanner.setText(lowCount + (lowCount == 1 ? " item is" : " items are") + " at or below minimum stock threshold.");
         } else {
             txtBanner.setVisibility(View.GONE);
         }
@@ -152,7 +152,7 @@ public class InventoryFragment extends Fragment implements MainActivity.Refresha
         adapter.submitList(rows);
         if (rows.isEmpty()) {
             txtEmpty.setVisibility(View.VISIBLE);
-            txtEmpty.setText((q.isEmpty() ? txtEmpty.getContext().getString(R.string.java_no_inventory_items_found_tap_to_add_stock) : txtEmpty.getContext().getString(R.string.java_no_items_match, q)));
+            txtEmpty.setText(q.isEmpty() ? "No inventory items found. Tap + to add stock." : "No items match \"" + q + "\".");
         } else {
             txtEmpty.setVisibility(View.GONE);
         }
@@ -185,16 +185,16 @@ public class InventoryFragment extends Fragment implements MainActivity.Refresha
         form.addView(edtCost);
 
         AlertDialog dialog = new AlertDialog.Builder(requireContext())
-                .setTitle(isNew ? R.string.dlg_add_inventory_item_title : R.string.dlg_update_stock)
+                .setTitle(isNew ? "Add Inventory Item" : "Update Stock")
                 .setView(scroll)
-                .setNegativeButton(R.string.dlg_cancel, null)
-                .setPositiveButton(R.string.dlg_save, null)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save", null)
                 .create();
 
         dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(btn -> {
             String name = edtName.getText().toString().trim();
             if (name.isEmpty()) {
-                edtName.setError(getString(R.string.dlg_name_required));
+                edtName.setError("Name is required");
                 return;
             }
             double stock = parseDoubleOrDefault(edtStock.getText().toString(), 0);
@@ -215,7 +215,7 @@ public class InventoryFragment extends Fragment implements MainActivity.Refresha
                 public void onSuccess() {
                     if (!isAdded()) return;
                     dialog.dismiss();
-                    Toast.makeText(requireContext(), R.string.java_inventory_saved, Toast.LENGTH_SHORT).show();
+                    Toast.makeText(requireContext(), "Inventory saved.", Toast.LENGTH_SHORT).show();
                     loadInventory();
                 }
 

@@ -1,5 +1,4 @@
 import type {CashHandoverStatus, OrderRecord, RiderAssignment} from '../types';
-import {riderCodDuePkr} from './riderNextStep';
 
 export type RiderActionStatus =
   | 'arrived_restaurant'
@@ -18,17 +17,22 @@ export function isRiderAssignmentOnlinePaid(
   assignment: Pick<RiderAssignment, 'paymentStatus' | 'paymentMethod' | 'totalPkr'>,
 ): boolean {
   const payStatus = String(assignment.paymentStatus || '').trim().toLowerCase();
-  const total = Math.max(0, Math.round(Number(assignment.totalPkr || 0)));
   if (payStatus === 'paid') return true;
-  if (total <= 0) return true;
+  const rawMethod = String(assignment.paymentMethod || '').trim().toLowerCase();
+  const isExplicitCod = rawMethod.includes('cash') || rawMethod === 'cod';
+  if (
+    typeof assignment.totalPkr === 'number' &&
+    Number.isFinite(assignment.totalPkr) &&
+    assignment.totalPkr <= 0 &&
+    !isExplicitCod
+  ) {
+    return true;
+  }
   return false;
 }
 
 export function getRiderPaymentDisplay(
-  assignment: Pick<
-    RiderAssignment,
-    'paymentStatus' | 'paymentMethod' | 'totalPkr' | 'codDuePkr' | 'remainingBalancePkr' | 'paidPkr'
-  >,
+  assignment: Pick<RiderAssignment, 'paymentStatus' | 'paymentMethod' | 'totalPkr'>,
 ): {
   isOnlinePaid: boolean;
   isCod: boolean;
@@ -37,6 +41,7 @@ export function getRiderPaymentDisplay(
   riderInstruction: string;
 } {
   const isOnlinePaid = isRiderAssignmentOnlinePaid(assignment);
+  const total = Math.max(0, Math.round(Number(assignment.totalPkr || 0)));
   const rawMethod = String(assignment.paymentMethod || '').trim();
   const methodLabel =
     rawMethod || (isOnlinePaid ? 'Online Paid' : 'Cash on Delivery');
@@ -51,17 +56,12 @@ export function getRiderPaymentDisplay(
     };
   }
 
-  // Baqi COD sirf baqi paisa hai, total sale rider se nahi mangni.
-  const codDue = riderCodDuePkr(assignment);
   return {
     isOnlinePaid: false,
-    isCod: codDue > 0,
-    codAmountPkr: codDue,
+    isCod: true,
+    codAmountPkr: total,
     methodLabel,
-    riderInstruction:
-      codDue > 0
-        ? `Collect Rs ${codDue.toLocaleString('en-PK')} cash (COD) from customer and submit at Counter.`
-        : 'No cash to collect. Deliver order only.',
+    riderInstruction: `Collect Rs ${total.toLocaleString('en-PK')} cash (COD) from customer and submit at Counter.`,
   };
 }
 
@@ -84,15 +84,7 @@ export function getRiderPaymentDisplay(
 export function buildRiderTransitionPatches(params: {
   assignment: Pick<
     RiderAssignment,
-    | 'id'
-    | 'orderId'
-    | 'orderNumber'
-    | 'paymentStatus'
-    | 'paymentMethod'
-    | 'totalPkr'
-    | 'codDuePkr'
-    | 'remainingBalancePkr'
-    | 'paidPkr'
+    'id' | 'orderId' | 'orderNumber' | 'paymentStatus' | 'paymentMethod' | 'totalPkr'
   >;
   nextStatus: RiderActionStatus;
   nowIso: string;

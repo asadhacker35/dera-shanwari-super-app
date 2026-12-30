@@ -68,15 +68,8 @@ public class PrintQueueFragment extends Fragment {
         rv.setAdapter(adapter);
 
         repository.observePrintJobs().observe(getViewLifecycleOwner(), jobs -> {
-            // Purani table_bill job list mein bhi nahi dikhegi, View Bill Waiter par band hai.
-            java.util.List<PrintJobEntity> kitchenOnly = new java.util.ArrayList<>();
-            if (jobs != null) {
-                for (PrintJobEntity job : jobs) {
-                    if (EscPosFormatter.isKitchenDocument(job.documentType)) kitchenOnly.add(job);
-                }
-            }
-            adapter.submitList(kitchenOnly);
-            tvEmpty.setVisibility(kitchenOnly.isEmpty() ? View.VISIBLE : View.GONE);
+            adapter.submitList(jobs);
+            tvEmpty.setVisibility((jobs == null || jobs.isEmpty()) ? View.VISIBLE : View.GONE);
         });
     }
 
@@ -88,8 +81,11 @@ public class PrintQueueFragment extends Fragment {
 
     private void refreshPrinterDiagnostics() {
         boolean installed = printerManager.isRawBtInstalled();
-        tvRawBtStatus.setText((installed ? R.string.java_rawbt_installed_ready_for_100_offline_printing : R.string.java_rawbt_not_installed_ru_a402d_rawbtprinter_orders_remain));
-        tvBluetoothStatus.setText(tvBluetoothStatus.getContext().getString(R.string.java_width, printerManager.getBluetoothStatusLabel(), repository.getPrefs().getPaperWidth()));
+        tvRawBtStatus.setText(installed
+                ? "RawBT Installed (Ready for 100% Offline Printing)"
+                : "RawBT Not Installed (ru.a402d.rawbtprinter) — Orders remain safe locally");
+        tvBluetoothStatus.setText(printerManager.getBluetoothStatusLabel()
+                + " • Width: " + repository.getPrefs().getPaperWidth());
     }
 
     private void runTestPrint() {
@@ -111,19 +107,15 @@ public class PrintQueueFragment extends Fragment {
     }
 
     private void showTicketPreview(PrintJobEntity job) {
-        if (!EscPosFormatter.isKitchenDocument(job.documentType)) {
-            Toast.makeText(requireContext(), R.string.java_print_bill_view_bill_is_counter_admin_only, Toast.LENGTH_LONG).show();
-            return;
-        }
         TextView tv = new TextView(requireContext());
         tv.setTypeface(Typeface.MONOSPACE);
         tv.setTextSize(12f);
         tv.setPadding(32, 24, 32, 24);
-        tv.setText((job.plainText == null ? tv.getContext().getString(R.string.java_empty_ticket) : job.plainText));
+        tv.setText(job.plainText == null ? "(Empty ticket)" : job.plainText);
         new AlertDialog.Builder(requireContext())
-                .setTitle(getString(R.string.dlg_ticket_preview, job.paperWidth))
+                .setTitle("Ticket Preview (" + job.paperWidth + ")")
                 .setView(tv)
-                .setPositiveButton(R.string.dlg_close, null)
+                .setPositiveButton("Close", null)
                 .show();
     }
 }

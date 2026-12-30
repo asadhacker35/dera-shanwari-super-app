@@ -40,7 +40,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
                 android:gravity="center"
-                android:text="@string/ui_authorized_counter_portal"
+                android:text="Authorized Counter, Cashier, Manager &amp; Owner Staff Portal.\nWorks offline after first sync."
                 android:textColor="@color/text_secondary"
                 android:textSize="13sp" />
 
@@ -77,7 +77,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
                 android:gravity="center"
-                android:text="@string/ui_counter_staff_accounts_are_verified_against_dera"
+                android:text="Counter staff accounts are verified against Dera Shanwari authorized staff roles. Unauthorized or revoked accounts are blocked automatically."
                 android:textColor="@color/text_muted"
                 android:textSize="11sp" />
 

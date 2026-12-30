@@ -1,4 +1,4 @@
-name: Deploy GitHub Pages (Optional Separate Target)
+name: Deploy GitHub Pages
 
 on:
   workflow_dispatch:
@@ -18,13 +18,12 @@ concurrency:
 
 jobs:
   build-and-deploy-pages:
-    name: Build & Deploy Optional GitHub Pages Mirror
+    name: Build & Deploy GitHub Pages
     runs-on: ubuntu-latest
-    # Disabled by default so Firebase Hosting remains the single primary production target.
-    # Set repository variable ENABLE_GITHUB_PAGES=true to enable automatic GitHub Pages deploys.
+    # Runs automatically after CI passes on main (set ENABLE_GITHUB_PAGES=false to disable).
     if: >
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && vars.ENABLE_GITHUB_PAGES == 'true')
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && vars.ENABLE_GITHUB_PAGES != 'false')
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -53,7 +52,7 @@ jobs:
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
           VITE_ENABLE_DEMO: "false"
-          CUSTOM_DOMAIN: ${{ vars.CUSTOM_DOMAIN }}
+          CUSTOM_DOMAIN: ${{ vars.CUSTOM_DOMAIN || 'derashanwariss.cc.cd' }}
         run: |
           npm run build
           cp dist/index.html dist/404.html

@@ -183,21 +183,8 @@ export function mergeOrdersMonotonic(
       byId.set(inc.id, stripSensitiveCacheFields(inc));
       continue;
     }
-    // Asal field orderRevision hai, purana revision sirf fallback hai.
-    // Pehle sirf revision parha jata tha, is liye hifazat 0 banam 0 reh kar
-    // faisla ghari par hota tha aur purana order naye ko hara sakta tha.
-    const prevRev =
-      typeof prev.orderRevision === 'number'
-        ? prev.orderRevision
-        : typeof prev.revision === 'number'
-          ? prev.revision
-          : 0;
-    const incRev =
-      typeof inc.orderRevision === 'number'
-        ? inc.orderRevision
-        : typeof inc.revision === 'number'
-          ? inc.revision
-          : 0;
+    const prevRev = typeof prev.revision === 'number' ? prev.revision : 0;
+    const incRev = typeof inc.revision === 'number' ? inc.revision : 0;
     if (incRev > prevRev) {
       byId.set(inc.id, stripSensitiveCacheFields(inc));
       continue;

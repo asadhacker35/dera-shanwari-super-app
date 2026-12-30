@@ -35,9 +35,6 @@ public class WaiterAuthManager {
     public interface AuthCallback {
         void onSuccess(WaiterSessionEntity session);
         void onError(String message);
-        default void onPendingApproval(String message) {
-            onError(message);
-        }
     }
 
     private final WaiterDao dao;
@@ -110,10 +107,7 @@ public class WaiterAuthManager {
         String primaryRole = "";
         StringBuilder rolesCsv = new StringBuilder();
         boolean approvedInWaiters = false;
-        String staffStatus = null;
-        String waiterStatus = null;
-        boolean staffDocExists = false;
-        boolean waiterDocExists = false;
+        boolean canPrintBills = false;
         boolean canRemoveSynced = false;
         String displayName = fallbackName;
         String phone = "";
@@ -125,13 +119,8 @@ public class WaiterAuthManager {
                         12, TimeUnit.SECONDS
                 );
                 if (staffDoc != null && staffDoc.exists()) {
-                    staffDocExists = true;
-                    staffStatus = staffDoc.getString("status");
                     Boolean activeField = staffDoc.getBoolean("active");
-                    active = (activeField == null || activeField)
-                            && !"pending".equalsIgnoreCase(staffStatus)
-                            && !"suspended".equalsIgnoreCase(staffStatus)
-                            && !"revoked".equalsIgnoreCase(staffStatus);
+                    active = activeField == null || activeField;
                     String role = staffDoc.getString("role");
                     if (role != null) primaryRole = role.trim().toLowerCase(Locale.US);
                     Object rolesObj = staffDoc.get("roles");
@@ -147,8 +136,11 @@ public class WaiterAuthManager {
                     if (n != null && !n.trim().isEmpty()) displayName = n.trim();
                     String p = staffDoc.getString("phone");
                     if (p != null) phone = p.trim();
-                    // Zahid hukum 29 Dec: canPrintBills flag Waiter app mein parha hi nahi jata,
-                    // Print Bill sirf Counter/Admin ka hai, flag true ho tab bhi nahi khulega.
+                    Boolean billPerm = staffDoc.getBoolean("canPrintBills");
+                    canPrintBills = Boolean.TRUE.equals(billPerm)
+                            || "owner".equals(primaryRole)
+                            || "admin".equals(primaryRole)
+                            || "manager".equals(primaryRole);
                     Boolean removePerm = staffDoc.getBoolean("canRemoveSyncedItems");
                     canRemoveSynced = Boolean.TRUE.equals(removePerm)
                             || "owner".equals(primaryRole)
@@ -160,9 +152,7 @@ public class WaiterAuthManager {
                         12, TimeUnit.SECONDS
                 );
                 if (waiterDoc != null && waiterDoc.exists()) {
-                    waiterDocExists = true;
                     String status = waiterDoc.getString("status");
-                    waiterStatus = status;
                     if ("approved".equalsIgnoreCase(status)) {
                         approvedInWaiters = true;
                         active = true;
@@ -171,8 +161,7 @@ public class WaiterAuthManager {
                         if (wn != null && !wn.trim().isEmpty()) displayName = wn.trim();
                         String wp = waiterDoc.getString("phone");
                         if (wp != null && !wp.trim().isEmpty()) phone = wp.trim();
-                    } else if ("revoked".equalsIgnoreCase(status) || "disabled".equalsIgnoreCase(status)
-                            || "suspended".equalsIgnoreCase(status)) {
+                    } else if ("revoked".equalsIgnoreCase(status) || "disabled".equalsIgnoreCase(status)) {
                         active = false;
                         approvedInWaiters = false;
                     }
@@ -191,38 +180,14 @@ public class WaiterAuthManager {
             }
         }
 
-        if ("suspended".equalsIgnoreCase(staffStatus) || "revoked".equalsIgnoreCase(staffStatus)) {
-            active = false;
-            approvedInWaiters = false;
-        }
         boolean allowed = WaiterPermissions.hasWaiterPortalAccess(
                 email, active, primaryRole, rolesCsv.toString(), approvedInWaiters
         );
 
         if (!allowed) {
             dao.clearSession();
-            boolean rejected = "suspended".equalsIgnoreCase(staffStatus)
-                    || "revoked".equalsIgnoreCase(staffStatus)
-                    || "revoked".equalsIgnoreCase(waiterStatus)
-                    || "disabled".equalsIgnoreCase(waiterStatus)
-                    || "suspended".equalsIgnoreCase(waiterStatus);
-            if (rejected) {
-                firebaseAuth.signOut();
-                postError(callback, StaffApprovalRequest.rejectedMessage());
-                return;
-            }
-            // Naya profile pending mein Admin ke paas, pending page hi rahega.
-            if (!waiterDocExists) {
-                createPendingWaiterDocBlocking(user, email, fallbackName);
-            }
-            String state = StaffApprovalRequest.ensurePendingBlocking(firestore, user);
-            if ("rejected".equals(state)) {
-                firebaseAuth.signOut();
-                postError(callback, StaffApprovalRequest.rejectedMessage());
-                return;
-            }
-            requestAdminPush();
-            mainHandler.post(() -> callback.onPendingApproval(StaffApprovalRequest.pendingMessage()));
+            firebaseAuth.signOut();
+            postError(callback, "Access denied. This account (" + email + ") is not authorized for the Dera Shanwari Waiter App.");
             return;
         }
 
@@ -236,38 +201,12 @@ public class WaiterAuthManager {
         session.primaryRole = primaryRole.isEmpty() ? (WaiterPermissions.isPrimaryOwner(email) ? "owner" : "waiter") : primaryRole;
         session.rolesCsv = rolesCsv.toString();
         session.active = true;
+        session.canPrintBills = canPrintBills || WaiterPermissions.isPrimaryOwner(email);
         session.canRemoveSyncedItems = canRemoveSynced || WaiterPermissions.isPrimaryOwner(email);
         session.lastVerifiedAtMs = now;
         session.updatedAtMs = now;
         dao.upsertSession(session);
         postSuccess(callback, session);
-    }
-
-    private void createPendingWaiterDocBlocking(FirebaseUser user, String email, String name) {
-        try {
-            java.util.Map<String, Object> data = new java.util.HashMap<>();
-            data.put("uid", user.getUid());
-            data.put("name", name);
-            data.put("email", email);
-            data.put("phone", "");
-            data.put("status", "pending");
-            data.put("isOnline", false);
-            data.put("createdAt", new java.text.SimpleDateFormat(
-                    "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).format(new java.util.Date()));
-            Tasks.await(firestore.collection("waiters").document(user.getUid()).set(data),
-                    8, TimeUnit.SECONDS);
-        } catch (Exception ignored) {
-        }
-    }
-
-    private void requestAdminPush() {
-        try {
-            org.json.JSONObject body = new org.json.JSONObject();
-            body.put("portal", "waiter");
-            new com.derashanwari.waiter.network.ApiClient()
-                    .post("/api/notifications/staff-approval-request", body);
-        } catch (Exception ignored) {
-        }
     }
 
     public void signOut(Runnable onComplete) {

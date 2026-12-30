@@ -24,7 +24,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="@string/ui_order_1024"
+                android:text="Order #1024"
                 android:textColor="@color/text_primary"
                 android:textSize="16sp"
                 android:textStyle="bold" />
@@ -50,7 +50,7 @@
                 android:background="@drawable/bg_pill"
                 android:paddingHorizontal="10dp"
                 android:paddingVertical="4dp"
-                android:text="@string/ui_assigned"
+                android:text="Assigned"
                 android:textColor="@color/brand_emerald_dark"
                 android:textSize="11sp"
                 android:textStyle="bold" />
@@ -109,7 +109,7 @@
                 android:insetBottom="0dp"
                 android:minHeight="38dp"
                 android:paddingHorizontal="14dp"
-                android:text="@string/ui_accept"
+                android:text="Accept"
                 android:textSize="12sp" />
         </LinearLayout>
     </LinearLayout>

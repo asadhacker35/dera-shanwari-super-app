@@ -17,7 +17,7 @@
             android:layout_height="wrap_content"
             app:contentPadding="16dp">
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
-                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/ui_admin_profile" android:textColor="@color/ds_text" android:textSize="15sp" android:textStyle="bold" />
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Admin Profile" android:textColor="@color/ds_text" android:textSize="15sp" android:textStyle="bold" />
                 <TextView android:id="@+id/txtSettingsEmail" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:textColor="@color/ds_text" android:textSize="14sp" />
                 <TextView android:id="@+id/txtSettingsRole" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:textColor="@color/brand_gold" android:textSize="12sp" android:textStyle="bold" />
             </LinearLayout>
@@ -30,11 +30,11 @@
             android:layout_marginTop="@dimen/ds_gap"
             app:contentPadding="16dp">
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
-                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/ui_appearance" android:textColor="@color/ds_text" android:textSize="15sp" android:textStyle="bold" />
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Appearance" android:textColor="@color/ds_text" android:textSize="15sp" android:textStyle="bold" />
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:orientation="horizontal">
-                    <com.google.android.material.button.MaterialButton android:id="@+id/btnThemeLight" style="@style/Widget.MaterialComponents.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:text="@string/ui_light" android:textAllCaps="false" />
-                    <com.google.android.material.button.MaterialButton android:id="@+id/btnThemeDark" style="@style/Widget.MaterialComponents.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginHorizontal="6dp" android:layout_weight="1" android:text="@string/ui_dark" android:textAllCaps="false" />
-                    <com.google.android.material.button.MaterialButton android:id="@+id/btnThemeSystem" style="@style/Widget.MaterialComponents.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:text="@string/ui_system" android:textAllCaps="false" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btnThemeLight" style="@style/Widget.MaterialComponents.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:text="Light" android:textAllCaps="false" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btnThemeDark" style="@style/Widget.MaterialComponents.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginHorizontal="6dp" android:layout_weight="1" android:text="Dark" android:textAllCaps="false" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btnThemeSystem" style="@style/Widget.MaterialComponents.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:text="System" android:textAllCaps="false" />
                 </LinearLayout>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
@@ -47,8 +47,8 @@
             app:contentPadding="16dp">
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
                 <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/ui_order_push_notifications" android:textColor="@color/ds_text" android:textSize="14sp" android:textStyle="bold" />
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/ui_receive_fcm_order_and_sos_alerts" android:textColor="@color/ds_text_muted" android:textSize="12sp" />
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Order Push Notifications" android:textColor="@color/ds_text" android:textSize="14sp" android:textStyle="bold" />
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Receive FCM order and SOS alerts" android:textColor="@color/ds_text_muted" android:textSize="12sp" />
                 </LinearLayout>
                 <com.google.android.material.switchmaterial.SwitchMaterial android:id="@+id/switchNotif" android:layout_width="wrap_content" android:layout_height="wrap_content" />
             </LinearLayout>
@@ -61,15 +61,15 @@
             android:layout_marginTop="@dimen/ds_gap"
             app:contentPadding="16dp">
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
-                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/ui_backend_health_api" android:textColor="@color/ds_text" android:textSize="15sp" android:textStyle="bold" />
-                <TextView android:id="@+id/txtHealthStatus" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="@string/ui_tap_check_health_to_verify_server_connectivity" android:textColor="@color/ds_text_muted" android:textSize="12sp" />
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Backend Health &amp; API" android:textColor="@color/ds_text" android:textSize="15sp" android:textStyle="bold" />
+                <TextView android:id="@+id/txtHealthStatus" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="Tap Check Health to verify server connectivity." android:textColor="@color/ds_text_muted" android:textSize="12sp" />
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnCheckHealth"
                     style="@style/DS.Button.Primary"
                     android:layout_width="match_parent"
                     android:layout_height="44dp"
                     android:layout_marginTop="10dp"
-                    android:text="@string/ui_check_backend_sql_health" />
+                    android:text="Check Backend &amp; SQL Health" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
   normalizeCanonicalOrderSource,
@@ -261,11 +262,8 @@ export interface VerifiedStaffAccess {
 export async function resolveSupabaseStaffAccess(
   uid: string,
   email?: string | null,
-  emailVerified = false,
 ): Promise<VerifiedStaffAccess> {
-  // Cyber audit 29 Dec: owner pehchan sirf verified email par. Unverified
-  // email wala account owner email likh kar Super Admin nahi ban sakta.
-  const normalizedEmail = emailVerified ? String(email || '').trim().toLowerCase() : '';
+  const normalizedEmail = String(email || '').trim().toLowerCase();
   const isSuperAdmin = normalizedEmail === SUPER_ADMIN_EMAIL;
   const base: VerifiedStaffAccess = {
     uid,
@@ -1323,17 +1321,251 @@ const OPTIONAL_RIDER_ASSIGNMENT_COLS = new Set([
   'updated_at',
 ]);
 
+interface LegacyRiderLookupMeta {
+  riderUid?: string;
+  riderDocId?: string;
+  riderPhone?: string;
+  riderName?: string;
+  riderEmail?: string;
+}
+
+function isMissingTableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; message?: unknown };
+  const code = String(e.code || '');
+  const msg = String(e.message || '');
+  return code === '42P01' || code === 'PGRST205' || /could not find the table|relation .* does not exist/i.test(msg);
+}
+
+export async function resolveOrEnsureLegacyRiderId(
+  sb: SupabaseClient,
+  meta: LegacyRiderLookupMeta | undefined,
+  options?: { preferProfiles?: boolean; skipRawUuid?: boolean },
+): Promise<string | null> {
+  if (!meta) return null;
+  const riderUid = String(meta.riderUid || '').trim();
+  const riderDocId = String(meta.riderDocId || '').trim();
+  const riderPhone = String(meta.riderPhone || '').trim();
+  const riderEmail = String(meta.riderEmail || '').trim().toLowerCase();
+  const riderName = String(meta.riderName || 'Rider').trim().slice(0, 120) || 'Rider';
+
+  if (!options?.skipRawUuid) {
+    if (riderUid && isValidUuid(riderUid)) return riderUid;
+    if (riderDocId && isValidUuid(riderDocId)) return riderDocId;
+  }
+
+  const lookupInTable = async (table: 'riders' | 'profiles'): Promise<{ id: string | null; tableMissing: boolean; uidColMissing?: boolean }> => {
+    const checkCol = async (col: string, val: string): Promise<{ id: string | null; tableMissing: boolean; colMissing: boolean }> => {
+      if (!val) return { id: null, tableMissing: false, colMissing: false };
+      const { data, error } = await sb.from(table).select('id').eq(col, val).limit(1).maybeSingle();
+      if (error) {
+        return {
+          id: null,
+          tableMissing: isMissingTableError(error),
+          colMissing: extractMissingSchemaColumn(error) === col,
+        };
+      }
+      return { id: data?.id ? String(data.id) : null, tableMissing: false, colMissing: false };
+    };
+
+    const byUid = await checkCol('firebase_uid', riderUid);
+    if (byUid.tableMissing) return { id: null, tableMissing: true };
+    if (byUid.id) return { id: byUid.id, tableMissing: false, uidColMissing: byUid.colMissing };
+
+    if (riderEmail) {
+      const byEmail = await checkCol('email', riderEmail);
+      if (byEmail.id) return { id: byEmail.id, tableMissing: false, uidColMissing: byUid.colMissing };
+    }
+    if (riderPhone) {
+      const byPhone = await checkCol('phone', riderPhone);
+      if (byPhone.id) return { id: byPhone.id, tableMissing: false, uidColMissing: byUid.colMissing };
+    }
+    if (table === 'riders' && byUid.colMissing && riderName && riderName !== 'Rider') {
+      const { data: byName } = await sb
+        .from('riders')
+        .select('id')
+        .ilike('name', riderName)
+        .limit(1)
+        .maybeSingle();
+      if (byName?.id) return { id: String(byName.id), tableMissing: false, uidColMissing: true };
+    }
+    return { id: null, tableMissing: false, uidColMissing: byUid.colMissing };
+  };
+
+  const ensureInProfiles = async (): Promise<string | null> => {
+    const found = await lookupInTable('profiles');
+    if (found.id) return found.id;
+    if (found.tableMissing || !riderUid) return null;
+
+    const working: Record<string, unknown> = {
+      firebase_uid: riderUid,
+      display_name: riderName,
+      is_active: true,
+    };
+    if (riderEmail) working.email = riderEmail;
+    if (riderPhone) working.phone = riderPhone;
+
+    const triedStatuses = new Set<string>();
+    for (let i = 0; i < 10; i += 1) {
+      const { data, error } = await sb.from('profiles').insert(working).select('id').single();
+      if (!error && data?.id) return String(data.id);
+      const errObj = (error || {}) as { code?: unknown; message?: unknown; details?: unknown };
+      const errCode = String(errObj.code || '');
+      const errText = `${String(errObj.message || '')} ${String(errObj.details || '')}`;
+      if (errCode === '23505') {
+        const retry = await lookupInTable('profiles');
+        if (retry.id) return retry.id;
+        // Unique conflict on email or phone belonging to another row -> drop and retry insert
+        if (/email/i.test(errText) && 'email' in working) {
+          delete working.email;
+          continue;
+        }
+        if (/phone/i.test(errText) && 'phone' in working) {
+          delete working.phone;
+          continue;
+        }
+      }
+      const missingCol = extractMissingSchemaColumn(error);
+      if (missingCol && missingCol in working && missingCol !== 'firebase_uid') {
+        delete working[missingCol];
+        continue;
+      }
+      const notNullCol = extractNotNullSchemaColumn(error);
+      if (notNullCol && (working[notNullCol] === undefined || working[notNullCol] === null)) {
+        if (notNullCol === 'id') working.id = crypto.randomUUID();
+        else if (['name', 'full_name', 'display_name'].includes(notNullCol)) working[notNullCol] = riderName;
+        else if (notNullCol === 'email') working.email = riderEmail || `rider_${riderUid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 24)}@rider.local`;
+        else if (notNullCol === 'phone') working.phone = riderPhone || '';
+        else if (notNullCol === 'role') working.role = 'rider';
+        else working[notNullCol] = '';
+        continue;
+      }
+      if (errCode === '23514' && 'role' in working && !triedStatuses.has('drop_role')) {
+        triedStatuses.add('drop_role');
+        delete working.role;
+        continue;
+      }
+      if (errCode === '23503' && /profiles_id_fkey|table "users"/i.test(errText)) {
+        // Legacy profiles.id references auth.users(id), so random UUID inserts cannot succeed.
+        // Skip silently and let caller resolve via public.riders or existing rows.
+        return null;
+      }
+      console.warn(
+        '[SupabaseAdmin] ensureInProfiles failed:',
+        JSON.stringify({ code: errCode, message: errObj.message, details: errObj.details, riderUid }),
+      );
+      break;
+    }
+    return null;
+  };
+
+  const ensureInRiders = async (): Promise<string | null> => {
+    const found = await lookupInTable('riders');
+    if (found.id) return found.id;
+    if (found.tableMissing || !riderUid) return null;
+
+    const working: Record<string, unknown> = {
+      name: riderName,
+      status: 'approved',
+    };
+    if (!found.uidColMissing) working.firebase_uid = riderUid;
+    if (riderPhone) working.phone = riderPhone;
+    if (riderEmail) working.email = riderEmail;
+
+    const triedStatuses = new Set<string>(['approved']);
+    for (let i = 0; i < 12; i += 1) {
+      const { data, error } = await sb.from('riders').insert(working).select('id').single();
+      if (!error && data?.id) return String(data.id);
+      const errObj = (error || {}) as { code?: unknown; message?: unknown; details?: unknown };
+      const errCode = String(errObj.code || '');
+      const errText = `${String(errObj.message || '')} ${String(errObj.details || '')}`;
+      if (errCode === '23505') {
+        const retry = await lookupInTable('riders');
+        if (retry.id) return retry.id;
+        // Unique conflict on email/phone -> drop colliding field and retry insert
+        if (/email/i.test(errText) && 'email' in working) {
+          delete working.email;
+          continue;
+        }
+        if (/phone/i.test(errText) && 'phone' in working) {
+          delete working.phone;
+          continue;
+        }
+      }
+      const missingCol = extractMissingSchemaColumn(error);
+      if (missingCol && missingCol in working) {
+        delete working[missingCol];
+        continue;
+      }
+      const notNullCol = extractNotNullSchemaColumn(error);
+      if (notNullCol && (working[notNullCol] === undefined || working[notNullCol] === null)) {
+        if (notNullCol === 'id') working.id = crypto.randomUUID();
+        else if (['name', 'full_name', 'display_name'].includes(notNullCol)) working[notNullCol] = riderName;
+        else if (notNullCol === 'phone') working.phone = riderPhone || '';
+        else if (notNullCol === 'email') working.email = riderEmail || `rider_${riderUid.replace(/[^a-zA-Z0-9]/g, '').slice(0, 24)}@rider.local`;
+        else if (notNullCol === 'role') working.role = 'rider';
+        else if (notNullCol === 'vehicle_type') working.vehicle_type = 'Bike';
+        else if (notNullCol === 'plate_number') working.plate_number = '';
+        else if (notNullCol === 'is_online') working.is_online = false;
+        else if (notNullCol === 'is_active') working.is_active = true;
+        else if (notNullCol === 'total_deliveries') working.total_deliveries = 0;
+        else if (notNullCol === 'status') working.status = 'approved';
+        else working[notNullCol] = '';
+        continue;
+      }
+      if (errCode === '23514' && 'status' in working) {
+        if (!triedStatuses.has('active')) {
+          triedStatuses.add('active');
+          working.status = 'active';
+          continue;
+        }
+        delete working.status;
+        continue;
+      }
+      if (errCode === '23503') {
+        // Legacy riders row may reference profiles(id)
+        const profileUuid = await ensureInProfiles();
+        if (profileUuid && working.profile_id === undefined) {
+          working.profile_id = profileUuid;
+          continue;
+        }
+      }
+      console.warn(
+        '[SupabaseAdmin] ensureInRiders failed:',
+        JSON.stringify({ code: errCode, message: errObj.message, details: errObj.details, riderUid }),
+      );
+      break;
+    }
+    return null;
+  };
+
+  if (options?.preferProfiles) {
+    const profileId = await ensureInProfiles();
+    if (profileId) return profileId;
+  }
+
+  const ridersId = await ensureInRiders();
+  if (ridersId) return ridersId;
+
+  const fallbackProfileId = await ensureInProfiles();
+  if (fallbackProfileId) return fallbackProfileId;
+
+  return null;
+}
+
 async function executeRiderAssignmentWriteWithCompat(
   sb: SupabaseClient,
   mode: 'insert' | 'update',
   initialPayload: Record<string, unknown>,
   matchId?: string,
-  meta?: { riderUid?: string; riderPhone?: string; riderName?: string },
+  meta?: LegacyRiderLookupMeta,
 ): Promise<{ data: Record<string, unknown> | null; error: unknown }> {
   const working: Record<string, unknown> = { ...initialPayload };
   const triedStatuses = new Set<string>([String(working.status || '')]);
+  const triedRiderIds = new Set<string>();
+  let preferProfilesForRiderId = false;
 
-  for (let attempt = 0; attempt < 12; attempt += 1) {
+  for (let attempt = 0; attempt < 14; attempt += 1) {
     const query =
       mode === 'update' && matchId
         ? sb.from('rider_assignments').update(working).eq('id', matchId).select('*').maybeSingle()
@@ -1353,7 +1585,7 @@ async function executeRiderAssignmentWriteWithCompat(
       continue;
     }
 
-    // 2. Legacy NOT NULL column violation -> apply non-financial safe default or lookup rider UUID
+    // 2. Legacy NOT NULL column violation -> apply non-financial safe default or ensure rider UUID
     const notNullCol = extractNotNullSchemaColumn(error);
     if (notNullCol) {
       if (
@@ -1367,32 +1599,35 @@ async function executeRiderAssignmentWriteWithCompat(
         working.total_pkr = 0;
         continue;
       }
-      if (notNullCol === 'rider_id' && working.rider_id === undefined) {
-        let resolvedRiderUuid: string | null = null;
-        if (meta?.riderUid && isValidUuid(meta.riderUid)) {
-          resolvedRiderUuid = meta.riderUid;
-        } else if (meta?.riderUid) {
-          const { data: rByUid } = await sb
-            .from('riders')
-            .select('id')
-            .eq('firebase_uid', meta.riderUid)
-            .limit(1)
-            .maybeSingle();
-          if (rByUid?.id) resolvedRiderUuid = String(rByUid.id);
-        }
-        if (!resolvedRiderUuid && meta?.riderPhone) {
-          const { data: rByPhone } = await sb
-            .from('riders')
-            .select('id')
-            .eq('phone', meta.riderPhone)
-            .limit(1)
-            .maybeSingle();
-          if (rByPhone?.id) resolvedRiderUuid = String(rByPhone.id);
-        }
-        if (resolvedRiderUuid) {
+      if (notNullCol === 'rider_id' && (working.rider_id == null || working.rider_id === '')) {
+        const resolvedRiderUuid =
+          (await resolveOrEnsureLegacyRiderId(sb, meta, {
+            preferProfiles: preferProfilesForRiderId,
+          })) ||
+          (!preferProfilesForRiderId
+            ? await resolveOrEnsureLegacyRiderId(sb, meta, { preferProfiles: true })
+            : null);
+        if (resolvedRiderUuid && !triedRiderIds.has(resolvedRiderUuid)) {
+          triedRiderIds.add(resolvedRiderUuid);
           working.rider_id = resolvedRiderUuid;
           continue;
         }
+      }
+    }
+
+    // 2b. Foreign-key violation on rider_id -> switch between public.riders and public.profiles
+    if (errCode === '23503' && /rider_id/i.test(errText)) {
+      if (/profiles/i.test(errText) && !preferProfilesForRiderId) {
+        preferProfilesForRiderId = true;
+      }
+      const altUuid = await resolveOrEnsureLegacyRiderId(sb, meta, {
+        preferProfiles: preferProfilesForRiderId || /profiles/i.test(errText),
+        skipRawUuid: true,
+      });
+      if (altUuid && !triedRiderIds.has(altUuid)) {
+        triedRiderIds.add(altUuid);
+        working.rider_id = altUuid;
+        continue;
       }
     }
 
@@ -1524,7 +1759,15 @@ export async function upsertSupabaseRiderAssignmentFromUi(
     existing = { id: assignmentId };
   }
 
-  const meta = { riderUid, riderPhone: riderPhone || undefined, riderName: riderName || undefined };
+  const riderEmail = payload.riderEmail ? String(payload.riderEmail).trim().toLowerCase().slice(0, 160) : '';
+  const riderDocId = payload.riderDocId ? String(payload.riderDocId).trim() : '';
+  const meta: LegacyRiderLookupMeta = {
+    riderUid,
+    riderDocId: riderDocId || undefined,
+    riderPhone: riderPhone || undefined,
+    riderName: riderName || undefined,
+    riderEmail: riderEmail || undefined,
+  };
   let savedRow: Record<string, unknown> | null = null;
 
   if (existing?.id) {

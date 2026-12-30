@@ -637,8 +637,6 @@ export function buildSafeRiderAssignmentPushPayload(params: {
     | 'paymentVerificationStatus'
     | 'paymentState'
   > & {
-    paidPkr?: number | null;
-    remainingBalancePkr?: number | null;
     customerName?: string | null;
     deliveryAddress?: string | null;
     items?: Array<{name?: string; quantity?: number}>;
@@ -671,24 +669,10 @@ export function buildSafeRiderAssignmentPushPayload(params: {
   const payStatus = String(params.order.paymentStatus || '').toLowerCase();
   const payState = String(params.order.paymentState || '').toUpperCase();
   const isPaid = payStatus === 'paid' || payState === 'PAID' || payState === 'ONLINE_PAID';
-  // K3/J3: rider ko sirf baqi paisa, total nahi. Partial paid par remaining,
-  // warna total minus paid.
   const totalAmount = Math.max(0, Math.round(Number(params.order.totalPkr) || 0));
-  const codDueAmount = isPaid
-    ? 0
-    : Math.max(
-        0,
-        Math.round(
-          Number(
-            params.order.remainingBalancePkr ??
-              totalAmount - (Number(params.order.paidPkr) || 0),
-          ) || 0,
-        ),
-      );
-  const paymentLine =
-    isPaid || codDueAmount <= 0
-      ? 'ONLINE PAID — do not collect cash'
-      : `COD Rs ${codDueAmount.toLocaleString('en-PK')}`;
+  const paymentLine = isPaid
+    ? 'ONLINE PAID — do not collect cash'
+    : `COD Rs ${totalAmount.toLocaleString('en-PK')}`;
 
   const body = `${customerName} · ${shortAddress} · ${parcelSummary} · ${paymentLine}`.slice(0, 260);
   return {

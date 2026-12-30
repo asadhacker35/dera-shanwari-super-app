@@ -13,8 +13,7 @@ Independent, offline-first Native Android Waiter application built strictly in *
 ## Non-Negotiable Waiter Business Rules Enforced
 1. **Waiters NEVER free, close, or release tables** (neither online nor offline). Only Counter / Admin staff can settle and free tables. Enforced in UI (no Free Table button), `WaiterPermissions`, `WaiterRepository`, unit tests, and deployed `firestore.rules`.
 2. **Waiters NEVER delete orders, NEVER edit delivery/takeaway/completed orders, NEVER access Admin financial dashboards, NEVER change product prices, and NEVER assign riders.**
-3. **Waiters NEVER Print Bill or View Bill** (Zahid hukum 29 Dec). Bill sirf Counter/Admin ka hai. `canPrintBills` flag Waiter app mein parha hi nahi jata, flag true ho tab bhi bill nahi khulta, purani `table_bill` print job queue/preview/retry mein bhi band hai. Waiter sirf Kitchen KOT print karta hai.
-4. **Offline-First:** Menu, categories, prices, product photos, tables, and active dine-in orders cache locally in Room & disk storage. New orders, add-on rounds, edits, serve updates, and RawBT KOT prints work completely offline and auto-sync via WorkManager + NetworkMonitor when connectivity returns.
+3. **Offline-First:** Menu, categories, prices, product photos, tables, and active dine-in orders cache locally in Room & disk storage. New orders, add-on rounds, edits, serve updates, and RawBT KOT prints work completely offline and auto-sync via WorkManager + NetworkMonitor when connectivity returns.
 
 ## Setup & Build in Android Studio
 1. Extract `dera-shanwari-waiter-android.zip` and open the `Dera-Shanwari-Waiter` folder in **Android Studio** (JDK 17, Android SDK 35).

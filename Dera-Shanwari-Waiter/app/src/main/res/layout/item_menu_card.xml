@@ -12,7 +12,7 @@
         android:layout_width="match_parent"
         android:layout_height="88dp"
         android:background="@color/bg_surface_alt"
-        android:contentDescription="@string/ui_dish_photo"
+        android:contentDescription="Dish photo"
         android:scaleType="centerCrop"
         android:src="@drawable/brand_waiter_logo" />
 
@@ -23,7 +23,7 @@
         android:layout_marginTop="6dp"
         android:ellipsize="end"
         android:maxLines="2"
-        android:text="@string/ui_mutton_karahi"
+        android:text="Mutton Karahi"
         android:textColor="@color/text_primary"
         android:textSize="13sp"
         android:textStyle="bold" />
@@ -33,7 +33,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
-        android:text="@string/ui_rs_1_800"
+        android:text="Rs 1,800"
         android:textColor="@color/brand_primary"
         android:textSize="12sp"
         android:textStyle="bold" />
@@ -43,7 +43,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
-        android:text="@string/ui_tap_to_add"
+        android:text="Tap to add"
         android:textColor="@color/text_secondary"
         android:textSize="10sp" />
 </LinearLayout>

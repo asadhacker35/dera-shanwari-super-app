@@ -486,41 +486,6 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
   const [editEmail, setEditEmail] = useState('');
   const [isSavingRiderEdit, setIsSavingRiderEdit] = useState(false);
 
-  // K1: Admin rider PIN set/reset. PIN server par hash mein jata hai,
-  // yahan sirf aik dafa likha jata hai, save ya dikhaya nahi jata.
-  const handleSetRiderPin = async (rider: RiderRecord) => {
-    const pin = window.prompt(
-      `Set Rider PIN for ${rider.name} (4 to 6 digits, not 1234 or 1111). Tell the rider this PIN.`,
-      '',
-    );
-    if (pin === null) return;
-    const clean = pin.trim();
-    if (!/^\d{4,6}$/.test(clean)) {
-      pushToast('warning', 'PIN must be 4 to 6 digits.');
-      return;
-    }
-    try {
-      const idToken = user ? await user.getIdToken().catch(() => null) : null;
-      if (!idToken) {
-        pushToast('warning', 'Sign in as Admin again, then set the PIN.');
-        return;
-      }
-      const res = await fetch(`/api/admin/riders/${encodeURIComponent(rider.id)}/pin`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json', Authorization: `Bearer ${idToken}`},
-        body: JSON.stringify({pin: clean}),
-      });
-      const data = (await res.json().catch(() => ({}))) as {ok?: boolean; error?: string};
-      if (!res.ok || !data.ok) {
-        pushToast('warning', data.error || 'PIN was not set.');
-        return;
-      }
-      pushToast('success', `PIN set for ${rider.name}. Tell the rider this PIN.`);
-    } catch {
-      pushToast('warning', 'PIN was not set, check the network.');
-    }
-  };
-
   const handleAddRider = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rName.trim() || !rPhone.trim()) return;
@@ -550,7 +515,7 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
 
   const riderMetrics = useMemo(() => {
     return riders.map((r) => {
-      const assigned = riderAssignments.filter((a) => a.riderId === r.id || (r.uid && a.riderId === r.uid) || a.riderDocId === r.id || (r.email && a.riderEmail && a.riderEmail.toLowerCase() === r.email.toLowerCase()));
+      const assigned = riderAssignments.filter((a) => a.riderId === r.id);
       const delivered = assigned.filter((a) => a.status === 'delivered');
       const riderRevs: OrderReview[] = reviews.filter(
         (rev) =>
@@ -1282,13 +1247,6 @@ export const RidersView: React.FC<{onOpenRiderApp?: () => void}> = ({onOpenRider
                             Pause / Suspend
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => void handleSetRiderPin(rider)}
-                          className="h-8 px-2.5 rounded-lg bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 text-[#B45309] dark:text-amber-300 font-semibold cursor-pointer inline-flex items-center gap-1"
-                        >
-                          <span>{rider.pinSet ? 'Reset PIN' : 'Set PIN'}</span>
-                        </button>
                         <button
                           type="button"
                           onClick={() => {

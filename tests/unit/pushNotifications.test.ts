@@ -172,41 +172,6 @@ describe('Server Push Registry, Deduplication, Revocation & Honest Failure Repor
         if (docId === 'rider1@dera.pk') return {active: true, status: 'active', role: 'rider'};
         return null;
       },
-      // Security High 29 Dec: push asal stored order se bandha hai, client
-      // ka likha naam/address/rakam saboot nahi. Test order server par hai.
-      orderStore: {
-        getCatalog: async () => ({menuItems: [], dailyOffers: [], settings: {defaultDeliveryFeePkr: 0}}),
-        nextDailyOrderSequence: async () => 1,
-        saveOrder: async () => {},
-        getExistingOrder: async (orderId: string) => {
-          if (orderId === 'order-55') {
-            return {
-              id: 'order-55', orderNumber: 'DS-55', status: 'ready', orderType: 'delivery',
-              customerName: 'Usman', deliveryAddress: 'Block B, DGK',
-              riderId: 'rider-ext-1', riderEmail: 'rider1@dera.pk',
-              totalPkr: 1900, paidPkr: 0, remainingBalancePkr: 1900,
-              paymentStatus: 'unpaid', items: [{itemId: 'item_karahi', quantity: 1}],
-            };
-          }
-          if (orderId === 'ord-88') {
-            return {
-              id: 'ord-88', orderNumber: 'WA-88', status: 'new', orderType: 'delivery',
-              orderSource: 'whatsapp', customerName: 'Usman', totalPkr: 2400,
-              items: [{itemId: 'item_karahi', quantity: 1}],
-            };
-          }
-          if (orderId === 'order-99') {
-            return {
-              id: 'order-99', orderNumber: 'DS-99', status: 'ready', orderType: 'delivery',
-              customerName: 'Usman', deliveryAddress: 'Block B, DGK',
-              riderId: 'rider-ext-1', totalPkr: 1900, paidPkr: 0,
-              remainingBalancePkr: 1900, paymentStatus: 'unpaid',
-              items: [{itemId: 'item_karahi', quantity: 1}],
-            };
-          }
-          return null;
-        },
-      },
       forceFcmConfigured: true,
       verifyPushUserAuthorized: async (email: string) => !revokedEmails.has(email.toLowerCase()),
       sendFcmPush: async (token: string, payload: Record<string, unknown>) => {
@@ -308,7 +273,7 @@ describe('Server Push Registry, Deduplication, Revocation & Honest Failure Repor
       const serialized = JSON.stringify(sentRiderMsg.payload);
       assert.equal(serialized.includes('03001234567'), false, `Phone leaked in Rider FCM payload: ${serialized}`);
       assert.equal(serialized.includes('30.0561'), false, `GPS leaked in Rider FCM payload: ${serialized}`);
-      assert.equal(serialized.includes('COD Rs 1900'), true);
+      assert.equal(serialized.includes('COD Rs 1,900'), true);
       assert.equal(serialized.includes('Usman'), true);
 
       // Duplicate eventId suppressed

@@ -1,9 +1,5 @@
 package com.shanwari.rider.utils;
 
-import android.content.Context;
-
-import com.shanwari.rider.R;
-
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Locale;
@@ -120,23 +116,6 @@ public final class DeliveryStateMachine {
         if (STATUS_PICKED_UP.equals(s) || STATUS_ARRIVED_CUSTOMER.equals(s)) return 2;
         if (STATUS_ACCEPTED.equals(s) || STATUS_ARRIVED_RESTAURANT.equals(s)) return 1;
         return 0;
-    }
-
-    public static String humanLabel(Context context, String status) {
-        if (context == null) return humanLabel(status);
-        String s = normalizeStatus(status);
-        switch (s) {
-            case STATUS_ASSIGNED: return context.getString(R.string.status_new_assigned);
-            case STATUS_ACCEPTED: return context.getString(R.string.status_accepted);
-            case STATUS_ARRIVED_RESTAURANT: return context.getString(R.string.status_at_restaurant);
-            case STATUS_PICKED_UP: return context.getString(R.string.status_on_the_way);
-            case STATUS_ARRIVED_CUSTOMER: return context.getString(R.string.status_arrived_customer);
-            case STATUS_DELIVERED: return context.getString(R.string.status_delivered);
-            case STATUS_FAILED: return context.getString(R.string.status_delivery_issue);
-            case STATUS_DECLINED: return context.getString(R.string.status_declined);
-            case STATUS_CANCELLED: return context.getString(R.string.status_cancelled);
-            default: return s.replace('_', ' ');
-        }
     }
 
     public static String humanLabel(String status) {

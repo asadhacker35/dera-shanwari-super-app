@@ -17,7 +17,7 @@
             android:layout_weight="1"
             android:insetTop="0dp"
             android:insetBottom="0dp"
-            android:text="@string/ui_all"
+            android:text="All"
             android:textAllCaps="false"
             android:textSize="11sp" />
 
@@ -30,7 +30,7 @@
             android:layout_weight="1"
             android:insetTop="0dp"
             android:insetBottom="0dp"
-            android:text="@string/ui_occupied"
+            android:text="Occupied"
             android:textAllCaps="false"
             android:textSize="11sp" />
 
@@ -43,7 +43,7 @@
             android:layout_weight="1"
             android:insetTop="0dp"
             android:insetBottom="0dp"
-            android:text="@string/ui_available"
+            android:text="Available"
             android:textAllCaps="false"
             android:textSize="11sp" />
     </LinearLayout>

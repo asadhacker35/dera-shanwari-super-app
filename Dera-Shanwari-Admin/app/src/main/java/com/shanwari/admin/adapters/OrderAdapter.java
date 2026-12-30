@@ -42,11 +42,12 @@ public class OrderAdapter extends RecyclerView.Adapter<OrderAdapter.VH> {
     public void onBindViewHolder(@NonNull VH h, int position) {
         Order o = items.get(position);
         h.txtNumber.setText("#" + FormatUtils.safeText(o.orderNumber, o.id));
-        h.txtCustomer.setText(h.txtCustomer.getContext().getString(R.string.java_text, FormatUtils.safeText(o.customerName, h.txtCustomer.getContext().getString(R.string.java_walk_in_guest)), (o.tableLabel != null && !o.tableLabel.isEmpty() ? " · " + o.tableLabel : "")));
-        h.txtMeta.setText(FormatUtils.humanStatus(h.txtMeta.getContext(), o.orderType) + " · " + o.paymentMethod
+        h.txtCustomer.setText(FormatUtils.safeText(o.customerName, "Walk-in Guest")
+                + (o.tableLabel != null && !o.tableLabel.isEmpty() ? " · " + o.tableLabel : ""));
+        h.txtMeta.setText(FormatUtils.humanStatus(o.orderType) + " · " + o.paymentMethod
                 + " · " + FormatUtils.formatIsoShort(o.createdAt));
         h.txtTotal.setText(FormatUtils.formatPkr(o.totalPkr));
-        h.txtStatus.setText(FormatUtils.humanStatus(h.txtStatus.getContext(), o.status));
+        h.txtStatus.setText(FormatUtils.humanStatus(o.status));
         int bgColor = R.color.status_neutral_bg;
         int txtColor = R.color.status_neutral;
         String s = o.status == null ? "" : o.status.toLowerCase();

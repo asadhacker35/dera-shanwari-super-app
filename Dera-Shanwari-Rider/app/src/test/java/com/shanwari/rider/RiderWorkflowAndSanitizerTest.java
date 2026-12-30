@@ -121,24 +121,4 @@ public class RiderWorkflowAndSanitizerTest {
         assertFalse(cleaned.contains("2,450"));
         assertTrue(cleaned.contains("Order #501"));
     }
-
-    @Test
-    public void sanitizer_keepsOnlyRemainingCodNeverTotalSale() throws Exception {
-        JSONObject raw = new JSONObject();
-        raw.put("id", "asgn_200");
-        raw.put("codDuePkr", 800);
-        raw.put("remainingBalancePkr", 800);
-        raw.put("totalPkr", 2000);
-        raw.put("paidPkr", 1200);
-        raw.put("paymentStatus", "partial");
-
-        JSONObject clean = RiderDataSanitizer.stripFinancialAndSecretFields(raw);
-
-        // Sirf baqi COD guzarta hai, total sale aur paid kabhi nahi.
-        assertEquals(800, clean.getInt("codDuePkr"));
-        assertEquals(800, clean.getInt("remainingBalancePkr"));
-        assertFalse(clean.has("totalPkr"));
-        assertFalse(clean.has("paidPkr"));
-        assertFalse(clean.has("paymentStatus"));
-    }
 }

@@ -23,7 +23,7 @@
                 android:id="@+id/tvLineName"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/ui_mutton_karahi_1_kg"
+                android:text="Mutton Karahi (1 KG)"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp"
                 android:textStyle="bold" />
@@ -32,7 +32,7 @@
                 android:id="@+id/tvLinePriceAndBadge"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/ui_rs_1_800_new_round"
+                android:text="Rs 1,800 • New Round"
                 android:textColor="@color/text_secondary"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -82,7 +82,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="@string/ui_tap_to_add_cooking_note"
+            android:text="Tap to add cooking note"
             android:textColor="@color/brand_primary"
             android:textSize="11sp" />
 
@@ -94,7 +94,7 @@
             android:paddingTop="2dp"
             android:paddingEnd="4dp"
             android:paddingBottom="2dp"
-            android:text="@string/ui_remove"
+            android:text="Remove"
             android:textColor="@color/status_danger"
             android:textSize="11sp"
             android:textStyle="bold" />

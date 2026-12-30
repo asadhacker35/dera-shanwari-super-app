@@ -9,7 +9,7 @@
 
 import {compareDateAsc} from './format';
 
-export type OutboxSyncState = 'pending' | 'syncing' | 'failed' | 'conflict' | 'dead_letter';
+export type OutboxSyncState = 'pending' | 'syncing' | 'failed' | 'conflict';
 export type OutboxSyncStatus = 'pending' | 'syncing' | 'synced' | 'failed';
 export type OutboxSourcePortal = 'counter' | 'waiter' | 'rider' | 'admin' | 'customer';
 
@@ -31,14 +31,7 @@ export interface DurableOutboxItem {
   nextRetryAt?: string;
   lastError?: string;
   offlinePriceSnapshot?: boolean;
-  staffName?: string;
-  /** Mirror/IDB merge ke liye version, purana naya ko nahi harata. */
-  version?: number;
-  updatedAt?: string;
-  deadLetterAt?: string;
 }
-
-export const OUTBOX_MAX_RETRIES = 10;
 
 const IDB_NAME = 'dera_shanwari_ops_offline_v2';
 const IDB_VERSION = 1;
@@ -46,7 +39,6 @@ const STORE_OUTBOX = 'outbox';
 const STORE_KV = 'kv_cache';
 const LS_DEVICE_ID_KEY = 'dera_ops_device_id_v1';
 const LS_OUTBOX_MIRROR_KEY = 'dera_ops_outbox_mirror_v2';
-const LS_OUTBOX_TOMBSTONE_KEY = 'dera_ops_outbox_tombstones_v1';
 
 export function generateClientUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -104,7 +96,7 @@ function mapSyncStateToStatus(state: OutboxSyncState, explicit?: OutboxSyncStatu
     return explicit;
   }
   if (state === 'syncing') return 'syncing';
-  if (state === 'failed' || state === 'conflict' || state === 'dead_letter') return 'failed';
+  if (state === 'failed' || state === 'conflict') return 'failed';
   return 'pending';
 }
 
@@ -189,73 +181,12 @@ function readOutboxMirror(): DurableOutboxItem[] {
   }
 }
 
-function writeOutboxMirror(items: DurableOutboxItem[]): boolean {
+function writeOutboxMirror(items: DurableOutboxItem[]): void {
   try {
     localStorage.setItem(LS_OUTBOX_MIRROR_KEY, JSON.stringify(items));
-    return true;
   } catch {
-    return false;
+    // ignore quota errors
   }
-}
-
-function readOutboxTombstones(): Map<string, number> {
-  try {
-    const raw = localStorage.getItem(LS_OUTBOX_TOMBSTONE_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(parsed)) return new Map();
-    return new Map(
-      parsed
-        .filter((t) => t && typeof t.id === 'string')
-        .map((t) => [t.id as string, Number(t.removedAtMs) || 0]),
-    );
-  } catch {
-    return new Map();
-  }
-}
-
-function writeOutboxTombstone(operationId: string): void {
-  try {
-    const tomb = readOutboxTombstones();
-    tomb.set(operationId, Date.now());
-    const rows = Array.from(tomb.entries())
-      .slice(-500)
-      .map(([id, removedAtMs]) => ({id, removedAtMs}));
-    localStorage.setItem(LS_OUTBOX_TOMBSTONE_KEY, JSON.stringify(rows));
-  } catch {
-    // ignore
-  }
-}
-
-/** Mirror aur IDB merge version/updatedAt se, tombstone wali op zinda nahi hoti. */
-export function mergeOutboxItems(
-  a: readonly DurableOutboxItem[],
-  b: readonly DurableOutboxItem[],
-  tombstones: ReadonlyMap<string, number> = new Map(),
-): DurableOutboxItem[] {
-  const byId = new Map<string, DurableOutboxItem>();
-  for (const raw of [...a, ...b]) {
-    if (!raw?.operationId) continue;
-    const item = normalizeOutboxItem(raw);
-    const prev = byId.get(item.operationId);
-    if (!prev) {
-      byId.set(item.operationId, item);
-      continue;
-    }
-    const prevVer = prev.version || 0;
-    const itemVer = item.version || 0;
-    if (itemVer > prevVer) byId.set(item.operationId, item);
-    else if (itemVer === prevVer) {
-      const prevTs = Date.parse(prev.updatedAt || prev.createdAt || '') || 0;
-      const itemTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
-      if (itemTs >= prevTs) byId.set(item.operationId, item);
-    }
-  }
-  return Array.from(byId.values()).filter((item) => {
-    const removedAtMs = tombstones.get(item.operationId);
-    if (!removedAtMs) return true;
-    const itemTs = Date.parse(item.updatedAt || item.createdAt || '') || 0;
-    return itemTs > removedAtMs;
-  });
 }
 
 function openOpsDb(): Promise<IDBDatabase> {
@@ -280,15 +211,10 @@ function openOpsDb(): Promise<IDBDatabase> {
 }
 
 export async function putOutboxItem(item: DurableOutboxItem): Promise<void> {
-  const normalized = normalizeOutboxItem({
-    ...item,
-    version: (item.version || 0) + 1,
-    updatedAt: new Date().toISOString(),
-  });
+  const normalized = normalizeOutboxItem(item);
   const mirror = readOutboxMirror().filter((x) => x.operationId !== normalized.operationId);
-  const lsOk = writeOutboxMirror([...mirror, normalized]);
+  writeOutboxMirror([...mirror, normalized]);
 
-  let idbOk = false;
   try {
     const db = await openOpsDb();
     await new Promise<void>((resolve, reject) => {
@@ -297,44 +223,39 @@ export async function putOutboxItem(item: DurableOutboxItem): Promise<void> {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
-    idbOk = true;
   } catch {
-    idbOk = false;
-  }
-  if (!lsOk && !idbOk) {
-    throw new Error(
-      'Offline record phone mein save nahi ho saka. Jagah khali karke dobara try karo.',
-    );
+    // localStorage mirror retains the durable record
   }
 }
 
-export async function listOutboxItems(
-  sourcePortal?: OutboxSourcePortal,
-  ownerUid?: string,
-): Promise<DurableOutboxItem[]> {
-  let idbItems: DurableOutboxItem[] = [];
+export async function listOutboxItems(sourcePortal?: OutboxSourcePortal): Promise<DurableOutboxItem[]> {
+  const byId = new Map<string, DurableOutboxItem>();
+  for (const m of readOutboxMirror()) {
+    const norm = normalizeOutboxItem(m);
+    byId.set(norm.operationId, norm);
+  }
   try {
     const db = await openOpsDb();
-    idbItems = await new Promise<DurableOutboxItem[]>((resolve, reject) => {
+    const idbItems = await new Promise<DurableOutboxItem[]>((resolve, reject) => {
       const tx = db.transaction(STORE_OUTBOX, 'readonly');
       const req = tx.objectStore(STORE_OUTBOX).getAll();
       req.onsuccess = () => resolve((req.result as DurableOutboxItem[]) || []);
       req.onerror = () => reject(req.error);
     });
+    for (const item of idbItems) {
+      const norm = normalizeOutboxItem(item);
+      byId.set(norm.operationId, norm);
+    }
   } catch {
     // use localStorage mirror
   }
-  const all = mergeOutboxItems(readOutboxMirror(), idbItems, readOutboxTombstones()).filter(
-    (item) =>
-      (!sourcePortal || item.sourcePortal === sourcePortal) &&
-      // uid diya jaye to sirf usi staff ki op, shared phone par purana data nahi.
-      (!ownerUid || item.userId === ownerUid),
+  const all = Array.from(byId.values()).filter((item) =>
+    sourcePortal ? item.sourcePortal === sourcePortal : true,
   );
   return sortOutboxByPriority(all);
 }
 
 export async function removeOutboxItem(operationId: string): Promise<void> {
-  writeOutboxTombstone(operationId);
   writeOutboxMirror(readOutboxMirror().filter((x) => x.operationId !== operationId));
   try {
     const db = await openOpsDb();
@@ -355,17 +276,13 @@ export async function markOutboxItemRetry(
   state: 'failed' | 'conflict' = 'failed',
 ): Promise<DurableOutboxItem> {
   const nextRetryCount = (item.retryCount || 0) + 1;
-  const deadLetter = nextRetryCount >= OUTBOX_MAX_RETRIES;
   const updated: DurableOutboxItem = normalizeOutboxItem({
     ...item,
-    syncState: deadLetter ? 'dead_letter' : state,
+    syncState: state,
     syncStatus: 'failed',
     retryCount: nextRetryCount,
     lastError: errorMessage.slice(0, 300),
-    nextRetryAt: deadLetter
-      ? undefined
-      : new Date(Date.now() + computeBackoffDelayMs(nextRetryCount)).toISOString(),
-    ...(deadLetter ? {deadLetterAt: new Date().toISOString()} : {}),
+    nextRetryAt: new Date(Date.now() + computeBackoffDelayMs(nextRetryCount)).toISOString(),
   });
   await putOutboxItem(updated);
   return updated;

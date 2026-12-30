@@ -152,13 +152,8 @@ import path from 'path';
 const PORT = 18080;
 const PRINTER_SHARE = process.env.THERMAL_PRINTER_NAME || 'POS80';
 
-const ALLOWED_ORIGINS = new Set(['https://dera-shanwari-super-app.web.app','https://dera-shanwari-super-app.firebaseapp.com','https://derashanwariseeray.cc.cd','https://www.derashanwariseeray.cc.cd','https://derashanwariss.cc.cd','https://www.derashanwariss.cc.cd']);
-function originAllowed(origin) { return Boolean(origin) && (ALLOWED_ORIGINS.has(origin) || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)); }
 const server = http.createServer((req, res) => {
-  const origin = req.headers.origin || '';
-  if (!originAllowed(origin)) { res.writeHead(403, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: 'Origin not allowed' })); return; }
-  res.setHeader('Access-Control-Allow-Origin', origin);
-  res.setHeader('Vary', 'Origin');
+  res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
@@ -171,12 +166,12 @@ const server = http.createServer((req, res) => {
 
   if (req.method === 'POST' && req.url === '/print') {
     let body = '';
-    req.on('data', chunk => { body += chunk; if (body.length > 65536) req.destroy(); });
+    req.on('data', chunk => { body += chunk; });
     req.on('end', () => {
       try {
         const { text } = JSON.parse(body || '{}');
         const tmpFile = path.join(os.tmpdir(), 'dera_receipt_' + Date.now() + '.txt');
-        const escPos = '\\x1B\\x40' + String(text || '').slice(0, 32768) + '\\n\\n\\n\\x1D\\x56\\x00';
+        const escPos = '\\x1B\\x40' + String(text || '') + '\\n\\n\\n\\x1D\\x56\\x00';
         fs.writeFileSync(tmpFile, escPos, 'binary');
 
         if (os.platform() === 'win32') {

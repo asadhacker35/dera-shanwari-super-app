@@ -8,18 +8,18 @@
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:1062585678016:android:REPLACE_WITH_RIDER_APP_ID",
+        "mobilesdk_app_id": "1:1062585678016:android:7de6405131e483164a1525",
         "android_client_info": {
           "package_name": "com.shanwari.rider"
         }
       },
       "oauth_client": [
         {
-          "client_id": "REPLACE_WITH_ANDROID_OAUTH_CLIENT_ID_AFTER_ADDING_SHA1.apps.googleusercontent.com",
+          "client_id": "1062585678016-d3dgh4nptqh7v00go7dik66c6lmjjgv5.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
             "package_name": "com.shanwari.rider",
-            "certificate_hash": "REPLACE_WITH_YOUR_DEBUG_OR_RELEASE_SHA1"
+            "certificate_hash": "f3f0c13543c70770415ef1096b5cf643fc40d213"
           }
         },
         {

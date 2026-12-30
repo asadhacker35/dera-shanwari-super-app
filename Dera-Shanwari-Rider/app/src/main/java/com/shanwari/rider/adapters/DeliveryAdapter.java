@@ -60,8 +60,8 @@ public class DeliveryAdapter extends RecyclerView.Adapter<DeliveryAdapter.VH> {
         String effective = DeliveryStateMachine.normalizeStatus(d.getEffectiveStatus());
         boolean unlocked = DeliveryStateMachine.isAuthorizedForCustomerDetails(effective);
 
-        h.tvOrderNumber.setText(h.tvOrderNumber.getContext().getString(R.string.java_order, FormatUtils.safeText(d.orderNumber, d.orderId)));
-        h.tvStatus.setText(DeliveryStateMachine.humanLabel(h.tvStatus.getContext(), effective));
+        h.tvOrderNumber.setText("Order " + FormatUtils.safeText(d.orderNumber, d.orderId));
+        h.tvStatus.setText(DeliveryStateMachine.humanLabel(effective));
         h.tvPending.setVisibility(d.hasPendingSync ? View.VISIBLE : View.GONE);
 
         int statusColor;
@@ -82,15 +82,15 @@ public class DeliveryAdapter extends RecyclerView.Adapter<DeliveryAdapter.VH> {
             String name = FormatUtils.safeText(d.customerName, "Customer");
             String phone = FormatUtils.safeText(d.customerPhone, "");
             h.tvCustomer.setText(phone.isEmpty() ? name : name + " • " + phone);
-            h.tvAddress.setText(FormatUtils.safeText(d.deliveryAddress, h.tvAddress.getContext().getString(R.string.java_address_provided_in_order)));
+            h.tvAddress.setText(FormatUtils.safeText(d.deliveryAddress, "Address provided in order"));
         } else {
-            h.tvCustomer.setText(R.string.java_customer_details_unlock_after_accept);
-            h.tvAddress.setText(R.string.java_pickup_dera_shanwari_kitchen_drop_off_masked_until);
+            h.tvCustomer.setText("Customer details unlock after Accept");
+            h.tvAddress.setText("Pickup: Dera Shanwari Kitchen • Drop-off masked until accepted");
         }
 
-        h.tvItems.setText(FormatUtils.safeText(d.itemsSummary, h.tvItems.getContext().getString(R.string.java_standard_delivery_package)));
-        h.tvTime.setText(h.tvTime.getContext().getString(R.string.java_updated, FormatUtils.formatKarachiShort(
-                !d.updatedAt.isEmpty() ? d.updatedAt : d.assignedAt)));
+        h.tvItems.setText(FormatUtils.safeText(d.itemsSummary, "Standard delivery package"));
+        h.tvTime.setText("Updated " + FormatUtils.formatKarachiShort(
+                !d.updatedAt.isEmpty() ? d.updatedAt : d.assignedAt));
 
         // Contextual one-tap quick workflow action
         final String nextTarget;

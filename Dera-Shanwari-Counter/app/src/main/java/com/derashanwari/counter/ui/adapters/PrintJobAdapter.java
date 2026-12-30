@@ -50,8 +50,8 @@ public class PrintJobAdapter extends RecyclerView.Adapter<PrintJobAdapter.VH> {
     public void onBindViewHolder(@NonNull VH holder, int position) {
         PrintJobEntity j = jobs.get(position);
         String docLabel = j.documentType != null ? j.documentType.replace('_', ' ').toUpperCase(Locale.US) : "RECEIPT";
-        holder.tvTitle.setText(holder.tvTitle.getContext().getString(R.string.java_text, (j.orderNumber != null ? j.orderNumber : holder.tvTitle.getContext().getString(R.string.java_test_print)), docLabel));
-        holder.tvStatus.setText(FormatUtils.humanizePrintStatus(holder.tvStatus.getContext(), j.status));
+        holder.tvTitle.setText((j.orderNumber != null ? j.orderNumber : "Test Print") + " • " + docLabel);
+        holder.tvStatus.setText(FormatUtils.humanizePrintStatus(j.status));
 
         int colorRes = R.color.status_pending;
         if (RawBtPrinterManager.STATUS_COMPLETED.equals(j.status) || RawBtPrinterManager.STATUS_SUBMITTED_TO_RAWBT.equals(j.status)) {

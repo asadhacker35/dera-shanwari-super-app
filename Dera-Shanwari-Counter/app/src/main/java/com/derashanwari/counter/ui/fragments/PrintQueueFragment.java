@@ -53,8 +53,11 @@ public class PrintQueueFragment extends Fragment {
         TextView tvBt = view.findViewById(R.id.tvPrinterBtStatus);
 
         RawBtPrinterManager pm = repo.getPrinterManager();
-        tvRawBt.setText(tvRawBt.getContext().getString(R.string.java_rawbt_app_ru_a402d_rawbtprinter, tvRawBt.getContext().getString((pm.isRawBtInstalled() ? R.string.java_installed_ready : R.string.java_not_installed_install_rawbt_from_play_store))));
-        tvBt.setText(tvBt.getContext().getString(R.string.java_bluetooth_status_paper_mode, pm.getBluetoothStatusLabel(), repo.getPrefs().getPaperWidth(), repo.getPrefs().getPrinterChannel()));
+        tvRawBt.setText("RawBT App (ru.a402d.rawbtprinter): "
+                + (pm.isRawBtInstalled() ? "Installed & Ready" : "NOT INSTALLED (install RawBT from Play Store)"));
+        tvBt.setText("Bluetooth Status: " + pm.getBluetoothStatusLabel()
+                + " • Paper: " + repo.getPrefs().getPaperWidth()
+                + " • Mode: " + repo.getPrefs().getPrinterChannel());
 
         RecyclerView rv = view.findViewById(R.id.rvPrintJobs);
         rv.setLayoutManager(new LinearLayoutManager(requireContext()));
@@ -62,9 +65,9 @@ public class PrintQueueFragment extends Fragment {
             @Override
             public void onPreview(PrintJobEntity job) {
                 new AlertDialog.Builder(requireContext())
-                        .setTitle(getString(R.string.dlg_receipt_preview, job.paperWidth))
-                        .setMessage(job.plainText != null ? job.plainText : getString(R.string.dlg_empty))
-                        .setPositiveButton(R.string.dlg_close, null)
+                        .setTitle("Receipt Preview (" + job.paperWidth + ")")
+                        .setMessage(job.plainText != null ? job.plainText : "(Empty)")
+                        .setPositiveButton("Close", null)
                         .show();
             }
 
@@ -122,6 +125,8 @@ public class PrintQueueFragment extends Fragment {
                 triggered++;
             }
         }
-        Toast.makeText(requireContext(), (triggered > 0 ? requireContext().getString(R.string.java_retrying_queued_print_job_s, triggered) : requireContext().getString(R.string.java_no_failed_print_jobs_to_retry)), Toast.LENGTH_SHORT).show();
+        Toast.makeText(requireContext(),
+                triggered > 0 ? ("Retrying " + triggered + " queued print job(s)...") : "No failed print jobs to retry.",
+                Toast.LENGTH_SHORT).show();
     }
 }

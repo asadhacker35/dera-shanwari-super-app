@@ -71,13 +71,14 @@ public class OrderLineAdapter extends RecyclerView.Adapter<OrderLineAdapter.VH> 
         String title = (item.variant != null && !item.variant.isEmpty())
                 ? (item.name + " (" + item.variant + ")") : item.name;
         h.tvName.setText(title);
-        h.tvPriceBadge.setText(h.tvPriceBadge.getContext().getString(R.string.java_text, FormatUtils.formatPkr(item.getLineTotal()), h.tvPriceBadge.getContext().getString((item.isUnsentDraft ? R.string.java_new_round : R.string.java_sent_to_kitchen))));
+        h.tvPriceBadge.setText(FormatUtils.formatPkr(item.getLineTotal())
+                + (item.isUnsentDraft ? " • New Round" : " • Sent to Kitchen"));
         h.tvQty.setText(String.valueOf(item.quantity));
 
         if (item.notes != null && !item.notes.trim().isEmpty()) {
-            h.tvNote.setText(h.tvNote.getContext().getString(R.string.java_note, item.notes.trim()));
+            h.tvNote.setText("Note: " + item.notes.trim());
         } else {
-            h.tvNote.setText(R.string.java_add_cooking_note);
+            h.tvNote.setText("+ Add cooking note");
         }
 
         boolean canRemove = WaiterPermissions.canRemoveOrderItem(item.isUnsentDraft, canRemoveSyncedItems);

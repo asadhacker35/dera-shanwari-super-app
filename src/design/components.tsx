@@ -1,7 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {MoreHorizontal, WifiOff, X} from 'lucide-react';
-import {useAppLanguage} from '../hooks/useAppLanguage';
-import {orderStatusLabel, type AppLanguage} from '../lib/i18n';
 
 /* -------------------------------------------------------------------------- */
 /* Button                                                                     */
@@ -593,36 +591,6 @@ export function resolveOrderStatusMeta(
   status?: string | null,
   operationalState?: string | null,
   paymentStatus?: string | null,
-  language: AppLanguage = 'en',
-): OrderStatusMeta {
-  const meta = resolveOrderStatusMetaEn(status, operationalState, paymentStatus);
-  if (language !== 'ur') return meta;
-  const labelCode =
-    meta.code === 'delivered' && String(paymentStatus || '').trim().toLowerCase() !== 'paid'
-      ? 'delivered_cod_due'
-      : meta.code;
-  const nextActionUr: Record<string, string> = {
-    Resolve: 'حل کریں',
-    Complete: 'مکمل کریں',
-    'Receive cash': 'کیش وصول کریں',
-    Delivered: 'پہنچا دیا',
-    'Handed over': 'حوالے کر دیا',
-    Ready: 'تیار ہے',
-    'Start preparing': 'تیاری شروع کریں',
-  };
-  return {
-    ...meta,
-    label: orderStatusLabel(labelCode, 'ur'),
-    nextActionLabel: meta.nextActionLabel
-      ? nextActionUr[meta.nextActionLabel] || meta.nextActionLabel
-      : undefined,
-  };
-}
-
-function resolveOrderStatusMetaEn(
-  status?: string | null,
-  operationalState?: string | null,
-  paymentStatus?: string | null,
 ): OrderStatusMeta {
   const s = String(status || '').trim().toLowerCase();
   const op = String(operationalState || '').trim().toUpperCase();
@@ -668,10 +636,9 @@ export const StatusBadge: React.FC<{
   paymentStatus?: string | null;
   className?: string;
 }> = ({status, operationalState, paymentStatus, className = ''}) => {
-  const {language} = useAppLanguage();
-  const meta = resolveOrderStatusMeta(status, operationalState, paymentStatus, language);
+  const meta = resolveOrderStatusMeta(status, operationalState, paymentStatus);
   return (
-    <Badge tone={meta.tone} className={`${language === 'ur' ? 'font-urdu' : ''} ${className}`}>
+    <Badge tone={meta.tone} className={className}>
       {meta.label}
     </Badge>
   );

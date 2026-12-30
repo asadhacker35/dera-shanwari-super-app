@@ -5,7 +5,7 @@
         <item name="colorPrimaryVariant">@color/brand_primary_dark</item>
         <item name="colorOnPrimary">@color/text_on_primary</item>
         <item name="colorSecondary">@color/brand_gold</item>
-        <item name="colorOnSecondary">#FFFFFF</item>
+        <item name="colorOnSecondary">#111C16</item>
         <item name="android:windowBackground">@color/bg_screen</item>
         <item name="android:statusBarColor">@color/brand_primary_dark</item>
     </style>

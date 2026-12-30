@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Unified Dera Shanwari Staff Portal Design System (Light) -->
-    <color name="brand_primary">#D9480F</color>
-    <color name="brand_primary_dark">#B43403</color>
-    <color name="brand_accent">#D9480F</color>
+    <color name="brand_primary">#0F172A</color>
+    <color name="brand_primary_dark">#020617</color>
+    <color name="brand_accent">#E64A19</color>
     <color name="brand_on_primary">#FFFFFF</color>
     <color name="ds_accent">#D9480F</color>
     <color name="ds_accent_soft">#FFF1EB</color>

@@ -1,8 +1,8 @@
 /**
- * Backend Mode Controller — ordering ka aik sach (ORDERING-TRUTH.md).
- * Login aur menu catalog Firebase par hai. Chal raha order, table, print aur
- * payment record ka asal malik Supabase operational database hai jab server
- * configured ho, Firestore order copy sirf mirror hai.
+ * Backend Mode Controller — Pure Firebase Cloud Firestore Production Architecture.
+ *
+ * All five portals (Customer, Admin, Counter, Waiter, Rider) run exclusively on
+ * Firebase Authentication and Cloud Firestore.
  */
 
 export type BackendProvider = 'firebase';

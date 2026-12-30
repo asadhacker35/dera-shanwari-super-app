@@ -155,11 +155,11 @@ const PORTAL_DEFAULTS: Record<
     title: 'Dera AI Chat Board',
     subtitle: 'Direct ordering, deals, prices & voice assistant',
     greeting:
-      'Assalam-o-Alaikum! Ask about deals and menu prices (1, 2, 3), add or remove items, place a direct order, or verify an online payment screenshot here.',
+      'Assalam-o-Alaikum! Yahan se aap directly deals aur menu prices (1, 2, 3) pooch sakte hain, items add ya remove kar sakte hain, direct order laga sakte hain, ya online payment screenshot verify karwa sakte hain.',
     prompts: [
       'آج کی ڈیلز کیا ہیں؟',
       'آج کے پیزا کی ورائٹی اور پرائس 1، 2، 3 میں بتائیں',
-      '1 زنگر برگر اور 1 کولڈ ڈرنک کا آرڈر لگائیں',
+      '1 Zinger Burger aur 1 Cold Drink order lagao',
       'میرے آرڈر میں 2 نان اور ایڈ کر دیں',
     ],
   },
@@ -169,7 +169,7 @@ const PORTAL_DEFAULTS: Record<
     greeting:
       'Counter AI ready! Place or update POS orders, add items, mark orders ready/served, print KOT or Bills, and verify online payment proofs.',
     prompts: [
-      '1 چکن کڑاہی اور 4 نان کا آرڈر لگائیں، نام علی، 03001234567',
+      '1 Chicken Karahi aur 4 Naan order lagao, naam Ali, 03001234567',
       'آخری آرڈر ریڈی کر دو',
       'آخری آرڈر کا کچن پرنٹ کرو',
       'Open tables view',
@@ -181,9 +181,9 @@ const PORTAL_DEFAULTS: Record<
     greeting:
       'Waiter AI ready! Speak or type to select a table, add dishes, send & kitchen-print table orders, or mark a table order served.',
     prompts: [
-      'ٹیبل 4 منتخب کریں اور 2 زنگر برگر شامل کریں',
+      'Table 4 select karo aur 2 Zinger Burger add karo',
       'ٹیبل پر آرڈر بھیج کر کچن پرنٹ کرو',
-      'ٹیبل 4 کو پیش شدہ نشان زد کریں',
+      'Table 4 served mark kar do',
       'Open menu',
     ],
   },
@@ -196,7 +196,7 @@ const PORTAL_DEFAULTS: Record<
       'آج کے کتنے آرڈر ہیں؟ کون سا لیٹ اور کون سا جلدی گیا؟',
       'پیزے میں 250g آٹا، 150g چیز اور 100g چکن لگتا ہے، یاد رکھو',
       'Check stock usage based on trained recipes',
-      'کسٹمر پورٹل پر "Order Now" بٹن کا نام بدل دیں',
+      'Customer portal par "Order Now" button rename kar do',
     ],
   },
   rider: {

@@ -74,20 +74,20 @@ public class TablesFragment extends Fragment implements MainActivity.Refreshable
                 + "\nSeats: " + t.seats
                 + (t.activeBillPkr > 0 ? "\nActive Bill: " + FormatUtils.formatPkr(t.activeBillPkr) : "");
         AlertDialog.Builder b = new AlertDialog.Builder(requireContext())
-                .setTitle(getString(R.string.dlg_table, FormatUtils.safeText(t.label, t.tableCode)))
+                .setTitle("Table " + FormatUtils.safeText(t.label, t.tableCode))
                 .setMessage(msg)
-                .setNegativeButton(R.string.dlg_close, null);
+                .setNegativeButton("Close", null);
         if (t.isOccupied()) {
-            b.setPositiveButton(R.string.dlg_release_table, (d, w) -> confirmRelease(t));
+            b.setPositiveButton("Release Table", (d, w) -> confirmRelease(t));
         }
         b.show();
     }
 
     private void confirmRelease(DiningTable t) {
         new AlertDialog.Builder(requireContext())
-                .setTitle(R.string.dlg_release_table_q)
-                .setMessage(getString(R.string.dlg_release_table_msg, t.label))
-                .setPositiveButton(R.string.dlg_release, (d, w) -> tableRepo.freeTable(requireContext(), t.id, new TableRepository.ActionCallback() {
+                .setTitle("Release Table?")
+                .setMessage("Release " + t.label + " via authorized backend? Historical orders will remain preserved.")
+                .setPositiveButton("Release", (d, w) -> tableRepo.freeTable(requireContext(), t.id, new TableRepository.ActionCallback() {
                     @Override public void onSuccess(String message) {
                         Toast.makeText(getContext(), message, Toast.LENGTH_SHORT).show();
                         loadTables();
@@ -96,7 +96,7 @@ public class TablesFragment extends Fragment implements MainActivity.Refreshable
                         Toast.makeText(getContext(), message, Toast.LENGTH_LONG).show();
                     }
                 }))
-                .setNegativeButton(R.string.dlg_cancel, null)
+                .setNegativeButton("Cancel", null)
                 .show();
     }
 }

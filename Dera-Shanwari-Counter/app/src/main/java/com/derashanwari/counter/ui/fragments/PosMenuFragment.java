@@ -144,7 +144,7 @@ public class PosMenuFragment extends Fragment {
 
     private void showTablePickerIfNeeded() {
         if (allTables.isEmpty()) {
-            Toast.makeText(requireContext(), R.string.java_no_tables_cached_yet_sync_once_while_online, Toast.LENGTH_SHORT).show();
+            Toast.makeText(requireContext(), "No tables cached yet. Sync once while online.", Toast.LENGTH_SHORT).show();
             return;
         }
         String[] labels = new String[allTables.size()];
@@ -154,14 +154,14 @@ public class PosMenuFragment extends Fragment {
                     + " (" + (t.status != null ? t.status.toUpperCase(Locale.US) : "FREE") + ")";
         }
         new AlertDialog.Builder(requireContext())
-                .setTitle(R.string.dlg_select_table)
+                .setTitle("Select Dining Table")
                 .setItems(labels, (d, which) -> {
                     DiningTableEntity t = allTables.get(which);
                     selectedTableId = t.id;
                     selectedTableLabel = TableStateResolver.formatTableDisplayLabel(t.tableNumber, t.label);
                     updateCartBar();
                 })
-                .setNegativeButton(R.string.dlg_cancel, null)
+                .setNegativeButton("Cancel", null)
                 .show();
     }
 
@@ -214,7 +214,7 @@ public class PosMenuFragment extends Fragment {
 
     private void onMenuItemTapped(MenuItemEntity item) {
         if (!item.available) {
-            Toast.makeText(requireContext(), requireContext().getString(R.string.java_is_currently_marked_unavailable, item.name), Toast.LENGTH_SHORT).show();
+            Toast.makeText(requireContext(), item.name + " is currently marked unavailable.", Toast.LENGTH_SHORT).show();
             return;
         }
         try {
@@ -279,18 +279,18 @@ public class PosMenuFragment extends Fragment {
             String prefix = "dine_in".equals(selectedOrderType) && selectedTableLabel != null
                     ? (selectedTableLabel + " • ")
                     : (selectedOrderType.toUpperCase(Locale.US) + " • ");
-            tvCartSummary.setText(tvCartSummary.getContext().getString(R.string.java_tap_menu_items_to_add, prefix));
+            tvCartSummary.setText(prefix + "Tap menu items to add");
         } else {
             String prefix = "dine_in".equals(selectedOrderType) && selectedTableLabel != null
                     ? (selectedTableLabel + " • ")
                     : (selectedOrderType.toUpperCase(Locale.US) + " • ");
-            tvCartSummary.setText(tvCartSummary.getContext().getString(R.string.java_items, prefix, computeTotalQty(), FormatUtils.formatPkr(computeCartSubtotal())));
+            tvCartSummary.setText(prefix + computeTotalQty() + " items • " + FormatUtils.formatPkr(computeCartSubtotal()));
         }
     }
 
     private void showCartEditorDialog() {
         if (cart.isEmpty()) {
-            Toast.makeText(requireContext(), R.string.java_cart_is_empty, Toast.LENGTH_SHORT).show();
+            Toast.makeText(requireContext(), "Cart is empty.", Toast.LENGTH_SHORT).show();
             return;
         }
         RecyclerView rv = new RecyclerView(requireContext());
@@ -308,10 +308,10 @@ public class PosMenuFragment extends Fragment {
         rv.setAdapter(adapterRef[0]);
 
         new AlertDialog.Builder(requireContext())
-                .setTitle(getString(R.string.dlg_edit_pos_cart, FormatUtils.formatPkr(computeCartSubtotal())))
+                .setTitle("Edit POS Cart (" + FormatUtils.formatPkr(computeCartSubtotal()) + ")")
                 .setView(rv)
-                .setPositiveButton(R.string.dlg_done, null)
-                .setNeutralButton(R.string.dlg_clear_cart, (d, w) -> {
+                .setPositiveButton("Done", null)
+                .setNeutralButton("Clear Cart", (d, w) -> {
                     cart.clear();
                     updateCartBar();
                 })
@@ -320,7 +320,7 @@ public class PosMenuFragment extends Fragment {
 
     private void submitOrder(boolean printAfterSave) {
         if (cart.isEmpty()) {
-            Toast.makeText(requireContext(), R.string.java_add_items_to_the_cart_first, Toast.LENGTH_SHORT).show();
+            Toast.makeText(requireContext(), "Add items to the cart first.", Toast.LENGTH_SHORT).show();
             return;
         }
         if ("dine_in".equals(selectedOrderType) && (selectedTableId == null || selectedTableId.isEmpty())) {

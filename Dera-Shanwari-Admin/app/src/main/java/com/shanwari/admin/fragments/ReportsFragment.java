@@ -43,7 +43,7 @@ public class ReportsFragment extends Fragment implements MainActivity.Refreshabl
         root.setPadding(pad, pad, pad, pad);
 
         TextView eyebrow = new TextView(requireContext());
-        eyebrow.setText(R.string.java_business_intelligence);
+        eyebrow.setText("BUSINESS INTELLIGENCE");
         eyebrow.setTextSize(11);
         eyebrow.setLetterSpacing(0.06f);
         eyebrow.setTypeface(eyebrow.getTypeface(), android.graphics.Typeface.BOLD);
@@ -51,7 +51,7 @@ public class ReportsFragment extends Fragment implements MainActivity.Refreshabl
         root.addView(eyebrow);
 
         TextView title = new TextView(requireContext());
-        title.setText(R.string.java_department_daily_sales_report);
+        title.setText("Department & Daily Sales Report");
         title.setTextSize(20);
         title.setTypeface(title.getTypeface(), android.graphics.Typeface.BOLD);
         title.setTextColor(ContextCompat.getColor(requireContext(), R.color.ds_text));
@@ -132,10 +132,10 @@ public class ReportsFragment extends Fragment implements MainActivity.Refreshabl
             final double fAvg = total > 0 ? gross / total : 0;
             if (isAdded()) {
                 requireActivity().runOnUiThread(() -> {
-                    txtGross.setText(txtGross.getContext().getString(R.string.java_rs, Math.round(fGross)));
-                    txtSettled.setText(txtSettled.getContext().getString(R.string.java_rs, Math.round(fSettled)));
+                    txtGross.setText("Rs " + Math.round(fGross));
+                    txtSettled.setText("Rs " + Math.round(fSettled));
                     txtCompleted.setText(String.valueOf(fCompleted));
-                    txtAvg.setText(txtAvg.getContext().getString(R.string.java_rs, Math.round(fAvg)));
+                    txtAvg.setText("Rs " + Math.round(fAvg));
                 });
             }
         });

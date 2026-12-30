@@ -295,9 +295,6 @@ export interface AuthorizedStaffEmail {
   updatedAt: string;
   lastLoginAt?: string;
   lastActivityAt?: string;
-  // Naya sign-in kis app se aaya (29 Dec approval flow). Access nahi, sirf darkhwast ki pehchan.
-  requestedPortal?: 'admin' | 'counter' | 'waiter' | 'rider' | 'kitchen';
-  approvalRequestedAt?: string;
 }
 
 export interface DailyOffer {
@@ -889,7 +886,6 @@ export interface OrderRecord {
   whatsappNotifiedAt?: string;
   pendingSync?: boolean;
   syncState?: 'pending' | 'syncing' | 'synced' | 'failed';
-  syncStatus?: 'synced_to_admin' | 'waiting_for_internet' | 'syncing' | 'failed';
   syncError?: string;
   // Additive unified operational contract fields (backward-compatible)
   operationalState?: OperationalOrderState;
@@ -1150,8 +1146,6 @@ export interface RiderRecord {
   fcmToken?: string;
   totalDeliveries?: number;
   authMethod?: 'google' | 'phone';
-  pinSet?: boolean;
-  pinUpdatedAt?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -1212,12 +1206,7 @@ export interface RiderAssignment {
   paymentMethod?: string;
   paymentStatus?: 'unpaid' | 'partial' | 'paid';
   totalPkr: number;
-  /** Sirf baqi paisa jo rider ne customer se lena hai, total sale nahi. */
-  codDuePkr?: number;
-  remainingBalancePkr?: number;
-  paidPkr?: number;
   status: RiderAssignmentStatus;
-  automationException?: string;
   assignedAt: string;
   acceptedAt?: string;
   arrivedRestaurantAt?: string;

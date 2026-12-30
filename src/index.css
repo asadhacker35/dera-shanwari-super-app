@@ -479,234 +479,116 @@ html:not(.dark) .admin-surface .bg-\[\#111827\].text-white {
   background-color: #0F172A;
 }
 
-/* Customer surface: KOYLA AAG dark garam theme (Customer UI Developer, 27 Dec 2026)
-   Design team faisla: customer dark koyla + aag narangi, staff Safed Dera halka.
-   Customer hamesha dark garam, light/dark toggle staff portal ke liye rehta hai.
-   Kamzor phone: backdrop-blur band, animation sirf transform/opacity. */
+/* Customer surface palette mapping — preserve classic B&W + muted gold storefront */
 .customer-surface {
-  --koyla: #120D0B;
-  --koyla-2: #1C1410;
-  --koyla-3: #261B14;
-  --aag: #EA580C;
-  --aag-lal: #DC2626;
-  --cream: #FFF4E6;
-  --cream-muted: #C9B8A6;
-  --sunehra: #C9A24B;
-  --ds-bg: var(--koyla);
-  --ds-surface: var(--koyla-2);
-  --ds-surface-2: var(--koyla-3);
-  --ds-surface-elevated: var(--koyla-3);
-  --ds-border: rgba(255, 244, 230, 0.14);
-  --ds-text: var(--cream);
-  --ds-text-muted: var(--cream-muted);
-  --ds-primary: var(--aag);
+  --ds-bg: #F7F7F8;
+  --ds-surface: #FFFFFF;
+  --ds-surface-2: #EFEFF1;
+  --ds-surface-elevated: #EFEFF1;
+  --ds-border: #E5E5E7;
+  --ds-text: #0A0A0B;
+  --ds-text-muted: #5C5C63;
+  --ds-primary: #0A0A0B;
   --ds-primary-text: #FFFFFF;
-  --ds-accent: var(--aag);
-  --ds-accent-ink: #FFFFFF;
-  --ds-accent-soft: rgba(234, 88, 12, 0.18);
-  --ds-accent-text: #FDBA74;
-  --ds-success: #34D399;
-  --ds-success-bg: rgba(16, 185, 129, 0.16);
-  --ds-warning: #FBBF24;
-  --ds-warning-bg: rgba(251, 191, 36, 0.16);
-  --ds-danger: #F87171;
-  --ds-danger-bg: rgba(239, 68, 68, 0.16);
-  background-color: var(--koyla);
-  background-image:
-    radial-gradient(720px 360px at 85% -80px, rgba(234, 88, 12, 0.20) 0%, rgba(234, 88, 12, 0) 62%),
-    radial-gradient(560px 300px at 0% 220px, rgba(220, 38, 38, 0.10) 0%, rgba(220, 38, 38, 0) 60%),
-    linear-gradient(180deg, #17100C 0%, var(--koyla) 340px);
-  color: var(--cream);
+  --ds-accent: #C9A24B;
+  --ds-accent-ink: #0A0A0B;
+  --ds-accent-soft: rgba(201, 162, 75, 0.14);
+  --ds-accent-text: #8A6B21;
+  background-color: var(--ds-bg);
+  color: var(--ds-text);
 }
-/* Purani halki classon ko koyla parat par map karo, JSX logic mehfooz */
-.customer-surface .bg-white,
-.customer-surface .bg-white\/95,
-.customer-surface .bg-white\/90,
-.customer-surface .bg-white\/80 {
-  background-color: rgba(28, 20, 16, 0.88);
-  box-shadow: inset 0 1px 0 rgba(255, 244, 230, 0.10);
+html.dark .customer-surface {
+  --ds-bg: #000000;
+  --ds-surface: #0E0E10;
+  --ds-surface-2: #16161A;
+  --ds-surface-elevated: #16161A;
+  --ds-border: #26262A;
+  --ds-text: #FFFFFF;
+  --ds-text-muted: #A1A1AA;
+  --ds-primary: #FFFFFF;
+  --ds-primary-text: #0A0A0B;
+  --ds-accent: #C9A24B;
+  --ds-accent-ink: #0A0A0B;
+  --ds-accent-soft: rgba(201, 162, 75, 0.16);
+  --ds-accent-text: #DFC072;
 }
-.customer-surface .bg-stone-50,
-.customer-surface .bg-stone-50\/90,
-.customer-surface .bg-stone-50\/70,
-.customer-surface .bg-stone-100,
-.customer-surface .bg-\[\#FFF8F2\] {
-  background-color: rgba(38, 27, 20, 0.82);
-  box-shadow: inset 0 1px 0 rgba(255, 244, 230, 0.08);
+html.dark .customer-surface .bg-white,
+html.dark .customer-surface .bg-white\/95,
+html.dark .customer-surface .bg-white\/90 {
+  background-color: var(--ds-surface);
 }
-.customer-surface .bg-stone-200 { background-color: rgba(255, 244, 230, 0.18); }
-.customer-surface .border-stone-100,
-.customer-surface .border-stone-200,
-.customer-surface .border-stone-200\/90,
-.customer-surface .border-stone-200\/80,
-.customer-surface .border-stone-200\/70,
-.customer-surface .border-stone-300 {
+html.dark .customer-surface .bg-stone-50,
+html.dark .customer-surface .bg-stone-50\/90,
+html.dark .customer-surface .bg-stone-100,
+html.dark .customer-surface .bg-\[\#FFF8F2\] {
+  background-color: var(--ds-surface-elevated);
+}
+html.dark .customer-surface .border-stone-200,
+html.dark .customer-surface .border-stone-200\/90,
+html.dark .customer-surface .border-stone-200\/80,
+html.dark .customer-surface .border-stone-200\/70,
+html.dark .customer-surface .border-stone-300 {
   border-color: var(--ds-border);
 }
-.customer-surface .text-stone-950,
-.customer-surface .text-stone-900 { color: var(--cream); }
-.customer-surface .text-stone-800,
-.customer-surface .text-stone-700 { color: #EAD9C4; }
-.customer-surface .text-stone-600,
-.customer-surface .text-stone-500,
-.customer-surface .text-stone-400 { color: var(--cream-muted); }
-.customer-surface .bg-stone-950,
-.customer-surface .bg-stone-900 {
-  background-color: var(--aag);
-  color: #FFFFFF;
+html.dark .customer-surface .text-stone-950,
+html.dark .customer-surface .text-stone-900 {
+  color: var(--ds-text);
 }
-.customer-surface .bg-stone-950 .text-amber-400,
-.customer-surface .bg-stone-900 .text-amber-400,
-.customer-surface .bg-stone-950.text-amber-400,
-.customer-surface .bg-stone-900.text-amber-400 { color: #FFFFFF; }
-.customer-surface .bg-orange-600 { background-color: var(--aag); color: #FFFFFF; }
-.customer-surface .bg-red-600 { background-color: var(--aag-lal); color: #FFFFFF; }
-.customer-surface .from-\[\#FFE7D6\] {
-  background-image: linear-gradient(135deg, var(--koyla-3) 0%, var(--koyla-2) 100%);
+html.dark .customer-surface .text-stone-800,
+html.dark .customer-surface .text-stone-700 {
+  color: #E4E4E7;
+}
+html.dark .customer-surface .text-stone-600,
+html.dark .customer-surface .text-stone-500 {
+  color: var(--ds-text-muted);
+}
+html.dark .customer-surface .bg-stone-950,
+html.dark .customer-surface .bg-stone-900,
+html:not(.dark) .customer-surface .bg-orange-600,
+html.dark .customer-surface .bg-orange-600,
+html:not(.dark) .customer-surface .bg-red-600,
+html.dark .customer-surface .bg-red-600 {
+  background-color: var(--ds-accent);
+  color: var(--ds-accent-ink);
+}
+html.dark .customer-surface .bg-orange-600 .text-white,
+html:not(.dark) .customer-surface .bg-orange-600 .text-white {
+  color: var(--ds-accent-ink);
+}
+html.dark .customer-surface .from-\[\#FFE7D6\] {
+  background-image: linear-gradient(135deg, #16161A 0%, #0E0E10 100%);
   border-color: var(--ds-border);
 }
-.customer-surface .bg-orange-50,
-.customer-surface .bg-amber-50,
-.customer-surface .bg-amber-100 { background-color: var(--ds-accent-soft); }
-.customer-surface .bg-emerald-50 { background-color: var(--ds-success-bg); }
-.customer-surface .bg-rose-50 { background-color: var(--ds-danger-bg); }
-.customer-surface .text-emerald-900,
-.customer-surface .text-emerald-800,
-.customer-surface .text-emerald-700 { color: var(--ds-success); }
-.customer-surface .text-orange-900,
-.customer-surface .text-orange-800,
-.customer-surface .text-orange-700,
-.customer-surface .text-amber-900,
-.customer-surface .text-amber-800,
-.customer-surface .text-amber-700 { color: var(--ds-accent-text); }
-.customer-surface .text-rose-700,
-.customer-surface .text-rose-800 { color: var(--ds-danger); }
-/* Hover parhai: purani halki hover class dark par ghayab na ho */
-.customer-surface .hover\:text-stone-950:hover,
-.customer-surface .hover\:text-stone-900:hover { color: var(--cream); }
-.customer-surface .hover\:bg-stone-100:hover,
-.customer-surface .hover\:bg-stone-50:hover { background-color: rgba(48, 34, 24, 0.9); }
-.customer-surface .hover\:bg-white:hover { background-color: rgba(48, 34, 24, 0.92); }
-.customer-surface input,
-.customer-surface select,
-.customer-surface textarea { color-scheme: dark; }
-.customer-surface input::placeholder,
-.customer-surface textarea::placeholder { color: rgba(201, 184, 166, 0.72); }
-/* Glassy look, kamzor phone mehfooz: aam blur band,
-   sirf header, bottom bar, drawer, modal par halka 12px blur */
-.customer-surface [class*="backdrop-blur"] {
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
+html:not(.dark) .customer-surface .from-\[\#FFE7D6\] {
+  background-image: linear-gradient(135deg, #FFFFFF 0%, #F7F7F8 100%);
+  border-color: var(--ds-border);
 }
-.ds-glass-bar {
-  background-color: rgba(18, 13, 11, 0.78) !important;
-  backdrop-filter: blur(12px) saturate(140%) !important;
-  -webkit-backdrop-filter: blur(12px) saturate(140%) !important;
-  box-shadow: inset 0 1px 0 rgba(255, 244, 230, 0.12), 0 12px 28px -18px rgba(0, 0, 0, 0.85);
+html.dark .customer-surface .bg-orange-50,
+html.dark .customer-surface .bg-amber-50 {
+  background-color: var(--ds-accent-soft);
 }
-.ds-glass-sheet {
-  background-color: rgba(28, 20, 16, 0.90) !important;
-  backdrop-filter: blur(12px) saturate(140%) !important;
-  -webkit-backdrop-filter: blur(12px) saturate(140%) !important;
-  box-shadow: inset 0 1px 0 rgba(255, 244, 230, 0.14), 0 28px 56px -24px rgba(0, 0, 0, 0.9);
+html.dark .customer-surface .bg-emerald-50 {
+  background-color: var(--ds-success-bg);
 }
-.ds-glass-chip {
-  background-color: rgba(38, 27, 20, 0.72);
-  border: 1px solid rgba(255, 244, 230, 0.18);
-  box-shadow: inset 0 1px 0 rgba(255, 244, 230, 0.12);
+html.dark .customer-surface .bg-rose-50 {
+  background-color: var(--ds-danger-bg);
 }
-.customer-surface button[class*="EA580C"] {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38), inset 0 -1px 0 rgba(0, 0, 0, 0.18), 0 10px 22px -12px rgba(234, 88, 12, 0.95);
+html.dark .customer-surface .text-emerald-900,
+html.dark .customer-surface .text-emerald-800,
+html.dark .customer-surface .text-emerald-700 {
+  color: var(--ds-success);
 }
-@media (prefers-reduced-transparency: reduce) {
-  .ds-glass-bar, .ds-glass-sheet {
-    background-color: var(--koyla) !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-  }
+html.dark .customer-surface .text-orange-900,
+html.dark .customer-surface .text-orange-800,
+html.dark .customer-surface .text-orange-700,
+html.dark .customer-surface .text-amber-900,
+html.dark .customer-surface .text-amber-800,
+html.dark .customer-surface .text-amber-700 {
+  color: var(--ds-accent-text);
 }
-
-/* Koyla Aag hisse */
-.ds-ember-hero {
-  background-color: var(--koyla-2);
-  box-shadow: 0 24px 48px -24px rgba(234, 88, 12, 0.45), inset 0 0 0 1px rgba(255, 244, 230, 0.10);
-}
-.ds-ember-chip {
-  background-color: rgba(18, 13, 11, 0.62);
-  border: 1px solid rgba(255, 244, 230, 0.26);
-  box-shadow: inset 0 1px 0 rgba(255, 244, 230, 0.18);
-  color: var(--cream);
-}
-.ds-food-card {
-  background-image: linear-gradient(165deg, rgba(48, 34, 24, 0.78) 0%, rgba(28, 20, 16, 0.92) 55%);
-  border: 1px solid rgba(255, 244, 230, 0.16);
-  box-shadow: inset 0 1px 0 rgba(255, 244, 230, 0.13), 0 18px 36px -22px rgba(0, 0, 0, 0.85);
-  content-visibility: auto;
-  contain-intrinsic-size: auto 340px;
-  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), border-color 180ms ease;
-}
-@media (hover: hover) {
-  .ds-food-card:hover {
-    transform: translate3d(0, -3px, 0);
-    border-color: rgba(234, 88, 12, 0.55);
-  }
-}
-.ds-food-card img { background-color: var(--koyla-3); }
-.ds-variant-chip {
-  background-color: rgba(234, 88, 12, 0.14);
-  border: 1px solid rgba(234, 88, 12, 0.35);
-  color: #FDBA74;
-}
-.ds-cat-pill { transition: color 160ms ease, background-color 160ms ease, transform 120ms ease; }
-.ds-cat-pill:active { transform: scale(0.96); }
-.ds-cat-active-bg {
-  background-image: linear-gradient(90deg, var(--aag) 0%, var(--aag-lal) 100%);
-  box-shadow: 0 8px 20px -10px rgba(234, 88, 12, 0.8);
-}
-@keyframes ds-cart-bounce {
-  0% { transform: scale(1); }
-  35% { transform: scale(1.14); }
-  65% { transform: scale(0.96); }
-  100% { transform: scale(1); }
-}
-.ds-cart-bounce { animation: ds-cart-bounce 420ms cubic-bezier(0.16, 1, 0.3, 1) both; }
-@keyframes ds-skeleton-pulse {
-  0%, 100% { opacity: 0.55; }
-  50% { opacity: 1; }
-}
-.ds-skeleton {
-  background-color: var(--koyla-3);
-  animation: ds-skeleton-pulse 1.2s ease-in-out infinite;
-}
-.ds-status-bar { transition: background-color 420ms ease, opacity 420ms ease; }
-@keyframes ds-status-flame {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.55; }
-}
-.ds-status-active { animation: ds-status-flame 1.4s ease-in-out infinite; }
-@keyframes ds-drawer-up {
-  from { opacity: 0; transform: translate3d(0, 28px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
-}
-.ds-drawer-up { animation: ds-drawer-up 260ms cubic-bezier(0.16, 1, 0.3, 1) both; }
-@keyframes ds-cart-bar-in {
-  from { opacity: 0; transform: translate3d(0, 16px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
-}
-.ds-cart-bar-in { animation: ds-cart-bar-in 240ms cubic-bezier(0.16, 1, 0.3, 1) both; }
-.customer-surface button:focus-visible,
-.customer-surface a:focus-visible,
-.customer-surface input:focus-visible,
-.customer-surface select:focus-visible {
-  outline: 2px solid var(--aag);
-  outline-offset: 2px;
-}
-@media (prefers-reduced-motion: reduce) {
-  .ds-cart-bounce, .ds-skeleton, .ds-status-active, .ds-drawer-up, .ds-cart-bar-in {
-    animation: none !important;
-  }
-  .ds-food-card, .ds-cat-pill, .ds-status-bar { transition: none !important; }
-  .ds-food-card:hover, .ds-cat-pill:active { transform: none !important; }
+html.dark .customer-surface .text-rose-700,
+html.dark .customer-surface .text-rose-800 {
+  color: var(--ds-danger);
 }
 
 /* Restraint buttons & scrollbars */
@@ -892,39 +774,17 @@ html.dark .ds-card-hover:hover {
   }
 }
 
-/* RTL & Urdu typography support, Team G: Urdu script Nastaliq mein */
-html[lang="ur"] {
-  font-family: var(--font-urdu);
-}
-html[lang="ur"] body {
-  font-family: var(--font-urdu);
-  line-height: 1.9;
-  letter-spacing: 0;
-}
+/* RTL & Urdu typography support */
 [dir="rtl"] {
   font-family: var(--font-urdu);
   letter-spacing: 0;
   text-align: right;
-}
-[dir="rtl"] input,
-[dir="rtl"] textarea,
-[dir="rtl"] select,
-[dir="rtl"] button {
-  font-family: var(--font-urdu);
-  line-height: 1.9;
 }
 [dir="rtl"] .tabular-nums {
   direction: ltr;
   display: inline-block;
 }
 
-/* Team 4 (29 Dec): hero bhaap, sirf transform/opacity, kamzor phone halki */
-.ds-steam{position:absolute;inset:auto 12% 34% auto;width:120px;height:90px;pointer-events:none;z-index:5}
-.ds-steam span{position:absolute;bottom:0;width:14px;height:64px;border-radius:999px;background:linear-gradient(to top,transparent,rgba(255,244,230,.34),transparent);filter:blur(5px);opacity:0;animation:ds-steam-rise 3.2s ease-in-out infinite}
-.ds-steam span:nth-child(2){left:42px;animation-delay:1.05s}
-.ds-steam span:nth-child(3){left:84px;animation-delay:2.1s}
-@keyframes ds-steam-rise{0%{transform:translateY(14px) scaleY(.7);opacity:0}35%{opacity:.75}100%{transform:translateY(-34px) scaleY(1.15);opacity:0}}
-@media (prefers-reduced-motion:reduce){.ds-steam{display:none}}
 /* ============================================================================
    Dera Shanwari Counter POS — Royal Navy & Mint-Emerald Signature Theme
    ============================================================================ */
@@ -1296,30 +1156,3 @@ html[lang="ur"] body {
   background: #d98a8a;
 }
 
-
-/* Team C 9.5 round (29 Dec 2026): screenshot jaanch par design floor.
-   Sirf presentation, logic/flow nahi. Qanoon: likhai 13px se kam nahi,
-   touch target 44px se kam nahi (mobile/coarse pointer). */
-@media not print {
-  .text-\[9px\], .text-\[10px\], .text-\[11px\], .text-\[12px\], .text-xs {
-    font-size: 13px !important;
-    line-height: 1.45;
-  }
-  /* Nastaliq leading-none se kat ti hai, screenshot mein sabit */
-  .font-urdu.leading-none { line-height: 1.9 !important; }
-  img, video { max-width: 100%; }
-}
-@media (max-width: 767px), (pointer: coarse) {
-  button, [role="button"], input[type="button"], input[type="submit"] {
-    min-height: 44px;
-  }
-  button.w-7, button.w-8, button.w-9, button.w-10,
-  button.h-7, button.h-8, button.h-9, button.h-10 {
-    min-width: 44px;
-  }
-  input:not([type="checkbox"]):not([type="radio"]), select, textarea {
-    min-height: 44px;
-  }
-  /* Badge/count gol daira button nahi, woh waisa hi rahe */
-  button .rounded-full { min-height: 0; }
-}

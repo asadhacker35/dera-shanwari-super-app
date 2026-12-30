@@ -747,22 +747,6 @@ export function createFirestoreAgentStorage(deps: FirebaseAgentDeps): AgentStora
             updatedAt: nowIso,
           };
           if (tid) {
-            // K1: wahi TID doosre order par AI verify se bhi nahi lagegi.
-            // Asal registry server order-create par hai, ye Admin screen ki
-            // doosri jaanch hai (client registry rules se band hai).
-            const normalizedTid = tid.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-            if (normalizedTid) {
-              const clash = (deps.ordersSnapshot || []).find(
-                (o) =>
-                  o.id !== orderId &&
-                  String(o.transactionId || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '') ===
-                    normalizedTid,
-              );
-              if (clash) {
-                throw new Error('This Transaction ID (TID) is already used on another order.');
-              }
-              patch.transactionIdNormalized = normalizedTid;
-            }
             patch.transactionId = tid;
           }
           tx.update(orderRef, patch);

@@ -18,32 +18,6 @@ import type {
 import { isLockedOwnerEmail, normalizeEmailLower } from './adminResetHelpers';
 import { resolveOpeningCashPkr } from './businessDay';
 import { getKarachiDateKey } from './format';
-import {
-  areRecipeUnitsCompatible,
-  buildAiInventoryAddMovements,
-  buildDailyShoppingList,
-  canAccessInventoryRecords,
-  formatDailyShoppingListRomanUrdu,
-  getKarachiDayKeyFromIso,
-  parseRomanUrduInventoryAdd,
-  parseRomanUrduRecipeTraining,
-  validateRecipeQty,
-  type InventoryAddLine,
-  type MenuRecipe,
-  type RecipeIngredientLine,
-} from './inventoryRecipeEngine';
-import type { StockMovement } from '../types';
-
-export {
-  answerAdminDailyQuestion,
-  computeOrderTimings,
-  computeShoppingList,
-  computeTodaySale,
-  detectAdminDailyQuestion,
-  isAdminDailyAllowed,
-  type AdminDailyAnswer,
-  type AdminDailyQuestionKind,
-} from './adminDailyAgent';
 
 export type AiResetScope =
   | 'expenses'
@@ -87,10 +61,7 @@ export type AiPosActionType =
   | 'reset_records'
   | 'add_expense'
   | 'update_menu_item'
-  | 'set_opening_cash'
-  | 'train_recipe'
-  | 'add_inventory_stock'
-  | 'get_low_stock_list';
+  | 'set_opening_cash';
 
 export interface AiPosAction {
   type: AiPosActionType;
@@ -122,12 +93,6 @@ export interface AiPosAction {
   menuItemName?: string;
   available?: boolean;
   resetScope?: AiResetScope;
-  // Recipe/inventory (Admin-only): parsed lines confirmation ke baad save
-  recipeDishId?: string;
-  recipeDishName?: string;
-  recipeLines?: RecipeIngredientLine[];
-  inventoryAddLines?: InventoryAddLine[];
-  inventoryQuestions?: string[];
   confirmed?: boolean;
   reason?: string;
 }
@@ -310,18 +275,6 @@ export interface AgentStoragePort {
     amountPkr: number;
     actorEmail: string;
   }) => Promise<{ ok: boolean; sessionId?: string; message?: string; error?: string }>;
-  saveMenuRecipeTx?: (params: {
-    dish: { id: string; name: string };
-    lines: RecipeIngredientLine[];
-    actorEmail: string;
-  }) => Promise<{ ok: boolean; recipe?: MenuRecipe; message?: string; error?: string }>;
-  addInventoryStockTx?: (params: {
-    lines: InventoryAddLine[];
-    movements: StockMovement[];
-    updatedInventory: InventoryItem[];
-    actorEmail: string;
-    idempotencyKey: string;
-  }) => Promise<{ ok: boolean; duplicate?: boolean; message?: string; error?: string }>;
   writeAuditLog: (log: AiActionLog) => Promise<void>;
 }
 
@@ -586,9 +539,6 @@ const FAST_PATH_TYPES = new Set<AiPosActionType>([
   'generate_pdf_report',
   'get_rider_status',
   'assign_rider',
-  'train_recipe',
-  'add_inventory_stock',
-  'get_low_stock_list',
 ]);
 
 export function isDeterministicFastPathEligible(action: AiPosAction | null | undefined): boolean {
@@ -676,42 +626,11 @@ export function parseLocalPosCommand(
   menuItems: MenuItem[],
   tables: DiningTable[],
   orders: OrderRecord[],
-  inventoryItems: InventoryItem[] = [],
 ): AiPosAction | null {
   const raw = String(prompt || '').trim();
   if (!raw) return null;
   const preprocessed = preprocessCommandText(raw);
   const lower = preprocessed.toLowerCase();
-
-  // 0. Recipe training / inventory add / kam stock list (Admin-only, local
-  // deterministic parse, Gemini andaza nahi. Confirmation evaluate mein.)
-  if (/\b(kam stock|daily lani|lani list|kya lana hai|shopping list)\b/i.test(lower)) {
-    return { type: 'get_low_stock_list' };
-  }
-  if (
-    /\b(recipe|train|sikhao|yaad rakho|brain)\b/i.test(lower) ||
-    /\b(lagti hai|lagta hai|lagti hain)\b/i.test(lower)
-  ) {
-    const parsed = parseRomanUrduRecipeTraining(raw, menuItems, inventoryItems);
-    return {
-      type: 'train_recipe',
-      recipeDishId: parsed.dish?.id,
-      recipeDishName: parsed.dish?.name,
-      recipeLines: parsed.lines,
-      inventoryQuestions: parsed.questions,
-    };
-  }
-  if (
-    /\b(inventory|godam)\b/i.test(lower) &&
-    /\b(add|dalo|daal|dal|aaya|aya|aayi|laya|mangwaya|stock mein)\b/i.test(lower)
-  ) {
-    const parsed = parseRomanUrduInventoryAdd(raw, inventoryItems);
-    return {
-      type: 'add_inventory_stock',
-      inventoryAddLines: parsed.lines,
-      inventoryQuestions: parsed.questions,
-    };
-  }
 
   // 1. Opening cash / Daraz cash
   if (
@@ -1125,14 +1044,13 @@ export function evaluateAgentActionPlan(params: {
   authorizedEmails?: AuthorizedStaffEmail[];
   customers?: CustomerRecord[];
   settings: RestaurantSettings;
-  inventoryItems?: InventoryItem[];
 }): AgentPlan {
   const {
     action,
     rawPrompt,
     actorUid,
     role,
-    isOwner = false,
+    isOwner = role.toLowerCase() === 'owner',
     tables,
     orders,
     menuItems,
@@ -1155,115 +1073,6 @@ export function evaluateAgentActionPlan(params: {
 
   if (action.type === 'none') {
     return base;
-  }
-
-  // 0. Recipe/inventory sirf Admin. Counter/Waiter/Kitchen/Cashier/Manager
-  // ko inventory ya recipe record nahi milega, sale record ki tarah.
-  if (
-    action.type === 'train_recipe' ||
-    action.type === 'add_inventory_stock' ||
-    action.type === 'get_low_stock_list'
-  ) {
-    if (!canAccessInventoryRecords(role, isOwner)) {
-      return {
-        ...base,
-        status: 'denied',
-        reason: 'Inventory aur recipe sirf Admin ke liye hai. Counter ya Waiter ko ye record nahi milega.',
-      };
-    }
-    const invItems = params.inventoryItems || [];
-    if (action.type === 'get_low_stock_list') {
-      return { ...base, interpretedIntent: 'Kam stock daily lani list' };
-    }
-    if (action.type === 'train_recipe') {
-      const parsed =
-        action.recipeLines && action.recipeDishId
-          ? null
-          : parseRomanUrduRecipeTraining(rawPrompt, menuItems, invItems);
-      const questions = parsed ? parsed.questions : action.inventoryQuestions || [];
-      const dishId = parsed?.dish?.id || action.recipeDishId;
-      const dishName = parsed?.dish?.name || action.recipeDishName;
-      const lines = parsed ? parsed.lines : action.recipeLines || [];
-      const lineError = lines
-        .map((l) => {
-          const inv = invItems.find((i) => i.id === l.inventoryItemId);
-          if (!inv) return `${l.ingredientName} inventory mein nahi hai.`;
-          return validateRecipeQty(l.qtyPerUnit, l.unit) ||
-            (!areRecipeUnitsCompatible(l.unit, inv.unit)
-              ? `${l.ingredientName} ka unit ${l.unit} stock unit ${inv.unit} se nahi milta.`
-              : null);
-        })
-        .find(Boolean);
-      if (questions.length > 0 || !dishId || !dishName || lines.length === 0 || lineError) {
-        return {
-          ...base,
-          status: 'needs_clarification',
-          reason:
-            questions.join(' ') || lineError ||
-            'Recipe adhoori hai. Dish, ingredient, quantity aur unit saaf batao, andaza nahi lagaunga.',
-        };
-      }
-      const nextAction: AiPosAction = {
-        ...action,
-        recipeDishId: dishId,
-        recipeDishName: dishName,
-        recipeLines: lines,
-        inventoryQuestions: [],
-      };
-      if (action.confirmed) return { ...base, action: nextAction, interpretedIntent: 'Recipe train save' };
-      const parts = lines.map((l) => `${l.ingredientName} ${l.qtyPerUnit} ${l.unit}`).join(', ');
-      return {
-        ...base,
-        action: nextAction,
-        status: 'needs_confirmation',
-        interpretedIntent: 'Recipe train confirmation',
-        confirmationPrompt: `Recipe samajh gaya: 1 ${dishName} mein ${parts} lagega. Save karoon? Haan kaho to brain mein add ho jayega, galat hai to sahi quantity batao.`,
-      };
-    }
-    const parsedAdd =
-      action.inventoryAddLines && action.inventoryAddLines.length > 0
-        ? null
-        : parseRomanUrduInventoryAdd(rawPrompt, invItems);
-    const addQuestions = parsedAdd ? parsedAdd.questions : action.inventoryQuestions || [];
-    const addLines = parsedAdd ? parsedAdd.lines : action.inventoryAddLines || [];
-    const addLineError = addLines
-      .map((l) => {
-        const inv = invItems.find((i) => i.id === l.inventoryItemId);
-        if (!inv) return `${l.itemName} inventory mein nahi hai.`;
-        if (!(l.deltaInStockUnit > 0)) return `${l.itemName} ki quantity 0 se zyada honi chahiye.`;
-        return validateRecipeQty(l.qty, l.unit) ||
-          (!areRecipeUnitsCompatible(l.unit, inv.unit)
-            ? `${l.itemName} ka unit ${l.unit} stock unit ${inv.unit} se nahi milta.`
-            : null);
-      })
-      .find(Boolean);
-    if (addQuestions.length > 0 || addLines.length === 0 || addLineError) {
-      return {
-        ...base,
-        status: 'needs_clarification',
-        reason:
-          addQuestions.join(' ') || addLineError ||
-          'Inventory add adhoora hai. Item, quantity aur unit saaf batao, andaza nahi lagaunga.',
-      };
-    }
-    const nextAddAction: AiPosAction = {
-      ...action,
-      inventoryAddLines: addLines,
-      inventoryQuestions: [],
-    };
-    if (action.confirmed) {
-      return { ...base, action: nextAddAction, interpretedIntent: 'Inventory add save' };
-    }
-    const addParts = addLines
-      .map((l) => `${l.itemName} +${l.qty} ${l.unit} (stock ${l.stockBefore} se ${l.stockAfter} ${l.stockUnit})`)
-      .join(', ');
-    return {
-      ...base,
-      action: nextAddAction,
-      status: 'needs_confirmation',
-      interpretedIntent: 'Inventory add confirmation',
-      confirmationPrompt: `Inventory add samajh gaya, tareekh ${getKarachiDayKeyFromIso()}: ${addParts}. Save karoon? Haan kaho to record ban jayega.`,
-    };
   }
 
   // 1. Strict Super Admin Lock
@@ -1379,21 +1188,6 @@ export function evaluateAgentActionPlan(params: {
     }
 
     if (action.type === 'reset_records') {
-      const validResetScopes: AiResetScope[] = [
-        'expenses',
-        'deliveries_and_cash',
-        'riders',
-        'orders',
-        'non_owner_accounts',
-        'fresh_start',
-      ];
-      if (!action.resetScope || !validResetScopes.includes(action.resetScope)) {
-        return {
-          ...base,
-          status: 'blocked',
-          reason: 'Reset scope saaf nahi hai, is liye koi record delete nahi hoga. Scope tay karke dobara kaho.',
-        };
-      }
       if (!action.confirmed) {
         return {
           ...base,
@@ -1473,16 +1267,6 @@ export function evaluateAgentActionPlan(params: {
     if (!tb) return { ...base, status: 'blocked', reason: `Table ${action.tableNumber || ''} does not exist.` };
     base.resolvedTable = tb;
     base.resolvedOrder = resolveActiveOrderForTable(tb, orders);
-    if (!action.confirmed) {
-      const ord = base.resolvedOrder;
-      return {
-        ...base,
-        status: 'needs_confirmation',
-        confirmationPrompt: ord
-          ? `Table ${tb.number} ka Order #${ord.orderNumber} kul Rs ${Number(ord.totalPkr || 0).toLocaleString('en-US')} hai. Payment ${action.paymentMethod || 'Cash'} se pakki karke table free kar dun?`
-          : `Table ${tb.number} par chal raha order nahi mila. Phir bhi settle karke free kar dun?`,
-      };
-    }
     return base;
   }
 
@@ -1498,13 +1282,6 @@ export function evaluateAgentActionPlan(params: {
       const ord = findOrderByQuery(action.orderId, action.orderQuery, action.tableNumber, tables, orders);
       if (!ord) return { ...base, status: 'blocked', reason: `Order "${action.orderQuery || ''}" not found.` };
       base.resolvedOrder = ord;
-      if (!action.confirmed) {
-        return {
-          ...base,
-          status: 'needs_confirmation',
-          confirmationPrompt: `Order #${ord.orderNumber} ki payment Rs ${Number(ord.totalPkr || 0).toLocaleString('en-US')} approve karke paid kar dun?`,
-        };
-      }
     }
     return base;
   }
@@ -1751,18 +1528,6 @@ export async function executeAgentPlan(
     };
   }
 
-  if (plan.status === 'needs_confirmation') {
-    const msg = plan.confirmationPrompt || 'Pehle confirmation lazmi hai, baghair confirmation koi action nahi hoga.';
-    await writeLog('blocked', msg);
-    return {
-      badge: 'CONFIRMATION REQUIRED',
-      title: 'Confirmation Lazmi Hai',
-      subtitle: msg,
-      itemsSummary: [],
-      blocked: true,
-    };
-  }
-
   if (plan.status === 'needs_clarification') {
     const msg = plan.reason || 'Please clarify menu items.';
     await writeLog('clarification', msg);
@@ -1793,113 +1558,6 @@ export async function executeAgentPlan(
       title: 'Completed',
       subtitle: 'No database changes required.',
       itemsSummary: [],
-    };
-  }
-
-  // Recipe/inventory (Admin-only, confirmation ke baad hi yahan aata hai).
-  // Execute par role aur confirmation dobara jaancho: plan seedha bana kar
-  // evaluate wala gate paar karna mumkin na ho.
-  if (
-    plan.action.type === 'get_low_stock_list' ||
-    plan.action.type === 'train_recipe' ||
-    plan.action.type === 'add_inventory_stock'
-  ) {
-    if (!canAccessInventoryRecords(ctx.actorRole, ctx.actorRole === 'owner')) {
-      const msg = 'Inventory sirf Admin ke liye hai.';
-      await writeLog('denied', msg);
-      return { badge: 'PERMISSION DENIED', title: 'Action Denied', subtitle: msg, itemsSummary: [], denied: true, blocked: true };
-    }
-    if (plan.action.type !== 'get_low_stock_list' && plan.action.confirmed !== true) {
-      const msg = 'Pehle confirmation lazmi hai, baghair confirmation recipe ya inventory save nahi hoga.';
-      await writeLog('blocked', msg);
-      return { badge: 'CONFIRMATION REQUIRED', title: 'Confirmation Lazmi Hai', subtitle: msg, itemsSummary: [], blocked: true };
-    }
-  }
-  if (plan.action.type === 'get_low_stock_list') {
-    const rows = buildDailyShoppingList(ctx.inventoryItems || []);
-    const text = formatDailyShoppingListRomanUrdu(rows, getKarachiDayKeyFromIso());
-    await writeLog('executed', text);
-    return {
-      badge: 'DAILY LANI LIST',
-      title: 'Kam Stock List',
-      subtitle: text,
-      itemsSummary: rows.map((r) => r.suggestedQty > 0 ? `${r.name}: ${r.currentStock}/${r.minThreshold} ${r.unit}, lana ${r.suggestedQty} ${r.unit}` : `${r.name}: ${r.currentStock}/${r.minThreshold} ${r.unit}, had par hai, aaj la lo`),
-    };
-  }
-  if (plan.action.type === 'train_recipe') {
-    const dishId = plan.action.recipeDishId;
-    const dishName = plan.action.recipeDishName;
-    const lines = plan.action.recipeLines || [];
-    if (!dishId || !dishName || lines.length === 0) {
-      const msg = 'Recipe adhoori hai, save nahi hua. Dish, ingredient, quantity aur unit saaf batao.';
-      await writeLog('blocked', msg);
-      return { badge: 'BLOCKED', title: 'Recipe Save Nahi Hua', subtitle: msg, itemsSummary: [], blocked: true };
-    }
-    if (!storage.saveMenuRecipeTx) {
-      const msg = 'Recipe save ka raasta is screen par juda nahi hai, save nahi hua.';
-      await writeLog('blocked', msg);
-      return { badge: 'BLOCKED', title: 'Recipe Save Nahi Hua', subtitle: msg, itemsSummary: [], blocked: true };
-    }
-    const res = await storage.saveMenuRecipeTx({
-      dish: { id: dishId, name: dishName },
-      lines,
-      actorEmail: ctx.actorEmail,
-    });
-    if (!res.ok) {
-      const msg = res.error || res.message || 'Recipe save fail ho gaya.';
-      await writeLog('blocked', msg);
-      return { badge: 'BLOCKED', title: 'Recipe Save Nahi Hua', subtitle: msg, itemsSummary: [], blocked: true };
-    }
-    const summary = `Recipe brain mein save: 1 ${dishName} mein ${lines.map((l) => `${l.ingredientName} ${l.qtyPerUnit} ${l.unit}`).join(', ')}. Order tayyar/complete par ye quantity inventory se automatic minus hogi.`;
-    await writeLog('executed', summary);
-    return {
-      badge: 'RECIPE TRAINED',
-      title: `${dishName} Recipe Save`,
-      subtitle: summary,
-      itemsSummary: lines.map((l) => `${l.ingredientName} ${l.qtyPerUnit} ${l.unit}`),
-    };
-  }
-  if (plan.action.type === 'add_inventory_stock') {
-    const lines = plan.action.inventoryAddLines || [];
-    if (lines.length === 0) {
-      const msg = 'Inventory add adhoora hai, save nahi hua. Item, quantity aur unit saaf batao.';
-      await writeLog('blocked', msg);
-      return { badge: 'BLOCKED', title: 'Inventory Add Nahi Hua', subtitle: msg, itemsSummary: [], blocked: true };
-    }
-    if (!storage.addInventoryStockTx) {
-      const msg = 'Inventory add ka raasta is screen par juda nahi hai, save nahi hua.';
-      await writeLog('blocked', msg);
-      return { badge: 'BLOCKED', title: 'Inventory Add Nahi Hua', subtitle: msg, itemsSummary: [], blocked: true };
-    }
-    const built = buildAiInventoryAddMovements({
-      lines,
-      actorEmail: ctx.actorEmail,
-      nowIso: new Date().toISOString(),
-      idempotencyKey: plan.idempotencyKey,
-      inventoryItems: ctx.inventoryItems || [],
-    });
-    const res = await storage.addInventoryStockTx({
-      lines,
-      movements: built.movements,
-      updatedInventory: built.updatedInventory,
-      actorEmail: ctx.actorEmail,
-      idempotencyKey: plan.idempotencyKey,
-    });
-    if (!res.ok) {
-      const msg = res.error || res.message || 'Inventory add fail ho gaya.';
-      await writeLog('blocked', msg);
-      return { badge: 'BLOCKED', title: 'Inventory Add Nahi Hua', subtitle: msg, itemsSummary: [], blocked: true };
-    }
-    const summary = res.duplicate
-      ? 'Ye inventory add pehle save ho chuka tha, duplicate record nahi banaya.'
-      : `Inventory add save: ${lines.map((l) => `${l.itemName} +${l.qty} ${l.unit}`).join(', ')}. Record Admin ke paas tareekh aur add karne wale ke naam ke saath hai.`;
-    await writeLog('executed', summary);
-    return {
-      badge: res.duplicate ? 'DUPLICATE PREVENTED' : 'INVENTORY ADDED',
-      title: 'Inventory Add',
-      subtitle: summary,
-      itemsSummary: lines.map((l) => `${l.itemName} +${l.qty} ${l.unit}, stock ${l.stockAfter} ${l.stockUnit}`),
-      duplicatePrevented: Boolean(res.duplicate),
     };
   }
 

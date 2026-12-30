@@ -31,7 +31,6 @@ public class LoginActivity extends AppCompatActivity {
     private ProgressBar progress;
     private MaterialButton btnSignIn;
     private MaterialButton btnSwitch;
-    private boolean pendingApproval = false;
 
     private final ActivityResultLauncher<Intent> signInLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -64,16 +63,8 @@ public class LoginActivity extends AppCompatActivity {
                 .build();
         googleSignInClient = GoogleSignIn.getClient(this, gso);
 
-        btnSignIn.setOnClickListener(v -> {
-            if (pendingApproval) {
-                setLoading(true);
-                AuthSessionManager.verifyCurrentSession(this, authCallback());
-            } else {
-                launchGoogleSignIn();
-            }
-        });
+        btnSignIn.setOnClickListener(v -> launchGoogleSignIn());
         btnSwitch.setOnClickListener(v -> {
-            pendingApproval = false;
             AuthSessionManager.signOut(this);
             googleSignInClient.signOut().addOnCompleteListener(t -> launchGoogleSignIn());
         });
@@ -97,46 +88,26 @@ public class LoginActivity extends AppCompatActivity {
     private void firebaseAuthWithGoogle(String idToken) {
         AuthCredential credential = GoogleAuthProvider.getCredential(idToken, null);
         FirebaseAuth.getInstance().signInWithCredential(credential)
-                .addOnSuccessListener(authResult -> AuthSessionManager.verifyCurrentSession(this, authCallback()))
+                .addOnSuccessListener(authResult -> AuthSessionManager.verifyCurrentSession(this, new AuthSessionManager.AuthCheckCallback() {
+                    @Override
+                    public void onAuthorized(String uid, String email, String displayName, String role, boolean isOwner) {
+                        setLoading(false);
+                        startActivity(new Intent(LoginActivity.this, MainActivity.class));
+                        overridePendingTransition(R.anim.fade_in, R.anim.fade_out);
+                        finish();
+                    }
+
+                    @Override
+                    public void onUnauthorized(String email, String reason) {
+                        setLoading(false);
+                        btnSwitch.setVisibility(View.VISIBLE);
+                        showError(getString(R.string.unauthorized_title) + ": " + reason);
+                    }
+                }))
                 .addOnFailureListener(e -> {
                     setLoading(false);
                     showError("Firebase sign-in failed. Please retry.");
                 });
-    }
-
-    private AuthSessionManager.AuthCheckCallback authCallback() {
-        return new AuthSessionManager.AuthCheckCallback() {
-            @Override
-            public void onAuthorized(String uid, String email, String displayName, String role, boolean isOwner) {
-                runOnUiThread(() -> {
-                    setLoading(false);
-                    startActivity(new Intent(LoginActivity.this, MainActivity.class));
-                    overridePendingTransition(R.anim.fade_in, R.anim.fade_out);
-                    finish();
-                });
-            }
-
-            @Override
-            public void onUnauthorized(String email, String reason) {
-                runOnUiThread(() -> {
-                    setLoading(false);
-                    pendingApproval = false;
-                    btnSwitch.setVisibility(View.VISIBLE);
-                    showError(reason);
-                });
-            }
-
-            @Override
-            public void onPendingApproval(String email, String reason) {
-                runOnUiThread(() -> {
-                    setLoading(false);
-                    pendingApproval = true;
-                    btnSignIn.setText(R.string.java_check_approval_again);
-                    btnSwitch.setVisibility(View.VISIBLE);
-                    showError(reason);
-                });
-            }
-        };
     }
 
     private void setLoading(boolean loading) {

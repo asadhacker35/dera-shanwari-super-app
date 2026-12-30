@@ -210,10 +210,60 @@ test('WaiterApp uses Counter POS theme, printing controls, excludes online deliv
   const waiterSrc = fs.readFileSync(path.join(ROOT, 'src/components/WaiterApp.tsx'), 'utf8');
   assert.ok(waiterSrc.includes('ds-counter-pos'));
   assert.ok(waiterSrc.includes('data-theme={themeMode}'));
-  assert.ok(!waiterSrc.includes('Print Bill'), 'Waiter bill print hukum band');
-  assert.ok(!waiterSrc.includes('View Bill'), 'Waiter bill view hukum band');
+  assert.ok(waiterSrc.includes('Print Bill'));
+  assert.ok(waiterSrc.includes('View Bill'));
   assert.ok(waiterSrc.includes('Reprint KOT'));
-  assert.ok(!waiterSrc.includes('canReleaseOccupiedTables'), 'Waiter table release hukum band');
+  assert.ok(waiterSrc.includes('canReleaseOccupiedTables = Boolean(isAuthorizedAdmin)'));
   assert.ok(!waiterSrc.includes('COD Collect'));
   assert.ok(!waiterSrc.includes('cpos-pipe'));
 });
+
+test('Privacy-stripped COD assignment without totalPkr still routes to DELIVERED_PENDING_HANDOVER', () => {
+  const nowIso = '2026-12-30T08:00:00.000Z';
+  const strippedCod = {
+    id: 'asn-stripped-cod',
+    orderId: 'ord-stripped-cod',
+    orderNumber: 'DS-9001',
+    paymentStatus: 'unpaid' as const,
+    paymentMethod: 'Cash on Delivery' as const,
+    totalPkr: undefined as unknown as number,
+  };
+  const res = buildRiderTransitionPatches({
+    assignment: strippedCod,
+    nextStatus: 'delivered',
+    nowIso,
+    riderActor: 'rider@example.com',
+    eventId: 'evt-stripped-cod',
+  });
+  assert.equal(res.isCod, true);
+  assert.equal(res.isOnlinePaid, false);
+  assert.equal(res.orderPatch?.status, 'delivered');
+  assert.equal(res.orderPatch?.operationalState, 'DELIVERED_PENDING_HANDOVER');
+  assert.equal(res.assignmentPatch.cashHandoverStatus, 'with_rider');
+
+  // Server must also apply derivedPatch with precedence for rider-only callers
+  const serverSrc = fs.readFileSync(path.join(ROOT, 'server.ts'), 'utf8');
+  assert.ok(serverSrc.includes('...(sanitizedClientPatch || {}),\n                ...(derivedPatch || {}),'));
+});
+
+test('All PWA manifests define unique id fields for separate Home Screen installation', () => {
+  const names = ['customer', 'counter', 'waiter', 'rider', 'admin'];
+  const ids = new Set<string>();
+  for (const name of names) {
+    const raw = fs.readFileSync(path.join(ROOT, `public/manifests/${name}.webmanifest`), 'utf8');
+    const parsed = JSON.parse(raw) as {id?: string; start_url?: string};
+    assert.ok(parsed.id && parsed.id.trim().length > 0, `${name}.webmanifest must define id`);
+    assert.equal(ids.has(parsed.id!), false, `Duplicate manifest id detected: ${parsed.id}`);
+    ids.add(parsed.id!);
+  }
+});
+
+test('isRecordActive accepts approved status only when active is true', async () => {
+  const {isRecordActive} = await import('../../src/lib/staffRoles.ts');
+  assert.equal(isRecordActive({active: true, status: 'approved' as never}), true);
+  assert.equal(isRecordActive({active: false, status: 'approved' as never}), false);
+  assert.equal(isRecordActive({active: true, status: 'pending'}), false);
+  assert.equal(isRecordActive({active: true, status: 'suspended'}), false);
+  assert.equal(isRecordActive({active: true, status: 'revoked'}), false);
+});
+

@@ -17,7 +17,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
-        android:text="@string/ui_counter_staff"
+        android:text="Counter Staff"
         android:textColor="#FFFFFF"
         android:textSize="16sp"
         android:textStyle="bold" />
@@ -27,7 +27,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
-        android:text="@string/ui_counter_derashanwari"
+        android:text="counter@derashanwari"
         android:textColor="#BBF7D0"
         android:textSize="12sp" />
 
@@ -36,7 +36,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
-        android:text="@string/ui_role_counter"
+        android:text="ROLE: COUNTER"
         android:textColor="#FDE68A"
         android:textSize="11sp"
         android:textStyle="bold" />

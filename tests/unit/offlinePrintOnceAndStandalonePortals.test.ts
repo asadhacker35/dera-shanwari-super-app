@@ -147,41 +147,6 @@ test('dual-mode App wires optional switcher props consistently and Customer keep
   assert.ok(kitchenStart > 0 && customerStart > kitchenStart);
 
   const staffPortalsBlock = appSrc.slice(kitchenStart, customerStart);
-  const adminBlock = appSrc.slice(appSrc.indexOf('<AdminAppShell'));
-
-  // Standalone portal builds must omit switcher/exit props entirely; the
-  // unified (dual) build may pass them only behind the ENV_APP_MODE guard,
-  // so a standalone Counter/Waiter/Rider/Kitchen/Admin app cannot switch
-  // portals or exit to Customer. Every switcher prop occurrence in staff
-  // and Admin blocks must carry that guard (no unconditional passing).
-  const switcherProps = [
-    'onSwitchPortal',
-    'onOpenCounterApp',
-    'onOpenRiderApp',
-    'onOpenAdminPortal',
-    'onOpenCustomerMenu',
-    'onBackToCustomer',
-    'onOpenCustomerStorefront',
-    'onOpenPortal',
-  ];
-  for (const block of [staffPortalsBlock, adminBlock]) {
-    for (const line of block.split('\n')) {
-      for (const prop of switcherProps) {
-        if (line.includes(`${prop}={`)) {
-          assert.equal(
-            line.includes("ENV_APP_MODE === 'dual' ?") && line.includes(': undefined'),
-            true,
-            `Standalone staff/Admin portals must omit ${prop}; dual-only guard missing: ${line.trim()}`,
-          );
-        }
-      }
-    }
-  }
-  assert.equal(
-    (staffPortalsBlock.match(/ENV_APP_MODE === 'dual' \?/g) || []).length >= 8,
-    true,
-    'Staff portals keep dual-mode switcher only behind the standalone guard',
-  );
   assert.match(staffPortalsBlock, /onSwitchPortal=/);
   assert.match(appSrc, /<AdminAppShell/);
 

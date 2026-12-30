@@ -13,7 +13,7 @@
         <item android:id="@+id/drawer_notifications" android:icon="@drawable/ic_notifications" android:title="@string/nav_notifications" />
         <item android:id="@+id/drawer_settings" android:icon="@drawable/ic_settings" android:title="@string/nav_settings" />
     </group>
-    <item android:title="@string/ui_session">
+    <item android:title="Session">
         <menu>
             <item android:id="@+id/drawer_logout" android:icon="@drawable/ic_logout" android:title="@string/sign_out" />
         </menu>

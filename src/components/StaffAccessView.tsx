@@ -195,14 +195,7 @@ export const StaffAccessView: React.FC = () => {
         defaultRole: roles[0] || 'counter',
         sourceType: 'email',
         sourceUid: entry.uid,
-        notes: [
-          entry.requestedPortal
-            ? `Requested ${entry.requestedPortal[0].toUpperCase()}${entry.requestedPortal.slice(1)} app sign-in`
-            : '',
-          entry.notes || '',
-        ]
-          .filter(Boolean)
-          .join(' · '),
+        notes: entry.notes,
         createdAt: entry.updatedAt || entry.createdAt,
       });
     }

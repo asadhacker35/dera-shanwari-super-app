@@ -55,11 +55,12 @@ public class ProfileFragment extends Fragment {
         RiderRepository.getInstance(requireContext()).observeProfile().observe(getViewLifecycleOwner(), profile -> {
             if (profile == null) return;
             currentProfile = profile;
-            tvHeaderName.setText(FormatUtils.safeText(profile.name, tvHeaderName.getContext().getString(R.string.app_name)));
+            tvHeaderName.setText(FormatUtils.safeText(profile.name, "Dera Shanwari Rider"));
             String phoneLabel = FormatUtils.safeText(profile.phone, "No phone");
             String emailLabel = FormatUtils.safeText(profile.email, "No Gmail linked");
             tvAccountMeta.setText(phoneLabel + "  •  " + emailLabel);
-            tvStats.setText(tvStats.getContext().getString(R.string.java_account_status_total_deliveries, profile.status.toUpperCase(), profile.totalDeliveries));
+            tvStats.setText("Account Status: " + profile.status.toUpperCase()
+                    + " • Total Deliveries: " + profile.totalDeliveries);
 
             if (!fieldsInitialized) {
                 fieldsInitialized = true;
@@ -80,7 +81,7 @@ public class ProfileFragment extends Fragment {
             String vehicle = FormatUtils.safeText(read(etVehicle), "Bike");
             String plate = read(etPlate);
             if (name.length() < 2) {
-                Toast.makeText(requireContext(), R.string.java_enter_your_full_name, Toast.LENGTH_SHORT).show();
+                Toast.makeText(requireContext(), "Enter your full name.", Toast.LENGTH_SHORT).show();
                 return;
             }
             RiderRepository.getInstance(requireContext()).queueProfileUpdate(

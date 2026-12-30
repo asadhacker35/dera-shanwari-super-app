@@ -162,7 +162,7 @@ export const ThemeSegmentedControl: React.FC<{className?: string}> = ({className
       role: 'group',
       'aria-label': 'Theme mode',
       className:
-        `flex w-full max-w-full items-center p-1 rounded-xl bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] ${className}`.trim(),
+        `inline-flex items-center p-1 rounded-xl bg-[var(--ds-surface-elevated)] border border-[var(--ds-border)] ${className}`.trim(),
     },
     options.map((opt) => {
       const active = preference === opt.id;
@@ -176,7 +176,7 @@ export const ThemeSegmentedControl: React.FC<{className?: string}> = ({className
           'aria-label': `${opt.label} theme`,
           title: `${opt.label} theme`,
           className: [
-            'inline-flex flex-1 min-w-0 items-center justify-center gap-1.5 min-h-[44px] px-2 sm:px-3 rounded-lg text-[13px] font-medium transition cursor-pointer whitespace-nowrap',
+            'inline-flex items-center justify-center gap-1.5 min-h-[36px] min-w-[36px] px-2.5 sm:px-3 rounded-lg text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0',
             active
               ? 'bg-[var(--ds-surface)] text-[var(--ds-text)] shadow-xs border border-[var(--ds-border)]'
               : 'text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] border border-transparent',

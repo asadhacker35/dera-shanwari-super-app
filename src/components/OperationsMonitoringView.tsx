@@ -2001,8 +2001,8 @@ export const OperationsMonitoringView: React.FC<OperationsMonitoringViewProps> =
               ) : (
                 <div className="space-y-2 max-h-80 overflow-y-auto">
                   {riders.map((r) => {
-                    const activeJob = riderMetrics.activeAssignments.find((a) => a.riderId === r.id || (r.uid && a.riderId === r.uid) || a.riderDocId === r.id || (r.email && a.riderEmail && a.riderEmail.toLowerCase() === r.email.toLowerCase()));
-                    const deviceCount = riderDevices.filter((d) => (d.riderId === r.id || (r.uid && d.riderId === r.uid)) && d.active).length;
+                    const activeJob = riderMetrics.activeAssignments.find((a) => a.riderId === r.id);
+                    const deviceCount = riderDevices.filter((d) => d.riderId === r.id && d.active).length;
                     return (
                       <div
                         key={r.id}

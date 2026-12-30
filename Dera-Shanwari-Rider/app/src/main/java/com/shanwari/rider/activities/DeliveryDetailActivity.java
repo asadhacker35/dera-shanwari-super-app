@@ -20,14 +20,12 @@ import com.shanwari.rider.utils.DeliveryStateMachine;
 import com.shanwari.rider.utils.FormatUtils;
 import com.shanwari.rider.utils.LocationNavigationUtils;
 
-import java.util.Locale;
-
 /**
  * Full native Delivery Detail screen:
  * - 4-step live delivery timeline
  * - Privacy-gated Customer name, phone, address, instructions, and GPS coordinates (unlocked after Accept)
  * - Native Call, WhatsApp, and Google Maps navigation intents
- * - Sirf baqi COD dikhta hai, bill/total sale/payment data kabhi nahi
+ * - Strict delivery-only view (ZERO bill, total, COD, or payment data)
  * - Offline-safe Accept, Arrived at Restaurant, Picked Up (On Way), Arrived at Customer,
  *   Mark Delivered, Decline, and Report Delivery Issue actions
  */
@@ -49,7 +47,6 @@ public class DeliveryDetailActivity extends AppCompatActivity {
     private TextView tvAddress;
     private TextView tvInstructions;
     private TextView tvCoords;
-    private TextView tvCodDue;
     private TextView tvItems;
     private TextView tvTimestamps;
 
@@ -70,7 +67,7 @@ public class DeliveryDetailActivity extends AppCompatActivity {
         bindViews();
         String assignmentId = getIntent().getStringExtra(EXTRA_ASSIGNMENT_ID);
         if (assignmentId == null || assignmentId.trim().isEmpty()) {
-            Toast.makeText(this, R.string.java_assignment_not_found, Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Assignment not found", Toast.LENGTH_SHORT).show();
             finish();
             return;
         }
@@ -98,7 +95,6 @@ public class DeliveryDetailActivity extends AppCompatActivity {
         tvAddress = findViewById(R.id.tvDetailAddress);
         tvInstructions = findViewById(R.id.tvDetailInstructions);
         tvCoords = findViewById(R.id.tvDetailCoords);
-        tvCodDue = findViewById(R.id.tvDetailCodDue);
         tvItems = findViewById(R.id.tvDetailItems);
         tvTimestamps = findViewById(R.id.tvDetailTimestamps);
 
@@ -114,12 +110,8 @@ public class DeliveryDetailActivity extends AppCompatActivity {
         String effective = DeliveryStateMachine.normalizeStatus(d.getEffectiveStatus());
         boolean unlocked = DeliveryStateMachine.isAuthorizedForCustomerDetails(effective);
 
-        tvOrderNumber.setText(tvOrderNumber.getContext().getString(R.string.java_order, FormatUtils.safeText(d.orderNumber, d.orderId)));
-        // Sirf baqi paisa jo customer se lena hai, total sale kabhi nahi.
-        tvCodDue.setText(d.codDuePkr > 0
-                ? getString(R.string.cod_collect_cash, String.format(Locale.US, "%,d", d.codDuePkr))
-                : getString(R.string.cod_paid_online));
-        tvStatusBadge.setText(DeliveryStateMachine.humanLabel(this, effective));
+        tvOrderNumber.setText("Order " + FormatUtils.safeText(d.orderNumber, d.orderId));
+        tvStatusBadge.setText(DeliveryStateMachine.humanLabel(effective));
         tvPendingBadge.setVisibility(d.hasPendingSync ? View.VISIBLE : View.GONE);
 
         renderTimeline(DeliveryStateMachine.timelineStepIndex(effective));
@@ -130,22 +122,22 @@ public class DeliveryDetailActivity extends AppCompatActivity {
         } else {
             tvPrivacyLock.setVisibility(View.GONE);
             layoutCustomerUnlocked.setVisibility(View.VISIBLE);
-            tvCustomerName.setText(FormatUtils.safeText(d.customerName, tvCustomerName.getContext().getString(R.string.ui_customer)));
+            tvCustomerName.setText(FormatUtils.safeText(d.customerName, "Customer"));
             String phone = FormatUtils.safeText(d.customerPhone, "");
-            tvCustomerPhone.setText((phone.isEmpty() ? tvCustomerPhone.getContext().getString(R.string.java_phone_not_provided) : phone));
-            tvAddress.setText(FormatUtils.safeText(d.deliveryAddress, tvAddress.getContext().getString(R.string.java_address_not_specified)));
+            tvCustomerPhone.setText(phone.isEmpty() ? "Phone not provided" : phone);
+            tvAddress.setText(FormatUtils.safeText(d.deliveryAddress, "Address not specified"));
 
             if (d.deliveryInstructions != null && !d.deliveryInstructions.trim().isEmpty()) {
                 tvInstructions.setVisibility(View.VISIBLE);
-                tvInstructions.setText(tvInstructions.getContext().getString(R.string.java_note, d.deliveryInstructions.trim()));
+                tvInstructions.setText("Note: " + d.deliveryInstructions.trim());
             } else {
                 tvInstructions.setVisibility(View.GONE);
             }
 
             if (d.hasValidDeliveryCoords()) {
-                tvCoords.setText(tvCoords.getContext().getString(R.string.java_gps_pin, LocationNavigationUtils.formatCoordinates(d.deliveryLat, d.deliveryLng)));
+                tvCoords.setText("GPS Pin: " + LocationNavigationUtils.formatCoordinates(d.deliveryLat, d.deliveryLng));
             } else {
-                tvCoords.setText(R.string.java_gps_pin_using_delivery_address);
+                tvCoords.setText("GPS Pin: Using delivery address");
             }
 
             btnCall.setEnabled(!phone.isEmpty());
@@ -155,7 +147,7 @@ public class DeliveryDetailActivity extends AppCompatActivity {
             btnMaps.setOnClickListener(v -> openMapsNavigation(d));
         }
 
-        tvItems.setText(FormatUtils.safeText(d.itemsSummary, tvItems.getContext().getString(R.string.java_standard_dera_shanwari_delivery_order)));
+        tvItems.setText(FormatUtils.safeText(d.itemsSummary, "Standard Dera Shanwari delivery order"));
 
         StringBuilder ts = new StringBuilder();
         ts.append("Assigned: ").append(FormatUtils.formatKarachiShort(d.assignedAt));
@@ -245,11 +237,11 @@ public class DeliveryDetailActivity extends AppCompatActivity {
 
     private void confirmDelivered(DeliveryAssignmentEntity d) {
         new AlertDialog.Builder(this)
-                .setTitle(R.string.dlg_confirm_delivery)
-                .setMessage(getString(R.string.dlg_mark_order_delivered, FormatUtils.safeText(d.orderNumber, d.orderId)))
-                .setPositiveButton(R.string.dlg_mark_delivered, (dialog, which) ->
+                .setTitle("Confirm Delivery")
+                .setMessage("Mark Order " + FormatUtils.safeText(d.orderNumber, d.orderId) + " as Delivered?")
+                .setPositiveButton("Mark Delivered", (dialog, which) ->
                         transition(d, DeliveryStateMachine.STATUS_DELIVERED, ""))
-                .setNegativeButton(R.string.dlg_cancel, null)
+                .setNegativeButton("Cancel", null)
                 .show();
     }
 
@@ -262,12 +254,12 @@ public class DeliveryDetailActivity extends AppCompatActivity {
         new AlertDialog.Builder(this)
                 .setTitle(title)
                 .setView(input)
-                .setPositiveButton(R.string.dlg_confirm, (dialog, which) -> {
+                .setPositiveButton("Confirm", (dialog, which) -> {
                     String reason = input.getText() != null ? input.getText().toString().trim() : "";
                     if (reason.isEmpty()) reason = "Reported by Rider";
                     transition(d, targetStatus, reason);
                 })
-                .setNegativeButton(R.string.dlg_cancel, null)
+                .setNegativeButton("Cancel", null)
                 .show();
     }
 
@@ -286,7 +278,7 @@ public class DeliveryDetailActivity extends AppCompatActivity {
         String url = LocationNavigationUtils.buildWhatsAppDeliveryUrl(
                 d.customerPhone, d.customerName, d.riderName, d.orderNumber);
         if (url == null) {
-            Toast.makeText(this, R.string.java_valid_customer_phone_number_not_available, Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Valid customer phone number not available", Toast.LENGTH_SHORT).show();
             return;
         }
         startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
@@ -320,6 +312,6 @@ public class DeliveryDetailActivity extends AppCompatActivity {
             startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(webUrl)));
             return;
         }
-        Toast.makeText(this, R.string.java_no_coordinates_or_delivery_address_available_to_navigate, Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "No coordinates or delivery address available to navigate.", Toast.LENGTH_SHORT).show();
     }
 }

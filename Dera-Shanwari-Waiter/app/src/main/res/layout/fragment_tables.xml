@@ -44,7 +44,7 @@
                 android:layout_gravity="center"
                 android:gravity="center"
                 android:padding="24dp"
-                android:text="@string/ui_no_dining_tables_match_this_filter_pull_down_to"
+                android:text="No dining tables match this filter. Pull down to sync tables."
                 android:textColor="@color/text_secondary"
                 android:textSize="14sp"
                 android:visibility="gone" />

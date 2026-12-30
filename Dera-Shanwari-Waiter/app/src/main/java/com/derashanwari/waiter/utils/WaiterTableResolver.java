@@ -1,9 +1,5 @@
 package com.derashanwari.waiter.utils;
 
-import android.content.Context;
-
-import com.derashanwari.waiter.R;
-
 import java.util.Locale;
 
 /**
@@ -63,14 +59,6 @@ public final class WaiterTableResolver {
         return SERVING_NOT_SERVED;
     }
 
-    public static String humanizeServingStatus(Context context, String servingStatus) {
-        if (context == null) return humanizeServingStatus(servingStatus);
-        if (SERVING_SERVED.equals(servingStatus)) return context.getString(R.string.status_served);
-        if (SERVING_READY_TO_SERVE.equals(servingStatus)) return context.getString(R.string.status_ready_serve_now);
-        if (SERVING_NOT_SERVED.equals(servingStatus)) return context.getString(R.string.status_preparing_waiting);
-        return context.getString(R.string.status_free);
-    }
-
     public static String humanizeServingStatus(String servingStatus) {
         if (SERVING_SERVED.equals(servingStatus)) return "Served";
         if (SERVING_READY_TO_SERVE.equals(servingStatus)) return "Ready — Serve Now";
@@ -109,14 +97,6 @@ public final class WaiterTableResolver {
             );
         }
         return new ConflictCheck(false, null);
-    }
-
-    public static String formatTableLabel(Context context, int tableNumber, String label) {
-        if (label != null && !label.trim().isEmpty()) {
-            return label.trim();
-        }
-        if (context == null) return formatTableLabel(tableNumber, label);
-        return context.getString(R.string.status_table_number, tableNumber);
     }
 
     public static String formatTableLabel(int tableNumber, String label) {

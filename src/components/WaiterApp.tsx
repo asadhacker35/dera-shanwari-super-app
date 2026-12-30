@@ -2,26 +2,10 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import React, {useEffect, useMemo, useRef, useState, lazy, Suspense} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {AnimatePresence, motion} from 'framer-motion';
 import {DS_EASE, DS_SPRING_SNAPPY} from './ui';
-import type {PortalAiChatBotProps} from './PortalAiChatBot';
-// J10 perf: chatbot sirf ai_chat tab par khulta hai, is liye 232KB chunk
-// portal ke pehle load ke saath nahi, tab khulne par aata hai.
-const LazyPortalAiChatBot = lazy(() =>
-  import('./PortalAiChatBot').then((m) => ({default: m.PortalAiChatBot})),
-);
-const PortalAiChatBot = (props: PortalAiChatBotProps) => (
-  <Suspense
-    fallback={
-      <div className="flex min-h-[300px] items-center justify-center text-sm font-semibold opacity-70">
-        Loading… / لوڈ ہو رہا ہے
-      </div>
-    }
-  >
-    <LazyPortalAiChatBot {...props} />
-  </Suspense>
-);
+import {PortalAiChatBot} from './PortalAiChatBot';
 import {
   findBestMenuItemMatch,
   findBestOrderMatch,
@@ -46,6 +30,7 @@ import {
   Edit3,
   ExternalLink,
   Eye,
+  History,
   LayoutGrid,
   Lock,
   LogOut,
@@ -89,6 +74,7 @@ import {getOrCreateDeviceId} from '../lib/orderStateMachine';
 import {computeOrderPaymentSummary} from '../lib/paymentLedger';
 import {getTableActiveOrder, isTableCurrentlyOccupied} from '../lib/counterOperations';
 import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
+import {PortalSyncHistoryModal} from './PortalSyncHistoryModal';
 import {AlertSoundPickerModal} from './AlertSoundPickerModal';
 import {
   StaffActionButton,
@@ -98,7 +84,6 @@ import {
   mapOrderStatusToTone,
 } from './staff-ui/StaffDesignSystem';
 import {StaffLoginShell} from './staff-ui/StaffLoginShell';
-import {isTestMode} from '../lib/testMode';
 import {PortalExitButton} from './PortalExitButton';
 import {PrinterSetupPanel} from './PrinterSetupPanel';
 import {
@@ -115,6 +100,7 @@ import {
 import {
   checkRawBtAvailability,
   dispatchRawBtPrint,
+  formatThermalCustomerReceipt,
   formatThermalKitchenTicket,
   getPaperWidthSetting,
   getRawBtTransportSetting,
@@ -162,7 +148,7 @@ function readInitialWaiterTheme(): WaiterThemeMode {
   } catch {
     // ignore storage errors
   }
-  return 'light'; // Safed Dera staff default, Team C 9.5
+  return 'dark';
 }
 
 function readOrInitWaiterShiftStartMs(): number {
@@ -248,52 +234,14 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     safeUpdateDoc,
     refreshOrdersNow,
     markDineInOrderServed,
-    lastSyncError,
-    syncHealthState,
     pushToast,
     toasts,
     dismissToast,
   } = useAdminData();
 
-  // Zahid hukum 27 Dec: Waiter table clear/release nahi karega, ye sirf Counter/Admin ka kaam hai.
+  const canReleaseOccupiedTables = Boolean(isAuthorizedAdmin);
 
-  const waiterSyncBadge = useMemo(() => {
-    if (!isOnline || syncHealthState.state === 'offline') {
-      return {
-        label: pendingSyncCount > 0 ? `Offline (${pendingSyncCount})` : 'Offline',
-        cls: 'bg-rose-500/15 text-rose-300 border-rose-500/40',
-      };
-    }
-    if (isSyncing || syncHealthState.state === 'syncing') {
-      return {
-        label: pendingSyncCount > 0 ? `Syncing (${pendingSyncCount})...` : 'Syncing...',
-        cls: 'bg-amber-500/15 text-amber-300 border-amber-400/40',
-      };
-    }
-    if (lastSyncError || syncHealthState.state === 'sync_failed') {
-      return {
-        label: pendingSyncCount > 0 ? `Sync Failed (${pendingSyncCount})` : 'Sync Failed',
-        cls: 'bg-rose-500/20 text-rose-200 border-rose-500/50',
-      };
-    }
-    if (pendingSyncCount > 0 || syncHealthState.state === 'pending_sync') {
-      return {
-        label: `Sync Pending (${pendingSyncCount})`,
-        cls: 'bg-amber-500/15 text-amber-300 border-amber-400/40',
-      };
-    }
-    if (syncHealthState.state === 'synced') {
-      return {
-        label: 'Synced',
-        cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40',
-      };
-    }
-    return {
-      label: 'Online',
-      cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/40',
-    };
-  }, [isOnline, isSyncing, lastSyncError, pendingSyncCount, syncHealthState.state]);
-
+  const [syncHistoryOpen, setSyncHistoryOpen] = useState(false);
   const [pendingBumpCount, setPendingBumpCount] = useState<number>(() => readWaiterBumpQueue().length);
   const [soundPickerOpen, setSoundPickerOpen] = useState<boolean>(false);
   const [portalSwitcherOpen, setPortalSwitcherOpen] = useState<boolean>(false);
@@ -336,13 +284,12 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     [],
   );
 
-  const flushWaiterBumpQueue = React.useCallback(async (): Promise<{remaining: number; conflicted: number}> => {
+  const flushWaiterBumpQueue = React.useCallback(async () => {
     const queue = readWaiterBumpQueue();
     setPendingBumpCount(queue.length);
-    if (queue.length === 0) return {remaining: 0, conflicted: 0};
-    if (!isOnline || !auth.currentUser) return {remaining: queue.length, conflicted: 0};
+    if (queue.length === 0 || !isOnline || !auth.currentUser) return;
     const conn = await checkServerConnectivity();
-    if (!conn.online) return {remaining: queue.length, conflicted: 0};
+    if (!conn.online) return;
     try {
       const idToken = await auth.currentUser.getIdToken();
       const results = await syncOfflineOpsViaServerProxy({
@@ -352,7 +299,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         operations: queue,
       });
       const remaining: BatchSyncOperationInput[] = [];
-      let conflicted = 0;
       for (const op of queue) {
         const res = results.find((r) => r.eventId === op.eventId);
         if (!res) {
@@ -366,7 +312,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             failureReason: undefined,
           });
         } else if (res.status === 'conflict') {
-          conflicted += 1;
           await patchSyncHistoryEntry(op.orderId, {
             bumpSyncStatus: 'conflict',
             syncStatus: 'conflict',
@@ -386,10 +331,8 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       if (remaining.length < queue.length) {
         void refreshOrdersNow();
       }
-      return {remaining: remaining.length, conflicted};
     } catch {
       // Keep queued bumps durable for next automatic retry
-      return {remaining: queue.length, conflicted: 0};
     }
   }, [isOnline, refreshOrdersNow]);
 
@@ -462,16 +405,27 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       pushToast('info', `Bump saved offline for #${ord.orderNumber} — will sync automatically when internet returns.`);
       return;
     }
-    const bumpFlush = await flushWaiterBumpQueue();
-    if (bumpFlush.conflicted > 0) {
-      pushToast('warning', `Bump conflict for #${ord.orderNumber}, order badal chuka hai, Counter se check karo.`);
-    } else if (bumpFlush.remaining > 0) {
-      pushToast(
-        'info',
-        `Bump saved for #${ord.orderNumber}, sync baqi hai, internet par khud chala jayega.`,
-      );
-    } else {
-      pushToast('success', `Bump synced for #${ord.orderNumber}.`);
+    await flushWaiterBumpQueue();
+    pushToast('success', `Bump synced for #${ord.orderNumber}.`);
+  };
+
+  const handleReleaseOccupiedTable = async (table: DiningTable) => {
+    if (!canReleaseOccupiedTables) {
+      pushToast('warning', 'Only Counter/Admin can release occupied tables.');
+      return;
+    }
+    try {
+      await safeUpdateDoc('tables', table.id, {
+        status: 'free',
+        activeOrderId: '',
+        guestCount: 0,
+        occupiedSince: '',
+        serverName: '',
+        updatedAt: new Date().toISOString(),
+      });
+      pushToast('success', `Table ${table.number} released and marked available.`);
+    } catch (err) {
+      pushToast('error', err instanceof Error ? err.message : 'Failed to release table.');
     }
   };
 
@@ -525,7 +479,10 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
   const [selectedDept, setSelectedDept] = useState<'All' | MenuPrimaryCategory | 'Karahi'>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [paperWidth, setPaperWidth] = useState<'58mm' | '80mm'>(() => getPaperWidthSetting());
-  const [previewModal, setPreviewModal] = useState<{order: OrderRecord} | null>(null);
+  const [previewModal, setPreviewModal] = useState<{
+    order: OrderRecord;
+    tab: 'kot' | 'bill';
+  } | null>(null);
   const [printerModalOpen, setPrinterModalOpen] = useState(false);
   const [transferModalOpen, setTransferModalOpen] = useState(false);
   const [transferTargetId, setTransferTargetId] = useState('');
@@ -742,18 +699,14 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     }
   };
 
-  // Zahid hukum 27 Dec: Waiter sirf chal raha table order dekhe. Complete, clear,
-  // paid, delivered ya cancelled order Waiter screen se ghayab, sirf Admin mein.
+  // Active dine-in table orders ONLY (Waiter app has zero completed history or accounting)
   const activeDineInOrders = useMemo(
     () =>
       orders.filter(
         (o) =>
           (o.channel === 'waiter_app' || o.orderType === 'dine_in') &&
-          !o.deletedAt &&
-          o.paymentStatus !== 'paid' &&
-          ['new', 'pending', 'accepted', 'confirmed', 'preparing', 'ready', 'served'].includes(
-            String(o.status || '').toLowerCase(),
-          ) &&
+          o.status !== 'completed' &&
+          o.status !== 'cancelled' &&
           !o.bumpedIncomplete,
       ),
     [orders],
@@ -897,15 +850,19 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     );
   };
 
-  // Waiter sirf Kitchen Ticket print karega, table bill Counter/Admin ka kaam hai.
-  const handleDirectPrintOrder = async (order: OrderRecord, explicitReprint = false) => {
+  const handleDirectPrintOrder = async (
+    order: OrderRecord,
+    explicitReprint = false,
+    jobType: 'kitchen_ticket' | 'customer_receipt' = 'kitchen_ticket',
+  ) => {
     setBusyOrderId(order.id);
     try {
       const actor = (user?.email || '').trim().toLowerCase() || waiterName || 'waiter';
+      const isBill = jobType === 'customer_receipt';
       const res = await dispatchRawBtPrint({
         order,
         settings,
-        jobType: 'kitchen_ticket',
+        jobType,
         paperWidth,
         requestedByRole: 'waiter',
         requestedByUserId: user?.uid,
@@ -918,7 +875,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       if (res.duplicateBlocked) {
         pushToast(
           'info',
-          `Kitchen ticket already printed for #${order.orderNumber} (rev ${res.job.orderRevision || 1}). Tap Reprint to print again.`,
+          `${isBill ? 'Table bill' : 'Kitchen ticket'} already printed for #${order.orderNumber} (rev ${res.job.orderRevision || 1}). Tap Reprint to print again.`,
         );
         return;
       }
@@ -933,11 +890,11 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         pushToast(
           'success',
           isLocalOfflineMode
-            ? `Kitchen Ticket ${res.honestStatus === 'sent_to_rawbt' ? 'sent to RawBT' : 'printed'} offline (#${order.orderNumber}) — saved locally & queued for sync.`
-            : `Kitchen Ticket ${res.honestStatus === 'sent_to_rawbt' ? 'sent to RawBT' : 'printed'} (#${order.orderNumber}).`,
+            ? `${isBill ? 'Table Bill' : 'Kitchen Ticket'} ${res.honestStatus === 'sent_to_rawbt' ? 'sent to RawBT' : 'printed'} offline (#${order.orderNumber}) — saved locally & queued for sync.`
+            : `${isBill ? 'Table Bill' : 'Kitchen Ticket'} ${res.honestStatus === 'sent_to_rawbt' ? 'sent to RawBT' : 'printed'} (#${order.orderNumber}).`,
         );
       } else {
-        pushToast('error', res.message || 'Kitchen print failed.');
+        pushToast('error', res.message || `${isBill ? 'Bill' : 'Kitchen'} print failed.`);
       }
     } catch (err) {
       void patchSyncHistoryEntry(order.id, {
@@ -1076,7 +1033,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           isRound: true,
           printedLocally: isLocalOfflineMode,
         });
-        void handleDirectPrintOrder(finalOrderDoc, false);
+        void handleDirectPrintOrder(finalOrderDoc, false, 'kitchen_ticket');
 
         void Promise.allSettled([
           recordSyncHistoryEntry({
@@ -1171,7 +1128,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           isRound: false,
           printedLocally: isLocalOfflineMode,
         });
-        void handleDirectPrintOrder(baseNewOrder, false);
+        void handleDirectPrintOrder(baseNewOrder, false, 'kitchen_ticket');
 
         void Promise.allSettled([
           recordSyncHistoryEntry({
@@ -1235,7 +1192,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
 
   // ------------------------------------------------------------------
   // Standalone Waiter Access Gate: Google Sign-In + Admin Approval Only
-  // Autonomous Waiter AI Action Executor (table clear/release Waiter ke paas hai hi nahi)
+  // Autonomous Waiter AI Action Executor (strictly respects canReleaseOccupiedTables)
   const waiterAiSubmitPendingRef = useRef(false);
   const [waiterAiSubmitTick, setWaiterAiSubmitTick] = useState(0);
 
@@ -1336,7 +1293,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
       if (act.type === 'kitchen_print') {
         const matched = findBestOrderMatch(act.orderRef || selectedTableNumber, orders);
         if (matched) {
-          await handleDirectPrintOrder(matched, true);
+          await handleDirectPrintOrder(matched, true, 'kitchen_ticket');
           results.push({type: act.type, ok: true, summary: `Printed KOT for #${matched.orderNumber}`});
         } else if (cart.length > 0) {
           waiterAiSubmitPendingRef.current = true;
@@ -1367,7 +1324,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
 
   // (Approved waiters stay unlocked offline via cached session)
   // ------------------------------------------------------------------
-  const hasWaiterAccess = embedded || isApprovedWaiter || isAuthorizedAdmin || isTestMode();
+  const hasWaiterAccess = embedded || isApprovedWaiter || isAuthorizedAdmin;
   const fastWaiterOk =
     typeof window !== 'undefined' &&
     Boolean(readValidFastSessionMarker('waiter', user?.uid || undefined));
@@ -1455,9 +1412,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                   Your waiter account has been suspended by Dera Shanwari Admin. Contact the restaurant
                   manager to restore access.
                 </p>
-                <p dir="rtl" lang="ur" className="text-xs text-rose-100/85 leading-loose">
-                  رسائی منظور نہیں ہوئی۔ ایڈمن نے آپ کا ویٹر اکاؤنٹ بند کر دیا ہے، رسائی کے لیے ایڈمن سے رابطہ کریں۔
-                </p>
               </div>
             ) : (
               <>
@@ -1470,9 +1424,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                     Your access request is now live in the Admin Portal under{' '}
                     <strong className="text-white">Waiter Staff</strong>. Only Admin-approved waiters can
                     enter this terminal. This screen will unlock automatically as soon as Admin approves you.
-                  </p>
-                  <p dir="rtl" lang="ur" className="text-xs text-slate-300 leading-loose">
-                    ایڈمن کی منظوری باقی ہے۔ آپ کی درخواست ایڈمن کو بھیج دی گئی ہے۔ جب تک منظوری نہیں ملتی، آپ آرڈر یا کل فروخت نہیں دیکھ سکتے۔ منظوری کے بعد یہ صفحہ خود کھل جائے گا۔
                   </p>
                 </div>
 
@@ -1638,12 +1589,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                 </h1>
                 <div className="text-[11px] font-bold text-[var(--cpos-g)] truncate leading-tight">
                   Waiter · {waiterName} · T{selectedTableNumber} ({guestCount}g)
-                  <span
-                    data-testid="waiter-sync-badge"
-                    className={`ml-1.5 inline-flex items-center rounded-full border px-1.5 py-px text-[10px] font-black align-middle ${waiterSyncBadge.cls}`}
-                  >
-                    {waiterSyncBadge.label}
-                  </span>
                 </div>
               </div>
 
@@ -1774,6 +1719,26 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                       <button
                         type="button"
                         role="menuitem"
+                        data-testid="waiter-sync-history-btn"
+                        onClick={() => {
+                          setHeaderMenuOpen(false);
+                          setSyncHistoryOpen(true);
+                        }}
+                        className="w-full min-h-[42px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-bold hover:bg-[var(--cpos-s-hover)] cursor-pointer text-left"
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <History className="w-4 h-4 shrink-0 text-[var(--cpos-muted)]" />
+                          <span className="truncate">Sync &amp; Print History</span>
+                        </span>
+                        {pendingSyncCount + pendingBumpCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black tabular-nums">
+                            {pendingSyncCount + pendingBumpCount}
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
                         data-testid="waiter-bell-sound-btn"
                         onClick={() => {
                           setHeaderMenuOpen(false);
@@ -1868,7 +1833,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               <div className="flex items-center gap-2 min-w-0 flex-wrap">
                 <button
                   type="button"
-                  onClick={() => void flushSyncQueue(true)}
+                  onClick={() => setSyncHistoryOpen(true)}
                   className="inline-flex items-center gap-1.5 rounded-full bg-[var(--cpos-l)] text-[var(--cpos-ink-dark)] px-3 py-1.5 text-xs font-bold tabular-nums shadow-xs cursor-pointer active:scale-95 transition"
                 >
                   <span
@@ -1943,87 +1908,76 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         }`}
       >
         {/* Embedded Mode Compact Tab Bar (Standalone uses Counter-style Bottom Nav) */}
-
-        {/* Top Mode Switcher: Menu, Tables, Orders, AI Chat */}
-        <div
-          className="w-full min-w-0 grid grid-cols-4 gap-1.5 p-1 rounded-2xl bg-[var(--ds-surface)] border border-[var(--ds-border)] shadow-xs"
-          role="tablist"
-          aria-label="Waiter workspace views"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeView === 'menu'}
-            data-testid="waiter-tab-menu"
-            onClick={() => setActiveView('menu')}
-            className={`min-h-[44px] px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap active:scale-[0.98] ${
-              activeView === 'menu'
-                ? 'bg-orange-700 text-white shadow-xs'
-                : 'text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
-            }`}
+        {embedded && (
+          <div
+            className="w-full min-w-0 grid grid-cols-4 gap-1.5 p-1 rounded-[14px] border border-[var(--cpos-line)] bg-[var(--cpos-s)]"
+            role="tablist"
+            aria-label="Waiter workspace views"
           >
-            <UtensilsCrossed className="w-4 h-4 shrink-0" />
-            <span>Menu</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeView === 'tables'}
-            data-testid="waiter-tab-tables"
-            onClick={() => setActiveView('tables')}
-            className={`min-h-[44px] px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap active:scale-[0.98] ${
-              activeView === 'tables'
-                ? 'bg-orange-700 text-white shadow-xs'
-                : 'text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
-            }`}
-          >
-            <LayoutGrid className="w-4 h-4 shrink-0" />
-            <span className="truncate">
-              Tables ({occupiedCount}/{selectableTables.length})
-            </span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeView === 'orders'}
-            data-testid="waiter-tab-orders"
-            onClick={() => setActiveView('orders')}
-            className={`min-h-[44px] px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap active:scale-[0.98] ${
-              activeView === 'orders'
-                ? 'bg-orange-700 text-white shadow-xs'
-                : 'text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
-            }`}
-          >
-            <ClipboardList className="w-4 h-4 shrink-0" />
-            <span className="truncate">Orders ({activeDineInOrders.length})</span>
-            {pendingSyncCount > 0 && (
-              <span
-                className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold ${
-                  activeView === 'orders'
-                    ? 'bg-slate-950 text-amber-300'
-                    : 'bg-amber-400 text-slate-950'
-                }`}
-              >
-                {pendingSyncCount}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeView === 'menu'}
+              data-testid="waiter-tab-menu"
+              onClick={() => setActiveView('menu')}
+              className={`min-h-[40px] px-2 rounded-[10px] text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                activeView === 'menu'
+                  ? 'bg-[var(--cpos-g)] text-[var(--cpos-ink-dark)] shadow-xs'
+                  : 'text-[var(--cpos-text)] hover:bg-[var(--cpos-s-hover)]'
+              }`}
+            >
+              <UtensilsCrossed className="w-4 h-4 shrink-0" />
+              <span>Menu</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeView === 'tables'}
+              data-testid="waiter-tab-tables"
+              onClick={() => setActiveView('tables')}
+              className={`min-h-[40px] px-2 rounded-[10px] text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                activeView === 'tables'
+                  ? 'bg-[var(--cpos-g)] text-[var(--cpos-ink-dark)] shadow-xs'
+                  : 'text-[var(--cpos-text)] hover:bg-[var(--cpos-s-hover)]'
+              }`}
+            >
+              <LayoutGrid className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                Tables ({occupiedCount}/{selectableTables.length})
               </span>
-            )}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeView === 'ai_chat'}
-            data-testid="waiter-tab-ai-chat"
-            onClick={() => setActiveView('ai_chat')}
-            className={`min-h-[44px] px-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap active:scale-[0.98] ${
-              activeView === 'ai_chat'
-                ? 'bg-orange-700 text-white shadow-xs'
-                : 'text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)]'
-            }`}
-          >
-            <Sparkles className="w-4 h-4 shrink-0" />
-            <span>AI Chat</span>
-          </button>
-        </div>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeView === 'orders'}
+              data-testid="waiter-tab-orders"
+              onClick={() => setActiveView('orders')}
+              className={`min-h-[40px] px-2 rounded-[10px] text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                activeView === 'orders'
+                  ? 'bg-[var(--cpos-g)] text-[var(--cpos-ink-dark)] shadow-xs'
+                  : 'text-[var(--cpos-text)] hover:bg-[var(--cpos-s-hover)]'
+              }`}
+            >
+              <ClipboardList className="w-4 h-4 shrink-0" />
+              <span className="truncate">Orders ({activeDineInOrders.length})</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeView === 'ai_chat'}
+              data-testid="waiter-tab-ai-chat"
+              onClick={() => setActiveView('ai_chat')}
+              className={`min-h-[40px] px-2 rounded-[10px] text-xs font-extrabold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                activeView === 'ai_chat'
+                  ? 'bg-[var(--cpos-g)] text-[var(--cpos-ink-dark)] shadow-xs'
+                  : 'text-[var(--cpos-text)] hover:bg-[var(--cpos-s-hover)]'
+              }`}
+            >
+              <Sparkles className="w-4 h-4 shrink-0" />
+              <span>AI Chat</span>
+            </button>
+          </div>
+        )}
 
         {/* Offline / Auto-Sync Status Strip (Shown when offline, syncing, or records queued) */}
         {(!isOnline || pendingSyncCount > 0 || isSyncing) && (
@@ -2235,7 +2189,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                     Dining Room 3D View
                   </h2>
                   <p className="text-[11px] text-[var(--cpos-muted)]">
-                    Tap any table to see seated guests, print KOT, mark served, transfer, or open menu. Bill sirf Counter/Admin.
+                    Tap any table to see seated guests, print KOT/Bill, mark served, transfer, or open menu.
                   </p>
                 </div>
                 <button
@@ -2272,7 +2226,8 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
             >
               <Lock className={`w-4 h-4 shrink-0 ${isDark ? 'text-amber-300' : 'text-amber-700'}`} />
               <span>
-                <strong>Table Ordering Role:</strong> Add items, print KOT, and mark food served. Only <strong>Counter/Admin</strong> settle bills and free occupied tables.
+                <strong>Table Ordering Role:</strong> Add items, print KOT/Bills, and mark food served. Only{' '}
+                <strong>Counter App</strong> can settle bills and free occupied tables.
               </span>
             </div>
 
@@ -2388,8 +2343,8 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                           ))}
                         </div>
 
-                        {/* Waiter Actions ONLY: Print KOT + Bump + Preview + Add Items (bill sirf Counter/Admin) */}
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                        {/* Waiter Actions ONLY: Print KOT + Print Bill + Bump + Preview + Add Items */}
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
                           <button
                             type="button"
                             disabled={isBusy}
@@ -2398,6 +2353,15 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                           >
                             <Printer className="w-3.5 h-3.5 text-[var(--cpos-g)] shrink-0" />
                             <span className="truncate">{isPrinted ? 'Reprint KOT' : 'Print KOT'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleDirectPrintOrder(ord, true, 'customer_receipt')}
+                            className={`h-10 px-2 rounded-[10px] text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50 ${ui.neutralBtn}`}
+                          >
+                            <Printer className="w-3.5 h-3.5 text-[var(--cpos-cyan)] shrink-0" />
+                            <span className="truncate">Print Bill</span>
                           </button>
                           <button
                             type="button"
@@ -2414,8 +2378,8 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => setPreviewModal({order: ord})}
-                            className="h-10 px-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-200 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                            onClick={() => setPreviewModal({order: ord, tab: 'bill'})}
+                            className={`h-10 px-2 rounded-[10px] text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer ${ui.neutralBtn}`}
                           >
                             <Eye className="w-3.5 h-3.5 text-[var(--cpos-cyan)] shrink-0" />
                             <span>Preview</span>
@@ -2682,6 +2646,23 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                     </button>
                     <button
                       type="button"
+                      disabled={busyOrderId === activeRunningOrder.id}
+                      onClick={() => void handleDirectPrintOrder(activeRunningOrder, true, 'customer_receipt')}
+                      className={`h-9 px-3 rounded-[10px] text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${ui.neutralBtn}`}
+                    >
+                      <Printer className="w-3.5 h-3.5 text-[var(--cpos-cyan)] shrink-0" />
+                      <span>Print Bill</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewModal({order: activeRunningOrder, tab: 'bill'})}
+                      className={`h-9 px-3 rounded-[10px] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer ${ui.neutralBtn}`}
+                    >
+                      <Eye className="w-3.5 h-3.5 shrink-0" />
+                      <span>View Bill</span>
+                    </button>
+                    <button
+                      type="button"
                       disabled={transferringTable || !activeTable}
                       onClick={openTransferModal}
                       className={`h-9 px-3 rounded-[10px] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${ui.neutralBtn}`}
@@ -2700,15 +2681,27 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                           <span>Mark Served</span>
                         </button>
                       )}
-                    <button
-                      type="button"
-                      disabled
-                      title="Only Counter/Admin can release occupied tables"
-                      className="h-9 px-2.5 rounded-lg bg-slate-100 dark:bg-slate-900/70 border border-slate-300 dark:border-slate-700/80 text-slate-600 dark:text-slate-400 text-[11px] font-medium flex items-center gap-1 ms-auto cursor-not-allowed opacity-85"
-                    >
-                      <Lock className="w-3 h-3 shrink-0" />
-                      <span>Only Counter/Admin can release</span>
-                    </button>
+                    {canReleaseOccupiedTables && activeTable ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleReleaseOccupiedTable(activeTable)}
+                        className={`h-9 px-3 rounded-[10px] border text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer ${
+                          isDark
+                            ? 'bg-rose-500/20 border-rose-400/50 text-rose-300'
+                            : 'bg-rose-50 border-rose-400 text-rose-700'
+                        }`}
+                      >
+                        <span>Release</span>
+                      </button>
+                    ) : (
+                      <span
+                        title="Only Counter/Admin can release occupied tables"
+                        className="h-9 px-2.5 rounded-[10px] border border-[var(--cpos-line)] bg-[var(--cpos-s)]/70 text-[var(--cpos-muted)] text-[10px] font-semibold inline-flex items-center gap-1"
+                      >
+                        <Lock className="w-3 h-3 shrink-0" />
+                        <span>Counter settles</span>
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -3294,6 +3287,26 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                   <>
                     <button
                       type="button"
+                      disabled={busyOrderId === ord.id}
+                      onClick={() => void handleDirectPrintOrder(ord, true, 'customer_receipt')}
+                      className={`h-10 px-3 rounded-[12px] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${ui.neutralBtn}`}
+                    >
+                      <Printer className="w-3.5 h-3.5 text-[var(--cpos-cyan)]" />
+                      <span>Print Bill</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInspectedTableId(null);
+                        setPreviewModal({order: ord, tab: 'bill'});
+                      }}
+                      className={`h-10 px-3 rounded-[12px] text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer ${ui.neutralBtn}`}
+                    >
+                      <Eye className="w-3.5 h-3.5 text-[var(--cpos-cyan)]" />
+                      <span>View Bill (Read-Only)</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => {
                         handleSelectTable(inspectedTableState.table);
                         setInspectedTableId(null);
@@ -3575,12 +3588,17 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         </div>
       )}
 
-      {/* KOT Preview Modal, bill Waiter par nahi, sirf Counter/Admin */}
+      {/* KOT & Read-Only Active Bill Preview Modal */}
       {previewModal && (() => {
         const ord = previewModal.order;
-        const text = formatThermalKitchenTicket(ord, paperWidth, {
-          isReprint: (ord.kitchenPrintCount || 0) > 0,
-        });
+        const text =
+          previewModal.tab === 'kot'
+            ? formatThermalKitchenTicket(ord, paperWidth, {isReprint: (ord.kitchenPrintCount || 0) > 0})
+            : formatThermalCustomerReceipt(
+                ord,
+                {...settings, printerPaperWidth: paperWidth},
+                {isReprint: (ord.customerPrintCount || 0) > 0},
+              );
         return (
           <div className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-3">
             <div className="w-full max-w-md bg-[var(--cpos-s)] border border-[var(--cpos-line)] text-[var(--cpos-text)] rounded-[20px] p-4 space-y-3 shadow-2xl max-h-[88vh] flex flex-col">
@@ -3589,8 +3607,8 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                   <h3 className="text-sm font-extrabold truncate">
                     {ord.tableLabel || 'Table'} · #{ord.orderNumber}
                   </h3>
-                  <p className="text-[11px] text-[var(--ds-text-muted)]">
-                    Kitchen Ticket Preview ({paperWidth})
+                  <p className="text-[11px] text-[var(--cpos-muted)]">
+                    Read-only Bill &amp; KOT Preview ({paperWidth})
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -3617,18 +3635,51 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                   </button>
                 </div>
               </div>
-              <pre className="flex-1 overflow-auto rounded-xl bg-slate-950 border border-slate-800 p-3 font-mono text-[11px] text-slate-100 whitespace-pre leading-snug">
+              <div className="grid grid-cols-2 gap-1.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setPreviewModal({order: ord, tab: 'kot'})}
+                  className={`h-9 rounded-[10px] font-bold border cursor-pointer ${
+                    previewModal.tab === 'kot'
+                      ? 'bg-[var(--cpos-g)] text-[var(--cpos-ink-dark)] border-[var(--cpos-g)] font-extrabold'
+                      : 'bg-[var(--cpos-card)] text-[var(--cpos-muted)] border-[var(--cpos-line)]'
+                  }`}
+                >
+                  Kitchen Ticket (KOT)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewModal({order: ord, tab: 'bill'})}
+                  className={`h-9 rounded-[10px] font-bold border cursor-pointer ${
+                    previewModal.tab === 'bill'
+                      ? 'bg-[var(--cpos-g)] text-[var(--cpos-ink-dark)] border-[var(--cpos-g)] font-extrabold'
+                      : 'bg-[var(--cpos-card)] text-[var(--cpos-muted)] border-[var(--cpos-line)]'
+                  }`}
+                >
+                  Active Bill (Read-Only)
+                </button>
+              </div>
+              <pre className="flex-1 overflow-auto rounded-[12px] bg-[var(--cpos-field-deep)] border border-[var(--cpos-line)] p-3 font-mono text-[11px] text-slate-100 whitespace-pre leading-snug">
                 {text}
               </pre>
               <button
                 type="button"
                 disabled={busyOrderId === ord.id}
-                onClick={() => void handleDirectPrintOrder(ord, true)}
+                onClick={() => {
+                  const isBillTab = previewModal.tab === 'bill';
+                  void handleDirectPrintOrder(
+                    ord,
+                    true,
+                    isBillTab ? 'customer_receipt' : 'kitchen_ticket',
+                  );
+                }}
                 className="w-full h-11 rounded-xl bg-[var(--ds-accent)] hover:opacity-90 disabled:opacity-50 text-[var(--ds-accent-ink)] font-extrabold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Printer className="w-4 h-4" />
                 <span>
-                  Print Kitchen Ticket via RawBT
+                  {previewModal.tab === 'bill'
+                    ? 'Print Table Bill via RawBT'
+                    : 'Print Kitchen Ticket via RawBT'}
                 </span>
               </button>
             </div>
@@ -3830,6 +3881,26 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           ))}
         </div>
       )}
+      {/* Waiter Sync, Print & Bump History Modal */}
+      <PortalSyncHistoryModal
+        open={syncHistoryOpen}
+        onClose={() => setSyncHistoryOpen(false)}
+        portal="waiter"
+        title="Waiter Sync, Print & Bump History"
+        onRetryPrint={(entry) => {
+          const matchedOrder = orders.find(
+            (o) =>
+              o.id === entry.localRecordId ||
+              o.id === entry.serverRecordId ||
+              o.orderNumber === entry.orderNumber,
+          );
+          if (matchedOrder) {
+            void handleDirectPrintOrder(matchedOrder, true, 'kitchen_ticket');
+          } else {
+            pushToast('warning', 'Order record is not loaded locally for reprint.');
+          }
+        }}
+      />
       {/* Custom 10-Sound Waiter Order Alert Picker */}
       <AlertSoundPickerModal
         portal="waiter"

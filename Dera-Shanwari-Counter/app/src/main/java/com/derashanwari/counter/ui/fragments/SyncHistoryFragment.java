@@ -96,6 +96,8 @@ public class SyncHistoryFragment extends Fragment {
     private void updateHeaderText(TextView tv) {
         long lastSync = repo.getPrefs().getLastSyncAtMs();
         boolean online = repo.getNetworkMonitor().isOnline();
-        tv.setText(tv.getContext().getString(R.string.java_connectivity_device_id_last_sync, tv.getContext().getString((online ? R.string.java_online_2 : R.string.java_offline_2)), repo.getPrefs().getDeviceId(), (lastSync > 0 ? FormatUtils.formatDateTime(lastSync) : tv.getContext().getString(R.string.java_not_synced_yet))));
+        tv.setText("Connectivity: " + (online ? "Online" : "Offline")
+                + " • Device ID: " + repo.getPrefs().getDeviceId()
+                + "\nLast Sync: " + (lastSync > 0 ? FormatUtils.formatDateTime(lastSync) : "Not synced yet"));
     }
 }

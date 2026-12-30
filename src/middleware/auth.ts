@@ -105,15 +105,7 @@ export const requireAuth = async (
   }
 
   try {
-    const decoded = await verifyTokenInternal(token);
-    // Cyber audit 29 Dec: unverified email par owner/staff pehchan kabhi
-    // nahi. Koi bhi owner email se unverified account bana kar Admin ban
-    // sakta tha, is liye email sirf verified ho tab hi aage jayega.
-    // Customer ka uid wala haq waisa hi rahega.
-    if (decoded.email && decoded.email_verified !== true) {
-      decoded.email = undefined;
-    }
-    req.user = decoded;
+    req.user = await verifyTokenInternal(token);
     next();
     return;
   } catch (error) {

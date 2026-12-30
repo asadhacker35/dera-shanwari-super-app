@@ -88,13 +88,13 @@ public class OrderDetailActivity extends AppCompatActivity {
 
     private void bindOrder(Order o) {
         txtNum.setText("#" + FormatUtils.safeText(o.orderNumber, o.id));
-        txtStatus.setText(FormatUtils.humanStatus(this, o.status));
+        txtStatus.setText(FormatUtils.humanStatus(o.status));
         AnimationUtilsHelper.animateStatusPulse(txtStatus);
-        txtMeta.setText(FormatUtils.humanStatus(this, o.orderType) + " · " + FormatUtils.humanStatus(this, o.channel)
+        txtMeta.setText(FormatUtils.humanStatus(o.orderType) + " · " + FormatUtils.humanStatus(o.channel)
                 + " · " + FormatUtils.formatIsoShort(o.createdAt));
-        txtCustomer.setText(FormatUtils.safeText(o.customerName, txtCustomer.getContext().getString(R.string.java_walk_in_guest)));
+        txtCustomer.setText(FormatUtils.safeText(o.customerName, "Walk-in Guest"));
         if (!o.customerPhone.isEmpty()) {
-            txtPhone.setText(txtPhone.getContext().getString(R.string.java_tap_to_call, o.customerPhone));
+            txtPhone.setText(o.customerPhone + " (tap to call)");
             txtPhone.setOnClickListener(v -> {
                 String clean = FormatUtils.sanitizePhone(o.customerPhone);
                 if (!clean.isEmpty()) {
@@ -102,7 +102,7 @@ public class OrderDetailActivity extends AppCompatActivity {
                 }
             });
         } else {
-            txtPhone.setText(R.string.java_no_phone_provided);
+            txtPhone.setText("No phone provided");
         }
         String addrText = o.deliveryAddress.isEmpty()
                 ? (o.tableLabel.isEmpty() ? "Takeaway / Walk-in" : "Table: " + o.tableLabel)
@@ -120,8 +120,8 @@ public class OrderDetailActivity extends AppCompatActivity {
             layoutItems.addView(tv);
         }
 
-        txtTotal.setText(txtTotal.getContext().getString(R.string.java_total, FormatUtils.formatPkr(o.totalPkr)));
-        txtPayment.setText(txtPayment.getContext().getString(R.string.java_payment, o.paymentMethod, FormatUtils.humanStatus(txtPayment.getContext(), o.paymentStatus)));
+        txtTotal.setText("Total: " + FormatUtils.formatPkr(o.totalPkr));
+        txtPayment.setText("Payment: " + o.paymentMethod + " · " + FormatUtils.humanStatus(o.paymentStatus));
 
         btnAssignRider.setVisibility("delivery".equalsIgnoreCase(o.orderType) && o.isActive() ? View.VISIBLE : View.GONE);
 
@@ -129,7 +129,7 @@ public class OrderDetailActivity extends AppCompatActivity {
         List<String> nextStatuses = OrderStateMachine.getNextAuthorizedStatuses(o.status, AuthSessionManager.isVerifiedOwner());
         for (String target : nextStatuses) {
             MaterialButton btn = new MaterialButton(this);
-            btn.setText(OrderStateMachine.getActionLabel(this, target));
+            btn.setText(OrderStateMachine.getActionLabel(target));
             btn.setAllCaps(false);
             if ("cancelled".equals(target)) {
                 btn.setBackgroundColor(ContextCompat.getColor(this, R.color.status_danger));
@@ -149,9 +149,9 @@ public class OrderDetailActivity extends AppCompatActivity {
     private void confirmTransition(String targetStatus) {
         if (currentOrder == null) return;
         new AlertDialog.Builder(this)
-                .setTitle(OrderStateMachine.getActionLabel(this, targetStatus))
-                .setMessage(getString(R.string.dlg_update_order_to, currentOrder.orderNumber, FormatUtils.humanStatus(this, targetStatus)))
-                .setPositiveButton(R.string.dlg_confirm, (d, w) -> orderRepo.transitionOrder(this, currentOrder.id, targetStatus, new OrderRepository.ActionCallback() {
+                .setTitle(OrderStateMachine.getActionLabel(targetStatus))
+                .setMessage("Update order #" + currentOrder.orderNumber + " to " + FormatUtils.humanStatus(targetStatus) + "?")
+                .setPositiveButton("Confirm", (d, w) -> orderRepo.transitionOrder(this, currentOrder.id, targetStatus, new OrderRepository.ActionCallback() {
                     @Override
                     public void onSuccess(String message) {
                         currentOrder.status = OrderStateMachine.normalizeStatus(targetStatus);
@@ -163,7 +163,7 @@ public class OrderDetailActivity extends AppCompatActivity {
                         Toast.makeText(OrderDetailActivity.this, message, Toast.LENGTH_LONG).show();
                     }
                 }))
-                .setNegativeButton(R.string.dlg_cancel, null)
+                .setNegativeButton("Cancel", null)
                 .show();
     }
 
@@ -173,7 +173,7 @@ public class OrderDetailActivity extends AppCompatActivity {
             @Override
             public void onSuccess(List<StaffMember> members) {
                 if (members.isEmpty()) {
-                    Toast.makeText(OrderDetailActivity.this, R.string.java_no_riders_found, Toast.LENGTH_SHORT).show();
+                    Toast.makeText(OrderDetailActivity.this, "No riders found.", Toast.LENGTH_SHORT).show();
                     return;
                 }
                 String[] names = new String[members.size()];
@@ -182,7 +182,7 @@ public class OrderDetailActivity extends AppCompatActivity {
                     names[i] = r.name + (r.phone.isEmpty() ? "" : " (" + r.phone + ")");
                 }
                 new AlertDialog.Builder(OrderDetailActivity.this)
-                        .setTitle(R.string.dlg_assign_rider)
+                        .setTitle("Assign Rider")
                         .setItems(names, (d, idx) -> {
                             StaffMember chosen = members.get(idx);
                             orderRepo.assignRider(OrderDetailActivity.this, currentOrder.id, chosen.uid, chosen.name, chosen.phone,

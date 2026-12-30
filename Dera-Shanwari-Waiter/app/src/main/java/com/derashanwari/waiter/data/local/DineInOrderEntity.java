@@ -56,6 +56,7 @@ public class DineInOrderEntity {
     public String conflictDetails;
 
     public int kitchenPrintCount;
+    public int billPrintCount;
     public int lastPrintedKitchenRev;
 
     public long createdAtMs;

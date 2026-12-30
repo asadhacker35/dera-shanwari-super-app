@@ -17,7 +17,7 @@ import java.util.concurrent.Executors;
                 SyncHistoryEntity.class,
                 RiderNotificationEntity.class
         },
-        version = 2, // v2: codDuePkr (sirf baqi COD). fallbackToDestructiveMigration hai, purana cache dobara sync hoga.
+        version = 1,
         exportSchema = false
 )
 public abstract class RiderDatabase extends RoomDatabase {

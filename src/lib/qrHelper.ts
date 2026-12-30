@@ -13,7 +13,7 @@ export interface TableQrCardItem {
  * Strips any existing ?table=... or #table=... parameters and cleanly appends
  * ?table=<number> so scanning any table's QR code opens the menu directly in Dine-In mode.
  */
-export function buildTableQrUrl(baseUrl: string, tableNumber: string, tableId?: string, qrToken?: string): string {
+export function buildTableQrUrl(baseUrl: string, tableNumber: string, tableId?: string): string {
   const cleanTable = tableNumber.trim();
   const cleanTableId = (tableId || '').trim();
   const trimmedBase = baseUrl.trim() || DEFAULT_CUSTOMER_WEB_URL;
@@ -30,8 +30,6 @@ export function buildTableQrUrl(baseUrl: string, tableNumber: string, tableId?: 
       url.searchParams.delete('tableId');
     }
     url.searchParams.set('table', cleanTable);
-    if (qrToken) url.searchParams.set('q', qrToken);
-    else url.searchParams.delete('q');
     if (url.hash && /table=/i.test(url.hash)) {
       url.hash = '';
     }

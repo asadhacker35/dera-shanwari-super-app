@@ -18,7 +18,7 @@
             android:layout_weight="1"
             android:insetTop="0dp"
             android:insetBottom="0dp"
-            android:text="@string/ui_takeaway"
+            android:text="Takeaway"
             android:textAllCaps="false"
             android:textSize="11sp" />
 
@@ -31,7 +31,7 @@
             android:layout_weight="1"
             android:insetTop="0dp"
             android:insetBottom="0dp"
-            android:text="@string/ui_dine_in"
+            android:text="Dine-In"
             android:textAllCaps="false"
             android:textSize="11sp" />
 
@@ -44,7 +44,7 @@
             android:layout_weight="1"
             android:insetTop="0dp"
             android:insetBottom="0dp"
-            android:text="@string/ui_delivery"
+            android:text="Delivery"
             android:textAllCaps="false"
             android:textSize="11sp" />
     </LinearLayout>
@@ -55,7 +55,7 @@
         android:layout_height="42dp"
         android:layout_marginTop="6dp"
         android:background="@drawable/bg_card_rounded"
-        android:hint="@string/ui_search_cached_menu_karahi_tikka_naan"
+        android:hint="Search cached menu (Karahi, Tikka, Naan...)"
         android:inputType="text"
         android:paddingHorizontal="12dp"
         android:textColor="@color/text_primary"
@@ -105,7 +105,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="@string/ui_cart_empty_tap_items_above"
+                android:text="Cart empty — tap items above"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp"
                 android:textStyle="bold" />
@@ -117,7 +117,7 @@
                 android:layout_height="34dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
-                android:text="@string/ui_edit_cart"
+                android:text="Edit Cart"
                 android:textAllCaps="false"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -136,7 +136,7 @@
                 android:layout_weight="1"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
-                android:text="@string/ui_save_order"
+                android:text="Save Order"
                 android:textAllCaps="false"
                 android:textSize="12sp" />
 
@@ -148,7 +148,7 @@
                 android:layout_weight="1.5"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
-                android:text="@string/ui_save_print_bill"
+                android:text="Save &amp; Print Bill"
                 android:textAllCaps="false"
                 android:textSize="13sp"
                 android:textStyle="bold" />

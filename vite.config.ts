@@ -100,9 +100,7 @@ export default defineConfig(({mode}) => {
               {name: 'vendor-firebase-firestore', test: /node_modules\/(@firebase\/firestore|firebase\/firestore)\//, priority: 24},
               {name: 'vendor-firebase-core', test: /node_modules\/(@firebase\/app|firebase\/app|@firebase\/util|@firebase\/component|@firebase\/logger)\//, priority: 23},
               {name: 'vendor-maps', test: /node_modules\/@vis\.gl\/react-google-maps\//, priority: 22},
-              // J10: vendor-pdf group nahi rakha. Group honay par vite preload helper
-              // usi chunk mein phans jata tha aur 781KB pdf chunk entry preload mein
-              // aa jata tha. jspdf dynamic import se apna chunk khud banata hai.
+              {name: 'vendor-pdf', test: /node_modules\/(jspdf|html2canvas|canvg|dompurify|fflate)\//, priority: 21},
               {name: 'vendor-icons', test: /node_modules\/lucide-react\//, priority: 20},
             ],
           },

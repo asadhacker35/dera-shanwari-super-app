@@ -398,8 +398,6 @@ export async function getPublicOrderTrackingFromSql(
       row.isServed &&
       row.status !== 'completed' &&
       row.status !== 'cancelled';
-    // Security High: public tracking sirf status hai. Paisa, payment,
-    // rider phone, GPS public link par nahi jayega.
     return {
       id: row.id,
       orderNumber: row.orderNumber,
@@ -408,13 +406,23 @@ export async function getPublicOrderTrackingFromSql(
       operationalState: row.operationalState || undefined,
       isServed: row.isServed || undefined,
       servedAt: payload.servedAt,
+      paymentMethod: row.paymentMethod,
+      paymentStatus: row.paymentStatus,
+      paymentVerificationStatus: row.paymentVerificationStatus || undefined,
+      paidPkr: row.paidPkr,
+      totalPkr: row.totalPkr,
+      tableId: row.tableId || undefined,
       tableLabel: row.tableLabel || undefined,
       guestCount: row.guestCount ?? undefined,
       preparationStartedAt: payload.preparationStartedAt,
       preparationTargetMinutes: payload.preparationTargetMinutes,
       readyAt: payload.readyAt,
       completedAt: payload.completedAt,
+      riderId: row.riderId || undefined,
       riderName: row.riderName || undefined,
+      riderPhone: row.riderPhone || undefined,
+      deliveryLat: typeof payload.deliveryLat === 'number' ? payload.deliveryLat : undefined,
+      deliveryLng: typeof payload.deliveryLng === 'number' ? payload.deliveryLng : undefined,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     };

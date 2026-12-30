@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   extractMissingSchemaColumn,
   extractNotNullSchemaColumn,
+  resolveOrEnsureLegacyRiderId,
 } from '../../server/supabaseAdmin.ts';
 
 test('extractMissingSchemaColumn detects PGRST204 and Postgres 42703 column names', () => {
@@ -90,4 +91,95 @@ test('rider_assignments save paths avoid blind onConflict upsert and log structu
     supabaseAdminSrc.includes("=== '23505'"),
     true,
   );
+});
+
+test('resolveOrEnsureLegacyRiderId auto-creates missing rider row and falls back to profiles when riders table is absent', async () => {
+  const insertedPayloads: Record<string, unknown>[] = [];
+  let ridersInsertCalls = 0;
+  const createdRiderUuid = '11111111-2222-3333-4444-555555555555';
+  const mockSb = {
+    from(table: string) {
+      return {
+        select() {
+          return {
+            eq() {
+              return {
+                limit() {
+                  return {
+                    async maybeSingle() {
+                      return { data: null, error: null };
+                    },
+                  };
+                },
+              };
+            },
+          };
+        },
+        insert(payload: Record<string, unknown>) {
+          ridersInsertCalls += 1;
+          insertedPayloads.push({ table, ...payload });
+          return {
+            select() {
+              return {
+                async single() {
+                  if (table === 'riders' && 'email' in payload) {
+                    return {
+                      data: null,
+                      error: {
+                        code: 'PGRST204',
+                        message: "Could not find the 'email' column of 'riders' in the schema cache",
+                      },
+                    };
+                  }
+                  return { data: { id: createdRiderUuid }, error: null };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const resolved = await resolveOrEnsureLegacyRiderId(mockSb as never, {
+    riderUid: 'z9kVeuqkzfUXi7tHcwUq9MO9Vj72',
+    riderName: 'Nasir',
+    riderPhone: '',
+    riderEmail: 'nasir@example.com',
+  });
+  assert.equal(resolved, createdRiderUuid);
+  assert.equal(ridersInsertCalls, 2);
+  assert.equal('email' in insertedPayloads[1], false);
+
+  const profileUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const mockNoRidersTableSb = {
+    from(table: string) {
+      return {
+        select() {
+          return {
+            eq() {
+              return {
+                limit() {
+                  return {
+                    async maybeSingle() {
+                      if (table === 'riders') {
+                        return { data: null, error: { code: 'PGRST205', message: "Could not find the table 'public.riders'" } };
+                      }
+                      return { data: { id: profileUuid }, error: null };
+                    },
+                  };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+  const fallback = await resolveOrEnsureLegacyRiderId(mockNoRidersTableSb as never, {
+    riderUid: 'l1eiIUL7y2Tkr5pxPb7bCAfaXJO2',
+    riderName: 'Asad Hacker',
+    riderPhone: '03459895249',
+  });
+  assert.equal(fallback, profileUuid);
 });

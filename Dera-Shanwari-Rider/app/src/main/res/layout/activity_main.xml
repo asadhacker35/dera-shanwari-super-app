@@ -26,7 +26,7 @@
                 android:layout_width="38dp"
                 android:layout_height="38dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/ui_menu"
+                android:contentDescription="Menu"
                 android:src="@drawable/ic_drawer"
                 app:tint="@color/text_primary" />
 
@@ -36,7 +36,7 @@
                 android:layout_marginStart="4dp"
                 android:background="@color/brand_forest"
                 android:gravity="center"
-                android:text="@string/ui_rd"
+                android:text="RD"
                 android:textColor="@color/text_on_brand"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -65,7 +65,7 @@
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="@string/ui_rider_delivery_portal"
+                    android:text="Rider Delivery Portal"
                     android:textColor="@color/text_muted"
                     android:textSize="11sp" />
             </LinearLayout>
@@ -101,7 +101,7 @@
             <ImageView
                 android:layout_width="18dp"
                 android:layout_height="18dp"
-                android:contentDescription="@string/ui_sync"
+                android:contentDescription="Sync"
                 android:src="@drawable/ic_sync"
                 app:tint="@color/status_warning" />
 
@@ -111,7 +111,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
                 android:layout_weight="1"
-                android:text="@string/ui_offline_mode_pending_updates_queued"
+                android:text="Offline mode — pending updates queued"
                 android:textColor="@color/status_warning"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -122,7 +122,7 @@
                 android:layout_height="wrap_content"
                 android:paddingHorizontal="8dp"
                 android:paddingVertical="4dp"
-                android:text="@string/ui_sync"
+                android:text="Sync"
                 android:textColor="@color/brand_emerald_dark"
                 android:textSize="12sp"
                 android:textStyle="bold" />
