@@ -34,7 +34,6 @@ import {
 import {AlertSoundPickerModal} from './AlertSoundPickerModal';
 import {ReceiptPrintPreviewModal} from './ReceiptPrintPreviewModal';
 import {ReceiptScannerModal} from './ReceiptScannerModal';
-import {PortalExitButton} from './PortalExitButton';
 import {PortalAiChatBot} from './LazyPortalAiChatBot';
 import {
   addNoteToMemory,
@@ -60,7 +59,7 @@ import {usePWAInstall} from '../hooks/usePWA';
 import {getKarachiDateKey, safeExternalUrl, t, toSafeDate} from '../lib/format';
 import {getOfferStatusLabel} from '../lib/offers';
 import {isIncomingNewOrderStatus} from '../lib/orderStateMachine';
-import {AccentSwatchPicker, ThemeSegmentedControl} from '../design/theme';
+import {AccentSwatchPicker} from '../design/theme';
 import {ThemeToggleButton} from '../lib/theme';
 import {
   ADMIN_SECTIONS,
@@ -808,7 +807,14 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
       <div className="p-2.5 border-t border-[var(--ds-border)] space-y-2 bg-[var(--ds-surface-2)] shrink-0">
         {!collapsed ? (
           <>
-            <ThemeSegmentedControl className="w-full" />
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span className="text-[11px] font-medium text-[var(--ds-text-muted)]">Theme</span>
+              <ThemeToggleButton
+                defaultMode="light"
+                showLabel
+                className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] text-xs font-semibold hover:border-[var(--ds-accent)] cursor-pointer transition"
+              />
+            </div>
             <div className="flex items-center justify-between gap-2 px-1">
               <span className="text-[11px] font-medium text-[var(--ds-text-muted)]">Accent</span>
               <AccentSwatchPicker compact />
@@ -895,6 +901,19 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
                 <LogOut className="w-3.5 h-3.5" />
               </button>
             </div>
+            {onOpenCustomerStorefront && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileNavOpen(false);
+                  onOpenCustomerStorefront();
+                }}
+                className="w-full h-8 px-2.5 rounded-lg text-[11px] font-medium text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] hover:bg-[var(--ds-surface)] flex items-center justify-center gap-1.5 cursor-pointer transition"
+              >
+                <Home className="w-3.5 h-3.5 shrink-0" />
+                <span>Exit to Customer Website</span>
+              </button>
+            )}
           </>
         ) : (
           <div className="flex flex-col items-center gap-1.5">
@@ -955,7 +974,6 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           <header className="sticky top-0 z-30 ds-glass-header border-b px-2.5 sm:px-5 h-14 flex items-center justify-between gap-1.5 sm:gap-2 no-print overflow-hidden">
             {/* Left: Top-Left Exit Button + Mobile Drawer Toggle + Page Title + Shift */}
             <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden">
-              <PortalExitButton onClick={onOpenCustomerStorefront} compact />
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(true)}

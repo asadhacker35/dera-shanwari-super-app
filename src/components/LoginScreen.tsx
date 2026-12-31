@@ -10,7 +10,6 @@ import {
 } from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
 import {firebaseConfig, SUPER_ADMIN_EMAIL} from '../firebase';
-import {safeExternalUrl} from '../lib/format';
 import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
 import {StaffActionButton} from './staff-ui/StaffDesignSystem';
 import {StaffLoginShell} from './staff-ui/StaffLoginShell';
@@ -28,9 +27,7 @@ export const LoginScreen: React.FC<{
     isOwner,
     user,
     logout,
-    settings,
   } = useAdminData();
-  const logoSrc = safeExternalUrl(settings.logoUrl) || './branding/admin/admin-icon-192.png';
 
   const envInfo = useMemo(() => {
     if (typeof window === 'undefined') {
@@ -239,7 +236,7 @@ export const LoginScreen: React.FC<{
     <StaffLoginShell
       portal="admin"
       title="Dera Shanwari Admin"
-      logoSrc={logoSrc || './branding/admin/admin-logo.svg'}
+      logoSrc="./branding/admin/admin-logo.svg"
       logoFallbackSrc="./branding/admin/admin-icon-192.png"
       signInLabel="Sign in with Google"
       signInDisabled={envInfo.isFile}

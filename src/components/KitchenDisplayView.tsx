@@ -2,11 +2,10 @@ import React, {useMemo, useState} from 'react';
 import {ChefHat, Clock, LogOut} from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
 import {Button, EmptyState, StatusBadge} from '../design';
-import {ThemeSegmentedControl} from '../design/theme';
+import {ThemeToggleButton} from '../lib/theme';
 import {computeStartPreparingPatch} from '../lib/orderFlowHardening';
 import {StaffLoginShell} from './staff-ui/StaffLoginShell';
 import {StaffLoadingScreen} from './staff-ui/StaffDesignSystem';
-import {PortalExitButton} from './PortalExitButton';
 import type {PortalKey} from '../types';
 
 /**
@@ -66,6 +65,7 @@ export const KitchenDisplayView: React.FC<{
     return (
       <StaffLoginShell
         portal="counter"
+        passwordPortal="kitchen"
         title="Dera Shanwari Kitchen"
         subtitle="Kitchen tickets"
         logoSrc="./branding/counter/counter-logo.svg"
@@ -109,7 +109,6 @@ export const KitchenDisplayView: React.FC<{
     <div className="staff-portal-root ds-glass-canvas min-h-screen text-[var(--ds-text)] flex flex-col">
       <header className="sticky top-0 z-20 h-14 px-3 sm:px-4 ds-glass-header border-b flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
-          <PortalExitButton onClick={onBackToCustomer} compact />
           <ChefHat className="w-5 h-5 text-[var(--ds-accent-text)] shrink-0" />
           <h1 className="text-base font-semibold truncate">Kitchen</h1>
           <span className="text-xs text-[var(--ds-text-muted)] tabular-nums">
@@ -117,7 +116,10 @@ export const KitchenDisplayView: React.FC<{
           </span>
         </div>
         <div className="flex items-center gap-2">
-          <ThemeSegmentedControl />
+          <ThemeToggleButton
+            defaultMode="light"
+            className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] hover:border-[var(--ds-accent)] cursor-pointer shrink-0 transition"
+          />
           <Button variant="ghost" size="sm" onClick={() => void logout()} leftIcon={<LogOut className="w-4 h-4" />}>
             Sign out
           </Button>
@@ -204,6 +206,17 @@ export const KitchenDisplayView: React.FC<{
           </div>
         )}
       </main>
+      {onBackToCustomer && (
+        <footer className="py-4 text-center">
+          <button
+            type="button"
+            onClick={onBackToCustomer}
+            className="text-[11px] font-medium text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] underline-offset-4 hover:underline cursor-pointer transition"
+          >
+            Return to Customer Website
+          </button>
+        </footer>
+      )}
     </div>
   );
 };

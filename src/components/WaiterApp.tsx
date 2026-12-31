@@ -83,7 +83,6 @@ import {
   mapOrderStatusToTone,
 } from './staff-ui/StaffDesignSystem';
 import {StaffLoginShell} from './staff-ui/StaffLoginShell';
-import {PortalExitButton} from './PortalExitButton';
 import {PrinterSetupPanel} from './PrinterSetupPanel';
 import {
   checkServerConnectivity,
@@ -1589,8 +1588,6 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           <div className="max-w-[1180px] mx-auto">
             {/* ROW 1: Exit + Logo + Title + Counter-Style 38x38 Icon Buttons */}
             <header className="flex items-center gap-2 px-3.5 pt-2.5 pb-1.5">
-              <PortalExitButton onClick={onBackToCustomer || onOpenCustomerMenu} compact />
-
               <span
                 aria-hidden="true"
                 className="w-[34px] h-[34px] rounded-full border-[1.5px] border-[var(--cpos-logo-ring)] bg-[var(--cpos-logo-bg)] grid place-items-center shrink-0 shadow-xs overflow-hidden"
@@ -3471,6 +3468,19 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               <LogOut className="w-4 h-4" />
               <span>Sign Out</span>
             </button>
+
+            {(onBackToCustomer || onOpenCustomerMenu) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileModalOpen(false);
+                  (onBackToCustomer || onOpenCustomerMenu)?.();
+                }}
+                className="w-full h-9 rounded-[12px] text-[11px] font-medium text-[var(--cpos-muted)] hover:text-[var(--cpos-text)] hover:bg-black/5 dark:hover:bg-white/5 flex items-center justify-center cursor-pointer transition"
+              >
+                Exit to Customer Website
+              </button>
+            )}
 
             <div className="pt-2 border-t border-[var(--cpos-line)]">
               {isAuthorizedAdmin ? (

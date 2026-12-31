@@ -23,6 +23,20 @@ import {
 } from './src/lib/orderFlowHardening.ts';
 import {formatRiderPhoneServerError} from './src/lib/riderAccountState.ts';
 import {
+  buildDeterministicStaffUid,
+  canRolesAccessPortal,
+  createStaffLoginRateLimiter,
+  hashStaffPassword,
+  isValidStaffEmail,
+  normalizeStaffEmail,
+  normalizeStaffRoles,
+  pickPrimaryStaffRole,
+  sanitizeStaffCredentialPublic,
+  validateStaffPassword,
+  verifyStaffPassword,
+  type StaffCredentialRecord,
+} from './server/staffCredentials.ts';
+import {
   buildAdminPushPayload,
   buildCounterPushPayload,
   buildCustomerPushPayload,
@@ -1141,6 +1155,515 @@ app.post('/api/admin/staff/resolve-uid', verifyFirebaseIdToken, requireSuperAdmi
       email: rawEmail,
       reason: 'uid-will-bind-on-first-login',
     });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Custom Gmail + Password Staff Credentials (Admin-Created, Multi-Device Safe)
+// Stored ONLY in Firestore `staffCredentials/{emailKey}` via Admin SDK.
+// Zero client-side read/write access (denied by default in firestore.rules).
+// ---------------------------------------------------------------------------
+const staffLoginLimiter = createStaffLoginRateLimiter({maxAttempts: 10, windowMs: 10 * 60_000});
+
+async function ensureFirebaseAuthUserForStaff(params: {
+  adminAuth: ReturnType<typeof getAdminAuthInstance>;
+  email: string;
+  name: string;
+  disabled?: boolean;
+}): Promise<string> {
+  const {adminAuth, email, name, disabled = false} = params;
+  const fallbackUid = buildDeterministicStaffUid(email);
+  if (!adminAuth) return fallbackUid;
+  try {
+    const existing = await adminAuth.getUserByEmail(email);
+    await adminAuth
+      .updateUser(existing.uid, {
+        displayName: name || existing.displayName || undefined,
+        emailVerified: true,
+        disabled,
+      })
+      .catch(() => {});
+    return existing.uid;
+  } catch (err: unknown) {
+    const code = (err as {code?: string})?.code || '';
+    if (code === 'auth/user-not-found') {
+      try {
+        const created = await adminAuth.createUser({
+          uid: fallbackUid,
+          email,
+          emailVerified: true,
+          displayName: name || undefined,
+          disabled,
+        });
+        return created.uid;
+      } catch {
+        const createdAuto = await adminAuth.createUser({
+          email,
+          emailVerified: true,
+          displayName: name || undefined,
+          disabled,
+        });
+        return createdAuto.uid;
+      }
+    }
+    return fallbackUid;
+  }
+}
+
+function buildRolePermissionsForCredential(roles: string[]) {
+  const set = new Set(roles.map((r) => r.toLowerCase()));
+  const isManager = set.has('manager');
+  const isCounter = set.has('counter') || set.has('cashier') || isManager;
+  const isKitchen = set.has('kitchen') || isCounter;
+  const isWaiter = set.has('waiter') || isCounter;
+  const isRider = set.has('rider') || isManager;
+  return {
+    readOrders: isCounter || isKitchen || isWaiter || isRider || set.has('accountant'),
+    acceptOrders: isCounter,
+    updateOrderStatus: isCounter || isKitchen || isRider,
+    kitchenAccess: isKitchen,
+    printReceipts: isCounter || isKitchen,
+    updateOrderInfo: isCounter,
+    managePos: isCounter || set.has('cashier'),
+    manageTables: isCounter || isWaiter,
+    assignRiders: isCounter,
+    confirmCod: isCounter || isRider,
+    manageOffers: isManager,
+    releaseTables: isManager,
+    forceFreeTable: isManager,
+  };
+}
+
+// List all Admin-created custom Gmail + Password accounts (never returns hashes)
+app.get('/api/admin/staff-credentials', verifyFirebaseIdToken, requireSuperAdmin, async (_req: Request, res: Response) => {
+  try {
+    const adminDb = getAdminFirestoreInstance();
+    if (!adminDb) {
+      res.status(503).json({ok: false, error: 'Server database connection is not configured yet.'});
+      return;
+    }
+    const snap = await adminDb.collection('staffCredentials').orderBy('updatedAt', 'desc').get();
+    const accounts = snap.docs.map((d) =>
+      sanitizeStaffCredentialPublic({emailKey: d.id, ...(d.data() as Partial<StaffCredentialRecord>)}),
+    );
+    res.json({ok: true, accounts});
+  } catch (err) {
+    res.status(500).json({ok: false, error: err instanceof Error ? err.message : 'Failed to load staff accounts.'});
+  }
+});
+
+// Create or update a custom Gmail + Password staff account
+app.post('/api/admin/staff-credentials', verifyFirebaseIdToken, requireSuperAdmin, async (req: Request, res: Response) => {
+  try {
+    const adminDb = getAdminFirestoreInstance();
+    const adminAuth = getAdminAuthInstance();
+    if (!adminDb) {
+      res.status(503).json({ok: false, error: 'Server database connection is not configured yet.'});
+      return;
+    }
+
+    const email = normalizeStaffEmail(req.body?.email);
+    if (!isValidStaffEmail(email)) {
+      res.status(400).json({ok: false, error: 'Please enter a valid Gmail or email address.'});
+      return;
+    }
+    if (isSuperAdminEmail(email)) {
+      res.status(400).json({ok: false, error: 'Owner account uses Google Sign-In only and cannot be created here.'});
+      return;
+    }
+
+    const passCheck = validateStaffPassword(req.body?.password);
+    if (!passCheck.ok) {
+      res.status(400).json({ok: false, error: passCheck.error});
+      return;
+    }
+
+    const roles = normalizeStaffRoles(req.body?.roles, req.body?.role);
+    const primaryRole = pickPrimaryStaffRole(roles);
+    const nameRaw = String(req.body?.name || '').trim();
+    const name = (nameRaw || email.split('@')[0] || 'Staff Member').slice(0, 120);
+    const phone = String(req.body?.phone || '').trim().slice(0, 32);
+    const notes = String(req.body?.notes || '').trim().slice(0, 300);
+    const nowIso = new Date().toISOString();
+    const actorEmail = (req as Request & {verifiedUser?: VerifiedUser}).verifiedUser?.email || SUPER_ADMIN_EMAIL;
+
+    const uid = await ensureFirebaseAuthUserForStaff({
+      adminAuth,
+      email,
+      name,
+      disabled: false,
+    });
+
+    const passwordHash = hashStaffPassword(passCheck.password);
+    const credRef = adminDb.collection('staffCredentials').doc(email);
+    const existingSnap = await credRef.get();
+    const createdAt = existingSnap.exists
+      ? String(existingSnap.data()?.createdAt || nowIso)
+      : nowIso;
+
+    const credDoc: StaffCredentialRecord = {
+      emailKey: email,
+      email,
+      name,
+      ...(phone ? {phone} : {}),
+      role: primaryRole,
+      roles,
+      active: true,
+      status: 'active',
+      passwordHash,
+      uid,
+      ...(notes ? {notes} : {}),
+      createdBy: actorEmail,
+      createdAt,
+      updatedAt: nowIso,
+    };
+
+    await credRef.set(credDoc, {merge: false});
+
+    // Mirror authorization into authorizedEmails so Firestore rules & all portals authorize seamlessly
+    const perms = buildRolePermissionsForCredential(roles);
+    await adminDb.collection('authorizedEmails').doc(email).set(
+      {
+        email,
+        name,
+        role: primaryRole,
+        roles,
+        active: true,
+        status: 'active',
+        uid,
+        permissions: perms,
+        canManageOffers: perms.manageOffers,
+        canReleaseTables: perms.releaseTables,
+        hasPasswordLogin: true,
+        ...(notes ? {notes} : {}),
+        ...(phone ? {phone} : {}),
+        grantedBy: actorEmail,
+        updatedAt: nowIso,
+        createdAt,
+      },
+      {merge: true},
+    );
+
+    if (roles.includes('rider')) {
+      await adminDb.collection('riders').doc(uid).set(
+        {
+          uid,
+          email,
+          name,
+          ...(phone ? {phone} : {}),
+          status: 'approved',
+          active: true,
+          approvedBy: actorEmail,
+          approvedAt: nowIso,
+          updatedAt: nowIso,
+          createdAt,
+        },
+        {merge: true},
+      );
+    }
+
+    res.json({
+      ok: true,
+      account: sanitizeStaffCredentialPublic(credDoc),
+      firebaseAuthReady: Boolean(adminAuth),
+    });
+  } catch (err) {
+    res.status(500).json({ok: false, error: err instanceof Error ? err.message : 'Failed to save staff account.'});
+  }
+});
+
+// Update status, roles, profile, or reset password for an existing custom staff account
+app.patch('/api/admin/staff-credentials/:emailKey', verifyFirebaseIdToken, requireSuperAdmin, async (req: Request, res: Response) => {
+  try {
+    const adminDb = getAdminFirestoreInstance();
+    const adminAuth = getAdminAuthInstance();
+    if (!adminDb) {
+      res.status(503).json({ok: false, error: 'Server database connection is not configured yet.'});
+      return;
+    }
+
+    const email = normalizeStaffEmail(decodeURIComponent(String(req.params.emailKey || '')));
+    if (!isValidStaffEmail(email) || isSuperAdminEmail(email)) {
+      res.status(400).json({ok: false, error: 'Invalid staff account email.'});
+      return;
+    }
+
+    const credRef = adminDb.collection('staffCredentials').doc(email);
+    const snap = await credRef.get();
+    if (!snap.exists) {
+      res.status(404).json({ok: false, error: 'Staff password account not found.'});
+      return;
+    }
+
+    const current = snap.data() as StaffCredentialRecord;
+    const nowIso = new Date().toISOString();
+    const patch: Partial<StaffCredentialRecord> = {updatedAt: nowIso};
+
+    if (typeof req.body?.name === 'string' && req.body.name.trim()) {
+      patch.name = req.body.name.trim().slice(0, 120);
+    }
+    if (typeof req.body?.phone === 'string') {
+      patch.phone = req.body.phone.trim().slice(0, 32);
+    }
+    if (typeof req.body?.notes === 'string') {
+      patch.notes = req.body.notes.trim().slice(0, 300);
+    }
+    if (req.body?.status === 'active' || req.body?.status === 'suspended' || req.body?.status === 'revoked') {
+      patch.status = req.body.status;
+      patch.active = req.body.status === 'active';
+    }
+    if (Array.isArray(req.body?.roles) || typeof req.body?.role === 'string') {
+      const roles = normalizeStaffRoles(req.body?.roles, req.body?.role);
+      patch.roles = roles;
+      patch.role = pickPrimaryStaffRole(roles);
+    }
+    if (typeof req.body?.password === 'string' && req.body.password.length > 0) {
+      const passCheck = validateStaffPassword(req.body.password);
+      if (!passCheck.ok) {
+        res.status(400).json({ok: false, error: passCheck.error});
+        return;
+      }
+      patch.passwordHash = hashStaffPassword(passCheck.password);
+    }
+
+    const merged: StaffCredentialRecord = {...current, ...patch};
+    await credRef.set(patch, {merge: true});
+
+    if (adminAuth && merged.uid) {
+      await adminAuth
+        .updateUser(merged.uid, {
+          disabled: !merged.active,
+          displayName: merged.name || undefined,
+        })
+        .catch(() => {});
+    }
+
+    const perms = buildRolePermissionsForCredential(merged.roles || [merged.role]);
+    await adminDb.collection('authorizedEmails').doc(email).set(
+      {
+        email,
+        name: merged.name,
+        role: merged.role,
+        roles: merged.roles,
+        active: merged.active,
+        status: merged.status,
+        permissions: perms,
+        canManageOffers: perms.manageOffers,
+        canReleaseTables: perms.releaseTables,
+        hasPasswordLogin: true,
+        ...(merged.phone !== undefined ? {phone: merged.phone} : {}),
+        updatedAt: nowIso,
+      },
+      {merge: true},
+    );
+
+    if (merged.roles.includes('rider') && merged.uid) {
+      await adminDb.collection('riders').doc(merged.uid).set(
+        {
+          uid: merged.uid,
+          email,
+          name: merged.name,
+          ...(merged.phone ? {phone: merged.phone} : {}),
+          status: merged.active ? 'approved' : 'suspended',
+          active: merged.active,
+          updatedAt: nowIso,
+        },
+        {merge: true},
+      );
+    }
+
+    res.json({ok: true, account: sanitizeStaffCredentialPublic(merged)});
+  } catch (err) {
+    res.status(500).json({ok: false, error: err instanceof Error ? err.message : 'Failed to update staff account.'});
+  }
+});
+
+// Delete a custom staff password account and revoke its authorization
+app.delete('/api/admin/staff-credentials/:emailKey', verifyFirebaseIdToken, requireSuperAdmin, async (req: Request, res: Response) => {
+  try {
+    const adminDb = getAdminFirestoreInstance();
+    const adminAuth = getAdminAuthInstance();
+    if (!adminDb) {
+      res.status(503).json({ok: false, error: 'Server database connection is not configured yet.'});
+      return;
+    }
+
+    const email = normalizeStaffEmail(decodeURIComponent(String(req.params.emailKey || '')));
+    if (!isValidStaffEmail(email) || isSuperAdminEmail(email)) {
+      res.status(400).json({ok: false, error: 'Invalid staff account email.'});
+      return;
+    }
+
+    const credRef = adminDb.collection('staffCredentials').doc(email);
+    const snap = await credRef.get();
+    const uid = snap.exists ? String(snap.data()?.uid || '') : '';
+    await credRef.delete();
+
+    const nowIso = new Date().toISOString();
+    await adminDb.collection('authorizedEmails').doc(email).set(
+      {
+        active: false,
+        status: 'revoked',
+        hasPasswordLogin: false,
+        revokedReason: 'Password login account deleted by Admin',
+        updatedAt: nowIso,
+      },
+      {merge: true},
+    );
+
+    if (adminAuth && uid) {
+      await adminAuth.updateUser(uid, {disabled: true}).catch(() => {});
+    }
+
+    res.json({ok: true, deletedEmail: email});
+  } catch (err) {
+    res.status(500).json({ok: false, error: err instanceof Error ? err.message : 'Failed to delete staff account.'});
+  }
+});
+
+// Public rate-limited Staff Gmail + Password Login (Counter, Waiter, Rider, Kitchen)
+// Unlimited simultaneous devices/tabs can sign in using the same or different accounts.
+app.post('/api/auth/staff-login', async (req: Request, res: Response) => {
+  try {
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
+      .split(',')[0]
+      .trim();
+    const email = normalizeStaffEmail(req.body?.email);
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const portal = String(req.body?.portal || 'counter').trim().toLowerCase();
+
+    if (portal === 'admin') {
+      res.status(403).json({ok: false, error: 'Admin portal requires Sign in with Google.'});
+      return;
+    }
+    if (!['counter', 'waiter', 'rider', 'kitchen'].includes(portal)) {
+      res.status(400).json({ok: false, error: 'Invalid portal specified.'});
+      return;
+    }
+
+    const limitKey = `${ip}|${email || 'anon'}`;
+    const limit = staffLoginLimiter.checkAllowed(limitKey);
+    if (!limit.allowed) {
+      res.status(429).json({
+        ok: false,
+        error: `Too many failed login attempts. Try again in ${Math.ceil(limit.retryAfterSec / 60)} minute(s).`,
+      });
+      return;
+    }
+
+    if (!isValidStaffEmail(email) || !password) {
+      staffLoginLimiter.recordFailure(limitKey);
+      res.status(400).json({ok: false, error: 'Enter your Gmail and password.'});
+      return;
+    }
+
+    const adminDb = getAdminFirestoreInstance();
+    const adminAuth = getAdminAuthInstance();
+    if (!adminDb || !adminAuth) {
+      res.status(503).json({
+        ok: false,
+        error: 'Staff password login server is not ready yet. Check FIREBASE_SERVICE_ACCOUNT_JSON in Secrets.',
+      });
+      return;
+    }
+
+    const credRef = adminDb.collection('staffCredentials').doc(email);
+    const snap = await credRef.get();
+    if (!snap.exists) {
+      staffLoginLimiter.recordFailure(limitKey);
+      res.status(401).json({ok: false, error: 'Invalid Gmail or password.'});
+      return;
+    }
+
+    const data = snap.data() as StaffCredentialRecord;
+    const passwordOk = verifyStaffPassword(password, data.passwordHash);
+    if (!passwordOk) {
+      staffLoginLimiter.recordFailure(limitKey);
+      res.status(401).json({ok: false, error: 'Invalid Gmail or password.'});
+      return;
+    }
+
+    if (!data.active || data.status !== 'active') {
+      res.status(403).json({
+        ok: false,
+        error:
+          data.status === 'suspended'
+            ? 'This account is paused by Admin. Please contact Admin.'
+            : 'This account has been revoked by Admin.',
+      });
+      return;
+    }
+
+    const roles = Array.isArray(data.roles) && data.roles.length > 0 ? data.roles : [data.role || 'counter'];
+    const primaryRole = String(data.role || roles[0] || 'counter').toLowerCase();
+    if (!canRolesAccessPortal(roles, primaryRole, portal)) {
+      res.status(403).json({
+        ok: false,
+        error: `This account (${roles.join(', ')}) does not have permission for the ${portal} portal.`,
+      });
+      return;
+    }
+
+    staffLoginLimiter.reset(limitKey);
+    const uid = await ensureFirebaseAuthUserForStaff({
+      adminAuth,
+      email,
+      name: data.name || email.split('@')[0],
+      disabled: false,
+    });
+
+    const nowIso = new Date().toISOString();
+    await credRef.set({uid, lastLoginAt: nowIso}, {merge: true}).catch(() => {});
+
+    // Keep authorizedEmails & rider doc aligned with latest uid
+    const perms = buildRolePermissionsForCredential(roles);
+    await adminDb.collection('authorizedEmails').doc(email).set(
+      {
+        email,
+        name: data.name,
+        role: primaryRole,
+        roles,
+        active: true,
+        status: 'active',
+        uid,
+        permissions: perms,
+        hasPasswordLogin: true,
+        ...(data.phone ? {phone: data.phone} : {}),
+        updatedAt: nowIso,
+      },
+      {merge: true},
+    );
+
+    if (portal === 'rider' || roles.includes('rider')) {
+      await adminDb.collection('riders').doc(uid).set(
+        {
+          uid,
+          email,
+          name: data.name,
+          ...(data.phone ? {phone: data.phone} : {}),
+          status: 'approved',
+          active: true,
+          updatedAt: nowIso,
+        },
+        {merge: true},
+      );
+    }
+
+    const customToken = await adminAuth.createCustomToken(uid, {
+      email,
+      email_verified: true,
+      role: primaryRole,
+      roles,
+      staffPasswordLogin: true,
+    });
+
+    res.json({
+      ok: true,
+      customToken,
+      staff: sanitizeStaffCredentialPublic({...data, uid, lastLoginAt: nowIso}),
+    });
+  } catch (err) {
+    res.status(500).json({ok: false, error: err instanceof Error ? err.message : 'Login failed. Please try again.'});
   }
 });
 

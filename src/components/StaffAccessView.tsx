@@ -48,6 +48,7 @@ import {
   STAFF_UI_TOKENS,
   mapOrderStatusToTone,
 } from './staff-ui/StaffDesignSystem';
+import {StaffPasswordAccountsPanel} from './StaffPasswordAccountsPanel';
 import type {
   AuthorizedStaffEmail,
   PermissionAuditLog,
@@ -110,7 +111,7 @@ interface PendingApprovalItem {
   createdAt?: string;
 }
 
-type AccessSubScreen = 'home' | 'pending' | 'directory' | 'grant' | 'audit' | 'alerts';
+type AccessSubScreen = 'home' | 'passwords' | 'pending' | 'directory' | 'grant' | 'audit' | 'alerts';
 
 export const StaffAccessView: React.FC = () => {
   const {
@@ -515,6 +516,7 @@ export const StaffAccessView: React.FC = () => {
   };
 
   const subTitles: Record<Exclude<AccessSubScreen, 'home'>, string> = {
+    passwords: 'Custom Gmail + Password Logins',
     pending: `Pending Approval (${pendingRequests.length})`,
     directory: `Staff Directory (${authorizedEmails.length})`,
     grant: editingEmailId ? `Edit Roles (${emailInput})` : 'Grant Staff Gmail Access',
@@ -612,6 +614,13 @@ export const StaffAccessView: React.FC = () => {
           <div className="bg-white dark:bg-[#0F1623] border border-stone-200 dark:border-slate-800 rounded-2xl divide-y divide-stone-200 dark:divide-slate-800 overflow-hidden shadow-xs">
             {[
               {
+                id: 'passwords' as const,
+                label: 'Custom Gmail + Password Logins',
+                sub: 'Create login & password for Counter, Waiter, Kitchen & Rider (multi-device)',
+                icon: <KeyRound className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
+                bg: 'bg-emerald-50 dark:bg-emerald-500/15',
+              },
+              {
                 id: 'pending' as const,
                 label: `Pending Approval Requests (${pendingRequests.length})`,
                 sub: pendingRequests.length > 0 ? 'Approve or reject waiting staff & riders' : 'All requests handled',
@@ -664,6 +673,11 @@ export const StaffAccessView: React.FC = () => {
             ))}
           </div>
         </>
+      )}
+
+      {/* SUB-SCREEN: CUSTOM GMAIL + PASSWORD ACCOUNTS */}
+      {subScreen === 'passwords' && (
+        <StaffPasswordAccountsPanel onToast={pushToast} />
       )}
 
       {/* SUB-SCREEN: SECURITY ALERTS */}

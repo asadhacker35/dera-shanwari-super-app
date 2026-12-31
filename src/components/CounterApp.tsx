@@ -152,7 +152,6 @@ import {
   StaffLoadingScreen,
 } from './staff-ui/StaffDesignSystem';
 import {StaffLoginShell} from './staff-ui/StaffLoginShell';
-import {PortalExitButton} from './PortalExitButton';
 import {PrinterSetupPanel} from './PrinterSetupPanel';
 import {
   CounterPosSheets,
@@ -3447,8 +3446,6 @@ export const CounterApp: React.FC<{
         <div className="max-w-[1180px] mx-auto">
           {/* ROW 1: Brand Emblem + Dera Shanwari + 5 Signature 38x38 Rounded-11px Icon Buttons */}
           <header className="flex items-center gap-2 px-3.5 pt-2.5 pb-1.5">
-            <PortalExitButton onClick={onOpenCustomerMenu} compact />
-
             <span
               aria-hidden="true"
               className="w-[34px] h-[34px] rounded-full border-[1.5px] border-[var(--cpos-logo-ring)] bg-[var(--cpos-logo-bg)] grid place-items-center shrink-0 shadow-xs overflow-hidden"
@@ -4997,6 +4994,19 @@ export const CounterApp: React.FC<{
                   <LogOut className="w-3.5 h-3.5" />
                   <span>Sign Out</span>
                 </button>
+
+                {onOpenCustomerMenu && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileModalOpen(false);
+                      onOpenCustomerMenu();
+                    }}
+                    className="w-full py-2 rounded-[13px] text-[11px] font-medium text-[var(--ds-text-muted)] hover:text-[var(--ds-text)] hover:bg-[var(--ds-surface-2)] flex items-center justify-center gap-1.5 cursor-pointer transition"
+                  >
+                    <span>Exit to Customer Website</span>
+                  </button>
+                )}
 
                 {isAuthorizedAdmin && adminProfile?.role !== 'counter' ? (
                   <div className="p-2.5 rounded-xl bg-[var(--ds-warning)]/10 border border-[var(--ds-warning)]/35 text-[11px] text-[var(--ds-warning)]">

@@ -42,7 +42,8 @@ import {
 } from 'firebase/auth';
 import {collection, doc, getDoc, getDocs, limit, query, where} from 'firebase/firestore';
 import {auth, db, googleProvider, isPrimaryOwnerEmail} from '../firebase';
-import {AccentSwatchPicker, ThemeSegmentedControl} from '../design/theme';
+import {AccentSwatchPicker} from '../design/theme';
+import {ThemeToggleButton} from '../lib/theme';
 import {buildIsolatedSessionUrl, generateSessionSlotId} from '../lib/multiSessionAuth';
 import {recordOpsError} from '../lib/opsDiagnostics';
 import {
@@ -1073,7 +1074,11 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
         {/* Adaptive Theme + Multi-Gmail Tab Row */}
         <div className="mt-3.5 pt-3 border-t border-[var(--ds-border)] flex flex-wrap items-center justify-between gap-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-2">
-            <ThemeSegmentedControl />
+            <ThemeToggleButton
+              defaultMode="light"
+              showLabel
+              className="inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-2)] hover:border-[var(--ds-accent)] text-[var(--ds-text)] text-xs font-semibold cursor-pointer transition"
+            />
             <AccentSwatchPicker compact />
           </div>
           <a
