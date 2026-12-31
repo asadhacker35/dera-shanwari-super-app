@@ -53,10 +53,18 @@ export interface ServerOrderCreateSuccess {
 export interface ServerOrderCreateFailure {
   ok: false;
   offline?: boolean;
+  retryableServerError?: boolean;
   fallbackAllowed?: boolean;
   paused?: boolean;
   statusCode?: number;
   error: string;
+}
+
+export function isAutoRetryableOrderSyncError(error?: string | null): boolean {
+  if (!error) return false;
+  return /menu abhi load nahi hua|http 50[234]|temporarily|unavailable|waking up|network error|failed to fetch|timeout/i.test(
+    error,
+  );
 }
 
 export type ServerOrderCreateResult = ServerOrderCreateSuccess | ServerOrderCreateFailure;
@@ -225,12 +233,21 @@ export async function submitCustomerOrderToServer(
       };
     }
 
+    const errMessage = data.error || `Could not submit order (HTTP ${resp.status}).`;
+    const retryableServerError =
+      !data.paused &&
+      (resp.status === 502 ||
+        resp.status === 503 ||
+        resp.status === 504 ||
+        isAutoRetryableOrderSyncError(errMessage));
+
     return {
       ok: false,
       statusCode: resp.status,
+      retryableServerError,
       fallbackAllowed: Boolean(data.fallbackAllowed),
       paused: Boolean(data.paused),
-      error: data.error || `Could not submit order (HTTP ${resp.status}).`,
+      error: errMessage,
     };
   } catch (err) {
     if (timer) clearTimeout(timer);

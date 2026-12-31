@@ -274,8 +274,25 @@ export function getActiveSessionFromWindow(): ActiveSessionContext {
       (import.meta as unknown as {env?: Record<string, string | undefined>}).env?.VITE_APP_MODE) ||
       'dual',
   );
-  const portal = detectPortalFromLocation(window.location.pathname, window.location.search, envMode);
+  let portal = detectPortalFromLocation(window.location.pathname, window.location.search, envMode);
   const params = new URLSearchParams(window.location.search);
   const rawSession = params.get('session') || params.get('account');
+
+  if (envMode.toLowerCase() === 'dual' && !rawSession && !params.get('tableId') && !params.get('table')) {
+    const hasExplicitMode = Boolean(params.get('mode') || params.get('app'));
+    const path = (window.location.pathname || '/').replace(/\/+$/, '').toLowerCase();
+    const hasPortalPath = /\/(?:admin|counter|waiter|rider|kitchen|delivery|table|order|customer|menu)$/i.test(path);
+    if (!hasExplicitMode && !hasPortalPath) {
+      try {
+        const lastPortal = (window.localStorage.getItem('dera_last_used_portal_v1') || '').toLowerCase();
+        if (['admin', 'counter', 'waiter', 'rider', 'kitchen'].includes(lastPortal)) {
+          portal = lastPortal as SessionPortal;
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }
+
   return resolveSessionContext({portal, rawSession});
 }

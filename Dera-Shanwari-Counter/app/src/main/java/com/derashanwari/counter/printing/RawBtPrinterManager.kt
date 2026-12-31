@@ -38,7 +38,7 @@ class RawBtPrinterManager(
 
     fun isRawBtInstalled(): Boolean {
         return try {
-            context.packageManager.getPackageInfo(RAWBT_PACKAGE, PackageManager.MATCH_ACTIVITIES)
+            context.packageManager.getPackageInfo(RAWBT_PACKAGE, PackageManager.GET_ACTIVITIES)
             true
         } catch (_: PackageManager.NameNotFoundException) {
             try {

@@ -30,6 +30,13 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,6 +70,8 @@ class CounterRepository(
     }.getOrNull()
 
     private val listeners = mutableListOf<ListenerRegistration>()
+    private val sqlScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var sqlPollJob: Job? = null
 
     private val _session = MutableStateFlow<StaffSession?>(null)
     val session: StateFlow<StaffSession?> = _session.asStateFlow()
@@ -174,7 +183,7 @@ class CounterRepository(
 
             if (!authorized && firestore != null) {
                 val doc = runCatching {
-                    firestore.collection("authorizedEmails").document(email).get().await()
+                    firestore?.collection("authorizedEmails")?.document(email)?.get()?.await()
                 }.getOrNull()
 
                 if (doc != null && doc.exists()) {
@@ -190,7 +199,7 @@ class CounterRepository(
                 } else {
                     // Fallback check on config/access or settings doc if collection uses list format
                     val listDoc = runCatching {
-                        firestore.collection("publicSettings").document("default").get().await()
+                        firestore?.collection("publicSettings")?.document("default")?.get()?.await()
                     }.getOrNull()
                     val listed = (listDoc?.get("authorizedEmails") as? List<*>)
                         ?.mapNotNull { it?.toString()?.lowercase() }
@@ -435,11 +444,120 @@ class CounterRepository(
                     }
                 }
         )
+
+        // 6. Authoritative Supabase / SQL Orders Poll (Customer Website orders live here)
+        sqlPollJob = sqlScope.launch {
+            while (isActive) {
+                runCatching { refreshOrdersFromSql() }
+                delay(5000L)
+            }
+        }
     }
 
     private fun stopRealtimeListeners() {
         listeners.forEach { it.remove() }
         listeners.clear()
+        sqlPollJob?.cancel()
+        sqlPollJob = null
+    }
+
+    suspend fun refreshOrdersFromSql() {
+        val idToken = getIdTokenOrNull() ?: return
+        val result = apiClient.fetchSqlOrders(limit = 200, idToken = idToken)
+        if (!result.ok || result.data == null) return
+        val arr = result.data
+        val pendingOrderIds = localDb.getPendingOutbox()
+            .filter { it.entityType == "order" }
+            .map { it.entityId }
+            .toSet()
+
+        val sqlOrders = mutableListOf<CounterOrder>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            sqlOrders.add(parseSqlOrder(obj))
+        }
+        if (sqlOrders.isEmpty()) return
+
+        _orders.update { existing ->
+            val byId = LinkedHashMap<String, CounterOrder>()
+            // Keep pending local optimistic orders first
+            existing.filter { it.id in pendingOrderIds }.forEach { byId[it.id] = it }
+            // Merge authoritative SQL orders (preserving local pending mutations)
+            sqlOrders.forEach { ord ->
+                if (ord.id !in byId) {
+                    byId[ord.id] = ord
+                }
+            }
+            // Keep any Firestore-only orders not yet present in SQL
+            existing.forEach { ord ->
+                if (ord.id !in byId) {
+                    byId[ord.id] = ord
+                }
+            }
+            byId.values.sortedByDescending { it.createdAtIso }
+        }
+    }
+
+    private fun parseSqlOrder(obj: JSONObject): CounterOrder {
+        val id = obj.optString("id").ifBlank { UUID.randomUUID().toString() }
+        val itemsArr = obj.optJSONArray("items") ?: JSONArray()
+        val items = mutableListOf<CartItem>()
+        for (j in 0 until itemsArr.length()) {
+            val it = itemsArr.optJSONObject(j) ?: continue
+            val name = it.optString("name", "Menu Item")
+            val unitPrice = it.optInt("unitPricePkr", it.optInt("pricePkr", it.optInt("price", 0)))
+            val qty = it.optInt("quantity", it.optInt("qty", 1)).coerceAtLeast(1)
+            val variant = it.optString("variantLabel").ifBlank { it.optString("variantName") }
+            val menuId = it.optString("itemId").ifBlank { it.optString("menuItemId", "item_$j") }
+            items.add(
+                CartItem(
+                    key = it.optString("lineId").ifBlank { "${menuId}_$variant" },
+                    menuItemId = menuId,
+                    name = name,
+                    variantName = variant,
+                    unitPricePkr = unitPrice,
+                    quantity = qty,
+                    note = it.optString("note")
+                )
+            )
+        }
+        val subtotal = obj.optInt("subtotalPkr", items.sumOf { it.lineTotalPkr })
+        val deliveryFee = obj.optInt("deliveryFeePkr", 0)
+        val discount = obj.optInt("discountPkr", 0)
+        val total = obj.optInt("totalPkr", (subtotal + deliveryFee - discount).coerceAtLeast(0))
+        val payStatus = obj.optString("paymentStatus").lowercase()
+        val isPaid = obj.optBoolean("paid", false) || payStatus == "paid"
+        val rawTableNum = obj.optInt("tableNumber", 0)
+        val tableLabelStr = obj.optString("tableLabel").ifBlank { obj.optString("tableId") }
+        val tableNumFromLabel = tableLabelStr.filter { it.isDigit() }.toIntOrNull() ?: 0
+        val effectiveTable = if (rawTableNum > 0) rawTableNum else tableNumFromLabel
+        val rider = obj.optString("riderName").ifBlank { obj.optString("assignedRider") }
+        val src = obj.optString("orderSource")
+            .ifBlank { obj.optString("channel") }
+            .ifBlank { obj.optString("source", "customer_web") }
+
+        return CounterOrder(
+            id = id,
+            orderNumber = obj.optString("orderNumber").ifBlank { id.takeLast(5).uppercase() },
+            orderType = OrderType.fromWire(obj.optString("orderType")),
+            status = OrderStatus.fromWire(obj.optString("status")),
+            items = items,
+            subtotalPkr = subtotal,
+            deliveryFeePkr = deliveryFee,
+            discountPkr = discount,
+            totalPkr = total,
+            paid = isPaid,
+            paymentMethod = obj.optString("paymentMethod", "cash").lowercase(),
+            tableNumber = if (effectiveTable > 0) effectiveTable else null,
+            customerName = obj.optString("customerName"),
+            customerPhone = obj.optString("customerPhone"),
+            deliveryAddress = obj.optString("deliveryAddress"),
+            assignedRider = rider,
+            notes = obj.optString("notes"),
+            createdAtIso = obj.optString("createdAt"),
+            updatedAtIso = obj.optString("updatedAt"),
+            source = src
+        )
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -665,6 +783,7 @@ class CounterRepository(
 
         val payload = JSONObject()
             .put("assignedRider", riderName.trim())
+            .put("riderName", riderName.trim())
             .put("updatedAt", now)
         localDb.enqueueOutbox("order", orderId, "patch", payload.toString())
         refreshLocalQueues()
@@ -679,6 +798,8 @@ class CounterRepository(
 
         val payload = JSONObject()
             .put("paid", true)
+            .put("paidPkr", existing.totalPkr)
+            .put("paymentStatus", "paid")
             .put("paymentMethod", paymentMethod)
             .put("updatedAt", now)
         localDb.enqueueOutbox("order", orderId, "patch", payload.toString())
@@ -935,28 +1056,56 @@ class CounterRepository(
     // ---- Sync Flush ----
 
     suspend fun flushOutboxPending(): SyncFlushResult {
-        val db = firestore ?: return SyncFlushResult(0, 0)
+        val db = firestore
+        val idToken = getIdTokenOrNull()
         val pending = localDb.getPendingOutbox()
         var synced = 0
         var failed = 0
 
         pending.forEach { rec ->
             try {
-                val collection = when (rec.entityType) {
-                    "order" -> "orders"
-                    "table" -> "tables"
-                    else -> rec.entityType + "s"
+                var syncedViaSql = false
+                if (rec.entityType == "order" && !idToken.isNullOrBlank()) {
+                    val sqlRes = if (rec.action == "upsert") {
+                        apiClient.upsertSqlOrder(rec.entityId, rec.payloadJson, idToken)
+                    } else {
+                        apiClient.patchSqlOrder(rec.entityId, rec.payloadJson, idToken)
+                    }
+                    syncedViaSql = sqlRes.ok
                 }
-                val map = jsonToMap(JSONObject(rec.payloadJson))
-                db.collection(collection).document(rec.entityId)
-                    .set(map, SetOptions.merge())
-                    .await()
-                localDb.markOutboxSynced(rec.id)
-                synced++
+
+                var syncedViaFirestore = false
+                if (db != null) {
+                    val collection = when (rec.entityType) {
+                        "order" -> "orders"
+                        "table" -> "tables"
+                        else -> rec.entityType + "s"
+                    }
+                    val map = jsonToMap(JSONObject(rec.payloadJson))
+                    val fsRes = runCatching {
+                        db.collection(collection).document(rec.entityId)
+                            .set(map, SetOptions.merge())
+                            .await()
+                    }
+                    syncedViaFirestore = fsRes.isSuccess
+                    if (!syncedViaSql && fsRes.isFailure) {
+                        throw fsRes.exceptionOrNull() ?: RuntimeException("Firestore sync failed")
+                    }
+                } else if (!syncedViaSql) {
+                    throw RuntimeException("No reachable backend for sync")
+                }
+
+                if (syncedViaSql || syncedViaFirestore) {
+                    localDb.markOutboxSynced(rec.id)
+                    synced++
+                }
             } catch (ex: Exception) {
                 localDb.markOutboxFailed(rec.id, ex.message ?: "Sync error", rec.attempts)
                 failed++
             }
+        }
+        if (synced > 0) {
+            runCatching { refreshOrdersFromSql() }
         }
         refreshLocalQueues()
         return SyncFlushResult(synced, failed)

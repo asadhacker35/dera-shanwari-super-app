@@ -69,6 +69,7 @@ export interface CatalogItemPriceRef {
   id: string;
   name: string;
   pricePkr: number;
+  categoryName?: string;
   available?: boolean;
   variants?: Array<{id?: string; name?: string; pricePkr?: number; priceDeltaPkr?: number}>;
   modifiers?: Array<{name?: string; priceDeltaPkr?: number}>;
@@ -146,6 +147,13 @@ export function recomputeOrderTotals(input: {
   }
 
   const menuById = new Map(input.menuItems.map((m) => [m.id, m]));
+  const menuByName = new Map<string, CatalogItemPriceRef>();
+  for (const m of input.menuItems) {
+    const key = String(m.name || '').trim().toLowerCase();
+    if (key && !menuByName.has(key)) {
+      menuByName.set(key, m);
+    }
+  }
   const offersById = new Map((input.dailyOffers || []).map((o) => [o.id, o]));
 
   let subtotalPkr = 0;
@@ -224,7 +232,8 @@ export function recomputeOrderTotals(input: {
       continue;
     }
 
-    const item = raw.itemId ? menuById.get(raw.itemId) : undefined;
+    const byId = raw.itemId ? menuById.get(raw.itemId) : undefined;
+    const item = byId ?? (raw.name ? menuByName.get(String(raw.name).trim().toLowerCase()) : undefined);
     if (!item || item.available === false) {
       return {
         ok: false,
@@ -241,19 +250,18 @@ export function recomputeOrderTotals(input: {
     let unitPrice = Math.max(0, Math.round(Number(item.pricePkr) || 0));
     let resolvedVariantLabel = raw.variantLabel;
     if (Array.isArray(item.variants) && item.variants.length > 0 && (raw.variantId || raw.variantLabel)) {
-      const match = item.variants.find(
-        (v) =>
-          (raw.variantId && v.id === raw.variantId) ||
-          (raw.variantLabel &&
-            String(v.name || '').trim().toLowerCase() === raw.variantLabel.trim().toLowerCase()),
-      );
+      const targetLabel = raw.variantLabel ? raw.variantLabel.trim().toLowerCase() : '';
+      const match = item.variants.find((v) => {
+        const vLabel = String(v.name || (v as {label?: string}).label || '').trim().toLowerCase();
+        return (raw.variantId && v.id === raw.variantId) || (Boolean(targetLabel) && vLabel === targetLabel);
+      });
       if (match) {
         if (typeof match.pricePkr === 'number' && Number.isFinite(match.pricePkr) && match.pricePkr >= 0) {
           unitPrice = Math.round(match.pricePkr);
         } else {
           unitPrice = Math.max(0, Math.round(unitPrice + (Number(match.priceDeltaPkr) || 0)));
         }
-        resolvedVariantLabel = match.name || resolvedVariantLabel;
+        resolvedVariantLabel = match.name || (match as {label?: string}).label || resolvedVariantLabel;
       }
     }
 

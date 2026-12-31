@@ -572,6 +572,26 @@ class WaiterRepository(private val context: Context) {
         )
 
         firestore.collection("orders").document(orderId).set(orderMap, SetOptions.merge()).await()
+        // Best-effort sync to authoritative Supabase SQL orders API so Counter receives Waiter KOT immediately
+        runCatching {
+            val token = auth.currentUser?.getIdToken(false)?.await()?.token
+            if (!token.isNullOrBlank()) {
+                val url = java.net.URL("${BuildConfig.API_BASE_URL.trimEnd('/')}/api/sql/orders/$orderId")
+                val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                    requestMethod = "PUT"
+                    connectTimeout = 8000
+                    readTimeout = 10000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Authorization", "Bearer $token")
+                }
+                conn.outputStream.use { os ->
+                    os.write(payload.toString().toByteArray(Charsets.UTF_8))
+                }
+                conn.responseCode
+                conn.disconnect()
+            }
+        }
         // Mark table occupied with this active order (waiter never releases occupied tables)
         firestore.collection("tables").document(tableId).set(
             mapOf(

@@ -112,15 +112,20 @@ fun LocationSosScreen(
                     if (location.hasAccuracy()) location.accuracy else null
                 )
             }
-            @SuppressLint("MissingPermission")
-            runCatching {
+            try {
                 sendLastKnownLocation(context, onLocationSample)
                 if (locationManager?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true) {
+                    @Suppress("MissingPermission")
                     locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 10_000L, 15f, listener)
                 }
                 if (locationManager?.isProviderEnabled(LocationManager.NETWORK_PROVIDER) == true) {
+                    @Suppress("MissingPermission")
                     locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 15_000L, 25f, listener)
                 }
+            } catch (_: SecurityException) {
+                // Permission revoked mid-session
+            } catch (_: Throwable) {
+                // Ignore provider errors
             }
             onDispose {
                 runCatching { locationManager?.removeUpdates(listener) }

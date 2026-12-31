@@ -7,6 +7,8 @@ import {ErrorBoundary} from './components/ErrorBoundary';
 import {OfflineBanner, Skeleton} from './design';
 import {applyRoleManifest, type ManifestRole} from './lib/roleManifest';
 import {prefetchPortalOnIdle} from './lib/portalPrefetch';
+import {activeSession} from './firebase';
+import {resolveSessionContext} from './lib/multiSessionAuth';
 import {readLastUsedPortal, saveLastUsedPortal} from './lib/fastAuthSession';
 import type {AdminTab, PortalKey} from './types';
 
@@ -231,7 +233,7 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const syncBrowserUrl = (nextMode: AppMode) => {
+  const buildPortalHref = (nextMode: AppMode): string => {
     try {
       const url = new URL(window.location.href);
       const cleanedPath = url.pathname.replace(
@@ -246,7 +248,15 @@ export default function App() {
       } else {
         url.searchParams.set('mode', nextMode);
       }
-      window.history.pushState({mode: nextMode}, '', url.pathname + url.search);
+      return url.pathname + url.search;
+    } catch {
+      return nextMode === 'customer' ? '/' : `/?mode=${encodeURIComponent(nextMode)}`;
+    }
+  };
+
+  const syncBrowserUrl = (nextMode: AppMode) => {
+    try {
+      window.history.pushState({mode: nextMode}, '', buildPortalHref(nextMode));
     } catch {
       // ignore history errors
     }
@@ -254,16 +264,36 @@ export default function App() {
 
   const switchMode = (nextMode: AppMode) => {
     if (ENV_APP_MODE !== 'dual') return;
-    setAppMode(nextMode);
     saveLastUsedPortal(nextMode);
+    try {
+      const rawSlot = new URLSearchParams(window.location.search).get('session') || new URLSearchParams(window.location.search).get('account');
+      const targetCtx = resolveSessionContext({portal: nextMode, rawSession: rawSlot});
+      if (targetCtx.firebaseAppName !== activeSession.firebaseAppName) {
+        window.location.assign(buildPortalHref(nextMode));
+        return;
+      }
+    } catch {
+      // fallback to in-app state switch
+    }
+    setAppMode(nextMode);
     syncBrowserUrl(nextMode);
   };
 
   const exitToStaffPortalSettings = () => {
     if (ENV_APP_MODE === 'dual') {
+      saveLastUsedPortal('customer');
+      try {
+        const rawSlot = new URLSearchParams(window.location.search).get('session') || new URLSearchParams(window.location.search).get('account');
+        const targetCtx = resolveSessionContext({portal: 'customer', rawSession: rawSlot});
+        if (targetCtx.firebaseAppName !== activeSession.firebaseAppName) {
+          window.location.assign(buildPortalHref('customer'));
+          return;
+        }
+      } catch {
+        // fallback to in-app state switch
+      }
       setAppMode('customer');
       setCustomerSettingsSignal((n) => n + 1);
-      saveLastUsedPortal('customer');
       syncBrowserUrl('customer');
       return;
     }

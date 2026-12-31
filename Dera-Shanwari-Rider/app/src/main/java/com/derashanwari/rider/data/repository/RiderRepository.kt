@@ -695,12 +695,14 @@ class RiderRepository private constructor(private val appContext: Context) {
             .set(orderPatch, SetOptions.merge())
             .await()
 
-        // Best-effort notification to the unified backend API
+        // Best-effort notification to the unified backend SQL rider-assignments endpoint (zero financial fields)
         postBackendJson(
-            path = "/api/rider/orders/$orderId/status",
+            path = "/api/sql/rider-assignments/$orderId",
             body = JSONObject().apply {
-                put("orderPatch", JSONObject(orderPatch))
-            }
+                put("status", status)
+                put("orderPatch", JSONObject(orderPatch as Map<*, *>))
+            },
+            method = "PATCH"
         )
     }
 
@@ -775,17 +777,17 @@ class RiderRepository private constructor(private val appContext: Context) {
 
         postBackendJson(
             path = "/api/rider/sos",
-            body = JSONObject(alert)
+            body = JSONObject(alert as Map<*, *>)
         )
     }
 
-    private suspend fun postBackendJson(path: String, body: JSONObject) {
+    private suspend fun postBackendJson(path: String, body: JSONObject, method: String = "POST") {
         try {
             val token = auth?.currentUser?.getIdToken(false)?.await()?.token ?: return
             val request = Request.Builder()
-                .url("${BuildConfig.API_BASE_URL}$path")
+                .url("${BuildConfig.API_BASE_URL.trimEnd('/')}$path")
                 .header("Authorization", "Bearer $token")
-                .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .method(method, body.toString().toRequestBody(JSON_MEDIA_TYPE))
                 .build()
             httpClient.newCall(request).execute().use { /* best-effort mirror */ }
         } catch (_: Throwable) {

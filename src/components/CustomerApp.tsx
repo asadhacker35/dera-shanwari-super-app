@@ -142,6 +142,7 @@ import {
   cancelCustomerOrderOnServer,
   submitCustomerOrderToServer,
   type ServerOrderCreatePayload,
+  isAutoRetryableOrderSyncError,
 } from '../lib/customerOrderClient';
 import {
   sqlFetchOrders,
@@ -998,16 +999,20 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
             failureReason: undefined,
           });
           showToast('Order confirmed with Dera Shanwari kitchen!');
-        } else if (serverRes.offline) {
+        } else if (serverRes.offline || serverRes.retryableServerError) {
           await updateQueuedCustomerOrderStatusIdb(targetOrderId, 'pending', serverRes.error || 'Offline');
           setOrderHistory(
             updateLocalOrderStatus(targetOrderId, 'pending', {
               pendingSync: true,
               syncStatus: 'pending',
-              lastError: undefined,
+              lastError: serverRes.retryableServerError ? serverRes.error : undefined,
             }),
           );
-          showToast('Server unreachable — order stays saved locally.');
+          showToast(
+            serverRes.retryableServerError
+              ? 'Server busy — order kept safely and will auto-retry shortly.'
+              : 'Server unreachable — order stays saved locally.',
+          );
         } else {
           const errMsg = serverRes.error || 'Server rejected order.';
           await updateQueuedCustomerOrderStatusIdb(targetOrderId, 'failed', errMsg);
@@ -1044,7 +1049,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
     [isOnline, showToast, refreshCustomerQueueCounts],
   );
 
-  // Flush queued customer offline orders automatically when reconnected (skips 'failed' until manual Retry)
+  // Flush queued customer offline orders automatically when reconnected (auto-heals transient 503 / "Menu abhi load nahi hua")
   useEffect(() => {
     if (!isOnline) return;
     let cancelled = false;
@@ -1052,7 +1057,9 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
       const queued = await listQueuedCustomerOrdersIdb();
       setQueuedCount(queued.length);
       setFailedQueuedCount(queued.filter((q) => q.syncStatus === 'failed').length);
-      const pendingOnly = queued.filter((q) => q.syncStatus !== 'failed');
+      const pendingOnly = queued.filter(
+        (q) => q.syncStatus !== 'failed' || isAutoRetryableOrderSyncError(q.lastError),
+      );
       if (pendingOnly.length === 0) return;
 
       const conn = await checkServerConnectivity();
@@ -1089,7 +1096,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               failureReason: undefined,
             });
             syncedCount += 1;
-          } else if (serverRes.offline) {
+          } else if (serverRes.offline || serverRes.retryableServerError) {
             await updateQueuedCustomerOrderStatusIdb(orderId, 'pending', serverRes.error || 'Server offline');
             break;
           } else {
@@ -2218,10 +2225,15 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
             }
             savedOffline = false;
             syncStatus = 'synced';
-          } else if (serverRes.offline) {
-            console.warn('[CustomerCheckout] offline during checkout, kept in IndexedDB queue', {orderId});
+          } else if (serverRes.offline || serverRes.retryableServerError) {
+            console.warn('[CustomerCheckout] transient error during checkout, kept pending for auto-retry', {
+              orderId,
+              statusCode: serverRes.statusCode,
+              error: serverRes.error,
+            });
             savedOffline = true;
             syncStatus = 'pending';
+            syncErrorMsg = serverRes.retryableServerError ? serverRes.error : undefined;
           } else {
             // RULE 2: Server rejected — NEVER delete order from IndexedDB! Mark Failed & show Retry!
             const errMsg = serverRes.error || 'Could not place order right now. Please check your details.';

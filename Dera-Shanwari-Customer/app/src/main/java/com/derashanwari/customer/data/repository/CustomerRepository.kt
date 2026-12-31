@@ -238,6 +238,78 @@ class CustomerRepository(private val appContext: Context) {
                 _dailyOffers.value = offers
             }
 
+            // Seed official Dera Shanwari fallback menu if Firestore is empty/unreachable
+            if (_menuItems.value.isEmpty()) {
+                val fallbackCats = listOf(
+                    MenuCategory("beef_karahi", "Beef Karahi", 1),
+                    MenuCategory("chicken_karahi", "Chicken Karahi", 2),
+                    MenuCategory("mutton_karahi", "Mutton Karahi", 3),
+                    MenuCategory("bbq", "BBQ", 4),
+                    MenuCategory("tandoor", "Tandoor", 5),
+                    MenuCategory("drinks", "Drinks", 6)
+                )
+                val fallbackItems = listOf(
+                    MenuItem(
+                        id = "06ee7bfb-6ccd-4e4d-a385-615108d0ca44",
+                        categoryId = "beef_karahi",
+                        name = "Special Shanwari Beef Karahi",
+                        description = "House specialty Shanwari beef karahi cooked in traditional style.",
+                        basePricePkr = 1250,
+                        isAvailable = true,
+                        isPopular = true
+                    ),
+                    MenuItem(
+                        id = "chicken_karahi_half",
+                        categoryId = "chicken_karahi",
+                        name = "Dera Chicken Karahi",
+                        description = "Fresh tomato & black pepper Shanwari chicken karahi.",
+                        basePricePkr = 1400,
+                        isAvailable = true,
+                        isPopular = true
+                    ),
+                    MenuItem(
+                        id = "mutton_karahi_half",
+                        categoryId = "mutton_karahi",
+                        name = "Shanwari Mutton Karahi",
+                        description = "Tender mutton karahi cooked in pure desi ghee.",
+                        basePricePkr = 2200,
+                        isAvailable = true,
+                        isPopular = true
+                    ),
+                    MenuItem(
+                        id = "beef_seekh_kabab",
+                        categoryId = "bbq",
+                        name = "Beef Seekh Kabab",
+                        description = "Charcoal-grilled spiced beef seekh kababs.",
+                        basePricePkr = 650,
+                        isAvailable = true,
+                        isPopular = true
+                    ),
+                    MenuItem(
+                        id = "roghni_naan",
+                        categoryId = "tandoor",
+                        name = "Roghni Naan",
+                        description = "Fresh tandoori roghni naan with sesame seeds.",
+                        basePricePkr = 80,
+                        isAvailable = true,
+                        isPopular = false
+                    ),
+                    MenuItem(
+                        id = "mint_margarita",
+                        categoryId = "drinks",
+                        name = "Mint Margarita",
+                        description = "Chilled mint & lemon refresher.",
+                        basePricePkr = 250,
+                        isAvailable = true,
+                        isPopular = false
+                    )
+                )
+                localDb.replaceCategories(fallbackCats)
+                localDb.replaceMenuItems(fallbackItems)
+                _categories.value = fallbackCats
+                _menuItems.value = fallbackItems
+            }
+
             // 5. Refresh live tracking stages for local orders
             refreshOrderStatuses()
         } catch (_: Exception) {
@@ -248,14 +320,46 @@ class CustomerRepository(private val appContext: Context) {
     }
 
     suspend fun refreshOrderStatuses() = withContext(Dispatchers.IO) {
-        val db = firestore ?: return@withContext
         val currentOrders = _orders.value
+        val db = firestore
+        val apiBase = BuildConfig.API_BASE_URL.trimEnd('/')
         var changed = false
         val updated = currentOrders.map { order ->
-            if (order.orderNumber.isBlank()) return@map order
+            val trackId = order.idempotencyKey.ifBlank { order.localId }.ifBlank { order.orderNumber }
+            if (trackId.isBlank()) return@map order
+
+            // 1. Primary authoritative live tracker: Cloud Run -> Supabase
+            val sqlStage = runCatching {
+                val req = Request.Builder()
+                    .url("$apiBase/api/sql/orders/$trackId/tracking")
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val body = resp.body?.string().orEmpty()
+                    val json = runCatching { JSONObject(body) }.getOrNull() ?: return@use null
+                    val trackingObj = json.optJSONObject("tracking") ?: json
+                    val rawStatus = trackingObj.optString("status")
+                        .ifBlank { trackingObj.optString("stage") }
+                    if (rawStatus.isBlank()) null else OrderStage.fromKey(rawStatus)
+                }
+            }.getOrNull()
+
+            if (sqlStage != null) {
+                if (sqlStage != order.stage || order.syncStatus != "SYNCED") {
+                    val copy = order.copy(stage = sqlStage, syncStatus = "SYNCED")
+                    localDb.upsertOrder(copy)
+                    changed = true
+                    return@map copy
+                }
+                return@map order
+            }
+
+            // 2. Fallback: Firestore publicOrderTracking
+            if (db == null) return@map order
             runCatching {
                 val snap = db.collection("publicOrderTracking")
-                    .document(order.orderNumber)
+                    .document(order.orderNumber.ifBlank { trackId })
                     .get()
                     .await()
                 if (snap.exists()) {
@@ -436,28 +540,29 @@ class CustomerRepository(private val appContext: Context) {
         return runCatching {
             val itemsArray = JSONArray()
             order.items.forEach { line ->
-                itemsArray.put(
-                    JSONObject()
-                        .put("itemId", line.itemId)
-                        .put("name", line.name)
-                        .put("variantLabel", line.variantLabel)
-                        .put("unitPricePkr", line.unitPricePkr)
-                        .put("quantity", line.quantity)
-                        .put("isOffer", line.isOffer)
-                )
+                val obj = JSONObject()
+                if (line.isOffer) {
+                    obj.put("offerId", line.itemId)
+                } else {
+                    obj.put("itemId", line.itemId)
+                }
+                obj.put("name", line.name)
+                if (line.variantLabel.isNotBlank()) {
+                    obj.put("variantLabel", line.variantLabel)
+                }
+                obj.put("quantity", line.quantity.coerceAtLeast(1))
+                obj.put("fallbackUnitPricePkr", line.unitPricePkr)
+                itemsArray.put(obj)
             }
             val payload = JSONObject()
-                .put("idempotencyKey", order.idempotencyKey)
-                .put("serviceType", order.serviceType.key)
+                .put("clientOrderId", order.idempotencyKey)
+                .put("orderType", order.serviceType.key)
+                .put("orderSource", "ANDROID_CUSTOMER")
                 .put("paymentMethod", order.paymentMethod.key)
                 .put("customerName", order.customerName)
                 .put("customerPhone", order.customerPhone)
-                .put("address", order.address)
+                .put("deliveryAddress", order.address)
                 .put("notes", order.notes)
-                .put("subtotalPkr", order.subtotalPkr)
-                .put("deliveryFeePkr", order.deliveryFeePkr)
-                .put("totalPkr", order.totalPkr)
-                .put("source", "ANDROID_CUSTOMER")
                 .put("items", itemsArray)
 
             val idToken = runCatching {
@@ -477,14 +582,19 @@ class CustomerRepository(private val appContext: Context) {
             httpClient.newCall(requestBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val body = resp.body?.string().orEmpty()
-                val json = runCatching { JSONObject(body) }.getOrNull()
-                val serverOrderNum = json?.optString("orderNumber")
-                    ?.ifBlank { json.optString("orderId") }
-                    ?.ifBlank { json.optString("id") }
-                    .orEmpty()
-                val serverStage = OrderStage.fromKey(json?.optString("stage"))
+                val json = runCatching { JSONObject(body) }.getOrNull() ?: return null
+                if (!json.optBoolean("ok", true)) return null
+                val serverOrderId = json.optString("orderId").ifBlank { order.idempotencyKey }
+                val serverOrderNum = json.optString("orderNumber")
+                    .ifBlank { serverOrderId }
+                val serverTotal = json.optInt("totalPkr", order.totalPkr)
+                val serverStage = OrderStage.fromKey(
+                    json.optString("status").ifBlank { json.optString("stage") }
+                )
                 order.copy(
                     orderNumber = serverOrderNum.ifBlank { order.localId.take(8).uppercase() },
+                    idempotencyKey = serverOrderId,
+                    totalPkr = if (serverTotal > 0) serverTotal else order.totalPkr,
                     stage = serverStage,
                     syncStatus = "SYNCED"
                 )

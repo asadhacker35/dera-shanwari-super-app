@@ -1824,6 +1824,60 @@ export function invalidateOrderCatalogCache(): void {
   orderCatalogCache = null;
 }
 
+let cachedBundledMenuItems: CatalogItemPriceRef[] | null = null;
+function getBundledCatalogMenuItems(): CatalogItemPriceRef[] {
+  if (cachedBundledMenuItems) return cachedBundledMenuItems;
+  try {
+    const candidates = [
+      path.join(__dirname, 'src', 'data', 'sourceCatalog.json'),
+      path.join(process.cwd(), 'src', 'data', 'sourceCatalog.json'),
+    ];
+    const catalogPath = candidates.find((p) => fs.existsSync(p));
+    if (!catalogPath) return [];
+    const raw = JSON.parse(fs.readFileSync(catalogPath, 'utf8')) as {
+      items?: Array<{
+        id?: string;
+        name?: string;
+        pricePkr?: number;
+        categoryName?: string;
+        available?: boolean;
+        variants?: Array<{id?: string; name?: string; label?: string; pricePkr?: number; priceDeltaPkr?: number}>;
+      }>;
+    };
+    const items = Array.isArray(raw.items) ? raw.items : [];
+    const out: CatalogItemPriceRef[] = [];
+    for (const item of items) {
+      if (!item || typeof item.id !== 'string' || !item.id.trim() || !item.name) continue;
+      const sanitizedId = item.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const mappedVariants = Array.isArray(item.variants)
+        ? item.variants.map((v) => ({
+            id: v.id,
+            name: String(v.name || v.label || '').trim(),
+            ...(typeof v.pricePkr === 'number' ? {pricePkr: v.pricePkr} : {}),
+            ...(typeof v.priceDeltaPkr === 'number' ? {priceDeltaPkr: v.priceDeltaPkr} : {}),
+          }))
+        : undefined;
+      const baseRef: CatalogItemPriceRef = {
+        id: sanitizedId,
+        name: String(item.name).trim(),
+        pricePkr: Number(item.pricePkr) || 0,
+        categoryName: item.categoryName ? String(item.categoryName).trim() : undefined,
+        available: item.available !== false,
+        ...(mappedVariants ? {variants: mappedVariants} : {}),
+      };
+      out.push(baseRef);
+      if (sanitizedId !== item.id) {
+        out.push({...baseRef, id: item.id});
+      }
+    }
+    cachedBundledMenuItems = out;
+    return out;
+  } catch (err) {
+    console.warn('[OrderCatalog] Failed to load bundled sourceCatalog.json:', err);
+    return [];
+  }
+}
+
 export async function loadOrderCatalogCached(params: {
   adminDb: ReturnType<typeof getAdminFirestoreInstance>;
   supabaseReady: boolean;
@@ -1836,6 +1890,11 @@ export async function loadOrderCatalogCached(params: {
     return orderCatalogInFlight;
   }
   const fetchTask = (async (): Promise<CachedOrderCatalog> => {
+    const mergedMenu = new Map<string, CatalogItemPriceRef>();
+    for (const bundled of getBundledCatalogMenuItems()) {
+      mergedMenu.set(bundled.id, bundled);
+    }
+
     try {
       if (params.adminDb) {
         const db = params.adminDb;
@@ -1844,9 +1903,15 @@ export async function loadOrderCatalogCached(params: {
           db.collection('dailyOffers').get(),
           db.collection('restaurantSettings').doc('default').get(),
         ]);
+        for (const d of menuSnap.docs) {
+          const liveItem = {id: d.id, ...(d.data() as Record<string, unknown>)} as CatalogItemPriceRef;
+          mergedMenu.set(d.id, liveItem);
+          const sanId = d.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+          if (sanId !== d.id) mergedMenu.set(sanId, liveItem);
+        }
         const settingsData = (settingsSnap.data() || {}) as Record<string, unknown>;
         const data: CachedOrderCatalog = {
-          menuItems: menuSnap.docs.map((d) => ({id: d.id, ...(d.data() as Record<string, unknown>)})) as CatalogItemPriceRef[],
+          menuItems: Array.from(mergedMenu.values()),
           dailyOffers: offerSnap.docs.map((d) => ({id: d.id, ...(d.data() as Record<string, unknown>)})) as CatalogOfferPriceRef[],
           settings: {
             defaultDeliveryFeePkr: Number(settingsData.defaultDeliveryFeePkr ?? 150),
@@ -1863,7 +1928,7 @@ export async function loadOrderCatalogCached(params: {
         return data;
       }
     } catch {
-      // Fall through to Supabase settings fallback (or stale cache if available)
+      // Fall through to Supabase settings + bundled catalog fallback (or stale cache if available)
       if (orderCatalogCache) {
         return orderCatalogCache.data;
       }
@@ -1872,7 +1937,7 @@ export async function loadOrderCatalogCached(params: {
       ? await getSupabaseRestaurantSettings().catch(() => null)
       : null;
     const fallbackData: CachedOrderCatalog = {
-      menuItems: [],
+      menuItems: Array.from(mergedMenu.values()),
       dailyOffers: [],
       settings: {
         defaultDeliveryFeePkr: sbSettings?.defaultDeliveryFeePkr ?? 150,

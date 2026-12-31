@@ -121,4 +121,84 @@ class ApiClient(
             ApiResult(ok = false, error = ex.message ?: "TCP relay unreachable")
         }
     }
+
+    /**
+     * Fetches authoritative operational orders from GET /api/sql/orders?limit=200
+     */
+    suspend fun fetchSqlOrders(
+        limit: Int = 200,
+        idToken: String? = null
+    ): ApiResult<JSONArray> = withContext(Dispatchers.IO) {
+        runCatching {
+            val reqBuilder = Request.Builder()
+                .url("$baseUrl/api/sql/orders?limit=$limit")
+                .get()
+                .header("Accept", "application/json")
+            if (!idToken.isNullOrBlank()) {
+                reqBuilder.header("Authorization", "Bearer $idToken")
+            }
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return@withContext ApiResult(ok = false, error = "HTTP ${resp.code}: ${raw.take(160)}")
+                }
+                val trimmed = raw.trimStart()
+                val arr = when {
+                    trimmed.startsWith("[") -> JSONArray(trimmed)
+                    trimmed.startsWith("{") -> {
+                        val root = JSONObject(trimmed)
+                        root.optJSONArray("orders") ?: root.optJSONArray("data") ?: JSONArray()
+                    }
+                    else -> JSONArray()
+                }
+                ApiResult(ok = true, data = arr)
+            }
+        }.getOrElse { ex ->
+            ApiResult(ok = false, error = ex.message ?: "Network error")
+        }
+    }
+
+    /**
+     * Upserts a Counter/POS order to PUT /api/sql/orders/{orderId}
+     */
+    suspend fun upsertSqlOrder(
+        orderId: String,
+        payloadJson: String,
+        idToken: String? = null
+    ): ApiResult<Boolean> = sendSqlOrderMutation("PUT", orderId, payloadJson, idToken)
+
+    /**
+     * Patches order status/payment/rider on PATCH /api/sql/orders/{orderId}
+     */
+    suspend fun patchSqlOrder(
+        orderId: String,
+        payloadJson: String,
+        idToken: String? = null
+    ): ApiResult<Boolean> = sendSqlOrderMutation("PATCH", orderId, payloadJson, idToken)
+
+    private suspend fun sendSqlOrderMutation(
+        method: String,
+        orderId: String,
+        payloadJson: String,
+        idToken: String?
+    ): ApiResult<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val reqBuilder = Request.Builder()
+                .url("$baseUrl/api/sql/orders/$orderId")
+                .method(method, payloadJson.toRequestBody(jsonMediaType))
+                .header("Accept", "application/json")
+            if (!idToken.isNullOrBlank()) {
+                reqBuilder.header("Authorization", "Bearer $idToken")
+            }
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return@withContext ApiResult(ok = false, error = "HTTP ${resp.code}: ${raw.take(160)}")
+                }
+                ApiResult(ok = true, data = true)
+            }
+        }.getOrElse { ex ->
+            ApiResult(ok = false, error = ex.message ?: "Network error")
+        }
+    }
 }
