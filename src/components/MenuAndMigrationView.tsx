@@ -76,6 +76,8 @@ export const MenuAndMigrationView: React.FC = () => {
   const [editingItem, setEditingItem] = useState<Partial<MenuItem> | null>(null);
   const [showAdvancedFields, setShowAdvancedFields] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [quickUploadingId, setQuickUploadingId] = useState<string | null>(null);
+  const [brokenPhotoIds, setBrokenPhotoIds] = useState<Record<string, boolean>>({});
   const [enrichingCatalog, setEnrichingCatalog] = useState(false);
   const [generatingDesc, setGeneratingDesc] = useState(false);
 
@@ -409,6 +411,40 @@ export const MenuAndMigrationView: React.FC = () => {
       pushToast('error', `Could not load photo: ${err instanceof Error ? err.message : 'Unsupported image'}`);
     } finally {
       setUploadingImage(false);
+    }
+  };
+
+  const handleQuickUploadItemPhoto = async (item: MenuItem, e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      pushToast('warning', 'Please select an image file (JPG, PNG, or WebP).');
+      return;
+    }
+    setQuickUploadingId(item.id);
+    try {
+      const compressedDataUrl = await compressImageFileToDataUrl(file, 640);
+      if (compressedDataUrl.length > 445000) {
+        pushToast('warning', 'Photo is still too large. Please pick a smaller image.');
+        return;
+      }
+      await safeUpdateDoc('menuItems', item.id, {
+        imageUrl: compressedDataUrl,
+        storagePath: '',
+        updatedAt: new Date().toISOString(),
+      });
+      setBrokenPhotoIds((prev) => {
+        if (!prev[item.id]) return prev;
+        const next = {...prev};
+        delete next[item.id];
+        return next;
+      });
+      pushToast('success', `Real photo uploaded for ${item.name}!`);
+    } catch (err) {
+      pushToast('error', `Could not upload photo: ${err instanceof Error ? err.message : 'Unsupported image'}`);
+    } finally {
+      setQuickUploadingId(null);
     }
   };
 
@@ -777,18 +813,34 @@ export const MenuAndMigrationView: React.FC = () => {
                   key={item.id}
                   className="bg-white dark:bg-slate-900 border border-[#E5E7EB] dark:border-slate-800 rounded-xl shadow-xs p-3 flex gap-3 items-center"
                 >
-                  <div className="w-16 h-16 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0 border border-[#E5E7EB] dark:border-slate-700">
+                  <div className="relative w-16 h-16 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0 border border-[#E5E7EB] dark:border-slate-700">
                     <img
                       src={imgUrl}
                       alt={item.name}
                       loading="lazy"
                       referrerPolicy="no-referrer"
+                      onLoad={(e) => {
+                        const target = e.currentTarget;
+                        if (target.naturalWidth <= 2 || target.naturalHeight <= 2) {
+                          setBrokenPhotoIds((prev) => (prev[item.id] ? prev : {...prev, [item.id]: true}));
+                          if (target.src !== fallbackImg) target.src = fallbackImg;
+                        }
+                      }}
                       onError={(e) => {
                         const target = e.currentTarget;
+                        setBrokenPhotoIds((prev) => (prev[item.id] ? prev : {...prev, [item.id]: true}));
                         if (target.src !== fallbackImg) target.src = fallbackImg;
                       }}
                       className="w-full h-full object-cover"
                     />
+                    {brokenPhotoIds[item.id] && (
+                      <span
+                        title="Original external image was blank or broken — showing fallback. Tap Photo to upload a real image."
+                        className="absolute bottom-0 inset-x-0 bg-amber-600/90 text-white text-[8px] font-bold text-center py-0.5"
+                      >
+                        Fallback
+                      </span>
+                    )}
                   </div>
                   <div className="flex-1 min-w-0 space-y-1">
                     <div className="flex items-start justify-between gap-2">
@@ -838,6 +890,17 @@ export const MenuAndMigrationView: React.FC = () => {
                       >
                         {item.available ? 'Available' : 'Unavailable'}
                       </button>
+                      <label className="inline-flex items-center gap-1 h-7 px-2 rounded-md bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/35 text-[#2563EB] dark:text-blue-300 text-[11px] font-semibold hover:bg-blue-100 cursor-pointer">
+                        <Upload className="w-3 h-3" />
+                        <span>{quickUploadingId === item.id ? 'Saving...' : 'Photo'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          disabled={quickUploadingId === item.id}
+                          onChange={(e) => void handleQuickUploadItemPhoto(item, e)}
+                          className="hidden"
+                        />
+                      </label>
                       <button
                         type="button"
                         onClick={() => {

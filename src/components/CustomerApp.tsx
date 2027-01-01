@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useDeferredValue, useEffect, useMemo, useRef, useState} from 'react';
 import {AnimatePresence, MotionConfig, motion} from 'framer-motion';
 import {DS_EASE, DS_SPRING_SNAPPY, FoodCardImage} from './ui';
 import {PortalAiChatBot} from './LazyPortalAiChatBot';
@@ -1522,8 +1522,24 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
       : 0;
   const grandTotalPkr = subtotalPkr + deliveryFeePkr + taxPkr;
 
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  const availableDishCount = useMemo(
+    () => menuItems.reduce((count, m) => count + (m.available !== false ? 1 : 0), 0),
+    [menuItems],
+  );
+
+  const categoryItemCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of menuItems) {
+      if (item.available === false) continue;
+      counts.set(item.categoryId, (counts.get(item.categoryId) || 0) + 1);
+    }
+    return counts;
+  }, [menuItems]);
+
   const filteredMenu = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return menuItems.filter((item) => {
       if (item.available === false) return false;
       if (view === 'favorites' && !favorites.includes(item.id)) return false;
@@ -1535,7 +1551,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
         (item.description || '').toLowerCase().includes(q)
       );
     });
-  }, [menuItems, view, favorites, selectedCategory, searchQuery]);
+  }, [menuItems, view, favorites, selectedCategory, deferredSearchQuery]);
 
   const featuredDish = useMemo(
     () =>
@@ -3911,6 +3927,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                 src={logoSrc}
                 alt={settings.name || 'Dera Shanwari'}
                 referrerPolicy="no-referrer"
+                onLoad={(e) => {
+                  const target = e.currentTarget;
+                  if ((target.naturalWidth <= 2 || target.naturalHeight <= 2) && !target.dataset.fallbackUsed) {
+                    target.dataset.fallbackUsed = '1';
+                    target.src = './branding/customer/customer-logo-original.png';
+                  }
+                }}
                 onError={(e) => {
                   const target = e.currentTarget;
                   if (!target.dataset.fallbackUsed) {
@@ -4453,6 +4476,13 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                             alt={offer.title}
                             referrerPolicy="no-referrer"
                             className="w-full h-full object-cover"
+                            onLoad={(e) => {
+                              const t = e.currentTarget;
+                              if ((t.naturalWidth <= 2 || t.naturalHeight <= 2) && !t.dataset.fb) {
+                                t.dataset.fb = '1';
+                                t.src = './branding/customer/customer-logo-original.png';
+                              }
+                            }}
                             onError={(e) => {
                               const t = e.currentTarget;
                               if (!t.dataset.fb) {
@@ -5634,50 +5664,74 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                   </button>
                 </div>
 
-                <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1">
-                  {activeValidOffers.map((offer) => (
-                    <div
-                      key={offer.id}
-                      onClick={() => setView('offers')}
-                      className="min-w-[270px] sm:min-w-[320px] max-w-[340px] rounded-2xl bg-gradient-to-r from-stone-950 via-stone-900 to-amber-950 border border-amber-500/35 p-3.5 text-white flex items-center gap-3 shadow-md shrink-0 cursor-pointer hover:border-amber-400 transition"
-                    >
-                      <div className="w-16 h-16 rounded-xl bg-stone-800 overflow-hidden shrink-0 relative border border-amber-400/30">
-                        <img
-                          src={safeExternalUrl(offer.imageUrl || '') || './branding/customer/customer-logo-original.png'}
-                          alt={offer.title}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                        <span className="absolute bottom-0 inset-x-0 bg-amber-500 text-stone-950 text-[9px] font-black text-center py-0.5">
-                          {offer.discountPercent}% OFF
-                        </span>
-                      </div>
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="text-xs font-extrabold text-white truncate">{offer.title}</div>
-                        <div className="flex items-baseline gap-1.5 tabular-nums">
-                          <span className="text-sm font-black text-amber-400">
-                            {formatPkr(offer.discountedPricePkr)}
-                          </span>
-                          <span className="text-[11px] text-stone-400 line-through">
-                            {formatPkr(offer.regularPricePkr)}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5 pt-0.5">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleAddOfferToCart(offer, 1);
+                <div className="flex gap-3 overflow-x-auto no-scrollbar pb-1 snap-x snap-mandatory scroll-smooth">
+                  {activeValidOffers.map((offer) => {
+                    const savePkr = Math.max(0, (offer.regularPricePkr || 0) - (offer.discountedPricePkr || 0));
+                    return (
+                      <div
+                        key={offer.id}
+                        onClick={() => setView('offers')}
+                        className="snap-start min-w-[268px] sm:min-w-[316px] max-w-[336px] rounded-2xl bg-gradient-to-r from-stone-950 via-stone-900 to-amber-950 border border-amber-500/35 p-3 text-white flex items-center gap-3 shadow-md shrink-0 cursor-pointer hover:border-amber-400 transition-colors"
+                      >
+                        <div className="w-16 h-16 rounded-xl bg-stone-800 overflow-hidden shrink-0 relative border border-amber-400/30">
+                          <img
+                            src={safeExternalUrl(offer.imageUrl || '') || './branding/customer/customer-logo-original.png'}
+                            alt={offer.title}
+                            loading="eager"
+                            decoding="async"
+                            referrerPolicy="no-referrer"
+                            onLoad={(e) => {
+                              const t = e.currentTarget;
+                              if ((t.naturalWidth <= 2 || t.naturalHeight <= 2) && !t.dataset.fb) {
+                                t.dataset.fb = '1';
+                                t.src = './branding/customer/customer-logo-original.png';
+                              }
                             }}
-                            className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-stone-950 text-[10px] font-black cursor-pointer"
-                          >
-                            + Add Offer
-                          </button>
-                          <span className="text-[10px] text-stone-300 truncate">Details →</span>
+                            onError={(e) => {
+                              const t = e.currentTarget;
+                              if (!t.dataset.fb) {
+                                t.dataset.fb = '1';
+                                t.src = './branding/customer/customer-logo-original.png';
+                              }
+                            }}
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute bottom-0 inset-x-0 bg-amber-500 text-stone-950 text-[9px] font-black text-center py-0.5 tabular-nums">
+                            {offer.discountPercent}% OFF
+                          </span>
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="text-xs font-extrabold text-white truncate">{offer.title}</div>
+                          <div className="flex items-baseline gap-1.5 tabular-nums flex-wrap">
+                            <span className="text-sm font-black text-amber-400">
+                              {formatPkr(offer.discountedPricePkr)}
+                            </span>
+                            <span className="text-[11px] text-stone-400 line-through">
+                              {formatPkr(offer.regularPricePkr)}
+                            </span>
+                            {savePkr > 0 && (
+                              <span className="text-[10px] font-bold text-emerald-300">
+                                Save {formatPkr(savePkr)}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleAddOfferToCart(offer, 1);
+                              }}
+                              className="min-h-[28px] px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-stone-950 text-[10px] font-black cursor-pointer"
+                            >
+                              + Add Offer
+                            </button>
+                            <span className="text-[10px] text-stone-300 truncate">Details →</span>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </section>
             )}
@@ -5796,8 +5850,23 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="Search Karahi, Tikka, Biryani, Naan..."
-                      className="w-full min-h-[42px] ps-10 pe-4 rounded-xl bg-white border border-stone-200/90 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-orange-500"
+                      className={`w-full min-h-[42px] ps-10 ${searchQuery ? 'pe-24' : 'pe-4'} rounded-xl bg-white border border-stone-200/90 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:border-orange-500`}
                     />
+                    {searchQuery.trim() && (
+                      <div className="absolute end-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                        <span className="px-1.5 py-0.5 rounded-md bg-stone-100 text-stone-600 text-[10px] font-bold tabular-nums">
+                          {filteredMenu.length}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Clear search"
+                          onClick={() => setSearchQuery('')}
+                          className="w-7 h-7 rounded-lg flex items-center justify-center text-stone-500 hover:text-stone-900 hover:bg-stone-100 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </section>
@@ -5847,32 +5916,44 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               {/* Left 8 Columns: Category Strip + Menu Dish Grid */}
               <div className="lg:col-span-8 space-y-5">
                 {view === 'home' ? (
-                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedCategory('all')}
-                      className={`min-h-[38px] sm:min-h-[40px] px-3.5 sm:px-4 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
-                        selectedCategory === 'all'
-                          ? 'bg-stone-950 text-amber-400 shadow-sm'
-                          : 'bg-white border border-stone-200 text-stone-600 hover:text-stone-950'
-                      }`}
-                    >
-                      All Dishes ({menuItems.filter((m) => m.available !== false).length})
-                    </button>
-                    {categories.map((cat) => (
+                  <div className="sticky top-[56px] z-20 -mx-1 px-1 py-1.5 bg-[var(--ds-bg)]/92 backdrop-blur-md">
+                    <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5 snap-x snap-mandatory scroll-smooth">
                       <button
-                        key={cat.id}
                         type="button"
-                        onClick={() => setSelectedCategory(cat.id)}
-                        className={`min-h-[38px] sm:min-h-[40px] px-3.5 sm:px-4 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
-                          selectedCategory === cat.id
+                        onClick={() => {
+                          setSelectedCategory('all');
+                          document.getElementById('customer-menu-section')?.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+                        }}
+                        className={`snap-start min-h-[38px] sm:min-h-[40px] px-3.5 sm:px-4 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer tabular-nums ${
+                          selectedCategory === 'all'
                             ? 'bg-stone-950 text-amber-400 shadow-sm'
-                            : 'bg-white border border-stone-200 text-stone-600 hover:text-stone-950'
+                            : 'bg-white border border-stone-200 text-stone-700 hover:text-stone-950'
                         }`}
                       >
-                        {cat.name}
+                        All Dishes ({availableDishCount})
                       </button>
-                    ))}
+                      {categories.map((cat) => {
+                        const catCount = categoryItemCounts.get(cat.id) || 0;
+                        if (catCount === 0) return null;
+                        return (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedCategory(cat.id);
+                              document.getElementById('customer-menu-section')?.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+                            }}
+                            className={`snap-start min-h-[38px] sm:min-h-[40px] px-3.5 sm:px-4 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer tabular-nums ${
+                              selectedCategory === cat.id
+                                ? 'bg-stone-950 text-amber-400 shadow-sm'
+                                : 'bg-white border border-stone-200 text-stone-700 hover:text-stone-950'
+                            }`}
+                          >
+                            {cat.name} <span className="opacity-70">({catCount})</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 ) : (
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -6265,6 +6346,12 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                   src={dishImg}
                   alt={selectedDishModal.name}
                   referrerPolicy="no-referrer"
+                  onLoad={(e) => {
+                    const target = e.currentTarget;
+                    if ((target.naturalWidth <= 2 || target.naturalHeight <= 2) && target.src !== dishFallbackImg) {
+                      target.src = dishFallbackImg;
+                    }
+                  }}
                   onError={(e) => {
                     const target = e.currentTarget;
                     if (target.src !== dishFallbackImg) target.src = dishFallbackImg;

@@ -38,7 +38,7 @@ export class ErrorBoundary extends React.Component<{children: React.ReactNode}, 
 
     if (isRecoverableBundleMismatch && typeof window !== 'undefined') {
       try {
-        const guardKey = 'dera_bundle_auto_recovered_at';
+        const guardKey = 'dera_eb_auto_reloaded_at';
         const lastAttempt = Number(sessionStorage.getItem(guardKey) || '0');
         if (!Number.isFinite(lastAttempt) || Date.now() - lastAttempt > 15_000) {
           sessionStorage.setItem(guardKey, String(Date.now()));
@@ -118,10 +118,10 @@ export class ErrorBoundary extends React.Component<{children: React.ReactNode}, 
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
               <button
                 type="button"
-                onClick={() => void this.handleResetCacheAndReload()}
+                onClick={() => this.setState({hasError: false, message: '', details: ''})}
                 className="min-h-[44px] px-4 rounded-xl bg-[var(--ds-accent)] text-[#0A0A0B] font-semibold text-sm transition cursor-pointer hover:opacity-90"
               >
-                Clear Cache &amp; Reload
+                Try Again
               </button>
               <button
                 type="button"
@@ -129,6 +129,13 @@ export class ErrorBoundary extends React.Component<{children: React.ReactNode}, 
                 className="min-h-[44px] px-4 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] text-[var(--ds-text)] font-medium text-sm transition cursor-pointer hover:border-[var(--ds-text-muted)]"
               >
                 Reload App
+              </button>
+              <button
+                type="button"
+                onClick={() => void this.handleResetCacheAndReload()}
+                className="min-h-[44px] px-4 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-elevated)] text-[var(--ds-text-muted)] font-medium text-sm transition cursor-pointer hover:border-[var(--ds-text-muted)]"
+              >
+                Clear Cache &amp; Reload
               </button>
             </div>
           </div>

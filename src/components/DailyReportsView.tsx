@@ -8,6 +8,7 @@ import {
   Clock,
   Download,
   FileText,
+  Printer,
   Search,
   Wallet,
 } from 'lucide-react';
@@ -111,9 +112,17 @@ export const DailyReportsView: React.FC<{onNavigate?: (tab: AdminTab) => void}> 
             )}
             <button
               type="button"
+              onClick={() => window.print()}
+              className="px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-700 hover:border-cyan-400/50 text-white font-semibold flex items-center gap-1.5 cursor-pointer no-print"
+            >
+              <Printer className="w-4 h-4 text-cyan-300" />
+              <span>Print Shift Summary</span>
+            </button>
+            <button
+              type="button"
               disabled={closingNow}
               onClick={handleCloseNow}
-              className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 no-print"
             >
               <FileText className="w-4 h-4" />
               <span>{closingNow ? 'Archiving...' : 'Close Current Cycle & Download PDF'}</span>

@@ -2,9 +2,10 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import React, {Suspense, lazy, useEffect, useState} from 'react';
+import React, {Suspense, useEffect, useState} from 'react';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {OfflineBanner, Skeleton} from './design';
+import {lazyWithRetry} from './lib/lazyWithRetry';
 import {applyRoleManifest, type ManifestRole} from './lib/roleManifest';
 import {prefetchPortalOnIdle} from './lib/portalPrefetch';
 import {activeSession} from './firebase';
@@ -12,26 +13,26 @@ import {resolveSessionContext} from './lib/multiSessionAuth';
 import {readLastUsedPortal, saveLastUsedPortal} from './lib/fastAuthSession';
 import type {AdminTab, PortalKey} from './types';
 
-// Lazy-loaded portals for fast initial load & isolated chunks (< 500 kB entry)
-const CustomerApp = lazy(() =>
+// Lazy-loaded portals with automatic retry for fast load & resilience against transient chunk fetches
+const CustomerApp = lazyWithRetry(() =>
   import('./components/CustomerApp').then((m) => ({default: m.CustomerApp})),
 );
-const CounterApp = lazy(() =>
+const CounterApp = lazyWithRetry(() =>
   import('./components/CounterApp').then((m) => ({default: m.CounterApp})),
 );
-const WaiterApp = lazy(() =>
+const WaiterApp = lazyWithRetry(() =>
   import('./components/WaiterApp').then((m) => ({default: m.WaiterApp})),
 );
-const RiderApp = lazy(() =>
+const RiderApp = lazyWithRetry(() =>
   import('./components/RiderApp').then((m) => ({default: m.RiderApp})),
 );
-const KitchenDisplayView = lazy(() =>
+const KitchenDisplayView = lazyWithRetry(() =>
   import('./components/KitchenDisplayView').then((m) => ({default: m.KitchenDisplayView})),
 );
-const AdminDataProvider = lazy(() =>
+const AdminDataProvider = lazyWithRetry(() =>
   import('./context/AdminDataContext').then((m) => ({default: m.AdminDataProvider})),
 );
-const AdminAppShell = lazy(() => import('./components/AdminPortalShell'));
+const AdminAppShell = lazyWithRetry(() => import('./components/AdminPortalShell'));
 
 
 type AppMode = PortalKey | 'kitchen';

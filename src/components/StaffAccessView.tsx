@@ -677,7 +677,10 @@ export const StaffAccessView: React.FC = () => {
 
       {/* SUB-SCREEN: CUSTOM GMAIL + PASSWORD ACCOUNTS */}
       {subScreen === 'passwords' && (
-        <StaffPasswordAccountsPanel onToast={pushToast} />
+        <StaffPasswordAccountsPanel
+          onToast={pushToast}
+          onOpenDirectoryTab={() => setSubScreen('directory')}
+        />
       )}
 
       {/* SUB-SCREEN: SECURITY ALERTS */}

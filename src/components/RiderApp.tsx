@@ -305,8 +305,11 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   const [regVehicle, setRegVehicle] = useState('Bike');
   const [regPlate, setRegPlate] = useState('');
 
-  // Delivery confirmation modal state (delivery records only — no financial data)
+  // Delivery confirmation modal state (handover & cash collection checklist)
   const [deliveringTarget, setDeliveringTarget] = useState<RiderAssignment | null>(null);
+  const [deliveryHandoverChecked, setDeliveryHandoverChecked] = useState(false);
+  const [deliveryCashChecked, setDeliveryCashChecked] = useState(false);
+  const [deliveryProofNote, setDeliveryProofNote] = useState('');
 
   // Failure & Decline modal state
   const [failingTarget, setFailingTarget] = useState<RiderAssignment | null>(null);
@@ -3624,32 +3627,75 @@ export const RiderApp: React.FC<RiderAppProps> = ({
         </div>
       </nav>
 
-      {/* Confirm Delivery Modal */}
+      {/* Confirm Delivery Modal with Handover & Cash Collection Checklist */}
       {deliveringTarget && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="max-w-sm w-full rounded-3xl bg-[var(--ds-surface-solid)] border border-[var(--ds-border)] text-[var(--ds-text)] p-5 space-y-4 shadow-2xl">
             <h3 className="text-lg font-black">Confirm Delivery</h3>
             <p className="text-xs text-[var(--ds-text-muted)]">
-              Mark order <strong className="text-emerald-700 dark:text-emerald-300">{deliveringTarget.orderNumber || deliveringTarget.orderId}</strong> for{' '}
-              <strong className="text-[var(--ds-text)]">{deliveringTarget.customerName || 'Customer'}</strong> as delivered?
+              Order <strong className="text-emerald-700 dark:text-emerald-300">{deliveringTarget.orderNumber || deliveringTarget.orderId}</strong> for{' '}
+              <strong className="text-[var(--ds-text)]">{deliveringTarget.customerName || 'Customer'}</strong>
             </p>
-            <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-400/50 p-3 text-xs text-emerald-900 dark:text-emerald-100">
-              Order delivery status will update automatically for Counter and Admin.
+
+            <div className="space-y-2.5 rounded-2xl border border-[var(--ds-border)] bg-[var(--ds-surface-2)] p-3 text-xs">
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={deliveryHandoverChecked}
+                  onChange={(e) => setDeliveryHandoverChecked(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded accent-emerald-600 cursor-pointer shrink-0"
+                />
+                <span className="font-semibold text-[var(--ds-text)]">
+                  Order handed over to customer safely
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={deliveryCashChecked}
+                  onChange={(e) => setDeliveryCashChecked(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded accent-emerald-600 cursor-pointer shrink-0"
+                />
+                <span className="font-semibold text-[var(--ds-text)]">
+                  Cash collected / online payment confirmed
+                </span>
+              </label>
+
+              <input
+                type="text"
+                value={deliveryProofNote}
+                onChange={(e) => setDeliveryProofNote(e.target.value)}
+                placeholder="Optional note (e.g. received by guard)"
+                maxLength={120}
+                className="w-full h-9 px-3 rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-solid)] text-xs text-[var(--ds-text)] placeholder:text-[var(--ds-text-muted)] focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
             </div>
 
             <div className="flex items-center gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setDeliveringTarget(null)}
+                onClick={() => {
+                  setDeliveringTarget(null);
+                  setDeliveryHandoverChecked(false);
+                  setDeliveryCashChecked(false);
+                  setDeliveryProofNote('');
+                }}
                 className="ds-glass-btn flex-1 h-11 rounded-xl text-[var(--ds-text)] text-xs font-bold cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                disabled={Boolean(busyAction)}
-                onClick={() => void handleTransitionStatus(deliveringTarget, 'delivered')}
-                className="flex-1 h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black cursor-pointer disabled:opacity-50"
+                disabled={Boolean(busyAction) || !deliveryHandoverChecked || !deliveryCashChecked}
+                onClick={() => {
+                  const target = deliveringTarget;
+                  setDeliveryHandoverChecked(false);
+                  setDeliveryCashChecked(false);
+                  setDeliveryProofNote('');
+                  void handleTransitionStatus(target, 'delivered');
+                }}
+                className="flex-1 h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black cursor-pointer disabled:opacity-45"
               >
                 {busyAction ? 'Saving...' : 'Confirm Delivered'}
               </button>

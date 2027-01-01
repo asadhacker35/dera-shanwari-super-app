@@ -3809,6 +3809,89 @@ export const CounterApp: React.FC<{
         />
       </div>
 
+      {/* Live Operations Alert Bar: Late Orders (>15m), Unassigned Riders, Sound Test & Offline Retry */}
+      {(() => {
+        const nowMs = countdownNowMs || Date.now();
+        const openActive = orders.filter(
+          (o) => !o.deletedAt && !['completed', 'delivered', 'cancelled'].includes(String(o.status || '').toLowerCase()),
+        );
+        const lateOrders = openActive.filter((o) => {
+          const ts = Date.parse(String(o.createdAt || ''));
+          return Number.isFinite(ts) && nowMs - ts >= 15 * 60_000;
+        });
+        const unassignedDeliveries = openActive.filter(
+          (o) => o.orderType === 'delivery' && !o.riderId && !o.riderName,
+        );
+        const needsAttention =
+          lateOrders.length > 0 ||
+          unassignedDeliveries.length > 0 ||
+          !audioUnlocked ||
+          !isOnline ||
+          pendingSyncCount > 0 ||
+          failedOrderOpsCount > 0;
+        if (!needsAttention) return null;
+
+        return (
+          <div className="max-w-[1180px] mx-auto px-3.5 pt-2">
+            <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                {lateOrders.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setPosSheet('order')}
+                    className="px-2 py-1 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-700 dark:text-rose-200 font-bold cursor-pointer tabular-nums"
+                  >
+                    {lateOrders.length} Late (&gt;15m)
+                  </button>
+                )}
+                {unassignedDeliveries.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setPosSheet('order')}
+                    className="px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-500/45 text-amber-800 dark:text-amber-200 font-bold cursor-pointer tabular-nums"
+                  >
+                    {unassignedDeliveries.length} Unassigned Delivery
+                  </button>
+                )}
+                {(!isOnline || pendingSyncCount > 0 || failedOrderOpsCount > 0) && (
+                  <span className="text-[11px] font-semibold text-amber-900 dark:text-amber-100">
+                    {!isOnline
+                      ? 'Offline — orders saved locally'
+                      : failedOrderOpsCount > 0
+                        ? `${failedOrderOpsCount} sync failed`
+                        : `${pendingSyncCount} pending sync`}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlockAudio();
+                    pushToast('success', 'Order alert sound enabled & tested.');
+                  }}
+                  className="h-7 px-2.5 rounded-lg border border-[var(--cpos-line)] bg-[var(--cpos-s)] text-[var(--cpos-text)] text-[11px] font-semibold cursor-pointer hover:opacity-90"
+                >
+                  {audioUnlocked ? 'Test Sound' : 'Enable Sound'}
+                </button>
+                {(pendingSyncCount > 0 || failedOrderOpsCount > 0) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void (failedOrderOpsCount > 0 ? retryFailedOrderSync() : flushSyncQueue(true))
+                    }
+                    className="h-7 px-2.5 rounded-lg bg-amber-500 text-slate-950 text-[11px] font-bold cursor-pointer hover:bg-amber-400"
+                  >
+                    Retry Sync
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* MAIN POS WORKSPACE */}
       <main className="max-w-[1180px] mx-auto px-3.5 pt-2 pb-28">
         {counterScreen === 'ai_chat' ? (

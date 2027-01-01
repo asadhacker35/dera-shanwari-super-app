@@ -2093,34 +2093,58 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         {activeView === 'tables' ? (
           /* ===================== DEDICATED 3D TABLES SECTION (COUNTER POS THEME) ===================== */
           <div className="w-full min-w-0 space-y-3" data-testid="waiter-dedicated-tables-view">
-            {/* Live Floor Summary KPIs: Occupied, Guests, Served, Ready, Not Served, Free */}
+            {/* Live Floor Summary KPIs: 1-tap filter buttons for fast rush navigation */}
             <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-              <div className="rounded-[14px] border border-[var(--cpos-line)] bg-[var(--cpos-s)] px-2.5 py-2.5 text-center shadow-xs">
+              <button
+                type="button"
+                onClick={() => setWaiterTableFilter((prev) => (prev === 'occupied' ? 'all' : 'occupied'))}
+                className={`rounded-[14px] border px-2.5 py-2.5 text-center shadow-xs cursor-pointer transition-colors ${
+                  waiterTableFilter === 'occupied'
+                    ? 'border-rose-500 ring-2 ring-rose-500/35 bg-[var(--cpos-s)]'
+                    : 'border-[var(--cpos-line)] bg-[var(--cpos-s)] hover:border-rose-400/60'
+                }`}
+              >
                 <div className={`text-lg font-black tabular-nums ${isDark ? 'text-rose-300' : 'text-rose-600'}`}>
                   {waiterTableSummary.occupied}
                 </div>
                 <div className="text-[10px] font-bold text-[var(--cpos-muted)] uppercase tracking-wide">Occupied</div>
-              </div>
-              <div className="rounded-[14px] border border-[var(--cpos-line)] bg-[var(--cpos-s)] px-2.5 py-2.5 text-center shadow-xs">
+              </button>
+              <button
+                type="button"
+                onClick={() => setWaiterTableFilter('all')}
+                className={`rounded-[14px] border px-2.5 py-2.5 text-center shadow-xs cursor-pointer transition-colors ${
+                  waiterTableFilter === 'all'
+                    ? 'border-[var(--cpos-g)] ring-2 ring-[var(--cpos-g)]/30 bg-[var(--cpos-s)]'
+                    : 'border-[var(--cpos-line)] bg-[var(--cpos-s)] hover:border-[var(--cpos-g)]/60'
+                }`}
+              >
                 <div className="text-lg font-black tabular-nums text-[var(--cpos-text)]">
                   {waiterTableSummary.seatedGuests}
                 </div>
                 <div className="text-[10px] font-bold text-[var(--cpos-muted)] uppercase tracking-wide">Guests</div>
-              </div>
-              <div className="rounded-[14px] border border-[var(--cpos-g-border)] bg-[var(--cpos-g-soft)] px-2.5 py-2.5 text-center shadow-xs">
+              </button>
+              <button
+                type="button"
+                onClick={() => setWaiterTableFilter((prev) => (prev === 'served' ? 'all' : 'served'))}
+                className={`rounded-[14px] border border-[var(--cpos-g-border)] bg-[var(--cpos-g-soft)] px-2.5 py-2.5 text-center shadow-xs cursor-pointer transition-colors ${
+                  waiterTableFilter === 'served' ? 'ring-2 ring-emerald-500/45' : ''
+                }`}
+              >
                 <div className={`text-lg font-black tabular-nums ${isDark ? 'text-[var(--cpos-g)]' : 'text-emerald-700'}`}>
                   {waiterTableSummary.served}
                 </div>
                 <div className={`text-[10px] font-bold uppercase tracking-wide ${isDark ? 'text-[var(--cpos-g)]' : 'text-emerald-800'}`}>
                   Served
                 </div>
-              </div>
-              <div
-                className={`rounded-[14px] border px-2.5 py-2.5 text-center shadow-xs ${
+              </button>
+              <button
+                type="button"
+                onClick={() => setWaiterTableFilter((prev) => (prev === 'ready_to_serve' ? 'all' : 'ready_to_serve'))}
+                className={`rounded-[14px] border px-2.5 py-2.5 text-center shadow-xs cursor-pointer transition-colors ${
                   isDark
                     ? 'border-amber-400/45 bg-amber-500/12'
                     : 'border-amber-300 bg-amber-50'
-                }`}
+                } ${waiterTableFilter === 'ready_to_serve' ? 'ring-2 ring-amber-500/50' : ''}`}
               >
                 <div className={`text-lg font-black tabular-nums ${isDark ? 'text-amber-300' : 'text-amber-700'}`}>
                   {waiterTableSummary.readyToServe}
@@ -2128,13 +2152,15 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                 <div className={`text-[10px] font-bold uppercase tracking-wide ${isDark ? 'text-amber-200' : 'text-amber-800'}`}>
                   Ready
                 </div>
-              </div>
-              <div
-                className={`rounded-[14px] border px-2.5 py-2.5 text-center shadow-xs ${
+              </button>
+              <button
+                type="button"
+                onClick={() => setWaiterTableFilter((prev) => (prev === 'not_served' ? 'all' : 'not_served'))}
+                className={`rounded-[14px] border px-2.5 py-2.5 text-center shadow-xs cursor-pointer transition-colors ${
                   isDark
                     ? 'border-rose-400/45 bg-rose-500/12'
                     : 'border-rose-300 bg-rose-50'
-                }`}
+                } ${waiterTableFilter === 'not_served' ? 'ring-2 ring-rose-500/50' : ''}`}
               >
                 <div className={`text-lg font-black tabular-nums ${isDark ? 'text-rose-300' : 'text-rose-700'}`}>
                   {waiterTableSummary.notServed}
@@ -2142,13 +2168,21 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                 <div className={`text-[10px] font-bold uppercase tracking-wide ${isDark ? 'text-rose-200' : 'text-rose-800'}`}>
                   Not Served
                 </div>
-              </div>
-              <div className="rounded-[14px] border border-[var(--cpos-line)] bg-[var(--cpos-s)] px-2.5 py-2.5 text-center shadow-xs">
+              </button>
+              <button
+                type="button"
+                onClick={() => setWaiterTableFilter((prev) => (prev === 'free' ? 'all' : 'free'))}
+                className={`rounded-[14px] border px-2.5 py-2.5 text-center shadow-xs cursor-pointer transition-colors ${
+                  waiterTableFilter === 'free'
+                    ? 'border-[var(--cpos-g)] ring-2 ring-[var(--cpos-g)]/40 bg-[var(--cpos-s)]'
+                    : 'border-[var(--cpos-line)] bg-[var(--cpos-s)] hover:border-[var(--cpos-g)]/60'
+                }`}
+              >
                 <div className="text-lg font-black tabular-nums text-[var(--cpos-g)]">
                   {waiterTableSummary.free}
                 </div>
                 <div className="text-[10px] font-bold text-[var(--cpos-muted)] uppercase tracking-wide">Free</div>
-              </div>
+              </button>
             </div>
 
             {/* Serving Status Filter Chips (Counter POS .cpos-cat-pill) */}
@@ -2616,8 +2650,13 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
               <div className="px-3.5 py-3 rounded-[14px] border border-[var(--cpos-g-border)] bg-[var(--cpos-g-soft)] space-y-2.5">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="min-w-0">
-                    <div className="text-xs font-extrabold text-[var(--cpos-g)]">
-                      Table {selectedTableNumber} Active · #{activeRunningOrder.orderNumber}
+                    <div className="text-xs font-extrabold text-[var(--cpos-g)] flex items-center gap-2 flex-wrap">
+                      <span>Table {selectedTableNumber} Active · #{activeRunningOrder.orderNumber}</span>
+                      {activeRunningOrder.createdAt && !activeRunningOrder.isServed && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-800 dark:text-amber-200 text-[10px] font-bold tabular-nums">
+                          {Math.max(1, Math.floor((Date.now() - new Date(activeRunningOrder.createdAt).getTime()) / 60_000))}m
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] font-semibold text-[var(--cpos-text)] opacity-90 tabular-nums">
                       {activeRunningOrder.items.reduce((s, li) => s + li.quantity, 0)} items ·{' '}
@@ -2631,10 +2670,14 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                       type="button"
                       disabled={busyOrderId === activeRunningOrder.id}
                       onClick={() => void handleDirectPrintOrder(activeRunningOrder, true)}
-                      className={`h-9 px-3 rounded-[10px] text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${ui.neutralBtn}`}
+                      className={`h-9 px-3 rounded-[10px] text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                        !activeRunningOrder.isServed
+                          ? 'bg-[var(--cpos-g)] hover:bg-[var(--cpos-g-hover)] text-[var(--cpos-ink-dark)] border border-transparent'
+                          : ui.neutralBtn
+                      }`}
                     >
-                      <Printer className="w-3.5 h-3.5 text-[var(--cpos-g)] shrink-0" />
-                      <span>Reprint KOT</span>
+                      <Printer className={`w-3.5 h-3.5 shrink-0 ${!activeRunningOrder.isServed ? 'text-[var(--cpos-ink-dark)]' : 'text-[var(--cpos-g)]'}`} />
+                      <span>{!activeRunningOrder.isServed ? 'Send / Print KOT' : 'Reprint KOT'}</span>
                     </button>
                     <button
                       type="button"
@@ -3239,8 +3282,13 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                     <span className="font-mono font-bold text-[var(--cpos-g)]">
                       Order #{ord.orderNumber}
                     </span>
-                    <span className="font-bold uppercase text-[10px] text-[var(--cpos-muted)]">
-                      {ord.isServed ? 'Food Delivered' : ord.status}
+                    <span className="font-bold uppercase text-[10px] text-[var(--cpos-muted)] inline-flex items-center gap-1.5 tabular-nums">
+                      {ord.createdAt && !ord.isServed && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-800 dark:text-amber-200">
+                          {Math.max(1, Math.floor((Date.now() - new Date(ord.createdAt).getTime()) / 60_000))}m
+                        </span>
+                      )}
+                      <span>{ord.isServed ? 'Food Delivered' : ord.status}</span>
                     </span>
                   </div>
                   <div className="space-y-1 max-h-36 overflow-y-auto">

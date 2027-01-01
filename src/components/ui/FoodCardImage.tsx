@@ -10,6 +10,10 @@ export interface FoodCardImageProps {
   children?: React.ReactNode;
 }
 
+/**
+ * Renders dish photography with automatic fallback for both network errors
+ * and 1x1 / 2x2 blank placeholder responses returned with HTTP 200 by legacy S3 links.
+ */
 export const FoodCardImage: React.FC<FoodCardImageProps> = ({
   src,
   fallbackSrc,
@@ -27,6 +31,15 @@ export const FoodCardImage: React.FC<FoodCardImageProps> = ({
     setLoaded(false);
   }, [src]);
 
+  const swapToFallback = () => {
+    if (fallbackSrc && resolvedSrc !== fallbackSrc) {
+      setLoaded(false);
+      setResolvedSrc(fallbackSrc);
+    } else {
+      setLoaded(true);
+    }
+  };
+
   return (
     <div
       className={`relative overflow-hidden bg-stone-100 dark:bg-stone-800 ${aspectClassName} ${className}`}
@@ -43,14 +56,15 @@ export const FoodCardImage: React.FC<FoodCardImageProps> = ({
         loading="lazy"
         decoding="async"
         referrerPolicy="no-referrer"
-        onLoad={() => setLoaded(true)}
-        onError={() => {
-          if (fallbackSrc && resolvedSrc !== fallbackSrc) {
-            setResolvedSrc(fallbackSrc);
-          } else {
-            setLoaded(true);
+        onLoad={(e) => {
+          const img = e.currentTarget;
+          if ((img.naturalWidth <= 2 || img.naturalHeight <= 2) && fallbackSrc && resolvedSrc !== fallbackSrc) {
+            swapToFallback();
+            return;
           }
+          setLoaded(true);
         }}
+        onError={swapToFallback}
         className={`w-full h-full object-cover transition-[opacity,transform] duration-300 ${
           loaded ? 'opacity-100' : 'opacity-0'
         } ${imgClassName}`}

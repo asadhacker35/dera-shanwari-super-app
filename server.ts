@@ -23,6 +23,7 @@ import {
 } from './src/lib/orderFlowHardening.ts';
 import {formatRiderPhoneServerError} from './src/lib/riderAccountState.ts';
 import {
+  appendStaffActiveSession,
   buildDeterministicStaffUid,
   canRolesAccessPortal,
   createStaffLoginRateLimiter,
@@ -32,6 +33,7 @@ import {
   normalizeStaffRoles,
   pickPrimaryStaffRole,
   sanitizeStaffCredentialPublic,
+  summarizeUserAgent,
   validateStaffPassword,
   verifyStaffPassword,
   type StaffCredentialRecord,
@@ -1234,6 +1236,29 @@ function buildRolePermissionsForCredential(roles: string[]) {
   };
 }
 
+function isFirestorePermissionDenied(err: unknown): boolean {
+  const code = (err as {code?: unknown})?.code;
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    code === 7 ||
+    code === 'permission-denied' ||
+    /PERMISSION_DENIED|Missing or insufficient permissions/i.test(msg)
+  );
+}
+
+function sendStaffCredentialError(res: Response, err: unknown, fallback: string): void {
+  if (isFirestorePermissionDenied(err)) {
+    res.status(503).json({
+      ok: false,
+      code: 'SERVER_IAM_PERMISSION_DENIED',
+      error:
+        'Backend server cannot access Firestore yet (missing IAM permissions on gen-lang-client-0720723059). Grant roles/datastore.user (and roles/firebaseauth.admin for staff Auth management) to the server account, or confirm whether this project is Starter Tier.',
+    });
+    return;
+  }
+  res.status(500).json({ok: false, error: err instanceof Error ? err.message : fallback});
+}
+
 // List all Admin-created custom Gmail + Password accounts (never returns hashes)
 app.get('/api/admin/staff-credentials', verifyFirebaseIdToken, requireSuperAdmin, async (_req: Request, res: Response) => {
   try {
@@ -1248,7 +1273,7 @@ app.get('/api/admin/staff-credentials', verifyFirebaseIdToken, requireSuperAdmin
     );
     res.json({ok: true, accounts});
   } catch (err) {
-    res.status(500).json({ok: false, error: err instanceof Error ? err.message : 'Failed to load staff accounts.'});
+    sendStaffCredentialError(res, err, 'Failed to load staff accounts.');
   }
 });
 
@@ -1368,7 +1393,7 @@ app.post('/api/admin/staff-credentials', verifyFirebaseIdToken, requireSuperAdmi
       firebaseAuthReady: Boolean(adminAuth),
     });
   } catch (err) {
-    res.status(500).json({ok: false, error: err instanceof Error ? err.message : 'Failed to save staff account.'});
+    sendStaffCredentialError(res, err, 'Failed to save staff account.');
   }
 });
 
@@ -1474,7 +1499,7 @@ app.patch('/api/admin/staff-credentials/:emailKey', verifyFirebaseIdToken, requi
 
     res.json({ok: true, account: sanitizeStaffCredentialPublic(merged)});
   } catch (err) {
-    res.status(500).json({ok: false, error: err instanceof Error ? err.message : 'Failed to update staff account.'});
+    sendStaffCredentialError(res, err, 'Failed to update staff account.');
   }
 });
 
@@ -1517,7 +1542,7 @@ app.delete('/api/admin/staff-credentials/:emailKey', verifyFirebaseIdToken, requ
 
     res.json({ok: true, deletedEmail: email});
   } catch (err) {
-    res.status(500).json({ok: false, error: err instanceof Error ? err.message : 'Failed to delete staff account.'});
+    sendStaffCredentialError(res, err, 'Failed to delete staff account.');
   }
 });
 
@@ -1613,7 +1638,16 @@ app.post('/api/auth/staff-login', async (req: Request, res: Response) => {
     });
 
     const nowIso = new Date().toISOString();
-    await credRef.set({uid, lastLoginAt: nowIso}, {merge: true}).catch(() => {});
+    const ipHint = ip && ip !== 'unknown' ? ip.replace(/(\.\d+)$/, '.*') : '';
+    const newSession = {
+      id: `sess_${crypto.randomBytes(6).toString('hex')}`,
+      portal,
+      deviceLabel: summarizeUserAgent(String(req.headers['user-agent'] || '')),
+      ipHint,
+      loggedInAt: nowIso,
+    };
+    const nextSessions = appendStaffActiveSession(data.activeSessions, newSession, 12);
+    await credRef.set({uid, lastLoginAt: nowIso, activeSessions: nextSessions}, {merge: true}).catch(() => {});
 
     // Keep authorizedEmails & rider doc aligned with latest uid
     const perms = buildRolePermissionsForCredential(roles);
@@ -1660,12 +1694,72 @@ app.post('/api/auth/staff-login', async (req: Request, res: Response) => {
     res.json({
       ok: true,
       customToken,
-      staff: sanitizeStaffCredentialPublic({...data, uid, lastLoginAt: nowIso}),
+      staff: sanitizeStaffCredentialPublic({...data, uid, lastLoginAt: nowIso, activeSessions: nextSessions}),
     });
   } catch (err) {
-    res.status(500).json({ok: false, error: err instanceof Error ? err.message : 'Login failed. Please try again.'});
+    sendStaffCredentialError(res, err, 'Login failed. Please try again.');
   }
 });
+
+// Super Admin: Force logout all active devices for a custom staff account
+app.post(
+  '/api/admin/staff-credentials/:emailKey/force-logout',
+  verifyFirebaseIdToken,
+  requireSuperAdmin,
+  async (req: Request, res: Response) => {
+    try {
+      const adminDb = getAdminFirestoreInstance();
+      const adminAuth = getAdminAuthInstance();
+      if (!adminDb) {
+        res.status(503).json({ok: false, error: 'Server database connection is not configured yet.'});
+        return;
+      }
+
+      const email = normalizeStaffEmail(decodeURIComponent(String(req.params.emailKey || '')));
+      if (!isValidStaffEmail(email) || isSuperAdminEmail(email)) {
+        res.status(400).json({ok: false, error: 'Invalid staff account email.'});
+        return;
+      }
+
+      const credRef = adminDb.collection('staffCredentials').doc(email);
+      const snap = await credRef.get();
+      if (!snap.exists) {
+        res.status(404).json({ok: false, error: 'Staff password account not found.'});
+        return;
+      }
+
+      const current = snap.data() as StaffCredentialRecord;
+      const nowIso = new Date().toISOString();
+      let tokensRevoked = false;
+      if (adminAuth && current.uid) {
+        try {
+          await adminAuth.revokeRefreshTokens(current.uid);
+          tokensRevoked = true;
+        } catch {
+          tokensRevoked = false;
+        }
+      }
+
+      await credRef.set(
+        {
+          activeSessions: [],
+          lastForceLogoutAt: nowIso,
+          updatedAt: nowIso,
+        },
+        {merge: true},
+      );
+
+      res.json({
+        ok: true,
+        email,
+        tokensRevoked,
+        lastForceLogoutAt: nowIso,
+      });
+    } catch (err) {
+      sendStaffCredentialError(res, err, 'Failed to force logout.');
+    }
+  },
+);
 
 // ---------------------------------------------------------------------------
 // Push Notification Token Registry & Multi-Portal FCM Dispatch

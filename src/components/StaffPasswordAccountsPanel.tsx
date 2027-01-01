@@ -5,6 +5,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  LogOut,
   PauseCircle,
   PlayCircle,
   RefreshCw,
@@ -31,6 +32,14 @@ export interface StaffCredentialSummary {
   createdAt: string;
   updatedAt: string;
   lastLoginAt: string;
+  lastForceLogoutAt?: string;
+  activeSessions?: {
+    id: string;
+    portal: string;
+    deviceLabel: string;
+    ipHint: string;
+    loggedInAt: string;
+  }[];
   hasPassword: boolean;
 }
 
@@ -67,10 +76,12 @@ async function getOwnerBearerHeader(): Promise<Record<string, string>> {
 
 export const StaffPasswordAccountsPanel: React.FC<{
   onToast: (type: 'success' | 'error' | 'warning' | 'info', msg: string) => void;
-}> = ({onToast}) => {
+  onOpenDirectoryTab?: () => void;
+}> = ({onToast, onOpenDirectoryTab}) => {
   const [accounts, setAccounts] = useState<StaffCredentialSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [errorCode, setErrorCode] = useState('');
 
   // Form state
   const [name, setName] = useState('');
@@ -96,20 +107,27 @@ export const StaffPasswordAccountsPanel: React.FC<{
   const loadAccounts = useCallback(async () => {
     setLoading(true);
     setError('');
+    setErrorCode('');
     try {
       const headers = await getOwnerBearerHeader();
       const resp = await fetch('/api/admin/staff-credentials', {headers});
       const data = (await resp.json().catch(() => ({}))) as {
         ok?: boolean;
+        code?: string;
         accounts?: StaffCredentialSummary[];
         error?: string;
       };
       if (!resp.ok || !data.ok) {
+        if (data.code) setErrorCode(data.code);
         throw new Error(data.error || 'Unable to load password login accounts.');
       }
       setAccounts(Array.isArray(data.accounts) ? data.accounts : []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load staff accounts.');
+      const msg = err instanceof Error ? err.message : 'Unable to load staff accounts.';
+      if (/PERMISSION_DENIED|Missing or insufficient permissions/i.test(msg)) {
+        setErrorCode('SERVER_IAM_PERMISSION_DENIED');
+      }
+      setError(msg);
     } finally {
       setLoading(false);
     }
@@ -232,6 +250,34 @@ export const StaffPasswordAccountsPanel: React.FC<{
       await loadAccounts();
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to reset password.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleForceLogout = async (acc: StaffCredentialSummary) => {
+    setBusyKey(acc.emailKey);
+    try {
+      const headers = await getOwnerBearerHeader();
+      const resp = await fetch(
+        `/api/admin/staff-credentials/${encodeURIComponent(acc.emailKey)}/force-logout`,
+        {method: 'POST', headers},
+      );
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        tokensRevoked?: boolean;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) throw new Error(data.error || 'Force logout failed.');
+      onToast(
+        'success',
+        data.tokensRevoked
+          ? `Signed out all devices for ${acc.email}.`
+          : `Cleared active login list for ${acc.email}.`,
+      );
+      await loadAccounts();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Failed to force logout.');
     } finally {
       setBusyKey(null);
     }
@@ -455,11 +501,54 @@ export const StaffPasswordAccountsPanel: React.FC<{
           </button>
         </div>
 
-        {error && (
+        {error && errorCode === 'SERVER_IAM_PERMISSION_DENIED' ? (
+          <div
+            role="alert"
+            className="text-xs rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-100 px-3.5 py-3 space-y-2.5"
+          >
+            <div className="space-y-1">
+              <p className="font-bold">Server IAM Access Required (gen-lang-client-0720723059)</p>
+              <p className="leading-relaxed opacity-90">{error}</p>
+            </div>
+            <ol className="list-decimal list-inside space-y-1 text-[11px] opacity-90">
+              <li>Open Google Cloud IAM for project <span className="font-mono font-semibold">gen-lang-client-0720723059</span>.</li>
+              <li>Grant the server account <span className="font-mono font-semibold">roles/datastore.user</span> and <span className="font-mono font-semibold">roles/firebaseauth.admin</span> (not Owner/Editor).</li>
+              <li>Wait 1–2 minutes, then tap <strong>Retry Check</strong> below.</li>
+            </ol>
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={() => void loadAccounts()}
+                disabled={loading}
+                className="h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                <span>Retry Check</span>
+              </button>
+              <a
+                href="https://console.cloud.google.com/iam-admin/iam?project=gen-lang-client-0720723059"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="h-8 px-3 rounded-lg border border-amber-500/40 bg-[var(--ds-surface)] text-[var(--ds-text)] font-semibold inline-flex items-center gap-1.5"
+              >
+                <span>Open IAM Console</span>
+              </a>
+              {onOpenDirectoryTab && (
+                <button
+                  type="button"
+                  onClick={onOpenDirectoryTab}
+                  className="h-8 px-3 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span>View Staff Directory</span>
+                </button>
+              )}
+            </div>
+          </div>
+        ) : error ? (
           <p role="alert" className="text-xs text-[var(--ds-danger)] bg-[var(--ds-danger-bg)] border border-[var(--ds-danger)]/35 rounded-xl px-3 py-2">
             {error}
           </p>
-        )}
+        ) : null}
 
         {!loading && !error && accounts.length === 0 && (
           <p className="text-xs text-[var(--ds-text-muted)] py-6 text-center">
@@ -536,6 +625,15 @@ export const StaffPasswordAccountsPanel: React.FC<{
                     <button
                       type="button"
                       disabled={busy}
+                      onClick={() => void handleForceLogout(acc)}
+                      className="h-8 px-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>Force Logout</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
                       onClick={() => void handleDelete(acc)}
                       className="h-8 px-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                     >
@@ -544,6 +642,33 @@ export const StaffPasswordAccountsPanel: React.FC<{
                     </button>
                   </div>
                 </div>
+
+                {(acc.activeSessions && acc.activeSessions.length > 0) && (
+                  <div className="pt-2 border-t border-[var(--ds-border)] space-y-1.5">
+                    <div className="text-[11px] font-semibold text-[var(--ds-text-muted)]">
+                      Active Logins ({acc.activeSessions.length})
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {acc.activeSessions.map((sess) => (
+                        <span
+                          key={sess.id}
+                          className="px-2 py-1 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[10px] text-[var(--ds-text)] inline-flex items-center gap-1.5"
+                        >
+                          <span className="font-bold uppercase text-[var(--ds-accent-text)]">{sess.portal}</span>
+                          <span>· {sess.deviceLabel}</span>
+                          {sess.ipHint ? <span className="font-mono text-[var(--ds-text-muted)]">({sess.ipHint})</span> : null}
+                          <span className="text-[var(--ds-text-muted)]">· {formatKarachiTime(sess.loggedInAt)}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {acc.lastForceLogoutAt && (!acc.activeSessions || acc.activeSessions.length === 0) && (
+                  <div className="text-[11px] text-[var(--ds-text-muted)] pt-1">
+                    Last force logout: {formatKarachiTime(acc.lastForceLogoutAt)}
+                  </div>
+                )}
 
                 {isResetting && (
                   <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--ds-border)]">

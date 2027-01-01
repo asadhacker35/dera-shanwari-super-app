@@ -22,6 +22,14 @@ export const ALLOWED_STAFF_ROLES = [
 ] as const;
 export type StaffCredentialRole = (typeof ALLOWED_STAFF_ROLES)[number];
 
+export interface StaffActiveSessionRecord {
+  id: string;
+  portal: string;
+  deviceLabel: string;
+  ipHint: string;
+  loggedInAt: string;
+}
+
 export interface StaffCredentialRecord {
   emailKey: string;
   email: string;
@@ -38,6 +46,8 @@ export interface StaffCredentialRecord {
   createdAt: string;
   updatedAt: string;
   lastLoginAt?: string;
+  lastForceLogoutAt?: string;
+  activeSessions?: StaffActiveSessionRecord[];
 }
 
 export interface StaffCredentialPublic {
@@ -55,6 +65,8 @@ export interface StaffCredentialPublic {
   createdAt: string;
   updatedAt: string;
   lastLoginAt: string;
+  lastForceLogoutAt: string;
+  activeSessions: StaffActiveSessionRecord[];
   hasPassword: boolean;
 }
 
@@ -265,8 +277,52 @@ export function sanitizeStaffCredentialPublic(
     createdAt: String(doc.createdAt || ''),
     updatedAt: String(doc.updatedAt || ''),
     lastLoginAt: String(doc.lastLoginAt || ''),
+    lastForceLogoutAt: String(doc.lastForceLogoutAt || ''),
+    activeSessions: Array.isArray(doc.activeSessions)
+      ? doc.activeSessions.slice(0, 15).map((s) => ({
+          id: String(s?.id || ''),
+          portal: String(s?.portal || 'counter'),
+          deviceLabel: String(s?.deviceLabel || 'Browser'),
+          ipHint: String(s?.ipHint || ''),
+          loggedInAt: String(s?.loggedInAt || ''),
+        }))
+      : [],
     hasPassword: typeof doc.passwordHash === 'string' && doc.passwordHash.startsWith('scrypt$'),
   };
+}
+
+export function summarizeUserAgent(ua: string): string {
+  const s = String(ua || '');
+  const os = /Android/i.test(s)
+    ? 'Android'
+    : /iPhone|iPad|iOS/i.test(s)
+      ? 'iPhone'
+      : /Windows/i.test(s)
+        ? 'Windows'
+        : /Mac OS X|Macintosh/i.test(s)
+          ? 'Mac'
+          : /Linux/i.test(s)
+            ? 'Linux'
+            : 'Device';
+  const browser = /Edg\//i.test(s)
+    ? 'Edge'
+    : /Chrome\//i.test(s) && !/Edg\//i.test(s)
+      ? 'Chrome'
+      : /Firefox\//i.test(s)
+        ? 'Firefox'
+        : /Safari\//i.test(s) && !/Chrome\//i.test(s)
+          ? 'Safari'
+          : 'Browser';
+  return `${os} · ${browser}`;
+}
+
+export function appendStaffActiveSession(
+  existing: readonly StaffActiveSessionRecord[] | undefined,
+  next: StaffActiveSessionRecord,
+  maxSessions = 12,
+): StaffActiveSessionRecord[] {
+  const list = Array.isArray(existing) ? existing.filter((s) => s && s.id !== next.id) : [];
+  return [next, ...list].slice(0, Math.max(1, maxSessions));
 }
 
 export interface StaffLoginRateLimiter {

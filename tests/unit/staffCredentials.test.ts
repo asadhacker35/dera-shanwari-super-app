@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  appendStaffActiveSession,
   buildDeterministicStaffUid,
   canRolesAccessPortal,
   createStaffLoginRateLimiter,
@@ -11,6 +12,7 @@ import {
   pickPrimaryStaffRole,
   sanitizeStaffCredentialPublic,
   signStaffSessionToken,
+  summarizeUserAgent,
   validateStaffPassword,
   verifyStaffPassword,
   verifyStaffSessionToken,
@@ -106,4 +108,22 @@ test('createStaffLoginRateLimiter blocks after threshold and resets on success',
   limiter.recordFailure('k', base);
   limiter.reset('k');
   assert.equal(limiter.checkAllowed('k', base).allowed, true);
+});
+
+test('summarizeUserAgent and appendStaffActiveSession track devices and cap list size', () => {
+  assert.equal(
+    summarizeUserAgent('Mozilla/5.0 (Linux; Android 14) Chrome/120.0.0.0 Mobile'),
+    'Android · Chrome',
+  );
+  assert.equal(
+    summarizeUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) Safari/604.1'),
+    'iPhone · Safari',
+  );
+  const s1 = {id: '1', portal: 'counter', deviceLabel: 'Windows · Chrome', ipHint: '10.0.0.*', loggedInAt: '2026-12-31T10:00:00Z'};
+  const s2 = {id: '2', portal: 'rider', deviceLabel: 'Android · Chrome', ipHint: '10.0.0.*', loggedInAt: '2026-12-31T10:05:00Z'};
+  const s3 = {id: '3', portal: 'waiter', deviceLabel: 'iPhone · Safari', ipHint: '10.0.0.*', loggedInAt: '2026-12-31T10:10:00Z'};
+  const list = appendStaffActiveSession(appendStaffActiveSession([s1], s2, 2), s3, 2);
+  assert.equal(list.length, 2);
+  assert.equal(list[0].id, '3');
+  assert.equal(list[1].id, '2');
 });
