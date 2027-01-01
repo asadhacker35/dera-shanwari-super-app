@@ -54,7 +54,6 @@ import {
 import {formatKarachiTime, formatPkr, normalizePkPhone, toWhatsAppNumber} from '../lib/format';
 import {requestCurrentLocation} from '../lib/locationSharing';
 import {isValidStaffEmailFormat, normalizeAuthorizedEmailKey} from '../lib/orderStateMachine';
-import {reportUnauthorizedAccessAttempt, type StaffPortalTarget} from '../lib/securityAlerts';
 import {
   getAuthorizedPortals,
   hasPortalAccess,
@@ -64,7 +63,6 @@ import {
 } from '../lib/staffRoles';
 import {
   clearAllFastSessionMarkers,
-  saveFastSessionMarker,
   type FastSessionPortal,
 } from '../lib/fastAuthSession';
 import {prefetchPortalChunk} from '../lib/portalPrefetch';
@@ -876,120 +874,12 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
     {key: 'viewReports', label: 'Reports'},
   ];
 
-  const handlePortalTileTap = async (tile: {
+  const handlePortalTileTap = (tile: {
     key: Exclude<PortalKey, 'customer'> | 'kitchen';
     label: string;
   }) => {
     setPortalAccessError(null);
-    prefetchPortalChunk(tile.key as FastSessionPortal);
-
-    // 1. Signed out -> start Google Sign-In for this portal (auto redirect fallback for WebView)
-    if (!isStaffUserVerified) {
-      setSigningInGoogle(true);
-      try {
-        const res = await signInWithPopup(auth, googleProvider);
-        const signedInEmail = normalizeAuthorizedEmailKey(res.user.email || '');
-        const ownerNow = isPrimaryOwnerEmail(signedInEmail);
-        let authDoc: AuthorizedStaffEmail | null = null;
-        let waiterSt: string | null = null;
-        let riderSt: string | null = null;
-        if (!ownerNow && isValidStaffEmailFormat(signedInEmail)) {
-          const resolved = await resolveStaffAccessFromFirestore(res.user, signedInEmail);
-          authDoc = resolved.authDoc;
-          waiterSt = resolved.waiterStatus;
-          riderSt = resolved.riderStatus;
-          setStaffAuthRecord(authDoc);
-          setLegacyWaiterStatus(waiterSt);
-          setLegacyRiderStatus(riderSt);
-        }
-        const canEnter =
-          hasPortalAccess(authDoc, tile.key, ownerNow) ||
-          (tile.key === 'waiter' && (waiterSt === 'approved' || waiterSt === 'active')) ||
-          (tile.key === 'rider' && (riderSt === 'approved' || riderSt === 'active'));
-        if (canEnter) {
-          saveFastSessionMarker({
-            uid: res.user.uid,
-            email: signedInEmail,
-            role: ownerNow ? 'owner' : authDoc?.role || tile.key,
-            portal: tile.key as FastSessionPortal,
-          });
-          handleNavigatePortal(tile.key);
-        } else {
-          const report = await reportUnauthorizedAccessAttempt({
-            user: res.user,
-            portal: (tile.key === 'kitchen' ? 'counter' : tile.key) as StaffPortalTarget,
-            reason: 'not_authorized_for_portal',
-            source: 'customer_settings_staff_portals',
-          });
-          setPortalAccessError({
-            portal: tile.key,
-            label: tile.label,
-            message: 'No access — ask admin to allow this Gmail',
-            attemptCount: report.attemptCount,
-            escalated: report.escalated,
-          });
-        }
-      } catch (err) {
-        const code = String((err as {code?: string})?.code || '');
-        if (
-          code.includes('popup-blocked') ||
-          code.includes('operation-not-supported') ||
-          code.includes('web-storage-unsupported')
-        ) {
-          await signInWithRedirect(auth, googleProvider).catch(() => {});
-          return;
-        }
-        if (!code.includes('popup-closed-by-user')) {
-          recordOpsError('staff_portal_signin', err);
-          onShowToast('Google Sign-In failed. Please try again.');
-        }
-      } finally {
-        setSigningInGoogle(false);
-      }
-      return;
-    }
-
-    // 2. Signed in -> re-check latest grant status when online so revoked grants are denied immediately
-    let canEnter = allowedPortalSet.has(tile.key);
-    let resolvedRole = isOwnerVerified ? 'owner' : staffAuthRecord?.role || tile.key;
-    if (isOnline && !isOwnerVerified && isValidStaffEmailFormat(normalizedStaffEmail) && googleUser) {
-      const resolved = await resolveStaffAccessFromFirestore(googleUser, normalizedStaffEmail);
-      setStaffAuthRecord(resolved.authDoc);
-      setLegacyWaiterStatus(resolved.waiterStatus);
-      setLegacyRiderStatus(resolved.riderStatus);
-      const wOk = resolved.waiterStatus === 'approved' || resolved.waiterStatus === 'active';
-      const rOk = resolved.riderStatus === 'approved' || resolved.riderStatus === 'active';
-      canEnter =
-        hasPortalAccess(resolved.authDoc, tile.key, false) ||
-        (tile.key === 'waiter' && wOk) ||
-        (tile.key === 'rider' && rOk);
-      resolvedRole = resolved.authDoc?.role || (tile.key === 'rider' && rOk ? 'rider' : tile.key === 'waiter' && wOk ? 'waiter' : tile.key);
-    }
-
-    if (canEnter && googleUser) {
-      saveFastSessionMarker({
-        uid: googleUser.uid,
-        email: normalizedStaffEmail,
-        role: resolvedRole,
-        portal: tile.key as FastSessionPortal,
-      });
-      handleNavigatePortal(tile.key);
-      return;
-    }
-
-    const report = await reportUnauthorizedAccessAttempt({
-      user: googleUser,
-      portal: (tile.key === 'kitchen' ? 'counter' : tile.key) as StaffPortalTarget,
-      reason: 'not_authorized_for_portal',
-      source: 'customer_settings_staff_portals',
-    });
-    setPortalAccessError({
-      portal: tile.key,
-      label: tile.label,
-      message: 'No access — ask admin to allow this Gmail',
-      attemptCount: report.attemptCount,
-      escalated: report.escalated,
-    });
+    handleNavigatePortal(tile.key);
   };
 
   const displayName = profile.name || savedAddress?.name || googleUser?.displayName || 'Guest Diner';
@@ -1740,6 +1630,10 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                 </div>
               )}
 
+              <p className="text-[11px] text-stone-500">
+                Open any portal below to sign in inside that app (one-time sign-in).
+              </p>
+
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {(
                   [
@@ -1751,75 +1645,27 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
                       ? [{key: 'kitchen' as const, label: 'Kitchen', Icon: ChefHat}]
                       : []),
                   ] as const
-                ).map(({key, label, Icon}) => {
-                  const allowed = isStaffUserVerified && !staffAuthLoading && allowedPortalSet.has(key);
-                  const locked = isStaffUserVerified && !staffAuthLoading && !allowedPortalSet.has(key);
-                  return (
-                    <div
-                      key={key}
-                      className={`rounded-xl border transition ${
-                        allowed
-                          ? 'border-emerald-300 bg-emerald-50/70'
-                          : locked
-                            ? 'border-stone-200 bg-stone-50'
-                            : 'border-stone-200 bg-white'
-                      }`}
+                ).map(({key, label, Icon}) => (
+                  <div
+                    key={key}
+                    className="rounded-xl border border-stone-200 bg-white hover:border-stone-300 transition"
+                  >
+                    <button
+                      type="button"
+                      data-testid={`staff-portal-tile-${key}`}
+                      onMouseEnter={() => prefetchPortalChunk(key as FastSessionPortal)}
+                      onFocus={() => prefetchPortalChunk(key as FastSessionPortal)}
+                      onClick={() => handlePortalTileTap({key, label})}
+                      className="w-full min-h-[44px] px-3 py-2 flex items-center justify-between gap-2 text-xs font-semibold text-stone-900 cursor-pointer"
                     >
-                      <button
-                        type="button"
-                        data-testid={`staff-portal-tile-${key}`}
-                        disabled={signingInGoogle}
-                        onMouseEnter={() => prefetchPortalChunk(key as FastSessionPortal)}
-                        onFocus={() => prefetchPortalChunk(key as FastSessionPortal)}
-                        onClick={() => void handlePortalTileTap({key, label})}
-                        className={`w-full min-h-[44px] px-3 py-2 flex items-center justify-between gap-2 text-xs font-semibold cursor-pointer disabled:opacity-60 ${
-                          allowed
-                            ? 'text-emerald-950'
-                            : locked
-                              ? 'text-stone-400'
-                              : 'text-stone-900'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <Icon className={`w-3.5 h-3.5 shrink-0 ${allowed ? 'text-emerald-700' : ''}`} />
-                          <span className="truncate">{label}</span>
-                        </span>
-                        {allowed ? (
-                          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-700 shrink-0">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Open</span>
-                          </span>
-                        ) : locked ? (
-                          <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-stone-400 shrink-0">
-                            <Lock className="w-3 h-3" />
-                            <span>Locked</span>
-                          </span>
-                        ) : null}
-                      </button>
-                      {allowed && (
-                        <a
-                          href={`/?mode=${key}`}
-                          data-testid={`staff-portal-standalone-${key}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (googleUser) {
-                              saveFastSessionMarker({
-                                uid: googleUser.uid,
-                                email: normalizedStaffEmail,
-                                role: isOwnerVerified ? 'owner' : staffAuthRecord?.role || key,
-                                portal: key as FastSessionPortal,
-                              });
-                            }
-                          }}
-                          className="flex items-center justify-center gap-1 border-t border-emerald-200/80 px-2 py-1.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-100/70 rounded-b-xl transition"
-                        >
-                          <ExternalLink className="w-3 h-3 shrink-0" />
-                          <span>Full screen / Install</span>
-                        </a>
-                      )}
-                    </div>
-                  );
-                })}
+                      <span className="flex items-center gap-2 min-w-0">
+                        <Icon className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{label}</span>
+                      </span>
+                      <ChevronRight className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+                    </button>
+                  </div>
+                ))}
               </div>
 
               {isStaffUserVerified && !staffAuthLoading && (

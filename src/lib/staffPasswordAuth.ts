@@ -1,11 +1,13 @@
 import {signInWithCustomToken} from 'firebase/auth';
 import {auth} from '../firebase';
+import {apiUrl} from './apiClient';
 
 export type StaffPasswordPortal = 'counter' | 'waiter' | 'rider' | 'kitchen';
 
 export interface StaffLoginResponse {
   ok: boolean;
   customToken?: string;
+  code?: string;
   staff?: {
     email: string;
     name: string;
@@ -34,11 +36,21 @@ export async function signInStaffWithPassword(params: {
   }
 
   try {
-    const resp = await fetch('/api/auth/staff-login', {
+    const resp = await fetch(apiUrl('/api/auth/staff-login'), {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({email, password, portal: params.portal}),
     });
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('application/json')) {
+      return {
+        ok: false,
+        error:
+          resp.status === 404
+            ? 'Login server is not connected on this link. Please open the app link provided by Admin.'
+            : `Login server returned an unexpected response (HTTP ${resp.status}). Please retry in a moment.`,
+      };
+    }
     const data = (await resp.json().catch(() => ({}))) as StaffLoginResponse;
     if (!resp.ok || !data.ok || !data.customToken || !data.staff) {
       return {

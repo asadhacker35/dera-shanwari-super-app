@@ -2,9 +2,11 @@ import React, {useCallback, useEffect, useState} from 'react';
 import {
   Check,
   Copy,
+  Edit3,
   Eye,
   EyeOff,
   KeyRound,
+  Loader2,
   LogOut,
   PauseCircle,
   PlayCircle,
@@ -14,6 +16,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import {auth} from '../firebase';
+import {apiUrl} from '../lib/apiClient';
 import {formatKarachiTime} from '../lib/format';
 import type {StaffRoleOption} from '../types';
 
@@ -41,6 +44,7 @@ export interface StaffCredentialSummary {
     loggedInAt: string;
   }[];
   hasPassword: boolean;
+  hasViewablePassword?: boolean;
 }
 
 const ROLE_CHOICES: {value: StaffRoleOption; label: string}[] = [
@@ -94,9 +98,20 @@ export const StaffPasswordAccountsPanel: React.FC<{
   const [saving, setSaving] = useState(false);
 
   // Per-account UI states
+  const [vaultPersistent, setVaultPersistent] = useState<boolean>(true);
+  const [serviceAccountConfigured, setServiceAccountConfigured] = useState<boolean>(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [resetTarget, setResetTarget] = useState<string | null>(null);
-  const [resetPassword, setResetPassword] = useState('');
+  const [editTarget, setEditTarget] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editRoles, setEditRoles] = useState<StaffRoleOption[]>(['counter']);
+  const [editPassword, setEditPassword] = useState('');
+  const [showEditPassword, setShowEditPassword] = useState(true);
+  const [revealingKey, setRevealingKey] = useState<string | null>(null);
+  const [revealedPasswords, setRevealedPasswords] = useState<
+    Record<string, {available: boolean; password?: string; reason?: string; visible: boolean}>
+  >({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [lastCreatedShare, setLastCreatedShare] = useState<{
     email: string;
@@ -110,11 +125,13 @@ export const StaffPasswordAccountsPanel: React.FC<{
     setErrorCode('');
     try {
       const headers = await getOwnerBearerHeader();
-      const resp = await fetch('/api/admin/staff-credentials', {headers});
+      const resp = await fetch(apiUrl('/api/admin/staff-credentials'), {headers});
       const data = (await resp.json().catch(() => ({}))) as {
         ok?: boolean;
         code?: string;
         accounts?: StaffCredentialSummary[];
+        vaultPersistent?: boolean;
+        serviceAccountConfigured?: boolean;
         error?: string;
       };
       if (!resp.ok || !data.ok) {
@@ -122,6 +139,12 @@ export const StaffPasswordAccountsPanel: React.FC<{
         throw new Error(data.error || 'Unable to load password login accounts.');
       }
       setAccounts(Array.isArray(data.accounts) ? data.accounts : []);
+      if (typeof data.vaultPersistent === 'boolean') {
+        setVaultPersistent(data.vaultPersistent);
+      }
+      if (typeof data.serviceAccountConfigured === 'boolean') {
+        setServiceAccountConfigured(data.serviceAccountConfigured);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to load staff accounts.';
       if (/PERMISSION_DENIED|Missing or insufficient permissions/i.test(msg)) {
@@ -171,7 +194,7 @@ export const StaffPasswordAccountsPanel: React.FC<{
     setSaving(true);
     try {
       const headers = await getOwnerBearerHeader();
-      const resp = await fetch('/api/admin/staff-credentials', {
+      const resp = await fetch(apiUrl('/api/admin/staff-credentials'), {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -212,7 +235,7 @@ export const StaffPasswordAccountsPanel: React.FC<{
     setBusyKey(acc.emailKey);
     try {
       const headers = await getOwnerBearerHeader();
-      const resp = await fetch(`/api/admin/staff-credentials/${encodeURIComponent(acc.emailKey)}`, {
+      const resp = await fetch(apiUrl(`/api/admin/staff-credentials/${encodeURIComponent(acc.emailKey)}`), {
         method: 'PATCH',
         headers,
         body: JSON.stringify({status: nextStatus}),
@@ -228,30 +251,137 @@ export const StaffPasswordAccountsPanel: React.FC<{
     }
   };
 
-  const handleResetPassword = async (acc: StaffCredentialSummary) => {
-    if (resetPassword.length < 6) {
+  const openEditPanel = (acc: StaffCredentialSummary) => {
+    if (editTarget === acc.emailKey) {
+      setEditTarget(null);
+      return;
+    }
+    setEditTarget(acc.emailKey);
+    setEditName(acc.name || '');
+    setEditPhone(acc.phone || '');
+    setEditNotes(acc.notes || '');
+    const validRoles = acc.roles.filter((r): r is StaffRoleOption =>
+      ROLE_CHOICES.some((c) => c.value === r),
+    );
+    setEditRoles(validRoles.length > 0 ? validRoles : ['counter']);
+    setEditPassword('');
+    setShowEditPassword(true);
+  };
+
+  const toggleEditRole = (role: StaffRoleOption) => {
+    setEditRoles((prev) => {
+      if (prev.includes(role)) {
+        return prev.length === 1 ? prev : prev.filter((r) => r !== role);
+      }
+      return [...prev, role];
+    });
+  };
+
+  const handleSaveEdit = async (acc: StaffCredentialSummary) => {
+    const trimmedName = editName.trim();
+    if (!trimmedName) {
+      onToast('warning', 'Staff name cannot be empty.');
+      return;
+    }
+    if (editPassword.length > 0 && editPassword.length < 6) {
       onToast('warning', 'New password must be at least 6 characters.');
       return;
     }
     setBusyKey(acc.emailKey);
     try {
       const headers = await getOwnerBearerHeader();
-      const resp = await fetch(`/api/admin/staff-credentials/${encodeURIComponent(acc.emailKey)}`, {
+      const body: Record<string, unknown> = {
+        name: trimmedName,
+        phone: editPhone.trim(),
+        notes: editNotes.trim(),
+        roles: editRoles,
+      };
+      if (editPassword.length > 0) {
+        body.password = editPassword;
+      }
+      const resp = await fetch(apiUrl(`/api/admin/staff-credentials/${encodeURIComponent(acc.emailKey)}`), {
         method: 'PATCH',
         headers,
-        body: JSON.stringify({password: resetPassword}),
+        body: JSON.stringify(body),
       });
       const data = (await resp.json().catch(() => ({}))) as {ok?: boolean; error?: string};
-      if (!resp.ok || !data.ok) throw new Error(data.error || 'Reset failed.');
-      setLastCreatedShare({email: acc.email, password: resetPassword, roles: acc.roles});
-      setResetTarget(null);
-      setResetPassword('');
-      onToast('success', `Password updated for ${acc.email}.`);
+      if (!resp.ok || !data.ok) throw new Error(data.error || 'Failed to save changes.');
+      if (editPassword.length > 0) {
+        setLastCreatedShare({email: acc.email, password: editPassword, roles: [...editRoles]});
+        setRevealedPasswords((prev) => ({
+          ...prev,
+          [acc.emailKey]: {available: true, password: editPassword, visible: true},
+        }));
+      }
+      setEditTarget(null);
+      setEditPassword('');
+      onToast(
+        'success',
+        editPassword.length > 0
+          ? `Updated profile & password for ${acc.email}.`
+          : `Updated profile details for ${acc.email}.`,
+      );
       await loadAccounts();
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to reset password.');
+      onToast('error', err instanceof Error ? err.message : 'Failed to update staff account.');
     } finally {
       setBusyKey(null);
+    }
+  };
+
+  const handleRevealPassword = async (acc: StaffCredentialSummary) => {
+    const existing = revealedPasswords[acc.emailKey];
+    if (existing && existing.available && existing.password) {
+      setRevealedPasswords((prev) => ({
+        ...prev,
+        [acc.emailKey]: {...existing, visible: !existing.visible},
+      }));
+      return;
+    }
+    if (existing && !existing.available) {
+      setRevealedPasswords((prev) => {
+        const next = {...prev};
+        delete next[acc.emailKey];
+        return next;
+      });
+      return;
+    }
+    setRevealingKey(acc.emailKey);
+    try {
+      const headers = await getOwnerBearerHeader();
+      const resp = await fetch(
+        apiUrl(`/api/admin/staff-credentials/${encodeURIComponent(acc.emailKey)}/password`),
+        {headers, cache: 'no-store'},
+      );
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        available?: boolean;
+        password?: string;
+        reason?: string;
+        vaultPersistent?: boolean;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) throw new Error(data.error || 'Unable to view password.');
+      if (typeof data.vaultPersistent === 'boolean') setVaultPersistent(data.vaultPersistent);
+      if (data.available && data.password) {
+        setRevealedPasswords((prev) => ({
+          ...prev,
+          [acc.emailKey]: {available: true, password: data.password, visible: true},
+        }));
+      } else {
+        setRevealedPasswords((prev) => ({
+          ...prev,
+          [acc.emailKey]: {
+            available: false,
+            reason: data.reason || 'Password unavailable — set a new one via Edit.',
+            visible: true,
+          },
+        }));
+      }
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Unable to reveal password.');
+    } finally {
+      setRevealingKey(null);
     }
   };
 
@@ -260,7 +390,7 @@ export const StaffPasswordAccountsPanel: React.FC<{
     try {
       const headers = await getOwnerBearerHeader();
       const resp = await fetch(
-        `/api/admin/staff-credentials/${encodeURIComponent(acc.emailKey)}/force-logout`,
+        apiUrl(`/api/admin/staff-credentials/${encodeURIComponent(acc.emailKey)}/force-logout`),
         {method: 'POST', headers},
       );
       const data = (await resp.json().catch(() => ({}))) as {
@@ -287,7 +417,7 @@ export const StaffPasswordAccountsPanel: React.FC<{
     setBusyKey(acc.emailKey);
     try {
       const headers = await getOwnerBearerHeader();
-      const resp = await fetch(`/api/admin/staff-credentials/${encodeURIComponent(acc.emailKey)}`, {
+      const resp = await fetch(apiUrl(`/api/admin/staff-credentials/${encodeURIComponent(acc.emailKey)}`), {
         method: 'DELETE',
         headers,
       });
@@ -321,6 +451,17 @@ export const StaffPasswordAccountsPanel: React.FC<{
           </div>
           <ShieldCheck className="w-5 h-5 text-emerald-500 shrink-0" />
         </div>
+
+        {!serviceAccountConfigured && !error && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-900 dark:text-amber-200 space-y-1.5">
+            <p className="font-bold">Setup Needed: Staff Password Login Key Missing</p>
+            <p className="leading-relaxed opacity-90">
+              You can save accounts here, but Counter, Waiter, Kitchen, and Rider sign-ins with Gmail + Password will fail until{' '}
+              <span className="font-mono font-semibold">FIREBASE_SERVICE_ACCOUNT_JSON</span> (downloaded from Firebase Console →{' '}
+              <span className="font-mono">gen-lang-client-0720723059</span> → Project Settings → Service accounts → Generate new private key) is added in Secrets.
+            </p>
+          </div>
+        )}
 
         {lastCreatedShare && (
           <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3.5 space-y-2 text-xs">
@@ -501,6 +642,12 @@ export const StaffPasswordAccountsPanel: React.FC<{
           </button>
         </div>
 
+        {!vaultPersistent && (
+          <p className="text-[11px] rounded-xl border border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200 px-3 py-2 leading-relaxed">
+            <strong>Note:</strong> Set <span className="font-mono font-semibold">STAFF_CREDENTIAL_ENCRYPTION_KEY</span> in server Secrets so saved passwords stay viewable even after server restarts.
+          </p>
+        )}
+
         {error && errorCode === 'SERVER_IAM_PERMISSION_DENIED' ? (
           <div
             role="alert"
@@ -511,9 +658,9 @@ export const StaffPasswordAccountsPanel: React.FC<{
               <p className="leading-relaxed opacity-90">{error}</p>
             </div>
             <ol className="list-decimal list-inside space-y-1 text-[11px] opacity-90">
-              <li>Open Google Cloud IAM for project <span className="font-mono font-semibold">gen-lang-client-0720723059</span>.</li>
-              <li>Grant the server account <span className="font-mono font-semibold">roles/datastore.user</span> and <span className="font-mono font-semibold">roles/firebaseauth.admin</span> (not Owner/Editor).</li>
-              <li>Wait 1–2 minutes, then tap <strong>Retry Check</strong> below.</li>
+              <li>Download the service account JSON from Firebase Console → <span className="font-mono font-semibold">gen-lang-client-0720723059</span> → Project Settings → Service accounts → Generate new private key.</li>
+              <li>Save it as secret <span className="font-mono font-semibold">FIREBASE_SERVICE_ACCOUNT_JSON</span> in your app Secrets and restart the server.</li>
+              <li>This enables Firestore, Firebase Auth, Custom Password Login, and Phone Request across every link (dev &amp; shared).</li>
             </ol>
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <button
@@ -559,7 +706,9 @@ export const StaffPasswordAccountsPanel: React.FC<{
         <div className="space-y-2.5">
           {accounts.map((acc) => {
             const busy = busyKey === acc.emailKey;
-            const isResetting = resetTarget === acc.emailKey;
+            const isEditing = editTarget === acc.emailKey;
+            const revealState = revealedPasswords[acc.emailKey];
+            const isRevealing = revealingKey === acc.emailKey;
             return (
               <div
                 key={acc.emailKey}
@@ -583,6 +732,11 @@ export const StaffPasswordAccountsPanel: React.FC<{
                       {acc.email}
                       {acc.phone ? ` · ${acc.phone}` : ''}
                     </div>
+                    {acc.notes && (
+                      <div className="text-[11px] text-[var(--ds-text-muted)] mt-0.5">
+                        {acc.notes}
+                      </div>
+                    )}
                     <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
                       {acc.roles.map((r) => (
                         <span
@@ -603,15 +757,33 @@ export const StaffPasswordAccountsPanel: React.FC<{
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      disabled={busy}
-                      onClick={() => {
-                        setResetTarget(isResetting ? null : acc.emailKey);
-                        setResetPassword('');
-                      }}
-                      className="h-8 px-2.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer hover:border-[var(--ds-accent)]"
+                      disabled={busy || isRevealing}
+                      onClick={() => void handleRevealPassword(acc)}
+                      data-testid={`staff-view-pw-${acc.emailKey}`}
+                      className="h-8 px-2.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer hover:border-[var(--ds-accent)] disabled:opacity-50"
                     >
-                      <KeyRound className="w-3.5 h-3.5" />
-                      <span>Reset</span>
+                      {isRevealing ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : revealState?.visible && revealState?.available ? (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" />
+                      )}
+                      <span>{revealState?.visible && revealState?.available ? 'Hide PW' : 'View PW'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => openEditPanel(acc)}
+                      data-testid={`staff-edit-${acc.emailKey}`}
+                      className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                        isEditing
+                          ? 'border-[var(--ds-accent)] bg-[var(--ds-accent)] text-white'
+                          : 'border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] hover:border-[var(--ds-accent)]'
+                      }`}
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>Edit</span>
                     </button>
                     <button
                       type="button"
@@ -643,6 +815,65 @@ export const StaffPasswordAccountsPanel: React.FC<{
                   </div>
                 </div>
 
+                {/* On-demand Owner-only Password Reveal Bar */}
+                {revealState && revealState.visible && (
+                  <div className="pt-2 border-t border-[var(--ds-border)]">
+                    {revealState.available && revealState.password ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <KeyRound className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <span className="font-mono font-bold text-[var(--ds-text)] break-all">
+                            {revealState.password}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void copyText(
+                                `Gmail: ${acc.email}\nPassword: ${revealState.password}`,
+                                `pw-${acc.emailKey}`,
+                                `Password copied for ${acc.email}.`,
+                              )
+                            }
+                            className="h-7 px-2 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedKey === `pw-${acc.emailKey}` ? (
+                              <Check className="w-3 h-3" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            <span>Copy</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRevealedPasswords((prev) => ({
+                                ...prev,
+                                [acc.emailKey]: {...revealState, visible: false},
+                              }))
+                            }
+                            className="h-7 px-2 rounded-md border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] text-[11px] font-semibold cursor-pointer"
+                          >
+                            Hide
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+                        <span className="min-w-0">{revealState.reason}</span>
+                        <button
+                          type="button"
+                          onClick={() => openEditPanel(acc)}
+                          className="h-7 px-2.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-semibold shrink-0 cursor-pointer"
+                        >
+                          Set Password
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {(acc.activeSessions && acc.activeSessions.length > 0) && (
                   <div className="pt-2 border-t border-[var(--ds-border)] space-y-1.5">
                     <div className="text-[11px] font-semibold text-[var(--ds-text-muted)]">
@@ -670,30 +901,123 @@ export const StaffPasswordAccountsPanel: React.FC<{
                   </div>
                 )}
 
-                {isResetting && (
-                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--ds-border)]">
-                    <input
-                      type="text"
-                      value={resetPassword}
-                      onChange={(e) => setResetPassword(e.target.value)}
-                      placeholder="New password (min 6 chars)"
-                      className="flex-1 min-w-[180px] h-9 px-3 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-xs font-mono text-[var(--ds-text)]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setResetPassword(generateStrongPassword())}
-                      className="h-9 px-2.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-xs font-semibold text-[var(--ds-text)] cursor-pointer"
-                    >
-                      Generate
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleResetPassword(acc)}
-                      className="h-9 px-3 rounded-lg bg-[var(--ds-accent)] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-                    >
-                      Save Password
-                    </button>
+                {/* Full Inline Edit Form (Name, Phone, Roles, Notes, Optional New Password) */}
+                {isEditing && (
+                  <div className="pt-3 border-t border-[var(--ds-border)] grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    <div>
+                      <label className="font-semibold text-[var(--ds-text)] block mb-1">
+                        Staff Name *
+                      </label>
+                      <input
+                        type="text"
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        placeholder="Staff name"
+                        className="w-full h-9 px-3 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)]"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold text-[var(--ds-text)] block mb-1">
+                        Phone Number
+                      </label>
+                      <input
+                        type="tel"
+                        value={editPhone}
+                        onChange={(e) => setEditPhone(e.target.value)}
+                        placeholder="0300-1234567"
+                        className="w-full h-9 px-3 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] font-mono text-[var(--ds-text)]"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <span className="font-semibold text-[var(--ds-text)] block mb-1">
+                        Portal Roles
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {ROLE_CHOICES.map((r) => {
+                          const selected = editRoles.includes(r.value);
+                          return (
+                            <button
+                              key={r.value}
+                              type="button"
+                              onClick={() => toggleEditRole(r.value)}
+                              className={`min-h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition ${
+                                selected
+                                  ? 'bg-[var(--ds-accent)] text-white border-transparent'
+                                  : 'bg-[var(--ds-surface)] text-[var(--ds-text)] border-[var(--ds-border)] hover:border-[var(--ds-accent)]'
+                              }`}
+                            >
+                              {r.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="font-semibold text-[var(--ds-text)] block mb-1">
+                        New Password (optional — leave blank to keep current)
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <div className="relative flex-1">
+                          <input
+                            type={showEditPassword ? 'text' : 'password'}
+                            value={editPassword}
+                            onChange={(e) => setEditPassword(e.target.value)}
+                            placeholder="Enter new password (min 6 chars)"
+                            className="w-full h-9 pl-3 pr-9 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] font-mono text-[var(--ds-text)]"
+                          />
+                          <button
+                            type="button"
+                            aria-label={showEditPassword ? 'Hide password' : 'Show password'}
+                            onClick={() => setShowEditPassword((v) => !v)}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--ds-text-muted)] cursor-pointer"
+                          >
+                            {showEditPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditPassword(generateStrongPassword());
+                            setShowEditPassword(true);
+                          }}
+                          className="h-9 px-2.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] font-semibold cursor-pointer shrink-0"
+                        >
+                          Generate
+                        </button>
+                      </div>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="font-semibold text-[var(--ds-text)] block mb-1">
+                        Notes
+                      </label>
+                      <input
+                        type="text"
+                        value={editNotes}
+                        onChange={(e) => setEditNotes(e.target.value)}
+                        placeholder="e.g. Evening shift counter"
+                        className="w-full h-9 px-3 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)]"
+                      />
+                    </div>
+                    <div className="sm:col-span-2 flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditTarget(null);
+                          setEditPassword('');
+                        }}
+                        className="h-9 px-3 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] font-semibold cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleSaveEdit(acc)}
+                        className="h-9 px-4 rounded-lg bg-[var(--ds-accent)] hover:bg-[var(--ds-accent-hover)] text-white font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        {busy ? 'Saving...' : 'Save Changes'}
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>

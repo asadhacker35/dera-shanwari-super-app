@@ -144,9 +144,9 @@ export function getTableServingMeta(status: TableServingStatus): TableServingMet
         label: 'Ready — Serve',
         shortLabel: 'Ready',
         badgeCls:
-          'bg-amber-100 dark:bg-amber-500/25 text-amber-900 dark:text-amber-200 border-amber-500/60',
+          'bg-amber-100 dark:bg-amber-500/25 text-amber-900 dark:text-amber-200 border-amber-500/60 motion-safe:animate-pulse',
         textCls: 'text-amber-700 dark:text-amber-300',
-        dotCls: 'bg-amber-500',
+        dotCls: 'bg-amber-500 motion-safe:animate-pulse',
       };
     case 'not_served':
       return {

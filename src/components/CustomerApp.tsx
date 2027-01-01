@@ -192,6 +192,9 @@ import {
   DINE_IN_STATUS_STEPS,
   resolveDineInTrackingStepIndex,
 } from '../lib/dineInTracking';
+import {type ParsedTableQrResult} from '../lib/tableQrParser';
+import {OrderTrackingTimeline} from './OrderTrackingTimeline';
+import {TableQrScannerModal} from './TableQrScannerModal';
 import {
   getItemStartingPricePkr,
   getSelectableDishOptions,
@@ -423,6 +426,7 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
     initialQrParam ? 'loading' : 'idle',
   );
   const [qrTableError, setQrTableError] = useState<string | null>(null);
+  const [tableQrScannerOpen, setTableQrScannerOpen] = useState(false);
   const [mobileBagOpen, setMobileBagOpen] = useState(false);
 
   // Payment proof resubmission state (when Admin rejects proof)
@@ -1857,6 +1861,30 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
       // ignore URL history errors
     }
     showToast('Dine-In cancelled · Switched to Delivery');
+  }, []);
+
+  const handleQrTableScanned = useCallback((parsed: ParsedTableQrResult) => {
+    const cleanNum = (parsed.tableNumber || parsed.tableId || '').trim();
+    if (!cleanNum) return;
+    setOrderType('dine_in');
+    setDineInTable(cleanNum);
+    setQrDetectedTable(cleanNum);
+    setQrRequestedTableId(parsed.tableId || null);
+    setQrTableError(null);
+    setQrTableLookupState(parsed.tableId ? 'loading' : 'valid');
+    try {
+      const url = new URL(window.location.href);
+      if (parsed.tableId) {
+        url.searchParams.set('tableId', parsed.tableId);
+      } else {
+        url.searchParams.delete('tableId');
+      }
+      url.searchParams.set('table', cleanNum);
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    } catch {
+      // ignore URL history errors
+    }
+    showToast(`Pinned ${formatTableBadgeLabel(cleanNum)} for Dine-In`);
   }, []);
 
   const handlePlaceOrder = async (placeOptions?: {viaChatbot?: boolean}) => {
@@ -3380,6 +3408,16 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
               </select>
             </label>
 
+            <button
+              type="button"
+              data-testid="cart-scan-qr-btn"
+              onClick={() => setTableQrScannerOpen(true)}
+              className="h-8 px-2.5 rounded-lg bg-orange-50 hover:bg-orange-100 border border-orange-200 text-orange-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition"
+            >
+              <QrCode className="w-3.5 h-3.5 shrink-0" />
+              <span>Scan QR</span>
+            </button>
+
             <div className="inline-flex items-center gap-1.5">
               <Users className="w-3.5 h-3.5 text-orange-600 shrink-0" />
               <span className="text-[11px] font-semibold text-stone-600">Guests:</span>
@@ -4170,6 +4208,16 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                 </div>
                 <button
                   type="button"
+                  onClick={() => setTableQrScannerOpen(true)}
+                  data-testid="qr-strip-scan-qr-btn"
+                  aria-label="Scan Table QR"
+                  className="h-7 px-2 rounded-lg bg-white/15 hover:bg-white/25 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition"
+                >
+                  <QrCode className="w-3 h-3" />
+                  <span className="hidden sm:inline">Scan</span>
+                </button>
+                <button
+                  type="button"
                   onClick={handleCancelDineInQr}
                   data-testid="qr-strip-cancel-dinein"
                   aria-label="Cancel Dine-In"
@@ -4396,6 +4444,15 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                     </button>
                   ))}
                 </div>
+                <button
+                  type="button"
+                  data-testid="cart-header-scan-qr-btn"
+                  onClick={() => setTableQrScannerOpen(true)}
+                  className="h-8 px-2.5 rounded-xl bg-orange-50 hover:bg-orange-100 border border-orange-200 text-orange-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition shrink-0"
+                >
+                  <QrCode className="w-3.5 h-3.5 shrink-0" />
+                  <span>Scan Table QR</span>
+                </button>
               </div>
               {renderCheckoutModule()}
             </div>
@@ -4811,29 +4868,16 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                       )}
                     </div>
                   ) : isDineInTrackedOrder ? (
-                    <div className="grid grid-cols-3 gap-2" data-testid="dine-in-order-steps">
-                      {DINE_IN_STATUS_STEPS.map((st, idx) => {
-                        const done = idx <= trackedStepIdx;
-                        return (
-                          <div key={st.key} className="space-y-1.5 sm:space-y-2 text-center min-w-0">
-                            <div
-                              className={`h-2 sm:h-2.5 rounded-full transition-colors ${
-                                done
-                                  ? 'bg-gradient-to-r from-emerald-500 to-teal-500'
-                                  : 'bg-stone-200'
-                              }`}
-                            />
-                            <div
-                              className={`text-[10px] sm:text-[11px] font-bold leading-tight truncate ${
-                                done ? 'text-stone-900' : 'text-stone-400'
-                              }`}
-                            >
-                              {st.label}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                    <OrderTrackingTimeline
+                      variant="dine_in"
+                      testId="dine-in-order-steps"
+                      stages={DINE_IN_STATUS_STEPS.map((st, idx) => ({
+                        key: st.key,
+                        label: st.label,
+                        completed: idx < trackedStepIdx || (trackedStepIdx === DINE_IN_STATUS_STEPS.length - 1),
+                        active: idx === trackedStepIdx,
+                      }))}
+                    />
                   ) : (
                     <div className="space-y-3" data-testid="customer-eight-stage-tracker">
                       {(() => {
@@ -4865,32 +4909,15 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                           : '00';
                         return (
                           <>
-                            <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
-                              {stages.map((st) => (
-                                <div key={st.key} className="space-y-1 text-center min-w-0">
-                                  <div
-                                    className={`h-2 rounded-full transition-colors ${
-                                      st.completed
-                                        ? 'bg-gradient-to-r from-emerald-500 to-teal-500'
-                                        : st.active
-                                          ? 'bg-amber-400 animate-pulse'
-                                          : 'bg-stone-200'
-                                    }`}
-                                  />
-                                  <div
-                                    className={`text-[10px] font-bold leading-tight truncate ${
-                                      st.completed
-                                        ? 'text-stone-950'
-                                        : st.active
-                                          ? 'text-amber-700'
-                                          : 'text-stone-400'
-                                    }`}
-                                  >
-                                    {st.label}
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
+                            <OrderTrackingTimeline
+                              variant="online"
+                              stages={stages.map((st) => ({
+                                key: st.key,
+                                label: st.label,
+                                completed: st.completed,
+                                active: st.active,
+                              }))}
+                            />
 
                             {prepStats && (
                               <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 flex items-center justify-between gap-2 text-xs">
@@ -5842,6 +5869,17 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
                       </button>
                     ))}
                   </div>
+
+                  <button
+                    type="button"
+                    data-testid="home-scan-qr-btn"
+                    onClick={() => setTableQrScannerOpen(true)}
+                    className="min-h-[42px] px-3.5 rounded-xl bg-white hover:bg-orange-50 border border-stone-200/90 hover:border-orange-300 text-stone-900 hover:text-orange-700 text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition shadow-xs"
+                    title="Scan table QR code for instant dine-in"
+                  >
+                    <QrCode className="w-4 h-4 text-orange-600 shrink-0" />
+                    <span>Scan Table QR</span>
+                  </button>
 
                   <div className="relative flex-1">
                     <Search className="w-4 h-4 text-stone-400 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -6868,6 +6906,16 @@ export const CustomerApp: React.FC<CustomerAppProps> = ({
         onClose={() => setScanReceiptModalOpen(false)}
         orders={orderHistory as unknown as OrderRecord[]}
         settings={settings as unknown as RestaurantSettings}
+      />
+
+      <TableQrScannerModal
+        open={tableQrScannerOpen}
+        onClose={() => setTableQrScannerOpen(false)}
+        onDetected={handleQrTableScanned}
+        title="Scan Table QR"
+        subtitle="Point your camera at the table QR card to pin Dine-In automatically."
+        theme="customer"
+        tableOptions={tableOptions}
       />
     </div>
     </MotionConfig>

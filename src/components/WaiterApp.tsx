@@ -40,6 +40,7 @@ import {
   Phone,
   Plus,
   Printer,
+  QrCode,
   RefreshCw,
   Search,
   Send,
@@ -130,6 +131,8 @@ import {
   summarizeTableServingCounts,
   type ResolvedTableState,
 } from '../lib/tableOperations';
+import {matchTableFromQr, type ParsedTableQrResult} from '../lib/tableQrParser';
+import {TableQrScannerModal} from './TableQrScannerModal';
 
 const WAITER_BUMP_QUEUE_KEY = 'dera_waiter_bump_queue_v1';
 const WAITER_THEME_STORAGE_KEY = 'dera_waiter_pos_theme_v1';
@@ -559,6 +562,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     'all' | 'occupied' | 'not_served' | 'ready_to_serve' | 'served' | 'free' | 'reserved'
   >('all');
   const [inspectedTableId, setInspectedTableId] = useState<string | null>(null);
+  const [tableQrScannerOpen, setTableQrScannerOpen] = useState(false);
 
   // True when offline OR cloud auth token is temporarily absent while using cached approved offline session
   const isLocalOfflineMode = !isOnline || !user || !user.emailVerified;
@@ -604,6 +608,27 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
     () => selectableTables.find((t) => String(t.number) === String(selectedTableNumber)) || selectableTables[0],
     [selectableTables, selectedTableNumber],
   );
+
+  const handleQrTableScanned = (parsed: ParsedTableQrResult) => {
+    const matched = matchTableFromQr(parsed, selectableTables);
+    const resolvedNum = matched ? String(matched.number) : (parsed.tableNumber || '').trim();
+    if (!resolvedNum) {
+      pushToast('error', 'Invalid Table QR — could not detect table number.');
+      return;
+    }
+    setSelectedTableNumber(resolvedNum);
+    if (matched) {
+      const occ = isTableCurrentlyOccupied(matched, orders);
+      pushToast('success', `Pinned Table ${matched.number} (${occ ? 'Occupied' : 'Free'})`);
+      if (activeView === 'tables') {
+        setInspectedTableId(matched.id);
+        return;
+      }
+    } else {
+      pushToast('success', `Pinned Table ${resolvedNum}`);
+    }
+    setActiveView('menu');
+  };
 
   const activeRunningOrder = useMemo(() => {
     if (!activeTable) return null;
@@ -2218,13 +2243,24 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                     Tap any table to see seated guests, print KOT/Bill, mark served, transfer, or open menu.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveView('menu')}
-                  className="h-9 px-3.5 rounded-[10px] bg-[var(--cpos-g)] hover:bg-[var(--cpos-g-hover)] text-[var(--cpos-ink-dark)] text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
-                >
-                  ← Back to Menu
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="waiter-floor-scan-qr-btn"
+                    onClick={() => setTableQrScannerOpen(true)}
+                    className="h-9 px-3 rounded-[10px] border border-[var(--cpos-line)] bg-[var(--cpos-bg)] hover:border-[var(--cpos-g)] text-[var(--cpos-text)] text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <QrCode className="w-3.5 h-3.5 text-[var(--cpos-g)]" />
+                    <span>Scan QR</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('menu')}
+                    className="h-9 px-3.5 rounded-[10px] bg-[var(--cpos-g)] hover:bg-[var(--cpos-g-hover)] text-[var(--cpos-ink-dark)] text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
+                  >
+                    ← Back to Menu
+                  </button>
+                </div>
               </div>
 
               <TableFloorPlan
@@ -2471,6 +2507,17 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                   </button>
                 </div>
 
+                <button
+                  type="button"
+                  data-testid="waiter-scan-qr-btn"
+                  onClick={() => setTableQrScannerOpen(true)}
+                  title="Scan table QR code to pin table"
+                  className="h-[44px] px-3 rounded-[12px] border border-[var(--cpos-line)] bg-[var(--cpos-s)] hover:border-[var(--cpos-g)] text-[var(--cpos-text)] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition"
+                >
+                  <QrCode className="w-4 h-4 text-[var(--cpos-g)] shrink-0" />
+                  <span>Scan QR</span>
+                </button>
+
                 {/* Guest Count Quick Picker (1-6 + Custom) */}
                 <div className="flex items-center gap-1 rounded-[12px] border border-[var(--cpos-line)] bg-[var(--cpos-s)] px-2 h-[44px]">
                   <Users className="w-3.5 h-3.5 text-[var(--cpos-g)] shrink-0 mr-0.5" />
@@ -2627,8 +2674,8 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
                             ? serving === 'served'
                               ? 'bg-emerald-400'
                               : serving === 'ready_to_serve'
-                                ? 'bg-amber-400'
-                                : 'bg-rose-400'
+                                ? 'bg-amber-400 motion-safe:animate-pulse'
+                                : 'bg-rose-400 motion-safe:animate-pulse'
                             : isReserved
                               ? 'bg-sky-400'
                               : 'bg-[var(--cpos-g)]'
@@ -4039,6 +4086,16 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
           </button>
         </nav>
       )}
+
+      <TableQrScannerModal
+        open={tableQrScannerOpen}
+        onClose={() => setTableQrScannerOpen(false)}
+        onDetected={handleQrTableScanned}
+        title="Scan Table QR"
+        subtitle="Scan any dining table QR code to pin that table immediately."
+        theme="waiter"
+        tableOptions={selectableTables.map((t) => String(t.number))}
+      />
     </div>
   );
 };

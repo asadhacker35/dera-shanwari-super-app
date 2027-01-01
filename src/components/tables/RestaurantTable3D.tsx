@@ -166,7 +166,11 @@ export const RestaurantTable3D: React.FC<RestaurantTable3DProps> = ({
         {/* Compact Floor Caption Plate */}
         <div className="mt-1 w-full max-w-[152px] rounded-lg bg-white/92 dark:bg-[#12151e]/92 border border-stone-200/90 dark:border-slate-700/80 px-2 py-1 text-center shadow-xs">
           <div className="flex items-center justify-center gap-1.5 text-[11px] font-bold text-slate-900 dark:text-slate-100 leading-tight">
-            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${meta.dotCls}`} />
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${meta.dotCls} ${
+                visualStatus === 'occupied' ? 'motion-safe:animate-pulse' : ''
+              }`}
+            />
             <span className="truncate">{displayLabel}</span>
           </div>
           <div className={`text-[10px] font-semibold tabular-nums flex items-center justify-center gap-1 mt-0.5 ${meta.textCls}`}>
@@ -178,6 +182,11 @@ export const RestaurantTable3D: React.FC<RestaurantTable3DProps> = ({
             <div className={`mt-0.5 inline-flex items-center justify-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold leading-none ${servingMeta.badgeCls}`}>
               {servingStatus === 'served' ? (
                 <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+              ) : servingStatus === 'ready_to_serve' ? (
+                <span className="relative flex w-1.5 h-1.5 shrink-0">
+                  <span className="motion-safe:animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
+                  <span className={`relative inline-flex rounded-full w-1.5 h-1.5 ${servingMeta.dotCls}`} />
+                </span>
               ) : (
                 <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${servingMeta.dotCls}`} />
               )}
@@ -237,8 +246,19 @@ export const RestaurantTable3D: React.FC<RestaurantTable3DProps> = ({
             {displayLabel !== shortCode ? displayLabel : ''}
           </span>
         </div>
-        <span className={`inline-flex items-center gap-1 text-[10px] font-bold shrink-0 px-2 py-0.5 rounded-lg bg-white/90 dark:bg-black/35 border border-current/20 ${meta.textCls}`}>
-          <span className={`w-1.5 h-1.5 rounded-full ${meta.dotCls}`} />
+        <span
+          className={`inline-flex items-center gap-1 text-[10px] font-bold shrink-0 px-2 py-0.5 rounded-lg bg-white/90 dark:bg-black/35 border border-current/20 ${meta.textCls} ${
+            visualStatus === 'occupied' ? 'motion-safe:animate-pulse' : ''
+          }`}
+        >
+          {visualStatus === 'occupied' ? (
+            <span className="relative flex w-1.5 h-1.5 shrink-0">
+              <span className={`motion-safe:animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${meta.dotCls}`} />
+              <span className={`relative inline-flex rounded-full w-1.5 h-1.5 ${meta.dotCls}`} />
+            </span>
+          ) : (
+            <span className={`w-1.5 h-1.5 rounded-full ${meta.dotCls}`} />
+          )}
           <span>{meta.label}</span>
         </span>
       </div>
@@ -316,6 +336,11 @@ export const RestaurantTable3D: React.FC<RestaurantTable3DProps> = ({
             <span className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold leading-none ${servingMeta.badgeCls}`}>
               {servingStatus === 'served' ? (
                 <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+              ) : servingStatus === 'ready_to_serve' ? (
+                <span className="relative flex w-1.5 h-1.5 shrink-0">
+                  <span className="motion-safe:animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
+                  <span className={`relative inline-flex rounded-full w-1.5 h-1.5 ${servingMeta.dotCls}`} />
+                </span>
               ) : (
                 <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${servingMeta.dotCls}`} />
               )}

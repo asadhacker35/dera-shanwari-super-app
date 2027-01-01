@@ -40,6 +40,7 @@ export interface StaffCredentialRecord {
   active: boolean;
   status: 'active' | 'suspended' | 'revoked';
   passwordHash: string;
+  passwordEncrypted?: string;
   uid?: string;
   notes?: string;
   createdBy?: string;
@@ -68,6 +69,7 @@ export interface StaffCredentialPublic {
   lastForceLogoutAt: string;
   activeSessions: StaffActiveSessionRecord[];
   hasPassword: boolean;
+  hasViewablePassword: boolean;
 }
 
 export interface StaffSessionTokenPayload {
@@ -171,6 +173,59 @@ export function verifyStaffPassword(password: string, storedHash: string): boole
     return crypto.timingSafeEqual(derived, expected);
   } catch {
     return false;
+  }
+}
+
+export function deriveStaffVaultKey(secretInput: string): Buffer {
+  return crypto.createHash('sha256').update(String(secretInput || '')).digest();
+}
+
+/**
+ * Encrypts a staff password with AES-256-GCM strictly for server-side storage
+ * in the Owner-only staffCredentials vault (never exposed in list responses).
+ */
+export function encryptStaffPasswordForVault(plaintext: string, keyMaterial: Buffer): string {
+  const validation = validateStaffPassword(plaintext);
+  if (!validation.ok) {
+    throw new Error(validation.error);
+  }
+  if (!Buffer.isBuffer(keyMaterial) || keyMaterial.length !== 32) {
+    throw new Error('Vault key must be 32 bytes.');
+  }
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', keyMaterial, iv);
+  const encrypted = Buffer.concat([cipher.update(validation.password, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1$${iv.toString('hex')}$${tag.toString('hex')}$${encrypted.toString('hex')}`;
+}
+
+export function decryptStaffPasswordFromVault(encoded: unknown, keyMaterial: Buffer): string | null {
+  if (typeof encoded !== 'string' || !encoded.startsWith('v1$')) return null;
+  if (!Buffer.isBuffer(keyMaterial) || keyMaterial.length !== 32) return null;
+  const parts = encoded.split('$');
+  if (parts.length !== 4) return null;
+  const [, ivHex, tagHex, dataHex] = parts;
+  if (
+    !ivHex ||
+    !tagHex ||
+    !dataHex ||
+    !/^[0-9a-f]+$/i.test(ivHex) ||
+    !/^[0-9a-f]+$/i.test(tagHex) ||
+    !/^[0-9a-f]+$/i.test(dataHex)
+  ) {
+    return null;
+  }
+  try {
+    const iv = Buffer.from(ivHex, 'hex');
+    const tag = Buffer.from(tagHex, 'hex');
+    const ciphertext = Buffer.from(dataHex, 'hex');
+    if (iv.length !== 12 || tag.length !== 16 || ciphertext.length === 0) return null;
+    const decipher = crypto.createDecipheriv('aes-256-gcm', keyMaterial, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    return decrypted.toString('utf8');
+  } catch {
+    return null;
   }
 }
 
@@ -288,6 +343,7 @@ export function sanitizeStaffCredentialPublic(
         }))
       : [],
     hasPassword: typeof doc.passwordHash === 'string' && doc.passwordHash.startsWith('scrypt$'),
+    hasViewablePassword: typeof doc.passwordEncrypted === 'string' && doc.passwordEncrypted.startsWith('v1$'),
   };
 }
 

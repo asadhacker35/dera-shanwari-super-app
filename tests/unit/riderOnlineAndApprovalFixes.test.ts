@@ -139,11 +139,11 @@ test('Admin SDK 7 PERMISSION_DENIED errors map to friendly 503 guidance', () => 
   );
   assert.equal(serverErr.status, 503);
   assert.equal(serverErr.code, 'ADMIN_SDK_PERMISSION_DENIED');
-  assert.match(serverErr.error, /Sign in with Google/i);
+  assert.match(serverErr.error, /FIREBASE_SERVICE_ACCOUNT_JSON|backend Firestore access/i);
   assert.doesNotMatch(serverErr.error, /7 PERMISSION_DENIED/);
 
   const clientErr = formatRiderClientError('7 PERMISSION_DENIED: Missing or insufficient permissions.');
-  assert.match(clientErr, /Sign in with Google/i);
+  assert.match(clientErr, /backend Firestore access/i);
   assert.doesNotMatch(clientErr, /7 PERMISSION_DENIED/);
 });
 
@@ -157,7 +157,7 @@ test('RiderApp and AdminDataContext preserve Go Online and approval-state safegu
   assert.match(riderSrc, /authEntryLoaded/);
   assert.match(riderSrc, /data-testid="rider-online-toggle-btn"/);
   assert.match(riderSrc, /Check Status/);
-  assert.match(riderSrc, /Or sign in with Google/);
+  assert.match(riderSrc, /signInStaffWithPassword/);
   assert.match(adminSrc, /currentStatus === 'pending'/);
   assert.match(adminSrc, /Could not update rider approval in Firestore/);
   assert.match(serverSrc, /formatRiderPhoneServerError/);

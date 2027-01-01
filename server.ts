@@ -27,6 +27,9 @@ import {
   buildDeterministicStaffUid,
   canRolesAccessPortal,
   createStaffLoginRateLimiter,
+  decryptStaffPasswordFromVault,
+  deriveStaffVaultKey,
+  encryptStaffPasswordForVault,
   hashStaffPassword,
   isValidStaffEmail,
   normalizeStaffEmail,
@@ -165,7 +168,7 @@ export function isAllowedCorsOrigin(origin?: string): boolean {
 app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=(self)');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(self)');
   const origin = req.headers.origin;
   if (origin && isAllowedCorsOrigin(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
@@ -1166,6 +1169,19 @@ app.post('/api/admin/staff/resolve-uid', verifyFirebaseIdToken, requireSuperAdmi
 // Zero client-side read/write access (denied by default in firestore.rules).
 // ---------------------------------------------------------------------------
 const staffLoginLimiter = createStaffLoginRateLimiter({maxAttempts: 10, windowMs: 10 * 60_000});
+const RUNTIME_STAFF_VAULT_FALLBACK_KEY = crypto.randomBytes(32);
+
+function isStaffVaultPersistent(): boolean {
+  return Boolean((process.env.STAFF_CREDENTIAL_ENCRYPTION_KEY || '').trim());
+}
+
+function getStaffVaultKey(): Buffer {
+  const envKey = (process.env.STAFF_CREDENTIAL_ENCRYPTION_KEY || '').trim();
+  if (envKey) {
+    return deriveStaffVaultKey(envKey);
+  }
+  return RUNTIME_STAFF_VAULT_FALLBACK_KEY;
+}
 
 async function ensureFirebaseAuthUserForStaff(params: {
   adminAuth: ReturnType<typeof getAdminAuthInstance>;
@@ -1246,13 +1262,31 @@ function isFirestorePermissionDenied(err: unknown): boolean {
   );
 }
 
+function isAuthSigningOrIdentityError(err: unknown): boolean {
+  const code = String((err as {code?: unknown})?.code || '');
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    code === 'auth/insufficient-permission' ||
+    /iam\.serviceAccounts\.signBlob|identitytoolkit\.googleapis\.com|Unable to create custom token/i.test(msg)
+  );
+}
+
 function sendStaffCredentialError(res: Response, err: unknown, fallback: string): void {
   if (isFirestorePermissionDenied(err)) {
     res.status(503).json({
       ok: false,
       code: 'SERVER_IAM_PERMISSION_DENIED',
       error:
-        'Backend server cannot access Firestore yet (missing IAM permissions on gen-lang-client-0720723059). Grant roles/datastore.user (and roles/firebaseauth.admin for staff Auth management) to the server account, or confirm whether this project is Starter Tier.',
+        'Backend server cannot access Firestore on this host yet. Add FIREBASE_SERVICE_ACCOUNT_JSON (from gen-lang-client-0720723059) in Secrets and restart the server.',
+    });
+    return;
+  }
+  if (isAuthSigningOrIdentityError(err)) {
+    res.status(503).json({
+      ok: false,
+      code: 'SERVER_AUTH_SIGNING_DENIED',
+      error:
+        'Staff password sign-in is blocked because the server cannot sign Firebase Auth tokens yet. Ask Admin to add FIREBASE_SERVICE_ACCOUNT_JSON (from gen-lang-client-0720723059) in Secrets and restart.',
     });
     return;
   }
@@ -1271,11 +1305,73 @@ app.get('/api/admin/staff-credentials', verifyFirebaseIdToken, requireSuperAdmin
     const accounts = snap.docs.map((d) =>
       sanitizeStaffCredentialPublic({emailKey: d.id, ...(d.data() as Partial<StaffCredentialRecord>)}),
     );
-    res.json({ok: true, accounts});
+    res.json({
+      ok: true,
+      accounts,
+      vaultPersistent: isStaffVaultPersistent(),
+      serviceAccountConfigured: Boolean(parseServiceAccountFromEnv()),
+    });
   } catch (err) {
     sendStaffCredentialError(res, err, 'Failed to load staff accounts.');
   }
 });
+
+// Owner-only on-demand password reveal for an existing custom staff account
+app.get(
+  '/api/admin/staff-credentials/:emailKey/password',
+  verifyFirebaseIdToken,
+  requireSuperAdmin,
+  async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const adminDb = getAdminFirestoreInstance();
+      if (!adminDb) {
+        res.status(503).json({ok: false, error: 'Server database connection is not configured yet.'});
+        return;
+      }
+      const email = normalizeStaffEmail(decodeURIComponent(String(req.params.emailKey || '')));
+      if (!isValidStaffEmail(email) || isSuperAdminEmail(email)) {
+        res.status(400).json({ok: false, error: 'Invalid staff account email.'});
+        return;
+      }
+      const snap = await adminDb.collection('staffCredentials').doc(email).get();
+      if (!snap.exists) {
+        res.status(404).json({ok: false, error: 'Staff password account not found.'});
+        return;
+      }
+      const data = snap.data() as StaffCredentialRecord;
+      if (!data.passwordEncrypted) {
+        res.json({
+          ok: true,
+          available: false,
+          vaultPersistent: isStaffVaultPersistent(),
+          reason: 'Saved before password viewing was enabled. Set a new password via Edit to view it later.',
+        });
+        return;
+      }
+      const password = decryptStaffPasswordFromVault(data.passwordEncrypted, getStaffVaultKey());
+      if (!password) {
+        res.json({
+          ok: true,
+          available: false,
+          vaultPersistent: isStaffVaultPersistent(),
+          reason: isStaffVaultPersistent()
+            ? 'Password could not be decrypted with the current server key. Set a new password via Edit.'
+            : 'Server restarted without STAFF_CREDENTIAL_ENCRYPTION_KEY in Secrets. Set a new password via Edit.',
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        available: true,
+        password,
+        vaultPersistent: isStaffVaultPersistent(),
+      });
+    } catch (err) {
+      sendStaffCredentialError(res, err, 'Failed to read saved password.');
+    }
+  },
+);
 
 // Create or update a custom Gmail + Password staff account
 app.post('/api/admin/staff-credentials', verifyFirebaseIdToken, requireSuperAdmin, async (req: Request, res: Response) => {
@@ -1320,6 +1416,7 @@ app.post('/api/admin/staff-credentials', verifyFirebaseIdToken, requireSuperAdmi
     });
 
     const passwordHash = hashStaffPassword(passCheck.password);
+    const passwordEncrypted = encryptStaffPasswordForVault(passCheck.password, getStaffVaultKey());
     const credRef = adminDb.collection('staffCredentials').doc(email);
     const existingSnap = await credRef.get();
     const createdAt = existingSnap.exists
@@ -1336,6 +1433,7 @@ app.post('/api/admin/staff-credentials', verifyFirebaseIdToken, requireSuperAdmi
       active: true,
       status: 'active',
       passwordHash,
+      passwordEncrypted,
       uid,
       ...(notes ? {notes} : {}),
       createdBy: actorEmail,
@@ -1391,6 +1489,7 @@ app.post('/api/admin/staff-credentials', verifyFirebaseIdToken, requireSuperAdmi
       ok: true,
       account: sanitizeStaffCredentialPublic(credDoc),
       firebaseAuthReady: Boolean(adminAuth),
+      vaultPersistent: isStaffVaultPersistent(),
     });
   } catch (err) {
     sendStaffCredentialError(res, err, 'Failed to save staff account.');
@@ -1449,6 +1548,7 @@ app.patch('/api/admin/staff-credentials/:emailKey', verifyFirebaseIdToken, requi
         return;
       }
       patch.passwordHash = hashStaffPassword(passCheck.password);
+      patch.passwordEncrypted = encryptStaffPasswordForVault(passCheck.password, getStaffVaultKey());
     }
 
     const merged: StaffCredentialRecord = {...current, ...patch};
@@ -1477,6 +1577,7 @@ app.patch('/api/admin/staff-credentials/:emailKey', verifyFirebaseIdToken, requi
         canReleaseTables: perms.releaseTables,
         hasPasswordLogin: true,
         ...(merged.phone !== undefined ? {phone: merged.phone} : {}),
+        ...(merged.notes !== undefined ? {notes: merged.notes} : {}),
         updatedAt: nowIso,
       },
       {merge: true},
@@ -5657,7 +5758,7 @@ app.post('/api/rider/phone/request', async (req: Request, res: Response) => {
     if (!adminDb) {
       res.status(503).json({
         ok: false,
-        error: 'Server database connection is temporarily unavailable. Try again or sign in with Google.',
+        error: 'Server database connection is temporarily unavailable. Please try again in a moment or contact Admin.',
       });
       return;
     }

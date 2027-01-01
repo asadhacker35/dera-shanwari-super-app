@@ -131,7 +131,7 @@ export function formatRiderPhoneServerError(
       status: 503,
       code: 'ADMIN_SDK_PERMISSION_DENIED',
       error:
-        'Phone-only server login is unavailable right now because server Firestore access is not enabled for this Firebase project. Please tap "Or sign in with Google" to log in and go online immediately.',
+        'Phone request server is not ready on this link because backend Firestore access is missing. Please contact Admin to add FIREBASE_SERVICE_ACCOUNT_JSON in Secrets (or open the main app link).',
     };
   }
   return {
@@ -147,7 +147,7 @@ export function formatRiderClientError(message: string): string {
   const raw = String(message || '').trim();
   if (!raw) return 'Unable to complete request. Please try again.';
   if (isFirestoreAdminPermissionError(raw)) {
-    return 'Phone-only server login is unavailable because server Firestore access is not enabled. Please tap "Or sign in with Google" below to log in and go online immediately.';
+    return 'Phone request server is unavailable on this link because backend Firestore access is missing. Please contact Admin to configure server access or try again shortly.';
   }
   return raw;
 }
