@@ -52,7 +52,7 @@ jobs:
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
           VITE_ENABLE_DEMO: "false"
-          CUSTOM_DOMAIN: ${{ vars.CUSTOM_DOMAIN || 'derashanwariss.cc.cd' }}
+          CUSTOM_DOMAIN: ${{ vars.CUSTOM_DOMAIN }}
         run: |
           npm run build
           cp dist/index.html dist/404.html
