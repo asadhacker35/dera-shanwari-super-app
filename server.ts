@@ -259,10 +259,43 @@ interface ServiceAccountJson {
   private_key?: string;
 }
 
+function escapeNewlinesInsideJsonStrings(input: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+      } else if (ch === '\\') {
+        out += ch;
+        escaped = true;
+      } else if (ch === '"') {
+        out += ch;
+        inString = false;
+      } else if (ch === '\n') {
+        out += '\\n';
+      } else if (ch === '\r') {
+        // skip CR inside quoted string
+      } else {
+        out += ch;
+      }
+    } else {
+      out += ch;
+      if (ch === '"') {
+        inString = true;
+      }
+    }
+  }
+  return out;
+}
+
 export function diagnoseServiceAccountEnv(
   rawJson: string = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '',
 ): {ok: boolean; reason: string; parsed: ServiceAccountJson | null} {
-  let raw = rawJson.trim();
+  let raw = rawJson.replace(/^\uFEFF/, '').trim();
   if (!raw) {
     return {
       ok: false,
@@ -280,17 +313,12 @@ export function diagnoseServiceAccountEnv(
     }
   }
 
-  const tryParseCandidate = (candidate: string): ServiceAccountJson | null => {
+  const tryParseRawObj = (candidate: string): Record<string, unknown> | null => {
     try {
       const first = JSON.parse(candidate) as unknown;
       const obj = typeof first === 'string' ? (JSON.parse(first) as unknown) : first;
-      if (!obj || typeof obj !== 'object') return null;
-      const sa = obj as ServiceAccountJson;
-      if (sa.client_email && sa.private_key) {
-        return {
-          ...sa,
-          private_key: String(sa.private_key).replace(/\\n/g, '\n'),
-        };
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        return obj as Record<string, unknown>;
       }
       return null;
     } catch {
@@ -298,33 +326,94 @@ export function diagnoseServiceAccountEnv(
     }
   };
 
+  const extractServiceAccount = (obj: Record<string, unknown> | null): ServiceAccountJson | null => {
+    if (!obj) return null;
+    const sa = obj as ServiceAccountJson;
+    if (typeof sa.client_email === 'string' && sa.client_email && typeof sa.private_key === 'string' && sa.private_key) {
+      return {
+        ...sa,
+        private_key: sa.private_key.replace(/\\n/g, '\n'),
+      };
+    }
+    return null;
+  };
+
   // Attempt 1: direct JSON (or double-encoded JSON string)
-  let parsed = tryParseCandidate(raw);
+  let rawObj = tryParseRawObj(raw);
+  let parsed = extractServiceAccount(rawObj);
   // Attempt 2: unescape \" sequences if pasted escaped from a config string
   if (!parsed && raw.includes('\\"')) {
-    parsed = tryParseCandidate(raw.replace(/\\"/g, '"').replace(/\\\\n/g, '\\n'));
+    const unescapedObj = tryParseRawObj(raw.replace(/\\"/g, '"').replace(/\\\\n/g, '\\n'));
+    if (unescapedObj) rawObj = rawObj || unescapedObj;
+    parsed = extractServiceAccount(unescapedObj);
   }
   // Attempt 3: base64-encoded service account JSON
   if (!parsed && !raw.startsWith('{') && /^[A-Za-z0-9+/=_\-\s]+$/.test(raw) && raw.length > 80) {
     try {
       const decoded = Buffer.from(raw.replace(/\s+/g, ''), 'base64').toString('utf8').trim();
       if (decoded.startsWith('{')) {
-        parsed = tryParseCandidate(decoded);
+        const decodedObj = tryParseRawObj(decoded);
+        if (decodedObj) rawObj = rawObj || decodedObj;
+        parsed = extractServiceAccount(decodedObj);
       }
     } catch {
       // ignore base64 decode failure
     }
   }
-  // Attempt 4: replace literal newlines inside JSON string values
+  // Attempt 4: escape literal newlines only inside quoted JSON strings (handles mobile/editor paste)
   if (!parsed && raw.startsWith('{') && /[\r\n]/.test(raw)) {
-    parsed = tryParseCandidate(raw.replace(/\r?\n/g, '\\n'));
+    const fixedNewlinesObj = tryParseRawObj(escapeNewlinesInsideJsonStrings(raw));
+    if (fixedNewlinesObj) rawObj = rawObj || fixedNewlinesObj;
+    parsed = extractServiceAccount(fixedNewlinesObj);
   }
 
   if (!parsed) {
+    if (rawObj && ('apiKey' in rawObj || 'authDomain' in rawObj) && !('private_key' in rawObj)) {
+      return {
+        ok: false,
+        reason:
+          'FIREBASE_SERVICE_ACCOUNT_JSON contains Firebase web client config (apiKey/authDomain) instead of a Service Account private key JSON (client_email + private_key).',
+        parsed: null,
+      };
+    }
+    if (rawObj) {
+      return {
+        ok: false,
+        reason:
+          'FIREBASE_SERVICE_ACCOUNT_JSON parsed as JSON, but is missing client_email or private_key fields (keys found: ' +
+          Object.keys(rawObj).slice(0, 8).join(', ') +
+          ').',
+        parsed: null,
+      };
+    }
+    if (raw.includes('BEGIN PRIVATE KEY') && !raw.startsWith('{')) {
+      return {
+        ok: false,
+        reason:
+          'FIREBASE_SERVICE_ACCOUNT_JSON looks like only the private_key text, not the full JSON file. Paste the entire downloaded JSON file starting with { and ending with }.',
+        parsed: null,
+      };
+    }
+    if (raw.startsWith('{') && !raw.endsWith('}')) {
+      return {
+        ok: false,
+        reason:
+          `FIREBASE_SERVICE_ACCOUNT_JSON appears truncated (starts with "{" but does not end with "}", length=${raw.length}). Paste the complete JSON file.`,
+        parsed: null,
+      };
+    }
+    if (!raw.startsWith('{')) {
+      return {
+        ok: false,
+        reason:
+          `FIREBASE_SERVICE_ACCOUNT_JSON does not start with "{" (length=${raw.length}). Paste the full JSON file content from Firebase Console, not a filename or single value.`,
+        parsed: null,
+      };
+    }
     return {
       ok: false,
       reason:
-        'FIREBASE_SERVICE_ACCOUNT_JSON is set but could not be parsed as a valid Firebase service account JSON (must include client_email and private_key).',
+        `FIREBASE_SERVICE_ACCOUNT_JSON is set (length=${raw.length}) but has invalid JSON syntax. Re-copy the full JSON file from Firebase Console without extra text.`,
       parsed: null,
     };
   }
