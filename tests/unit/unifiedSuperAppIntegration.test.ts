@@ -167,9 +167,9 @@ test('canWaiterReleaseTable strictly denies standard waiters and allows only exp
   assert.equal(canWaiterReleaseTable({isAuthorizedAdmin: true, canReleaseTablesFlag: false}), true);
 });
 
-test('CustomerSettingsPanel restores Staff portals cleanly and never leaks owner email', () => {
+test('CustomerSettingsPanel hides Staff portals cleanly and never leaks owner email', () => {
   const src = readProjectFile('src/components/CustomerSettingsPanel.tsx');
-  assert.match(src, /Staff portals/);
+  assert.doesNotMatch(src, /customer-staff-portals-section|staff-portal-tile-/);
   assert.doesNotMatch(src, /derashanwariresturantfastfood@gmail\.com/);
 });
 

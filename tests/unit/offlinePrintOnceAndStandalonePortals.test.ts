@@ -150,22 +150,12 @@ test('dual-mode App wires optional switcher props consistently and Customer keep
   assert.match(staffPortalsBlock, /onSwitchPortal=/);
   assert.match(appSrc, /<AdminAppShell/);
 
-  // Customer website keeps onOpenPortal & Staff portals section
-  assert.match(
-    appSrc,
-    /<CustomerApp[\s\S]{0,160}onOpenPortal=\{\(portal\) => switchMode\(portal\)\}/,
-    'CustomerApp must keep onOpenPortal so Staff portals work inside Customer settings',
-  );
+  // Customer website is decoupled from Staff portals so public customers cannot discover staff login screens
   const settingsSrc = fs.readFileSync(path.resolve('src/components/CustomerSettingsPanel.tsx'), 'utf8');
   assert.equal(
     settingsSrc.includes('data-testid="customer-staff-portals-section"'),
-    true,
-    'CustomerSettingsPanel must keep customer-staff-portals-section',
-  );
-  assert.equal(
-    settingsSrc.includes('{(onOpenPortal || onOpenAdminPortal) && ('),
     false,
-    'CustomerSettingsPanel must always render customer-staff-portals-section (collapsed by default)',
+    'CustomerSettingsPanel must not expose customer-staff-portals-section to public customers',
   );
 
   // Mobile Back button returns to main Customer website

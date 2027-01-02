@@ -92,10 +92,10 @@ test('securityAlerts: never raises unauthorized alert for unverified or Master S
   assert.equal(ownerRes.attemptCount, 0);
 });
 
-test('CustomerSettingsPanel restores Staff portals section with no disabled bypass and LoginScreen handles sign-in', () => {
+test('CustomerSettingsPanel hides Staff portals from public customers and LoginScreen handles sign-in', () => {
   const panel = readRepoFile('src/components/CustomerSettingsPanel.tsx');
-  assert.equal(panel.includes('Staff portals'), true);
-  assert.equal(panel.includes('disabled={!isAllowed}'), false);
+  assert.equal(panel.includes('customer-staff-portals-section'), false);
+  assert.equal(panel.includes('staff-portal-tile-'), false);
   const loginScreen = readRepoFile('src/components/LoginScreen.tsx');
   assert.match(loginScreen, /reportUnauthorizedAccessAttempt\(|signInWithGoogle|StaffLoginShell/);
 });

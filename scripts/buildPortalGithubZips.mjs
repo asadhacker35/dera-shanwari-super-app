@@ -124,22 +124,11 @@ const CustomerApp = lazy(() =>
 );
 
 export default function App() {
-  const openExternalPortal = (target: string) => {
-    const map: Record<string, string | undefined> = {
-      admin: import.meta.env.VITE_ADMIN_APP_URL,
-      counter: import.meta.env.VITE_COUNTER_APP_URL,
-      waiter: import.meta.env.VITE_WAITER_APP_URL,
-      rider: import.meta.env.VITE_RIDER_APP_URL,
-    };
-    const url = (map[target] || '').trim();
-    if (url) window.location.href = url;
-  };
-
   return (
     <ErrorBoundary>
       <OfflineBanner />
       <Suspense fallback={<div className="min-h-screen flex items-center justify-center">Loading Dera Shanwari...</div>}>
-        <CustomerApp onOpenPortal={(p) => openExternalPortal(p)} />
+        <CustomerApp />
       </Suspense>
     </ErrorBoundary>
   );

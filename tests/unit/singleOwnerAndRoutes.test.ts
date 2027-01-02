@@ -85,15 +85,11 @@ test('single-owner scan: no duplicate assign, transition, COD confirm, or print 
   assert.equal(counterSource.includes('confirmRiderCashAtCounter('), true);
 });
 
-test('CustomerSettingsPanel renders Staff portals after Terms & Conditions with Kitchen gated', () => {
+test('CustomerSettingsPanel keeps Staff portals removed from public customer settings', () => {
   const src = fs.readFileSync(path.resolve('src/components/CustomerSettingsPanel.tsx'), 'utf8');
-  assert.equal(src.includes('Staff portals'), true);
-  assert.equal(src.includes('kitchenModeEnabled'), true);
-  assert.equal(src.includes('one-time sign-in') || src.includes('No access — ask admin to allow this Gmail'), true);
-  assert.equal(src.includes('Switch account'), true);
-  const termsIdx = src.indexOf('Terms &amp; Conditions') !== -1 ? src.indexOf('Terms &amp; Conditions') : src.indexOf('Terms & Conditions');
-  const portalsIdx = src.indexOf('Staff portals');
-  assert.ok(portalsIdx > termsIdx && termsIdx >= 0, 'Staff portals must appear after Terms & Conditions');
+  assert.equal(src.includes('customer-staff-portals-section'), false);
+  assert.equal(src.includes('staff-portal-tile-'), false);
+  assert.equal(src.includes('Terms & Conditions') || src.includes('Terms &amp; Conditions'), true);
 });
 
 test('adminRoutes consolidates Admin into 6 sections and maps all legacy tabs', () => {

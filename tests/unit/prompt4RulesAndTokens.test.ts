@@ -124,10 +124,10 @@ describe('Admin unrestricted order deletion & Staff portals collapse toggle', ()
     assert.match(ordersSrc, /<span>Delete Order<\/span>/);
   });
 
-  it('keeps Staff portals tiles hidden by default until Staff portals is clicked', () => {
+  it('removes Staff portals tiles and toggle from public Customer settings', () => {
     const panelSrc = fs.readFileSync(path.join(ROOT, 'src/components/CustomerSettingsPanel.tsx'), 'utf8');
-    assert.match(panelSrc, /useState\(false\)/);
-    assert.match(panelSrc, /aria-expanded=\{staffExpanded\}/);
-    assert.match(panelSrc, /\{staffExpanded && \(\s*<div data-testid="staff-portals-panel"/);
+    assert.equal(panelSrc.includes('customer-staff-portals-section'), false);
+    assert.equal(panelSrc.includes('staff-portals-panel'), false);
+    assert.equal(panelSrc.includes('staff-portal-tile-'), false);
   });
 });

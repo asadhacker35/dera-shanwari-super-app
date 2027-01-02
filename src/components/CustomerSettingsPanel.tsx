@@ -1,14 +1,10 @@
 import React, {useEffect, useState} from 'react';
 import {
   Bell,
-  Bike,
   Building2,
   Check,
-  CheckCircle2,
-  ChefHat,
   ChevronDown,
   ChevronRight,
-  ClipboardList,
   Clock,
   Crosshair,
   Edit3,
@@ -17,7 +13,6 @@ import {
   History,
   Info,
   Loader2,
-  Lock,
   LogIn,
   LogOut,
   MapPin,
@@ -26,11 +21,8 @@ import {
   Plus,
   RotateCcw,
   Shield,
-  ShieldCheck,
-  Store,
   Trash2,
   Wallet,
-  XCircle,
 } from 'lucide-react';
 import {
   getRedirectResult,
@@ -40,12 +32,10 @@ import {
   signOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
-import {collection, doc, getDoc, getDocs, limit, query, where} from 'firebase/firestore';
-import {auth, db, googleProvider, isPrimaryOwnerEmail} from '../firebase';
+import {auth, googleProvider} from '../firebase';
 import {AccentSwatchPicker} from '../design/theme';
 import {ThemeToggleButton} from '../lib/theme';
 import {buildIsolatedSessionUrl, generateSessionSlotId} from '../lib/multiSessionAuth';
-import {recordOpsError} from '../lib/opsDiagnostics';
 import {
   reverseGeocodeCoordinates,
   type LocalCustomerOrderSummary,
@@ -53,21 +43,9 @@ import {
 } from '../lib/customerStore';
 import {formatKarachiTime, formatPkr, normalizePkPhone, toWhatsAppNumber} from '../lib/format';
 import {requestCurrentLocation} from '../lib/locationSharing';
-import {isValidStaffEmailFormat, normalizeAuthorizedEmailKey} from '../lib/orderStateMachine';
-import {
-  getAuthorizedPortals,
-  hasPortalAccess,
-  resolveEffectivePermissions,
-  resolveEffectiveRoles,
-  type GranularPermissionKey,
-} from '../lib/staffRoles';
-import {
-  clearAllFastSessionMarkers,
-  type FastSessionPortal,
-} from '../lib/fastAuthSession';
-import {prefetchPortalChunk} from '../lib/portalPrefetch';
+import {clearAllFastSessionMarkers} from '../lib/fastAuthSession';
 import {AboutDeveloperSection} from './AboutDeveloperSection';
-import type {AuthorizedStaffEmail, PortalKey, RestaurantSettings, StaffRoleOption} from '../types';
+import type {PortalKey, RestaurantSettings} from '../types';
 
 export type CustomerPaymentPreference =
   | 'Cash on Delivery'
@@ -256,10 +234,6 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
   onOpenOrderTracking,
   onReorder,
   onClearLocalProfile,
-  onOpenPortal,
-  onOpenAdminPortal,
-  autoExpandStaffPortals = false,
-  kitchenModeEnabled,
   onShowToast,
 }) => {
   const [profile, setProfile] = useState<CustomerExtendedProfile>(() =>
@@ -289,38 +263,13 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
   const [openSection, setOpenSection] = useState<
     null | 'addresses' | 'orders' | 'payment' | 'about' | 'contact' | 'privacy' | 'terms' | 'developer'
   >(null);
-  const [staffExpanded, setStaffExpanded] = useState(Boolean(autoExpandStaffPortals));
-  const staffPortalsRef = React.useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (autoExpandStaffPortals) {
-      setStaffExpanded(true);
-      window.setTimeout(() => {
-        staffPortalsRef.current?.scrollIntoView({behavior: 'smooth', block: 'center'});
-      }, 80);
-    }
-  }, [autoExpandStaffPortals]);
-  const [staffAuthRecord, setStaffAuthRecord] = useState<AuthorizedStaffEmail | null>(null);
-  const [staffAuthLoading, setStaffAuthLoading] = useState(false);
-  const [legacyWaiterStatus, setLegacyWaiterStatus] = useState<string | null>(null);
-  const [legacyRiderStatus, setLegacyRiderStatus] = useState<string | null>(null);
-  const [portalAccessError, setPortalAccessError] = useState<{
-    portal: PortalKey | 'kitchen';
-    label: string;
-    message: string;
-    attemptCount: number;
-    escalated: boolean;
-  } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       setGoogleUser(user);
-      setPortalAccessError(null);
       if (!user) {
-        setStaffAuthRecord(null);
-        setLegacyWaiterStatus(null);
-        setLegacyRiderStatus(null);
         return;
       }
       setProfile((prev) => {
@@ -337,118 +286,6 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
     });
     return unsub;
   }, []);
-
-  const resolveStaffAccessFromFirestore = async (
-    targetUser: FirebaseUser,
-    emailLower: string,
-  ): Promise<{
-    authDoc: AuthorizedStaffEmail | null;
-    waiterStatus: string | null;
-    riderStatus: string | null;
-  }> => {
-    const [authSnap, wUidSnap, rUidSnap] = await Promise.all([
-      getDoc(doc(db, 'authorizedEmails', emailLower)).catch(() => null),
-      getDoc(doc(db, 'waiters', targetUser.uid)).catch(() => null),
-      getDoc(doc(db, 'riders', targetUser.uid)).catch(() => null),
-    ]);
-
-    const authDoc: AuthorizedStaffEmail | null =
-      authSnap && authSnap.exists()
-        ? {
-            id: authSnap.id,
-            ...(authSnap.data() as Omit<AuthorizedStaffEmail, 'id'>),
-            email: ((authSnap.data() as {email?: string}).email || emailLower).toLowerCase(),
-          }
-        : null;
-
-    let waiterStatus: string | null =
-      wUidSnap && wUidSnap.exists()
-        ? String((wUidSnap.data() as {status?: string}).status || '').trim().toLowerCase() || null
-        : null;
-    let riderStatus: string | null =
-      rUidSnap && rUidSnap.exists()
-        ? String((rUidSnap.data() as {status?: string}).status || '').trim().toLowerCase() || null
-        : null;
-
-    const fallbackLookups: Promise<void>[] = [];
-    if (waiterStatus !== 'approved' && waiterStatus !== 'active') {
-      fallbackLookups.push(
-        getDocs(query(collection(db, 'waiters'), where('email', '==', emailLower), limit(3)))
-          .then((snap) => {
-            for (const d of snap.docs) {
-              const st = String((d.data() as {status?: string}).status || '').trim().toLowerCase();
-              if (st === 'approved' || st === 'active') {
-                waiterStatus = st;
-                return;
-              }
-              if (!waiterStatus && st) waiterStatus = st;
-            }
-          })
-          .catch(() => {}),
-      );
-    }
-    if (riderStatus !== 'approved' && riderStatus !== 'active') {
-      fallbackLookups.push(
-        getDocs(query(collection(db, 'riders'), where('email', '==', emailLower), limit(3)))
-          .then((snap) => {
-            for (const d of snap.docs) {
-              const st = String((d.data() as {status?: string}).status || '').trim().toLowerCase();
-              if (st === 'approved' || st === 'active') {
-                riderStatus = st;
-                return;
-              }
-              if (!riderStatus && st) riderStatus = st;
-            }
-          })
-          .catch(() => {}),
-      );
-    }
-    if (fallbackLookups.length > 0) {
-      await Promise.all(fallbackLookups);
-    }
-
-    return {authDoc, waiterStatus, riderStatus};
-  };
-
-  // Verify Staff Gmail authorization ONLY when Staff Portal section is expanded & user is Google-verified
-  useEffect(() => {
-    if (!staffExpanded || !googleUser || !googleUser.emailVerified || !googleUser.email) {
-      setStaffAuthLoading(false);
-      return;
-    }
-    const emailLower = normalizeAuthorizedEmailKey(googleUser.email);
-    if (isPrimaryOwnerEmail(emailLower)) {
-      setStaffAuthRecord(null);
-      setLegacyWaiterStatus(null);
-      setLegacyRiderStatus(null);
-      setStaffAuthLoading(false);
-      return;
-    }
-    if (!isOnline || !isValidStaffEmailFormat(emailLower)) {
-      setStaffAuthLoading(false);
-      return;
-    }
-    setStaffAuthLoading(true);
-    let active = true;
-    void resolveStaffAccessFromFirestore(googleUser, emailLower)
-      .then(({authDoc, waiterStatus, riderStatus}) => {
-        if (!active) return;
-        setStaffAuthRecord(authDoc);
-        setLegacyWaiterStatus(waiterStatus);
-        setLegacyRiderStatus(riderStatus);
-      })
-      .catch((err) => {
-        if (!active) return;
-        recordOpsError('staff_access_verify', err);
-        setStaffAuthRecord(null);
-      })
-      .finally(() => {
-        if (active) setStaffAuthLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [staffExpanded, googleUser, isOnline]);
 
   // Keep profile synced if savedAddress updates externally (e.g. from Checkout)
   useEffect(() => {
@@ -786,100 +623,6 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
     } finally {
       setClearing(false);
     }
-  };
-
-  const handleNavigatePortal = (portal: PortalKey | 'kitchen') => {
-    prefetchPortalChunk(portal === 'customer' ? 'customer' : portal);
-    if (onOpenPortal) {
-      onOpenPortal(portal);
-      return;
-    }
-    if (portal === 'admin' && onOpenAdminPortal) {
-      onOpenAdminPortal();
-      return;
-    }
-    window.location.assign(`/?mode=${portal}`);
-  };
-
-  const handleSwitchStaffAccount = async () => {
-    clearAllFastSessionMarkers();
-    setPortalAccessError(null);
-    setStaffAuthRecord(null);
-    setLegacyWaiterStatus(null);
-    setLegacyRiderStatus(null);
-    try {
-      await signOut(auth);
-      onShowToast('Signed out. Tap any portal to sign in with another Gmail.');
-    } catch (err) {
-      recordOpsError('staff_switch_account', err);
-    }
-  };
-
-  const isStaffUserVerified = Boolean(googleUser && googleUser.emailVerified && googleUser.email);
-  const normalizedStaffEmail = isStaffUserVerified ? normalizeAuthorizedEmailKey(googleUser!.email!) : '';
-  const isOwnerVerified = isStaffUserVerified && isPrimaryOwnerEmail(normalizedStaffEmail);
-  const isWaiterProfileApproved = legacyWaiterStatus === 'approved' || legacyWaiterStatus === 'active';
-  const isRiderProfileApproved = legacyRiderStatus === 'approved' || legacyRiderStatus === 'active';
-  const allowedPortalSet = new Set<string>(
-    isStaffUserVerified ? getAuthorizedPortals(staffAuthRecord, isOwnerVerified) : [],
-  );
-  if (isStaffUserVerified && isWaiterProfileApproved) allowedPortalSet.add('waiter');
-  if (isStaffUserVerified && isRiderProfileApproved) allowedPortalSet.add('rider');
-  if (
-    isStaffUserVerified &&
-    hasPortalAccess(staffAuthRecord, 'kitchen', isOwnerVerified)
-  ) {
-    allowedPortalSet.add('kitchen');
-  }
-
-  const effectiveRolesList: StaffRoleOption[] = (() => {
-    if (isOwnerVerified) return ['owner'];
-    const roleSet = new Set<StaffRoleOption>(resolveEffectiveRoles(staffAuthRecord));
-    if (isWaiterProfileApproved) roleSet.add('waiter');
-    if (isRiderProfileApproved) roleSet.add('rider');
-    return Array.from(roleSet);
-  })();
-
-  const effectivePermissionsMap = isOwnerVerified
-    ? resolveEffectivePermissions(null, true)
-    : effectiveRolesList.length > 0
-      ? resolveEffectivePermissions(
-          staffAuthRecord
-            ? {
-                ...staffAuthRecord,
-                active: true,
-                status: 'active',
-                roles: effectiveRolesList,
-              }
-            : {
-                role: effectiveRolesList[0],
-                roles: effectiveRolesList,
-                active: true,
-                status: 'active',
-              },
-          false,
-        )
-      : resolveEffectivePermissions(null, false);
-
-  const permissionBadges: Array<{key: GranularPermissionKey; label: string}> = [
-    {key: 'readOrders', label: 'Orders'},
-    {key: 'managePos', label: 'POS'},
-    {key: 'manageTables', label: 'Tables'},
-    {key: 'releaseTables', label: 'Release Tables'},
-    {key: 'assignRiders', label: 'Assign Riders'},
-    {key: 'confirmCod', label: 'COD Collect'},
-    {key: 'printReceipts', label: 'Print'},
-    {key: 'manageOffers', label: 'Offers'},
-    {key: 'manageMenu', label: 'Menu'},
-    {key: 'viewReports', label: 'Reports'},
-  ];
-
-  const handlePortalTileTap = (tile: {
-    key: Exclude<PortalKey, 'customer'> | 'kitchen';
-    label: string;
-  }) => {
-    setPortalAccessError(null);
-    handleNavigatePortal(tile.key);
   };
 
   const displayName = profile.name || savedAddress?.name || googleUser?.displayName || 'Guest Diner';
@@ -1559,160 +1302,7 @@ export const CustomerSettingsPanel: React.FC<CustomerSettingsPanelProps> = ({
           )}
         </div>
 
-        {/* 9. Staff portals (after Terms & Conditions, before Logout — collapsed by default) */}
-        <div
-          ref={staffPortalsRef}
-          data-testid="customer-staff-portals-section"
-          className="px-4 py-3.5 space-y-3"
-        >
-          <button
-            type="button"
-            data-testid="staff-portals-toggle"
-            aria-expanded={staffExpanded}
-            onClick={() => {
-              setStaffExpanded((prev) => !prev);
-              setPortalAccessError(null);
-            }}
-            className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
-          >
-            <span className="flex items-center gap-3">
-              <Shield className="w-4 h-4 text-stone-500 shrink-0" />
-              <span className="text-sm font-medium text-stone-900">Staff portals</span>
-            </span>
-            {staffExpanded ? (
-              <ChevronDown className="w-4 h-4 text-stone-400 shrink-0" />
-            ) : (
-              <ChevronRight className="w-4 h-4 text-stone-400 shrink-0" />
-            )}
-          </button>
-
-          {staffExpanded && (
-            <div data-testid="staff-portals-panel" className="space-y-3 pt-1">
-              {isStaffUserVerified && (
-                <div className="rounded-xl border border-stone-200 bg-stone-50/80 px-3 py-2 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 min-w-0 text-[11px] text-stone-600">
-                    <span className="truncate font-medium">{normalizedStaffEmail}</span>
-                    <button
-                      type="button"
-                      onClick={() => void handleSwitchStaffAccount()}
-                      className="font-semibold text-[var(--ds-accent-text)] hover:underline whitespace-nowrap cursor-pointer"
-                    >
-                      Switch account
-                    </button>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className="text-[11px] text-stone-500">
-                      {staffAuthLoading ? (
-                        'Checking access...'
-                      ) : effectiveRolesList.length > 0 ? (
-                        <>
-                          Role:{' '}
-                          <strong className="text-stone-900 capitalize">
-                            {effectiveRolesList.join(', ')}
-                          </strong>
-                        </>
-                      ) : (
-                        <strong className="text-rose-700">No role assigned</strong>
-                      )}
-                    </span>
-                    {!staffAuthLoading && (
-                      <span
-                        className={`text-[10px] font-bold uppercase tracking-wide ${
-                          allowedPortalSet.size > 0 ? 'text-emerald-700' : 'text-stone-500'
-                        }`}
-                      >
-                        {allowedPortalSet.size > 0
-                          ? `${allowedPortalSet.size} portal${allowedPortalSet.size > 1 ? 's' : ''} allowed`
-                          : 'Access locked'}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              <p className="text-[11px] text-stone-500">
-                Open any portal below to sign in inside that app (one-time sign-in).
-              </p>
-
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {(
-                  [
-                    {key: 'admin', label: 'Admin', Icon: ShieldCheck},
-                    {key: 'counter', label: 'Counter', Icon: Store},
-                    {key: 'waiter', label: 'Waiter', Icon: ClipboardList},
-                    {key: 'rider', label: 'Rider', Icon: Bike},
-                    ...(kitchenModeEnabled
-                      ? [{key: 'kitchen' as const, label: 'Kitchen', Icon: ChefHat}]
-                      : []),
-                  ] as const
-                ).map(({key, label, Icon}) => (
-                  <div
-                    key={key}
-                    className="rounded-xl border border-stone-200 bg-white hover:border-stone-300 transition"
-                  >
-                    <button
-                      type="button"
-                      data-testid={`staff-portal-tile-${key}`}
-                      onMouseEnter={() => prefetchPortalChunk(key as FastSessionPortal)}
-                      onFocus={() => prefetchPortalChunk(key as FastSessionPortal)}
-                      onClick={() => handlePortalTileTap({key, label})}
-                      className="w-full min-h-[44px] px-3 py-2 flex items-center justify-between gap-2 text-xs font-semibold text-stone-900 cursor-pointer"
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <Icon className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{label}</span>
-                      </span>
-                      <ChevronRight className="w-3.5 h-3.5 text-stone-400 shrink-0" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-
-              {isStaffUserVerified && !staffAuthLoading && (
-                <div
-                  data-testid="staff-permissions-summary"
-                  className="rounded-xl border border-stone-200 bg-white px-3 py-2.5 space-y-2"
-                >
-                  <p className="text-[11px] font-semibold text-stone-700">
-                    Permissions for this Gmail
-                  </p>
-                  <div className="flex flex-wrap gap-x-3 gap-y-1.5">
-                    {permissionBadges.map(({key, label}) => {
-                      const isGranted = effectivePermissionsMap[key] === true;
-                      return (
-                        <span
-                          key={key}
-                          className={`inline-flex items-center gap-1 text-[11px] ${
-                            isGranted ? 'text-emerald-700 font-semibold' : 'text-stone-400'
-                          }`}
-                        >
-                          {isGranted ? (
-                            <CheckCircle2 className="w-3 h-3 shrink-0" />
-                          ) : (
-                            <XCircle className="w-3 h-3 shrink-0" />
-                          )}
-                          <span>{label}</span>
-                        </span>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {portalAccessError && (
-                <div
-                  role="alert"
-                  className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-center gap-2"
-                >
-                  <Lock className="w-3.5 h-3.5 shrink-0" />
-                  <span>{portalAccessError.message}</span>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* 10. Logout / Clear Local Profile */}
+        {/* 9. Logout / Clear Local Profile */}
         <div>
           {!confirmClear ? (
             <button
