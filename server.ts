@@ -439,30 +439,53 @@ export function parseServiceAccountFromEnv(
   return diagnoseServiceAccountEnv(rawJson).parsed;
 }
 
+const SA_ADMIN_APP_NAME = 'dera-service-account';
+
+function isServiceAccountApp(app: FirebaseAdminApp | null | undefined): boolean {
+  const ctorName = app?.options?.credential?.constructor?.name || '';
+  return ctorName === 'ServiceAccountCredential';
+}
+
 export function getOrInitAdminApp(): FirebaseAdminApp | null {
   if (!FIRESTORE_PROJECT_ID || FIRESTORE_PROJECT_ID === 'remixed-project-id') {
     return null;
   }
   try {
-    if (getApps().length > 0) {
-      return getApp();
-    }
     const sa = parseServiceAccountFromEnv();
+    const existingApps = getApps();
     if (sa && sa.client_email && sa.private_key) {
+      const existingSaApp = existingApps.find((a) => isServiceAccountApp(a));
+      if (existingSaApp) return existingSaApp;
       const targetProjectId = sa.project_id || FIRESTORE_PROJECT_ID;
       if (sa.project_id && sa.project_id !== FIRESTORE_PROJECT_ID) {
         console.warn(
           `[DeraServer] FIREBASE_SERVICE_ACCOUNT_JSON project_id (${sa.project_id}) differs from firebase-applet-config.json (${FIRESTORE_PROJECT_ID}).`,
         );
       }
-      return initializeApp({
-        credential: cert({
-          projectId: targetProjectId,
-          clientEmail: sa.client_email,
-          privateKey: sa.private_key,
-        }),
-        projectId: FIRESTORE_PROJECT_ID,
-      });
+      const appName = existingApps.length === 0 ? '[DEFAULT]' : SA_ADMIN_APP_NAME;
+      return appName === '[DEFAULT]'
+        ? initializeApp({
+            credential: cert({
+              projectId: targetProjectId,
+              clientEmail: sa.client_email,
+              privateKey: sa.private_key,
+            }),
+            projectId: FIRESTORE_PROJECT_ID,
+          })
+        : initializeApp(
+            {
+              credential: cert({
+                projectId: targetProjectId,
+                clientEmail: sa.client_email,
+                privateKey: sa.private_key,
+              }),
+              projectId: FIRESTORE_PROJECT_ID,
+            },
+            SA_ADMIN_APP_NAME,
+          );
+    }
+    if (existingApps.length > 0) {
+      return getApp();
     }
     return initializeApp({projectId: FIRESTORE_PROJECT_ID});
   } catch {
@@ -1170,7 +1193,7 @@ function buildHealthPayload() {
     hasGeminiKey: Boolean(process.env.GEMINI_API_KEY),
     fcmPushConfigured: isFcmPushConfigured(),
     fcmConfigReason: diagnoseServiceAccountEnv().reason,
-    adminCredentialMode: sa ? 'service_account' : 'adc_or_none',
+    adminCredentialMode: isServiceAccountApp(getOrInitAdminApp()) ? 'service_account' : sa ? 'env_parsed_not_active' : 'adc_or_none',
     appCheckEnforced: process.env.REQUIRE_APP_CHECK === 'true',
   };
 }
