@@ -457,7 +457,7 @@ export const StaffPasswordAccountsPanel: React.FC<{
             <p className="font-bold">Setup Needed: Staff Password Login Key Missing</p>
             <p className="leading-relaxed opacity-90">
               You can save accounts here, but Counter, Waiter, Kitchen, and Rider sign-ins with Gmail + Password will fail until{' '}
-              <span className="font-mono font-semibold">FIREBASE_SERVICE_ACCOUNT_JSON</span> (downloaded from Firebase Console →{' '}
+              <span className="font-semibold">the Firebase service account secret</span> (downloaded from Firebase Console →{' '}
               <span className="font-mono">gen-lang-client-0720723059</span> → Project Settings → Service accounts → Generate new private key) is added in Secrets.
             </p>
           </div>
@@ -659,7 +659,7 @@ export const StaffPasswordAccountsPanel: React.FC<{
             </div>
             <ol className="list-decimal list-inside space-y-1 text-[11px] opacity-90">
               <li>Download the service account JSON from Firebase Console → <span className="font-mono font-semibold">gen-lang-client-0720723059</span> → Project Settings → Service accounts → Generate new private key.</li>
-              <li>Save it as secret <span className="font-mono font-semibold">FIREBASE_SERVICE_ACCOUNT_JSON</span> in your app Secrets and restart the server.</li>
+              <li>Save it in your app backend Secrets (the Firebase service account JSON secret) and restart the server.</li>
               <li>This enables Firestore, Firebase Auth, Custom Password Login, and Phone Request across every link (dev &amp; shared).</li>
             </ol>
             <div className="flex flex-wrap items-center gap-2 pt-0.5">

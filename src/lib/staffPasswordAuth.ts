@@ -59,7 +59,17 @@ export async function signInStaffWithPassword(params: {
       };
     }
 
-    await signInWithCustomToken(auth, data.customToken);
+    const credential = await signInWithCustomToken(auth, data.customToken);
+    try {
+      await credential.user.reload();
+    } catch {
+      // ignore transient reload failure; custom token session is already established
+    }
+    try {
+      await credential.user.getIdToken(true);
+    } catch {
+      // ignore transient token refresh failure
+    }
     return {ok: true, staff: data.staff};
   } catch (err) {
     return {

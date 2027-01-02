@@ -37,7 +37,7 @@ const FORBIDDEN_PATH_PATTERNS = [
   /\.zip$/i,
 ];
 
-const FORBIDDEN_SECRET_REGEX = /sb_secret_[A-Za-z0-9_-]{12,}|-----BEGIN (?:RSA )?PRIVATE KEY-----|eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/;
+const FORBIDDEN_SECRET_REGEX = /sb_secret_[A-Za-z0-9_-]{12,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|"private_key"\s*:\s*"-----BEGIN|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/;
 
 const IMPORT_RE =
   /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
@@ -148,7 +148,7 @@ export default function App() {
   }
 
   if (portal.id === 'counter') {
-    return `import React, {Suspense, lazy} from 'react';
+    return `import React, {Suspense, lazy, useEffect, useState} from 'react';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {OfflineBanner} from './design';
 
@@ -158,19 +158,71 @@ const AdminDataProvider = lazy(() =>
 const CounterApp = lazy(() =>
   import('./components/CounterApp').then((m) => ({default: m.CounterApp})),
 );
+const KitchenDisplayView = lazy(() =>
+  import('./components/KitchenDisplayView').then((m) => ({default: m.KitchenDisplayView})),
+);
+
+function detectCounterView(): 'counter' | 'kitchen' {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const mode = (params.get('mode') || params.get('app') || '').toLowerCase();
+    const pathname = window.location.pathname.replace(/\\/+$/, '').toLowerCase();
+    if (mode === 'kitchen' || pathname === '/kitchen' || pathname.endsWith('/kitchen')) {
+      return 'kitchen';
+    }
+  } catch {
+    // ignore URL errors
+  }
+  return 'counter';
+}
 
 export default function App() {
+  const [view, setView] = useState<'counter' | 'kitchen'>(() => detectCounterView());
+
+  useEffect(() => {
+    const onPopState = () => setView(detectCounterView());
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   const exitToCustomer = () => {
     const url = (import.meta.env.VITE_CUSTOMER_WEB_URL || '').trim();
+    if (url) window.location.href = url;
+  };
+
+  const handleSwitchPortal = (target: string) => {
+    if (target === 'kitchen' || target === 'counter') {
+      setView(target);
+      try {
+        const nextUrl = new URL(window.location.href);
+        if (target === 'kitchen') nextUrl.searchParams.set('mode', 'kitchen');
+        else nextUrl.searchParams.delete('mode');
+        window.history.pushState({mode: target}, '', nextUrl.pathname + nextUrl.search);
+      } catch {
+        // ignore history errors
+      }
+      return;
+    }
+    const map: Record<string, string | undefined> = {
+      admin: import.meta.env.VITE_ADMIN_APP_URL,
+      waiter: import.meta.env.VITE_WAITER_APP_URL,
+      rider: import.meta.env.VITE_RIDER_APP_URL,
+      customer: import.meta.env.VITE_CUSTOMER_WEB_URL,
+    };
+    const url = (map[target] || '').trim();
     if (url) window.location.href = url;
   };
 
   return (
     <ErrorBoundary>
       <OfflineBanner />
-      <Suspense fallback={<div className="min-h-screen flex items-center justify-center">Opening Counter POS...</div>}>
+      <Suspense fallback={<div className="min-h-screen flex items-center justify-center">{view === 'kitchen' ? 'Opening Kitchen Display...' : 'Opening Counter POS...'}</div>}>
         <AdminDataProvider disableAutoPrint>
-          <CounterApp onOpenCustomerMenu={exitToCustomer} />
+          {view === 'kitchen' ? (
+            <KitchenDisplayView onBackToCustomer={exitToCustomer} onSwitchPortal={handleSwitchPortal} />
+          ) : (
+            <CounterApp onOpenCustomerMenu={exitToCustomer} onSwitchPortal={handleSwitchPortal} />
+          )}
         </AdminDataProvider>
       </Suspense>
     </ErrorBoundary>
@@ -269,20 +321,25 @@ export default function App() {
 
 function buildEnvExample(portal) {
   return `# Dera Shanwari — ${portal.title} (Standalone GitHub Repository)
-# NEVER commit a real .env file to GitHub. Set these in your hosting provider (Vercel / Render / Cloud Run).
+# NEVER commit a real .env file to GitHub. Set these in your hosting provider (GitHub Actions vars / Vercel / Render / Cloud Run).
 
 VITE_APP_MODE=${portal.id}
-VITE_CUSTOMER_WEB_URL=https://gen-lang-client-0720723059-d0609.web.app/
+VITE_API_BASE_URL=https://dera-shanwari-super-app-46906385646.asia-south1.run.app
+VITE_CUSTOMER_WEB_URL=https://derashanwariss.cc.cd/
 
 # Shared Supabase Project (Operational Orders, Tables, Riders, Print Jobs)
-VITE_SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
+VITE_SUPABASE_URL=https://ljxazpzltfnowsrhdgwe.supabase.co
 VITE_SUPABASE_PUBLISHABLE_KEY=YOUR_SUPABASE_PUBLISHABLE_KEY
+VITE_FIREBASE_VAPID_KEY=
+VITE_GOOGLE_MAPS_API_KEY=
 
 # Server-Only Secrets (configure ONLY on backend host, NEVER prefix with VITE_)
-SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
-SUPABASE_SECRET_KEY=YOUR_SUPABASE_SECRET_KEY
+SUPABASE_URL=https://ljxazpzltfnowsrhdgwe.supabase.co
+SUPABASE_SECRET_KEY=
 FIREBASE_PROJECT_ID=gen-lang-client-0720723059
 FIREBASE_SERVICE_ACCOUNT_JSON=
+STAFF_CREDENTIAL_ENCRYPTION_KEY=
+CORS_ORIGINS=https://derashanwariss.cc.cd,https://asadhacker35.github.io
 GEMINI_API_KEY=
 PORT=3000
 `;
@@ -367,6 +424,9 @@ const PORTALS = [
 
 const BASE_ROOT_FILES = [
   'package.json',
+  'package-lock.json',
+  '.npmrc',
+  'eslint.config.mjs',
   'tsconfig.json',
   'vite.config.ts',
   'index.html',
@@ -377,9 +437,14 @@ const BASE_ROOT_FILES = [
 const PUBLIC_ESSENTIAL_FILES = [
   'public/manifest.webmanifest',
   'public/sw.js',
+  'public/sw-notifications.js',
   'public/apple-touch-icon.png',
+  'public/favicon.ico',
+  'public/icon.svg',
+  'public/.nojekyll',
   'public/pwa-192x192.png',
   'public/pwa-512x512.png',
+  'public/pwa-maskable-512x512.png',
 ];
 
 fs.mkdirSync(OUT_DIR, {recursive: true});
@@ -408,6 +473,7 @@ for (const portal of PORTALS) {
   );
 
   const fileSet = new Set([...BASE_ROOT_FILES, ...graphFiles, ...PUBLIC_ESSENTIAL_FILES]);
+  fileSet.add(`public/manifests/${portal.id}.webmanifest`);
   // Include branding assets for this portal + shared dishes/icons if present
   for (const rel of walkDirRel(portal.brandingDir)) fileSet.add(rel);
   for (const rel of walkDirRel('public/dishes')) fileSet.add(rel);

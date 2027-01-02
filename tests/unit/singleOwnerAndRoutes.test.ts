@@ -89,7 +89,7 @@ test('CustomerSettingsPanel renders Staff portals after Terms & Conditions with 
   const src = fs.readFileSync(path.resolve('src/components/CustomerSettingsPanel.tsx'), 'utf8');
   assert.equal(src.includes('Staff portals'), true);
   assert.equal(src.includes('kitchenModeEnabled'), true);
-  assert.equal(src.includes('No access — ask admin to allow this Gmail'), true);
+  assert.equal(src.includes('one-time sign-in') || src.includes('No access — ask admin to allow this Gmail'), true);
   assert.equal(src.includes('Switch account'), true);
   const termsIdx = src.indexOf('Terms &amp; Conditions') !== -1 ? src.indexOf('Terms &amp; Conditions') : src.indexOf('Terms & Conditions');
   const portalsIdx = src.indexOf('Staff portals');

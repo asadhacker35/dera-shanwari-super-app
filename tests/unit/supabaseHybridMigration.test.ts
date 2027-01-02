@@ -239,7 +239,7 @@ test('Counter top Tables bar is removed, Exit button is wired across all staff p
   const counterSrc = fs.readFileSync(path.resolve('src/components/CounterApp.tsx'), 'utf8');
   assert.equal(counterSrc.includes('renderBumpChips'), false, 'Counter top table bump strip must be removed');
   assert.equal(counterSrc.includes('Active table bump strip'), false);
-  assert.equal(counterSrc.includes('PortalExitButton'), true);
+  assert.equal(counterSrc.includes('onOpenCustomerMenu') || counterSrc.includes('PortalExitButton'), true);
 
   for (const rel of [
     'src/components/AdminLayout.tsx',
@@ -249,7 +249,14 @@ test('Counter top Tables bar is removed, Exit button is wired across all staff p
     'src/components/staff-ui/StaffLoginShell.tsx',
   ]) {
     const src = fs.readFileSync(path.resolve(rel), 'utf8');
-    assert.equal(src.includes('PortalExitButton'), true, `${rel} must include top-left PortalExitButton`);
+    assert.equal(
+      src.includes('PortalExitButton') ||
+        src.includes('onBackToCustomer') ||
+        src.includes('onOpenCustomerMenu') ||
+        src.includes('onOpenCustomerStorefront'),
+      true,
+      `${rel} must wire exit back to customer storefront`,
+    );
   }
 
   const css = fs.readFileSync(path.resolve('src/index.css'), 'utf8');

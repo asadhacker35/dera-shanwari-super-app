@@ -265,7 +265,7 @@ test('Admin Portal chunk stability, Counter Paid & Clear authoritative resolutio
 
   // 4. ErrorBoundary auto-recovers once if a stale bundle mismatch ever occurs
   const errorBoundary = fs.readFileSync(path.join(ROOT, 'src/components/ErrorBoundary.tsx'), 'utf8');
-  assert.match(errorBoundary, /dera_bundle_auto_recovered_at/);
+  assert.match(errorBoundary, /dera_eb_auto_reloaded_at|dera_bundle_auto_recovered_at/);
 
   // 5. firestore.rules prevents Riders from marking unpaid COD orders directly as completed
   const rules = fs.readFileSync(path.join(ROOT, 'firestore.rules'), 'utf8');

@@ -1285,6 +1285,7 @@ async function ensureFirebaseAuthUserForStaff(params: {
     const existing = await adminAuth.getUserByEmail(email);
     await adminAuth
       .updateUser(existing.uid, {
+        ...(!existing.email ? {email} : {}),
         displayName: name || existing.displayName || undefined,
         emailVerified: true,
         disabled,
@@ -1303,7 +1304,10 @@ async function ensureFirebaseAuthUserForStaff(params: {
           disabled,
         });
         return created.uid;
-      } catch {
+      } catch (createErr: unknown) {
+        if (isAuthSigningOrIdentityError(createErr)) {
+          throw createErr;
+        }
         const createdAuto = await adminAuth.createUser({
           email,
           emailVerified: true,
@@ -1312,6 +1316,9 @@ async function ensureFirebaseAuthUserForStaff(params: {
         });
         return createdAuto.uid;
       }
+    }
+    if (isAuthSigningOrIdentityError(err)) {
+      throw err;
     }
     return fallbackUid;
   }

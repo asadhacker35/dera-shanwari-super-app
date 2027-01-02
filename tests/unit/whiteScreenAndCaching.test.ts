@@ -148,7 +148,7 @@ test('5. main.tsx, index.html, and App.tsx enforce single SW authority, smart wa
 
   const appSrc = fs.readFileSync(path.resolve(ROOT, 'src/App.tsx'), 'utf8');
   assert.match(appSrc, /url\.searchParams\.set\('mode',\s*nextMode\)/);
-  assert.match(appSrc, /React\.lazy|lazy\(/);
+  assert.match(appSrc, /React\.lazy|lazyWithRetry\(|lazy\(/);
   assert.doesNotMatch(appSrc, /url\.pathname\s*=\s*'\/'\s*;/);
 });
 

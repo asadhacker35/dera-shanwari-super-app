@@ -131,7 +131,7 @@ export function formatRiderPhoneServerError(
       status: 503,
       code: 'ADMIN_SDK_PERMISSION_DENIED',
       error:
-        'Phone request server is not ready on this link because backend Firestore access is missing. Please contact Admin to add FIREBASE_SERVICE_ACCOUNT_JSON in Secrets (or open the main app link).',
+        'Phone request server is not ready on this link because backend Firestore access is missing. Please contact Admin to configure the Firebase service account secret (or open the main app link).',
     };
   }
   return {

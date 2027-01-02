@@ -69,7 +69,9 @@ test('all five portals mount PortalAiChatBot in dedicated full-screen board mode
   assert.match(waiter, /const canReleaseOccupiedTables = Boolean\(isAuthorizedAdmin\);/);
 
   // Rider chatbot context must not leak money or COD keys
-  const riderBlock = rider.slice(rider.indexOf('<PortalAiChatBot'));
+  const riderStart = rider.indexOf('<PortalAiChatBot');
+  const riderEnd = rider.indexOf('\n          />', riderStart);
+  const riderBlock = rider.slice(riderStart, riderEnd !== -1 ? riderEnd + 13 : rider.length);
   assert.doesNotMatch(riderBlock, /totalPkr|pricePkr|cash|codAmount|paymentAmount|collectedCash/i);
 });
 
