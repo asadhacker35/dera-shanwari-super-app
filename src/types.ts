@@ -348,7 +348,7 @@ export interface SecurityAlert {
   uid: string;
   email: string;
   displayName?: string;
-  portal: 'admin' | 'counter' | 'waiter' | 'rider';
+  portal: 'admin' | 'counter' | 'waiter' | 'rider' | 'kitchen';
   attemptCount: number;
   severity: 'warning' | 'critical';
   status: 'open' | 'reviewed' | 'dismissed';

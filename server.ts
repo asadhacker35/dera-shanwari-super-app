@@ -9,7 +9,7 @@ import {fileURLToPath} from 'url';
 import {cert, getApp, getApps, initializeApp, type App as FirebaseAdminApp} from 'firebase-admin/app';
 import {getAppCheck} from 'firebase-admin/app-check';
 import {getAuth} from 'firebase-admin/auth';
-import {getFirestore} from 'firebase-admin/firestore';
+import {FieldValue, getFirestore} from 'firebase-admin/firestore';
 import {GoogleGenAI} from '@google/genai';
 import {
   formatSequentialOrderNumber,
@@ -1572,6 +1572,7 @@ app.post('/api/admin/staff-credentials', verifyFirebaseIdToken, requireSuperAdmi
         roles,
         active: true,
         status: 'active',
+        revokedReason: FieldValue.delete(),
         uid,
         permissions: perms,
         canManageOffers: perms.manageOffers,
@@ -1691,6 +1692,7 @@ app.patch('/api/admin/staff-credentials/:emailKey', verifyFirebaseIdToken, requi
         roles: merged.roles,
         active: merged.active,
         status: merged.status,
+        ...(merged.active ? {revokedReason: FieldValue.delete()} : {}),
         permissions: perms,
         canManageOffers: perms.manageOffers,
         canReleaseTables: perms.releaseTables,
@@ -1816,6 +1818,14 @@ app.post('/api/auth/staff-login', async (req: Request, res: Response) => {
     const snap = await credRef.get();
     if (!snap.exists) {
       staffLoginLimiter.recordFailure(limitKey);
+      void recordSecurityAlertServerSide({
+        adminDb,
+        alertId: `sec_login_${crypto.createHash('sha256').update(`${email}|${portal}`).digest('hex').slice(0, 20)}_${portal}`,
+        email,
+        portal,
+        reason: `Unregistered Gmail (${email}) tried password login on ${portal} portal.`,
+        source: 'staff_password_login',
+      });
       res.status(401).json({ok: false, error: 'Invalid Gmail or password.'});
       return;
     }
@@ -1824,11 +1834,31 @@ app.post('/api/auth/staff-login', async (req: Request, res: Response) => {
     const passwordOk = verifyStaffPassword(password, data.passwordHash);
     if (!passwordOk) {
       staffLoginLimiter.recordFailure(limitKey);
+      void recordSecurityAlertServerSide({
+        adminDb,
+        alertId: `sec_login_${crypto.createHash('sha256').update(`${email}|${portal}`).digest('hex').slice(0, 20)}_${portal}`,
+        uid: data.uid,
+        email,
+        displayName: data.name,
+        portal,
+        reason: `Wrong password attempt for ${email} on ${portal} portal.`,
+        source: 'staff_password_login',
+      });
       res.status(401).json({ok: false, error: 'Invalid Gmail or password.'});
       return;
     }
 
     if (!data.active || data.status !== 'active') {
+      void recordSecurityAlertServerSide({
+        adminDb,
+        alertId: `sec_login_${crypto.createHash('sha256').update(`${email}|${portal}`).digest('hex').slice(0, 20)}_${portal}`,
+        uid: data.uid,
+        email,
+        displayName: data.name,
+        portal,
+        reason: `${data.status === 'suspended' ? 'Paused' : 'Revoked'} account (${email}) attempted ${portal} portal login.`,
+        source: 'staff_password_login',
+      });
       res.status(403).json({
         ok: false,
         error:
@@ -1842,6 +1872,16 @@ app.post('/api/auth/staff-login', async (req: Request, res: Response) => {
     const roles = Array.isArray(data.roles) && data.roles.length > 0 ? data.roles : [data.role || 'counter'];
     const primaryRole = String(data.role || roles[0] || 'counter').toLowerCase();
     if (!canRolesAccessPortal(roles, primaryRole, portal)) {
+      void recordSecurityAlertServerSide({
+        adminDb,
+        alertId: `sec_login_${crypto.createHash('sha256').update(`${email}|${portal}`).digest('hex').slice(0, 20)}_${portal}`,
+        uid: data.uid,
+        email,
+        displayName: data.name,
+        portal,
+        reason: `Account (${email}, roles: ${roles.join(', ')}) tried unauthorized ${portal} portal login.`,
+        source: 'staff_password_login',
+      });
       res.status(403).json({
         ok: false,
         error: `This account (${roles.join(', ')}) does not have permission for the ${portal} portal.`,
@@ -1871,22 +1911,23 @@ app.post('/api/auth/staff-login', async (req: Request, res: Response) => {
 
     // Keep authorizedEmails & rider doc aligned with latest uid
     const perms = buildRolePermissionsForCredential(roles);
-    await adminDb.collection('authorizedEmails').doc(email).set(
-      {
-        email,
-        name: data.name,
-        role: primaryRole,
-        roles,
-        active: true,
-        status: 'active',
-        uid,
-        permissions: perms,
-        hasPasswordLogin: true,
-        ...(data.phone ? {phone: data.phone} : {}),
-        updatedAt: nowIso,
-      },
-      {merge: true},
-    );
+    const authEmailPayload = {
+      email,
+      name: data.name,
+      role: primaryRole,
+      roles,
+      active: true,
+      status: 'active',
+      revokedReason: FieldValue.delete(),
+      uid,
+      permissions: perms,
+      canManageOffers: perms.manageOffers,
+      canReleaseTables: perms.releaseTables,
+      hasPasswordLogin: true,
+      ...(data.phone ? {phone: data.phone} : {}),
+      updatedAt: nowIso,
+    };
+    await adminDb.collection('authorizedEmails').doc(email).set(authEmailPayload, {merge: true});
 
     if (portal === 'rider' || roles.includes('rider')) {
       await adminDb.collection('riders').doc(uid).set(
@@ -1918,6 +1959,179 @@ app.post('/api/auth/staff-login', async (req: Request, res: Response) => {
     });
   } catch (err) {
     sendStaffCredentialError(res, err, 'Login failed. Please try again.');
+  }
+});
+
+// Helper: reliably record/increment unauthorized access alerts via Admin SDK
+// (firestore.rules keeps securityAlerts get/list strictly Admin-only, so client transactions fail for non-admins)
+async function recordSecurityAlertServerSide(params: {
+  adminDb: ReturnType<typeof getAdminFirestoreInstance>;
+  alertId: string;
+  uid?: string;
+  email: string;
+  displayName?: string;
+  portal: string;
+  reason: string;
+  source: string;
+}): Promise<{recorded: boolean; attemptCount: number; alertId: string}> {
+  const {adminDb, alertId, email} = params;
+  if (!adminDb || !email || isSuperAdminEmail(email)) {
+    return {recorded: false, attemptCount: 0, alertId};
+  }
+  const safePortal = ['admin', 'counter', 'waiter', 'rider', 'kitchen'].includes(params.portal)
+    ? params.portal
+    : 'counter';
+  const safeId = String(alertId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
+  if (!safeId) return {recorded: false, attemptCount: 0, alertId};
+  const nowIso = new Date().toISOString();
+  const safeReason = String(params.reason || '').trim().slice(0, 380);
+  const safeName = String(params.displayName || '').trim().slice(0, 120);
+  const safeSource = String(params.source || 'portal_gate').trim().slice(0, 60);
+  try {
+    const ref = adminDb.collection('securityAlerts').doc(safeId);
+    let finalCount = 1;
+    await adminDb.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) {
+        tx.set(ref, {
+          id: safeId,
+          ...(params.uid ? {uid: String(params.uid).slice(0, 128)} : {}),
+          email: normalizeStaffEmail(email),
+          ...(safeName ? {displayName: safeName} : {}),
+          portal: safePortal,
+          attemptCount: 1,
+          severity: 'warning',
+          status: 'open',
+          reason: safeReason,
+          source: safeSource,
+          firstAttemptAt: nowIso,
+          lastAttemptAt: nowIso,
+          updatedAt: nowIso,
+        });
+        return;
+      }
+      const prev = Math.max(1, Number(snap.data()?.attemptCount || 1));
+      finalCount = Math.min(500, prev + 1);
+      tx.set(
+        ref,
+        {
+          ...(params.uid ? {uid: String(params.uid).slice(0, 128)} : {}),
+          email: normalizeStaffEmail(email),
+          ...(safeName ? {displayName: safeName} : {}),
+          portal: safePortal,
+          attemptCount: finalCount,
+          severity: finalCount >= 3 ? 'critical' : 'warning',
+          status: 'open',
+          reason: safeReason,
+          source: safeSource,
+          lastAttemptAt: nowIso,
+          updatedAt: nowIso,
+        },
+        {merge: true},
+      );
+    });
+    return {recorded: true, attemptCount: finalCount, alertId: safeId};
+  } catch {
+    return {recorded: false, attemptCount: 0, alertId: safeId};
+  }
+}
+
+// Authenticated self-lookup: returns ONLY the signed-in caller's own authorizedEmails record
+// via Admin SDK as a fast/reliable fallback when custom-token Firestore client reads lag or fail.
+app.get('/api/auth/staff-session', async (req: Request, res: Response) => {
+  try {
+    const caller = await verifyAnyFirebaseCustomerToken(req);
+    if (!caller || !caller.uid || !caller.email) {
+      res.status(401).json({ok: false, error: 'Valid Firebase session required.'});
+      return;
+    }
+    const adminDb = getAdminFirestoreInstance();
+    if (!adminDb) {
+      res.status(503).json({ok: false, error: 'Server database connection is not configured yet.'});
+      return;
+    }
+    const email = normalizeStaffEmail(caller.email);
+    const authSnap = await adminDb.collection('authorizedEmails').doc(email).get();
+    if (!authSnap.exists) {
+      res.status(404).json({ok: false, status: 'not_authorized', email});
+      return;
+    }
+    const data = authSnap.data() || {};
+    const status = String(data.status || (data.active ? 'active' : 'revoked')).toLowerCase();
+    const active = data.active === true && (!status || status === 'active' || status === 'approved');
+    if (data.strictUidLock && data.uid && String(data.uid).trim() !== '' && data.uid !== caller.uid) {
+      res.status(403).json({ok: false, status: 'uid_mismatch', email});
+      return;
+    }
+    res.json({
+      ok: true,
+      active,
+      status,
+      email,
+      authRecord: {
+        id: authSnap.id,
+        email,
+        name: String(data.name || email.split('@')[0]),
+        role: String(data.role || 'counter'),
+        roles: Array.isArray(data.roles) ? data.roles : [String(data.role || 'counter')],
+        active,
+        status: status || 'active',
+        uid: String(data.uid || caller.uid),
+        canManageOffers: Boolean(data.canManageOffers),
+        canReleaseTables: Boolean(data.canReleaseTables),
+        permissions: data.permissions && typeof data.permissions === 'object' ? data.permissions : {},
+        ...(typeof data.phone === 'string' && data.phone ? {phone: data.phone} : {}),
+        ...(typeof data.photoUrl === 'string' && data.photoUrl ? {photoUrl: data.photoUrl} : {}),
+        updatedAt: String(data.updatedAt || ''),
+      },
+    });
+  } catch (err) {
+    sendStaffCredentialError(res, err, 'Failed to verify staff session.');
+  }
+});
+
+// Authenticated endpoint to log unauthorized portal entry attempts cleanly into Admin Security Alerts
+// without exposing securityAlerts read access to non-admin clients.
+app.post('/api/security/unauthorized-attempt', async (req: Request, res: Response) => {
+  try {
+    const caller = await verifyAnyFirebaseCustomerToken(req);
+    if (!caller || !caller.uid || !caller.email) {
+      res.status(401).json({ok: false, error: 'Signed-in session required.'});
+      return;
+    }
+    const email = normalizeStaffEmail(caller.email);
+    if (isSuperAdminEmail(email)) {
+      res.json({ok: true, recorded: false, skipped: 'owner'});
+      return;
+    }
+    const adminDb = getAdminFirestoreInstance();
+    if (!adminDb) {
+      res.status(503).json({ok: false, error: 'Database unavailable.'});
+      return;
+    }
+    const portalRaw = String(req.body?.portal || 'counter').trim().toLowerCase();
+    const portal = ['admin', 'counter', 'waiter', 'rider', 'kitchen'].includes(portalRaw) ? portalRaw : 'counter';
+    const safeUid = String(caller.uid).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 96);
+    const alertId = `sec_${safeUid}_${portal}`;
+    const displayName = String(req.body?.displayName || '').trim().slice(0, 120);
+    const source = String(req.body?.source || 'portal_gate').trim().slice(0, 60);
+    const reason =
+      String(req.body?.reason || '').trim().slice(0, 380) ||
+      `Unauthorized Gmail (${email}) attempted to enter ${portal} portal.`;
+
+    const result = await recordSecurityAlertServerSide({
+      adminDb,
+      alertId,
+      uid: caller.uid,
+      email,
+      displayName,
+      portal,
+      reason,
+      source,
+    });
+    res.json({ok: true, ...result});
+  } catch (err) {
+    sendStaffCredentialError(res, err, 'Could not record security alert.');
   }
 });
 

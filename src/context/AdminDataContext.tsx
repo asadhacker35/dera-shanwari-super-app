@@ -166,6 +166,7 @@ import {
   subscribeAllDailyOffers,
   subscribePublicDailyOffers,
 } from '../lib/offers';
+import {STAFF_AUTH_REFRESH_EVENT} from '../lib/staffPasswordAuth';
 import {
   buildDefaultPermissionsForRoles,
   canStaffManageOffers,
@@ -296,6 +297,7 @@ const DEFAULT_SETTINGS: RestaurantSettings = {
 
 interface AdminDataContextValue {
   authReady: boolean;
+  authRoleVerifying: boolean;
   user: User | null;
   currentAuthRecord: AuthorizedStaffEmail | null;
   adminProfile: AdminUser | null;
@@ -312,6 +314,7 @@ interface AdminDataContextValue {
   assignedRoles: StaffRoleOption[];
   isOfflinePosMode: boolean;
   authError: string | null;
+  refreshAuthAccess: () => Promise<void>;
   signInWithGoogle: () => Promise<void>;
   signInWithGoogleRedirect: () => Promise<void>;
   submitWaiterProfileUpdate: (name: string, phone?: string) => Promise<void>;
@@ -847,8 +850,11 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     () => hasCachedWaiterSession,
   );
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authRoleVerifying, setAuthRoleVerifying] = useState<boolean>(false);
   const [loggedOutExplicitly, setLoggedOutExplicitly] = useState(false);
   const loggedOutExplicitlyRef = useRef<boolean>(false);
+  const verifyingUidRef = useRef<string | null>(null);
+  const reverifyAuthFnRef = useRef<((u: User) => Promise<void>) | null>(null);
   const disableAutoPrintRef = useRef<boolean>(disableAutoPrint);
   const hasCachedWaiterSessionRef = useRef<boolean>(hasCachedWaiterSession);
   const authorizedWaiterEmailRef = useRef<boolean>(false);
@@ -1102,11 +1108,16 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     return [];
   }, [isOwner, currentAuthRecord, adminProfile, waiterProfile]);
 
+  const hasVerifiedStaffIdentity = Boolean(
+    user &&
+      (user.emailVerified ||
+        (isRecordActive(currentAuthRecord) &&
+          (!currentAuthRecord?.uid || currentAuthRecord.uid === user.uid))),
+  );
   const isCounterStaff = Boolean(
     !loggedOutExplicitly &&
       !isOwner &&
-      user &&
-      user.emailVerified &&
+      hasVerifiedStaffIdentity &&
       ((currentAuthRecord && hasPortalAccess(currentAuthRecord, 'counter', false)) ||
         (!currentAuthRecord && hasCachedCounterAccess(adminProfile))),
   );
@@ -1126,8 +1137,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     isAuthorizedAdmin ||
       isCounterStaff ||
       (!loggedOutExplicitly &&
-        user &&
-        user.emailVerified &&
+        hasVerifiedStaffIdentity &&
         (hasPortalAccess(currentAuthRecord, 'counter', isOwner) || hasCachedCounterAccess(adminProfile))),
   );
   const isApprovedWaiter = Boolean(
@@ -1144,7 +1154,9 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   );
   const canSyncCloud = Boolean(
     user &&
-      user.emailVerified &&
+      (user.emailVerified ||
+        (isRecordActive(currentAuthRecord) &&
+          (!currentAuthRecord?.uid || currentAuthRecord.uid === user.uid))) &&
       (isOwner ||
         isRecordActive(currentAuthRecord) ||
         Boolean(adminProfile && adminProfile.active) ||
@@ -1174,19 +1186,21 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   }, []);
 
   useEffect(() => {
-    const fastFallbackTimer = setTimeout(() => setAuthReady(true), 3000);
+    const fastFallbackTimer = setTimeout(() => {
+      if (!verifyingUidRef.current) setAuthReady(true);
+    }, 1500);
     let cancelled = false;
     let unsubAuth: (() => void) | null = null;
 
-    const attachAuth = () => {
-      if (cancelled) return;
-      unsubAuth = onAuthStateChanged(auth, async (u) => {
+    const handleAuthUser = async (u: User | null) => {
         clearTimeout(fastFallbackTimer);
         setUser(u);
         setAuthError(null);
         const isDisableAutoPrint = disableAutoPrintRef.current;
         const hadCachedWaiter = hasCachedWaiterSessionRef.current;
         if (!u) {
+          verifyingUidRef.current = null;
+          setAuthRoleVerifying(false);
           setSuperAdminClaim(null);
           if (loggedOutExplicitlyRef.current) {
             const prevUid = lastAuthUidRef.current;
@@ -1315,13 +1329,44 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           return;
         }
 
+        if (!ownerMatch) {
+          verifyingUidRef.current = u.uid;
+          setAuthRoleVerifying(true);
+        }
+
         try {
           // 1. Check Gmail-based staff authorization registry first (supports multi-role: Counter+Waiter, etc. + pending/revocation)
           if (emailLower && isValidStaffEmailFormat(emailLower) && !ownerMatch) {
             const emailAuthRef = doc(db, 'authorizedEmails', emailLower);
-            const emailAuthSnap = await getDoc(emailAuthRef).catch(() => null);
-            if (emailAuthSnap && emailAuthSnap.exists()) {
-              const authData = {id: emailAuthSnap.id, ...(emailAuthSnap.data() as Omit<AuthorizedStaffEmail, 'id'>)};
+            let emailAuthSnap = await getDoc(emailAuthRef).catch(() => null);
+            let fallbackAuthData: AuthorizedStaffEmail | null = null;
+            if (!emailAuthSnap) {
+              // Fast retry via authenticated Admin SDK self-lookup (handles custom-token claim lag or slow long-polling)
+              try {
+                const token = await u.getIdToken(true).catch(() => u.getIdToken());
+                const resp = await fetch(apiUrl('/api/auth/staff-session'), {
+                  headers: {Authorization: `Bearer ${token}`},
+                });
+                if (resp.ok) {
+                  const json = (await resp.json().catch(() => ({}))) as {
+                    ok?: boolean;
+                    authRecord?: AuthorizedStaffEmail;
+                  };
+                  if (json.ok && json.authRecord) {
+                    fallbackAuthData = json.authRecord;
+                  }
+                }
+              } catch {
+                // Retry Firestore once directly as last resort
+                emailAuthSnap = await getDoc(emailAuthRef).catch(() => null);
+              }
+            }
+            const resolvedAuthData: AuthorizedStaffEmail | null =
+              emailAuthSnap && emailAuthSnap.exists()
+                ? {id: emailAuthSnap.id, ...(emailAuthSnap.data() as Omit<AuthorizedStaffEmail, 'id'>)}
+                : fallbackAuthData;
+            if (resolvedAuthData) {
+              const authData = resolvedAuthData;
               if (isRecordActive(authData)) {
                 const strictUidLock = Boolean((authData as unknown as Record<string, unknown>).strictUidLock);
                 if (strictUidLock && authData.uid && authData.uid.trim() !== '' && authData.uid !== u.uid) {
@@ -1542,18 +1587,38 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
             setAuthError(err instanceof Error ? err.message : 'Unable to verify staff role.');
           }
         } finally {
+          verifyingUidRef.current = null;
+          setAuthRoleVerifying(false);
           setAuthReady(true);
         }
+    };
+
+    reverifyAuthFnRef.current = (u: User) => handleAuthUser(u);
+
+    const onStaffAuthRefresh = () => {
+      if (cancelled) return;
+      if (auth.currentUser) {
+        void handleAuthUser(auth.currentUser);
+      }
+    };
+    window.addEventListener(STAFF_AUTH_REFRESH_EVENT, onStaffAuthRefresh);
+
+    const attachAuth = () => {
+      if (cancelled) return;
+      unsubAuth = onAuthStateChanged(auth, (u) => {
+        void handleAuthUser(u);
       });
     };
 
     void Promise.race([
       authPersistenceReady,
-      new Promise<void>((resolve) => setTimeout(resolve, 350)),
+      new Promise<void>((resolve) => setTimeout(resolve, 250)),
     ]).finally(attachAuth);
 
     return () => {
       cancelled = true;
+      reverifyAuthFnRef.current = null;
+      window.removeEventListener(STAFF_AUTH_REFRESH_EVENT, onStaffAuthRefresh);
       clearTimeout(fastFallbackTimer);
       if (unsubAuth) unsubAuth();
     };
@@ -9075,8 +9140,27 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     [isAuthorizedAdmin, isOwner, user, adminProfile, cashSessions, safeSetDoc, safeUpdateDoc],
   );
 
+  const refreshAuthAccess = useCallback(async () => {
+    const current = auth.currentUser;
+    if (!current) return;
+    try {
+      await current.reload();
+    } catch {
+      // ignore offline reload failure
+    }
+    try {
+      await current.getIdToken(true);
+    } catch {
+      // ignore offline token refresh failure
+    }
+    if (reverifyAuthFnRef.current) {
+      await reverifyAuthFnRef.current(current);
+    }
+  }, []);
+
   const value: AdminDataContextValue = {
     authReady,
+    authRoleVerifying,
     user,
     currentAuthRecord,
     adminProfile,
@@ -9093,6 +9177,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
     assignedRoles,
     isOfflinePosMode,
     authError,
+    refreshAuthAccess,
     signInWithGoogle,
     signInWithGoogleRedirect,
     submitWaiterProfileUpdate,

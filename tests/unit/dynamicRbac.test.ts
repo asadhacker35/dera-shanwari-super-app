@@ -250,7 +250,8 @@ test('Counter online-order accept fixes: Firebase-only rules, React context/UI, 
   // React AdminDataContext requires emailVerified, clears workspace cache on logout/revocation, syncs permissions
   const ctx = readText('src/context/AdminDataContext.tsx');
   assert.match(ctx, /clearWorkspaceSnapshot\(\)/);
-  assert.match(ctx, /user\s*&&\s*user\.emailVerified\s*&&\s*\(\(currentAuthRecord && hasPortalAccess\(currentAuthRecord, 'counter', false\)\)/);
+  assert.match(ctx, /hasVerifiedStaffIdentity[\s\S]*?user\.emailVerified[\s\S]*?isRecordActive\(currentAuthRecord\)/);
+  assert.match(ctx, /hasVerifiedStaffIdentity\s*&&\s*\(\(currentAuthRecord && hasPortalAccess\(currentAuthRecord, 'counter', false\)\)/);
   assert.match(ctx, /hasStaffPermission\(/);
 
   // StaffAccessView recomputes granularPerms on role toggle (both add and remove)

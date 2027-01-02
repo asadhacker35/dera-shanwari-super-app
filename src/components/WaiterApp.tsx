@@ -135,7 +135,16 @@ import {matchTableFromQr, type ParsedTableQrResult} from '../lib/tableQrParser';
 import {TableQrScannerModal} from './TableQrScannerModal';
 
 const WAITER_BUMP_QUEUE_KEY = 'dera_waiter_bump_queue_v1';
-const WAITER_THEME_STORAGE_KEY = 'dera_waiter_pos_theme_v1';
+const WAITER_THEME_STORAGE_KEY = (() => {
+  try {
+    const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search || '') : null;
+    const rawSlot = (params?.get('session') || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 24);
+    const scope = rawSlot && rawSlot !== 'default' && rawSlot !== 'none' ? `waiter__slot_${rawSlot}` : 'waiter';
+    return `dera_waiter_pos_theme_v1:${scope}`;
+  } catch {
+    return 'dera_waiter_pos_theme_v1:waiter';
+  }
+})();
 const WAITER_SHIFT_START_KEY = 'dera_waiter_shift_start_ms_v1';
 
 type WaiterThemeMode = 'dark' | 'light';
@@ -205,6 +214,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
 }) => {
   const {
     authReady,
+    authRoleVerifying,
     user,
     waiterProfile,
     waiterProfileLoaded,
@@ -1407,7 +1417,7 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         </div>
       );
     }
-    if (!authReady) {
+    if (!authReady || (user && authRoleVerifying && !hasWaiterAccess)) {
       return <StaffLoadingScreen label="Checking Waiter access..." />;
     }
 

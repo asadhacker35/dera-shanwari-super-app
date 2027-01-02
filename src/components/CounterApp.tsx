@@ -166,7 +166,16 @@ type ThemeMode = 'dark' | 'light';
 type PrintMode = 'rawbt' | 'wifi_lan_tcp' | 'browser';
 type PipelineTab = CounterPipelineStage | 'item_counts';
 
-const THEME_STORAGE_KEY = 'dera_counter_pos_theme_v2';
+const THEME_STORAGE_KEY = (() => {
+  try {
+    const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search || '') : null;
+    const rawSlot = (params?.get('session') || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 24);
+    const scope = rawSlot && rawSlot !== 'default' && rawSlot !== 'none' ? `counter__slot_${rawSlot}` : 'counter';
+    return `dera_counter_pos_theme_v2:${scope}`;
+  } catch {
+    return 'dera_counter_pos_theme_v2:counter';
+  }
+})();
 const PRINT_MODE_STORAGE_KEY = 'dera_print_mode_v1';
 const CASHIER_STORAGE_KEY = 'dera_active_cashier_v1';
 const SHIFT_START_STORAGE_KEY = 'dera_counter_shift_start_ms_v1';
@@ -258,6 +267,7 @@ export const CounterApp: React.FC<{
 }> = ({onOpenCustomerMenu}) => {
   const {
     authReady,
+    authRoleVerifying,
     user,
     adminProfile,
     isOwner,
@@ -267,6 +277,7 @@ export const CounterApp: React.FC<{
     currentAuthRecord,
     authorizedEmails,
     authError,
+    refreshAuthAccess,
     signInWithGoogle,
     signInWithGoogleRedirect,
     logout,
@@ -465,14 +476,14 @@ export const CounterApp: React.FC<{
 
   // Report unauthorized Counter access attempts directly to Admin Security Alerts
   useEffect(() => {
-    if (!authReady || !user || isCounterAuthorized || !user.emailVerified || !user.email) return;
+    if (!authReady || authRoleVerifying || !user || isCounterAuthorized || !user.email) return;
     void reportUnauthorizedAccessAttempt({
       user,
       portal: 'counter',
       reason: `Unauthorized Gmail (${user.email}) attempted to enter the Counter Portal.`,
       source: 'counter_login_gate',
     });
-  }, [authReady, user, isCounterAuthorized]);
+  }, [authReady, authRoleVerifying, user, isCounterAuthorized]);
 
   // Auto-register Counter FCM token when permission is already granted & subscribe to foreground dedup
   useEffect(() => {
@@ -2847,12 +2858,12 @@ export const CounterApp: React.FC<{
     );
   }
 
-  // Loading Screen (first login only)
-  if (!authReady) {
+  // Loading Screen (first login or active role check only)
+  if (!authReady || (user && authRoleVerifying && !isCounterAuthorized)) {
     return <StaffLoadingScreen label="Starting Dera Shanwari Counter POS..." />;
   }
 
-  // Strict Firebase Google RBAC Auth Gate (Unified Enterprise POS Shell)
+  // Strict Firebase RBAC Auth Gate (Unified Enterprise POS Shell)
   if (!isCounterAuthorized) {
     const counterAlerts = (
       <div className="space-y-2.5">
@@ -2870,9 +2881,14 @@ export const CounterApp: React.FC<{
             <p className="leading-relaxed">
               Signed in as <strong>{user.email}</strong>, which is not authorized for the Counter Portal. This attempt has been logged for the Owner.
             </p>
-            <StaffActionButton variant="danger" size="sm" fullWidth onClick={() => void logout()}>
-              Sign Out ({user.email})
-            </StaffActionButton>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <StaffActionButton variant="secondary" size="sm" fullWidth onClick={() => void refreshAuthAccess()}>
+                Re-check Access
+              </StaffActionButton>
+              <StaffActionButton variant="danger" size="sm" fullWidth onClick={() => void logout()}>
+                Sign Out ({user.email})
+              </StaffActionButton>
+            </div>
           </div>
         )}
       </div>

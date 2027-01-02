@@ -1,8 +1,9 @@
-import {doc, runTransaction} from 'firebase/firestore';
-import {db, isPrimaryOwnerEmail} from '../firebase';
+import {doc, setDoc} from 'firebase/firestore';
+import {auth, db, isPrimaryOwnerEmail} from '../firebase';
+import {apiUrl} from './apiClient';
 import type {PortalKey} from '../types';
 
-export type StaffPortalTarget = Extract<PortalKey, 'admin' | 'counter' | 'waiter' | 'rider'>;
+export type StaffPortalTarget = Extract<PortalKey, 'admin' | 'counter' | 'waiter' | 'rider'> | 'kitchen';
 
 export const REPEATED_ATTEMPT_THRESHOLD = 3;
 export const ALERT_WRITE_COOLDOWN_MS = 1500;
@@ -43,9 +44,11 @@ export function buildUnauthorizedReasonMessage(params: {
       ? 'Admin Portal'
       : params.portal === 'counter'
         ? 'Counter Portal'
-        : params.portal === 'waiter'
-          ? 'Waiter Portal'
-          : 'Rider Portal';
+        : params.portal === 'kitchen'
+          ? 'Kitchen Display'
+          : params.portal === 'waiter'
+            ? 'Waiter Portal'
+            : 'Rider Portal';
   const base = params.detail?.trim()
     ? params.detail.trim()
     : `Unauthorized Gmail (${params.email}) attempted to enter ${portalLabel}.`;
@@ -148,55 +151,72 @@ export async function reportUnauthorizedAccessAttempt(
   const safeDisplayName = String(user.displayName || '').trim().slice(0, 120);
   const safeSource = String(params.source || 'portal_gate').trim().slice(0, 60);
 
+  // Primary path: authenticated backend endpoint (Admin SDK can safely upsert/increment
+  // without exposing securityAlerts read access to non-admin clients).
   try {
-    const ref = doc(db, 'securityAlerts', alertId);
-    let finalCount = attemptCount;
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(ref);
-      if (!snap.exists()) {
-        finalCount = 1;
-        tx.set(ref, {
-          id: alertId,
-          uid: user.uid,
-          email: emailLower,
-          ...(safeDisplayName ? {displayName: safeDisplayName} : {}),
+    const idToken =
+      auth.currentUser && auth.currentUser.uid === user.uid
+        ? await auth.currentUser.getIdToken().catch(() => null)
+        : null;
+    if (idToken) {
+      const resp = await fetch(apiUrl('/api/security/unauthorized-attempt'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
           portal,
-          attemptCount: 1,
-          severity: computeAlertSeverity(1),
-          status: 'open',
+          displayName: safeDisplayName,
           reason: safeReason,
           source: safeSource,
-          firstAttemptAt: nowIso,
-          lastAttemptAt: nowIso,
-          updatedAt: nowIso,
-        });
-        return;
-      }
-
-      const prevCount = Math.max(1, Number(snap.data()?.attemptCount || 1));
-      if (prevCount >= MAX_STORED_ATTEMPTS) {
-        finalCount = prevCount;
-        return;
-      }
-      finalCount = prevCount + 1;
-      tx.update(ref, {
-        attemptCount: finalCount,
-        severity: computeAlertSeverity(finalCount),
-        status: 'open',
-        reason: safeReason,
-        lastAttemptAt: nowIso,
-        updatedAt: nowIso,
+        }),
       });
-    });
+      if (resp.ok) {
+        const json = (await resp.json().catch(() => ({}))) as {
+          recorded?: boolean;
+          attemptCount?: number;
+          alertId?: string;
+        };
+        const finalCount = Math.max(attemptCount, Number(json.attemptCount || attemptCount));
+        return {
+          reported: Boolean(json.recorded),
+          attemptCount: finalCount,
+          escalated: shouldEscalateToAdminAlert(finalCount),
+          alertId: json.alertId || alertId,
+        };
+      }
+    }
+  } catch {
+    // Fall through to best-effort client create below
+  }
 
+  // Fallback path: direct create (allowed by firestore.rules `allow create: if isSignedIn();`)
+  try {
+    const ref = doc(db, 'securityAlerts', alertId);
+    await setDoc(ref, {
+      id: alertId,
+      uid: user.uid,
+      email: emailLower,
+      ...(safeDisplayName ? {displayName: safeDisplayName} : {}),
+      portal,
+      attemptCount,
+      severity: computeAlertSeverity(attemptCount),
+      status: 'open',
+      reason: safeReason,
+      source: safeSource,
+      firstAttemptAt: nowIso,
+      lastAttemptAt: nowIso,
+      updatedAt: nowIso,
+    });
     return {
       reported: true,
-      attemptCount: Math.max(attemptCount, finalCount),
-      escalated: shouldEscalateToAdminAlert(Math.max(attemptCount, finalCount)),
+      attemptCount,
+      escalated: shouldEscalateToAdminAlert(attemptCount),
       alertId,
     };
   } catch {
-    // Non-blocking: UI always shows Access Denied even if offline or before rules deploy
+    // Non-blocking: UI always shows Access Denied even if offline
     return {reported: false, attemptCount, escalated, alertId};
   }
 }

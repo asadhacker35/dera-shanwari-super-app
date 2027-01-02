@@ -1,11 +1,13 @@
-import React, {useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
 import {ChefHat, Clock, LogOut} from 'lucide-react';
 import {useAdminData} from '../context/AdminDataContext';
 import {Button, EmptyState, StatusBadge} from '../design';
 import {ThemeToggleButton} from '../lib/theme';
 import {computeStartPreparingPatch} from '../lib/orderFlowHardening';
+import {reportUnauthorizedAccessAttempt} from '../lib/securityAlerts';
+import {hasPortalAccess} from '../lib/staffRoles';
 import {StaffLoginShell} from './staff-ui/StaffLoginShell';
-import {StaffLoadingScreen} from './staff-ui/StaffDesignSystem';
+import {StaffActionButton, StaffLoadingScreen} from './staff-ui/StaffDesignSystem';
 import type {PortalKey} from '../types';
 
 /**
@@ -19,11 +21,13 @@ export const KitchenDisplayView: React.FC<{
 }> = ({onBackToCustomer}) => {
   const {
     authReady,
+    authRoleVerifying,
     user,
     isOwner,
     adminProfile,
     currentAuthRecord,
     authError,
+    refreshAuthAccess,
     signInWithGoogle,
     logout,
     orders,
@@ -36,16 +40,31 @@ export const KitchenDisplayView: React.FC<{
   const authorized = useMemo(() => {
     if (!user) return false;
     if (isOwner) return true;
-    const role = String(currentAuthRecord?.role || (adminProfile?.active ? adminProfile.role : '') || '').toLowerCase();
-    const rawRoles = Array.isArray(currentAuthRecord?.roles)
-      ? currentAuthRecord.roles
-      : adminProfile?.active && Array.isArray(adminProfile.roles)
-        ? adminProfile.roles
+    if (currentAuthRecord && hasPortalAccess(currentAuthRecord, 'kitchen', false)) {
+      return true;
+    }
+    if (adminProfile?.active) {
+      const role = String(adminProfile.role || '').toLowerCase();
+      const roles = Array.isArray(adminProfile.roles)
+        ? adminProfile.roles.map((r) => String(r).toLowerCase())
         : [];
-    const roles = rawRoles.map((r) => String(r).toLowerCase());
-    return ['owner', 'admin', 'manager', 'kitchen', 'counter'].includes(role) ||
-      roles.some((r) => ['owner', 'admin', 'manager', 'kitchen', 'counter'].includes(r));
+      return (
+        ['owner', 'admin', 'manager', 'kitchen', 'counter'].includes(role) ||
+        roles.some((r) => ['owner', 'admin', 'manager', 'kitchen', 'counter'].includes(r))
+      );
+    }
+    return false;
   }, [user, isOwner, adminProfile, currentAuthRecord]);
+
+  useEffect(() => {
+    if (!authReady || authRoleVerifying || !user || authorized || !user.email) return;
+    void reportUnauthorizedAccessAttempt({
+      user,
+      portal: 'kitchen',
+      reason: `Unauthorized Gmail (${user.email}) attempted to enter the Kitchen Display.`,
+      source: 'kitchen_login_gate',
+    });
+  }, [authReady, authRoleVerifying, user, authorized]);
 
   const tickets = useMemo(() => {
     return orders
@@ -57,7 +76,7 @@ export const KitchenDisplayView: React.FC<{
       .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
   }, [orders]);
 
-  if (!authReady) {
+  if (!authReady || (user && authRoleVerifying && !authorized)) {
     return <StaffLoadingScreen label="Loading kitchen screen..." />;
   }
 
@@ -74,11 +93,29 @@ export const KitchenDisplayView: React.FC<{
         onSignIn={() => void signInWithGoogle()}
         onBackToCustomer={onBackToCustomer}
         extraAlerts={
-          authError ? (
-            <p role="alert" className="text-xs text-[var(--ds-danger)] text-center">
-              {authError}
-            </p>
-          ) : undefined
+          <div className="space-y-2">
+            {authError && (
+              <p role="alert" className="text-xs text-[var(--ds-danger)] text-center">
+                {authError}
+              </p>
+            )}
+            {user && (
+              <div className="rounded-lg bg-red-50 dark:bg-red-950/35 border border-red-200 dark:border-red-500/40 px-3 py-2.5 text-xs text-red-800 dark:text-red-200 space-y-2">
+                <div className="font-bold text-red-900 dark:text-red-100">Access Denied</div>
+                <p>
+                  Signed in as <strong>{user.email}</strong>, which is not authorized for the Kitchen Display. This attempt has been logged for the Owner.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <StaffActionButton variant="secondary" size="sm" onClick={() => void refreshAuthAccess()}>
+                    Re-check Access
+                  </StaffActionButton>
+                  <StaffActionButton variant="danger" size="sm" onClick={() => void logout()}>
+                    Sign Out
+                  </StaffActionButton>
+                </div>
+              </div>
+            )}
+          </div>
         }
       />
     );

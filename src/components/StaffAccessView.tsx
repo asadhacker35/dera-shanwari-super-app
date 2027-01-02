@@ -685,66 +685,121 @@ export const StaffAccessView: React.FC = () => {
 
       {/* SUB-SCREEN: SECURITY ALERTS */}
       {subScreen === 'alerts' && (
-        <div className="bg-white dark:bg-[#0F1623] border border-rose-200 dark:border-rose-500/40 rounded-2xl p-4 space-y-2.5">
+        <div className="bg-white dark:bg-[#0F1623] border border-rose-200 dark:border-rose-500/40 rounded-2xl p-4 space-y-2.5 overflow-hidden">
           <div className="flex items-center justify-between gap-2 pb-1 border-b border-rose-100 dark:border-rose-500/20">
             <h3 className="text-sm font-bold text-rose-800 dark:text-rose-200">
               Unauthorized Portal Access Alerts
             </h3>
-            <span className="text-[11px] font-semibold text-rose-600 dark:text-rose-300">
+            <span className="text-[11px] font-semibold text-rose-600 dark:text-rose-300 whitespace-nowrap">
               {openSecurityAlerts.length} open
             </span>
           </div>
           {openSecurityAlerts.length === 0 ? (
             <p className="text-xs text-slate-500 py-8 text-center">No open security alerts.</p>
           ) : (
-            openSecurityAlerts.map((alert) => (
-              <div
-                key={alert.id}
-                className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50/50 dark:bg-rose-950/30 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
-              >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-bold uppercase text-[10px]">
-                      {alert.attemptCount >= 3 ? `CRITICAL · ${alert.attemptCount}x` : `${alert.attemptCount}x`} · {alert.portal}
-                    </span>
-                    <span className="font-mono font-bold text-slate-900 dark:text-white break-all">{alert.email}</span>
+            openSecurityAlerts.map((alert) => {
+              const fallbackRole: StaffRoleOption =
+                alert.portal === 'waiter'
+                  ? 'waiter'
+                  : alert.portal === 'rider'
+                    ? 'rider'
+                    : alert.portal === 'kitchen'
+                      ? 'kitchen'
+                      : 'counter';
+              const alertRoleKey = `alert:${alert.id}`;
+              const chosenRole = approvalRolesMap[alertRoleKey] || fallbackRole;
+              const isBusy = busyAlertId === alert.id;
+              return (
+                <div
+                  key={alert.id}
+                  className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50/50 dark:bg-rose-950/30 p-3 flex flex-col gap-2.5 text-xs min-w-0 overflow-hidden"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-bold uppercase text-[10px] whitespace-nowrap">
+                        {alert.attemptCount >= 3 ? `CRITICAL · ${alert.attemptCount}x` : `${alert.attemptCount}x`} · {alert.portal}
+                      </span>
+                      <span className="font-mono font-bold text-slate-900 dark:text-white break-all">{alert.email}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 break-words">{alert.reason}</p>
+                    {alert.lastAttemptAt && (
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Last try: {formatKarachiTime(alert.lastAttemptAt)}
+                      </p>
+                    )}
                   </div>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-300">{alert.reason}</p>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-rose-200/60 dark:border-rose-500/20">
+                    {alert.portal !== 'admin' && isValidStaffEmailFormat(alert.email || '') && !isPrimaryOwnerEmail(alert.email || '') && (
+                      <>
+                        <select
+                          aria-label={`Select role for ${alert.email}`}
+                          value={chosenRole}
+                          disabled={isBusy}
+                          onChange={(e) =>
+                            setApprovalRolesMap((prev) => ({
+                              ...prev,
+                              [alertRoleKey]: e.target.value as StaffRoleOption,
+                            }))
+                          }
+                          className="h-8 px-2 rounded-lg bg-white dark:bg-slate-950 border border-stone-300 dark:border-slate-700 text-[11px] text-slate-900 dark:text-slate-200"
+                        >
+                          {ROLE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.shortLabel}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={async () => {
+                            setBusyAlertId(alert.id);
+                            try {
+                              await grantOrUpdateStaffEmail({
+                                email: alert.email,
+                                name: alert.displayName || alert.email.split('@')[0],
+                                role: chosenRole,
+                                roles: [chosenRole],
+                                canManageOffers: chosenRole === 'manager',
+                                canReleaseTables: chosenRole === 'manager' || chosenRole === 'counter' || chosenRole === 'cashier',
+                                notes: `Approved from Security Alert (${alert.portal} portal attempt).`,
+                              });
+                              await reviewSecurityAlert(alert.id, 'reviewed');
+                              pushToast('success', `Approved ${alert.email} as ${chosenRole.toUpperCase()}.`);
+                            } catch (err) {
+                              pushToast('error', err instanceof Error ? err.message : 'Failed to approve access.');
+                            } finally {
+                              setBusyAlertId(null);
+                            }
+                          }}
+                          className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Approve</span>
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={async () => {
+                        setBusyAlertId(alert.id);
+                        try {
+                          await reviewSecurityAlert(alert.id, 'dismissed');
+                          pushToast('info', `Rejected attempt from ${alert.email}.`);
+                        } finally {
+                          setBusyAlertId(null);
+                        }
+                      }}
+                      className="h-8 px-3 rounded-lg bg-red-50 dark:bg-rose-500/20 border border-red-200 dark:border-rose-500/40 text-red-700 dark:text-rose-200 font-bold text-[11px] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                    >
+                      <UserX className="w-3.5 h-3.5 shrink-0" />
+                      <span>Reject</span>
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    disabled={busyAlertId === alert.id}
-                    onClick={async () => {
-                      setBusyAlertId(alert.id);
-                      try {
-                        await reviewSecurityAlert(alert.id, 'reviewed');
-                      } finally {
-                        setBusyAlertId(null);
-                      }
-                    }}
-                    className="h-8 px-2.5 rounded-lg bg-emerald-600 text-white font-bold text-[11px] cursor-pointer"
-                  >
-                    Reviewed
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyAlertId === alert.id}
-                    onClick={async () => {
-                      setBusyAlertId(alert.id);
-                      try {
-                        await reviewSecurityAlert(alert.id, 'dismissed');
-                      } finally {
-                        setBusyAlertId(null);
-                      }
-                    }}
-                    className="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-[11px] cursor-pointer"
-                  >
-                    Dismiss
-                  </button>
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       )}

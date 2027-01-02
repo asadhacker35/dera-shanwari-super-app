@@ -24,6 +24,8 @@ export interface StaffLoginResponse {
  * using an Admin-created custom Gmail + Password credential.
  * Multiple devices and separate tabs can sign in simultaneously without conflict.
  */
+export const STAFF_AUTH_REFRESH_EVENT = 'dera-staff-auth-refresh';
+
 export async function signInStaffWithPassword(params: {
   email: string;
   password: string;
@@ -69,6 +71,11 @@ export async function signInStaffWithPassword(params: {
       await credential.user.getIdToken(true);
     } catch {
       // ignore transient token refresh failure
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent(STAFF_AUTH_REFRESH_EVENT, {detail: {staff: data.staff, portal: params.portal}}),
+      );
     }
     return {ok: true, staff: data.staff};
   } catch (err) {

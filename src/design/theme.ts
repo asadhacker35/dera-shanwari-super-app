@@ -1,6 +1,7 @@
 import React, {useCallback, useEffect, useState} from 'react';
 import {Monitor, Moon, Sun} from 'lucide-react';
 import {
+  getActiveSessionFromWindow,
   isValidWorkspaceAccent,
   WORKSPACE_ACCENT_KEYS,
   WORKSPACE_ACCENT_PRESETS,
@@ -15,6 +16,22 @@ export const LEGACY_THEME_STORAGE_KEY = 'dera_theme_mode_v1';
 export const ACCENT_STORAGE_KEY = 'dera_workspace_accent_v1';
 const THEME_EVENT_NAME = 'dera-theme-change';
 const ACCENT_EVENT_NAME = 'dera-accent-change';
+
+export function getActiveThemeScope(): string {
+  try {
+    return getActiveSessionFromWindow().storageScope || 'customer';
+  } catch {
+    return 'customer';
+  }
+}
+
+export function getScopedThemeStorageKey(scope?: string): string {
+  return `${THEME_STORAGE_KEY}:${scope || getActiveThemeScope()}`;
+}
+
+export function getScopedAccentStorageKey(scope?: string): string {
+  return `${ACCENT_STORAGE_KEY}:${scope || getActiveThemeScope()}`;
+}
 
 export function isValidThemePreference(val: unknown): val is ThemePreference {
   return val === 'light' || val === 'dark' || val === 'system';
@@ -40,6 +57,9 @@ function getSystemPrefersDark(): boolean {
 export function readStoredThemePreference(fallback: ThemePreference = 'light'): ThemePreference {
   if (typeof window === 'undefined') return fallback;
   try {
+    const scopedKey = getScopedThemeStorageKey();
+    const scoped = window.localStorage.getItem(scopedKey);
+    if (isValidThemePreference(scoped)) return scoped;
     const v2 = window.localStorage.getItem(THEME_STORAGE_KEY);
     if (isValidThemePreference(v2)) return v2;
     const v1 = window.localStorage.getItem(LEGACY_THEME_STORAGE_KEY);
@@ -53,6 +73,9 @@ export function readStoredThemePreference(fallback: ThemePreference = 'light'): 
 export function readStoredAccentPreference(fallback: WorkspaceAccent = 'ember'): WorkspaceAccent {
   if (typeof window === 'undefined') return fallback;
   try {
+    const scopedKey = getScopedAccentStorageKey();
+    const scoped = window.localStorage.getItem(scopedKey);
+    if (isValidWorkspaceAccent(scoped)) return scoped;
     const saved = window.localStorage.getItem(ACCENT_STORAGE_KEY);
     if (isValidWorkspaceAccent(saved)) return saved;
   } catch {
@@ -72,8 +95,9 @@ export function applyAccentPreference(accent: WorkspaceAccent): WorkspaceAccent 
 export function setStoredAccentPreference(accent: WorkspaceAccent): WorkspaceAccent {
   const safe = applyAccentPreference(accent);
   if (typeof window !== 'undefined') {
+    const scopedKey = getScopedAccentStorageKey();
     try {
-      window.localStorage.setItem(ACCENT_STORAGE_KEY, safe);
+      window.localStorage.setItem(scopedKey, safe);
     } catch {
       // ignore storage errors
     }
@@ -106,9 +130,9 @@ export function applyThemePreference(preference: ThemePreference): ResolvedTheme
 export function setStoredThemePreference(preference: ThemePreference): ResolvedTheme {
   const resolved = applyThemePreference(preference);
   if (typeof window !== 'undefined') {
+    const scopedKey = getScopedThemeStorageKey();
     try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, preference);
-      window.localStorage.setItem(LEGACY_THEME_STORAGE_KEY, resolved);
+      window.localStorage.setItem(scopedKey, preference);
     } catch {
       // ignore storage errors
     }
@@ -137,6 +161,7 @@ export function useThemeMode(defaultPreference: ThemePreference = 'light'): {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    const scopedKey = getScopedThemeStorageKey();
     const onThemeEvent = (ev: Event) => {
       const next = (ev as CustomEvent<ThemePreference>).detail;
       if (isValidThemePreference(next)) {
@@ -145,7 +170,8 @@ export function useThemeMode(defaultPreference: ThemePreference = 'light'): {
       }
     };
     const onStorage = (ev: StorageEvent) => {
-      if (ev.key === THEME_STORAGE_KEY && isValidThemePreference(ev.newValue)) {
+      // Strictly ignore theme updates from other portals/session tabs on the same origin
+      if (ev.key === scopedKey && isValidThemePreference(ev.newValue)) {
         setPreferenceState(ev.newValue);
         setResolved(applyThemePreference(ev.newValue));
       }
@@ -203,6 +229,7 @@ export function useWorkspaceAccent(defaultAccent: WorkspaceAccent = 'ember'): {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    const scopedKey = getScopedAccentStorageKey();
     const onAccentEvent = (ev: Event) => {
       const next = (ev as CustomEvent<WorkspaceAccent>).detail;
       if (isValidWorkspaceAccent(next)) {
@@ -211,7 +238,8 @@ export function useWorkspaceAccent(defaultAccent: WorkspaceAccent = 'ember'): {
       }
     };
     const onStorage = (ev: StorageEvent) => {
-      if (ev.key === ACCENT_STORAGE_KEY && isValidWorkspaceAccent(ev.newValue)) {
+      // Strictly ignore accent updates from other portals/session tabs on the same origin
+      if (ev.key === scopedKey && isValidWorkspaceAccent(ev.newValue)) {
         setAccentState(ev.newValue);
         applyAccentPreference(ev.newValue);
       }

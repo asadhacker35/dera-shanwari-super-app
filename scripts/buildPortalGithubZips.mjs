@@ -140,13 +140,9 @@ export default function App() {
     return `import React, {Suspense, lazy, useEffect, useState} from 'react';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {OfflineBanner} from './design';
+import {AdminDataProvider} from './context/AdminDataContext';
+import {CounterApp} from './components/CounterApp';
 
-const AdminDataProvider = lazy(() =>
-  import('./context/AdminDataContext').then((m) => ({default: m.AdminDataProvider})),
-);
-const CounterApp = lazy(() =>
-  import('./components/CounterApp').then((m) => ({default: m.CounterApp})),
-);
 const KitchenDisplayView = lazy(() =>
   import('./components/KitchenDisplayView').then((m) => ({default: m.KitchenDisplayView})),
 );
@@ -205,15 +201,15 @@ export default function App() {
   return (
     <ErrorBoundary>
       <OfflineBanner />
-      <Suspense fallback={<div className="min-h-screen flex items-center justify-center">{view === 'kitchen' ? 'Opening Kitchen Display...' : 'Opening Counter POS...'}</div>}>
-        <AdminDataProvider disableAutoPrint>
-          {view === 'kitchen' ? (
+      <AdminDataProvider disableAutoPrint>
+        {view === 'kitchen' ? (
+          <Suspense fallback={<div className="min-h-screen flex items-center justify-center">Opening Kitchen Display...</div>}>
             <KitchenDisplayView onBackToCustomer={exitToCustomer} onSwitchPortal={handleSwitchPortal} />
-          ) : (
-            <CounterApp onOpenCustomerMenu={exitToCustomer} onSwitchPortal={handleSwitchPortal} />
-          )}
-        </AdminDataProvider>
-      </Suspense>
+          </Suspense>
+        ) : (
+          <CounterApp onOpenCustomerMenu={exitToCustomer} onSwitchPortal={handleSwitchPortal} />
+        )}
+      </AdminDataProvider>
     </ErrorBoundary>
   );
 }
@@ -221,16 +217,11 @@ export default function App() {
   }
 
   if (portal.id === 'waiter') {
-    return `import React, {Suspense, lazy} from 'react';
+    return `import React from 'react';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {OfflineBanner} from './design';
-
-const AdminDataProvider = lazy(() =>
-  import('./context/AdminDataContext').then((m) => ({default: m.AdminDataProvider})),
-);
-const WaiterApp = lazy(() =>
-  import('./components/WaiterApp').then((m) => ({default: m.WaiterApp})),
-);
+import {AdminDataProvider} from './context/AdminDataContext';
+import {WaiterApp} from './components/WaiterApp';
 
 export default function App() {
   const exitToCustomer = () => {
@@ -241,11 +232,9 @@ export default function App() {
   return (
     <ErrorBoundary>
       <OfflineBanner />
-      <Suspense fallback={<div className="min-h-screen flex items-center justify-center">Opening Waiter Terminal...</div>}>
-        <AdminDataProvider disableAutoPrint>
-          <WaiterApp onBackToCustomer={exitToCustomer} onOpenCustomerMenu={exitToCustomer} />
-        </AdminDataProvider>
-      </Suspense>
+      <AdminDataProvider disableAutoPrint>
+        <WaiterApp onBackToCustomer={exitToCustomer} onOpenCustomerMenu={exitToCustomer} />
+      </AdminDataProvider>
     </ErrorBoundary>
   );
 }
@@ -253,13 +242,10 @@ export default function App() {
   }
 
   if (portal.id === 'rider') {
-    return `import React, {Suspense, lazy} from 'react';
+    return `import React from 'react';
 import {ErrorBoundary} from './components/ErrorBoundary';
 import {OfflineBanner} from './design';
-
-const RiderApp = lazy(() =>
-  import('./components/RiderApp').then((m) => ({default: m.RiderApp})),
-);
+import {RiderApp} from './components/RiderApp';
 
 export default function App() {
   const exitToCustomer = () => {
@@ -270,9 +256,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <OfflineBanner />
-      <Suspense fallback={<div className="min-h-screen flex items-center justify-center">Opening Rider App...</div>}>
-        <RiderApp onBackToCustomer={exitToCustomer} onOpenCustomerMenu={exitToCustomer} />
-      </Suspense>
+      <RiderApp onBackToCustomer={exitToCustomer} onOpenCustomerMenu={exitToCustomer} />
     </ErrorBoundary>
   );
 }

@@ -879,17 +879,21 @@ export const StaffPasswordAccountsPanel: React.FC<{
                     <div className="text-[11px] font-semibold text-[var(--ds-text-muted)]">
                       Active Logins ({acc.activeSessions.length})
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-col gap-1.5 w-full min-w-0">
                       {acc.activeSessions.map((sess) => (
-                        <span
+                        <div
                           key={sess.id}
-                          className="px-2 py-1 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[10px] text-[var(--ds-text)] inline-flex items-center gap-1.5"
+                          className="w-full max-w-full px-2.5 py-1.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[10px] text-[var(--ds-text)] flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0 overflow-hidden"
                         >
-                          <span className="font-bold uppercase text-[var(--ds-accent-text)]">{sess.portal}</span>
-                          <span>· {sess.deviceLabel}</span>
-                          {sess.ipHint ? <span className="font-mono text-[var(--ds-text-muted)]">({sess.ipHint})</span> : null}
-                          <span className="text-[var(--ds-text-muted)]">· {formatKarachiTime(sess.loggedInAt)}</span>
-                        </span>
+                          <span className="font-bold uppercase text-[var(--ds-accent-text)] whitespace-nowrap shrink-0">{sess.portal}</span>
+                          <span className="whitespace-nowrap">· {sess.deviceLabel}</span>
+                          {sess.ipHint ? (
+                            <span className="font-mono text-[var(--ds-text-muted)] break-all min-w-0">
+                              ({sess.ipHint})
+                            </span>
+                          ) : null}
+                          <span className="text-[var(--ds-text-muted)] whitespace-nowrap">· {formatKarachiTime(sess.loggedInAt)}</span>
+                        </div>
                       ))}
                     </div>
                   </div>
