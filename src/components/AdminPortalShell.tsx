@@ -115,10 +115,10 @@ export const AdminPortalShell: React.FC<{
         role: adminProfile?.role || 'owner',
         portal: 'admin',
       });
-    } else {
+    } else if (user && !isAuthorizedAdmin) {
       clearFastSessionMarker('admin');
     }
-  }, [authReady, isAuthorizedAdmin, user?.uid, user?.email, adminProfile?.role]);
+  }, [authReady, isAuthorizedAdmin, user, adminProfile?.role]);
 
   useEffect(() => {
     const onNotifOrderClick = (evt: Event) => {

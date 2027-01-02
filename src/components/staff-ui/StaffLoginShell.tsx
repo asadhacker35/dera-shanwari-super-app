@@ -60,13 +60,24 @@ export const StaffLoginShell: React.FC<StaffLoginShellProps> = ({
   const targetPasswordPortal: StaffPasswordPortal =
     passwordPortal || (portal === 'admin' ? 'counter' : portal);
 
-  const [email, setEmail] = useState('');
+  const activeSession = useMemo(() => getActiveSessionFromWindow(), []);
+  const savedEmailStorageKey = useMemo(
+    () => `dera_last_staff_email_v1:${activeSession.storageScope || portal}`,
+    [activeSession.storageScope, portal],
+  );
+  const [email, setEmail] = useState(() => {
+    try {
+      return typeof localStorage !== 'undefined'
+        ? localStorage.getItem(`dera_last_staff_email_v1:${activeSession.storageScope || portal}`) || ''
+        : '';
+    } catch {
+      return '';
+    }
+  });
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [loginError, setLoginError] = useState('');
-
-  const activeSession = useMemo(() => getActiveSessionFromWindow(), []);
   const separateTabUrl = useMemo(() => {
     const href = typeof window !== 'undefined' ? window.location.href : 'http://localhost:3000/';
     return buildIsolatedSessionUrl({
@@ -89,13 +100,38 @@ export const StaffLoginShell: React.FC<StaffLoginShellProps> = ({
     setLoginError('');
     setSubmitting(true);
     try {
+      const cleanedEmail = email.trim().toLowerCase();
+      try {
+        if (cleanedEmail && typeof localStorage !== 'undefined') {
+          localStorage.setItem(savedEmailStorageKey, cleanedEmail);
+        }
+      } catch {
+        // ignore storage errors
+      }
       const res = await signInStaffWithPassword({
-        email,
+        email: cleanedEmail,
         password,
         portal: targetPasswordPortal,
       });
       if (!res.ok) {
         setLoginError(res.error);
+      } else {
+        // Hint Credential Management API so mobile browsers offer Save Password reliably
+        try {
+          const nav = navigator as Navigator & {
+            credentials?: {store?: (cred: unknown) => Promise<unknown>};
+          };
+          const PasswordCred = (window as unknown as {
+            PasswordCredential?: new (data: {id: string; password: string; name?: string}) => unknown;
+          }).PasswordCredential;
+          if (PasswordCred && nav.credentials?.store) {
+            void nav.credentials
+              .store(new PasswordCred({id: cleanedEmail, password, name: res.staff.name || cleanedEmail}))
+              .catch(() => {});
+          }
+        } catch {
+          // ignore unsupported browser API
+        }
       }
     } finally {
       setSubmitting(false);
@@ -181,6 +217,8 @@ export const StaffLoginShell: React.FC<StaffLoginShellProps> = ({
           ) : (
             /* STAFF PORTALS: Admin-Created Custom Gmail + Password Login */
             <form
+              method="post"
+              action="#"
               onSubmit={(e) => void handlePasswordSubmit(e)}
               className="space-y-3.5 text-left"
               data-testid={`${portal}-password-login-form`}
@@ -194,6 +232,7 @@ export const StaffLoginShell: React.FC<StaffLoginShellProps> = ({
                 </label>
                 <input
                   id={`${portal}-staff-email`}
+                  name="email"
                   type="email"
                   required
                   autoComplete="username"
@@ -214,6 +253,7 @@ export const StaffLoginShell: React.FC<StaffLoginShellProps> = ({
                 <div className="relative">
                   <input
                     id={`${portal}-staff-password`}
+                    name="password"
                     type={showPassword ? 'text' : 'password'}
                     required
                     autoComplete="current-password"

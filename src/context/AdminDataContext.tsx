@@ -1188,7 +1188,7 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
   useEffect(() => {
     const fastFallbackTimer = setTimeout(() => {
       if (!verifyingUidRef.current) setAuthReady(true);
-    }, 1500);
+    }, 3500);
     let cancelled = false;
     let unsubAuth: (() => void) | null = null;
 
@@ -1303,9 +1303,10 @@ export const AdminDataProvider: React.FC<{children: React.ReactNode; disableAuto
           writeCachedAdminSession({...immediateProfile, cachedAt: new Date().toISOString()});
           setAuthReady(true);
         } else if (cachedOfflineStaff) {
-          // Preserve verified Counter/Staff profile while offline or awaiting Firestore re-check
+          // Open returning verified Counter/Staff POS immediately while Firestore re-verifies in background
           // (Admin Portal remains strictly Owner-only via isAuthorizedAdmin === isOwner)
           setAdminProfile(cachedOfflineStaff);
+          setAuthReady(true);
         } else {
           setAdminProfile(null);
           writeCachedAdminSession(null);

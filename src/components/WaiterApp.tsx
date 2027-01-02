@@ -1398,10 +1398,10 @@ export const WaiterApp: React.FC<WaiterAppProps> = ({
         role: isAuthorizedAdmin ? 'owner' : 'waiter',
         portal: 'waiter',
       });
-    } else if (!hasWaiterAccess) {
+    } else if (user && !hasWaiterAccess) {
       clearFastSessionMarker('waiter');
     }
-  }, [embedded, authReady, hasWaiterAccess, user?.uid, user?.email, isAuthorizedAdmin]);
+  }, [embedded, authReady, hasWaiterAccess, user, isAuthorizedAdmin]);
 
   if (!embedded && !hasWaiterAccess) {
     // 1. Instant skeleton shell for returning approved Waiters

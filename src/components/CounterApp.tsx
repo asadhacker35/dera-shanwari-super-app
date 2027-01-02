@@ -339,10 +339,10 @@ export const CounterApp: React.FC<{
         role: adminProfile?.role || 'counter',
         portal: 'counter',
       });
-    } else {
+    } else if (user && !isCounterAuthorized) {
       clearFastSessionMarker('counter');
     }
-  }, [authReady, isCounterAuthorized, user?.uid, user?.email, adminProfile?.role]);
+  }, [authReady, isCounterAuthorized, user, adminProfile?.role]);
 
   const handleStartShift = async () => {
     unlockAudio();

@@ -6611,40 +6611,68 @@ async function resolveSqlEndpointAccess(req: AuthRequest): Promise<ResolvedSqlAp
 
   const authHeader = req.headers.authorization || '';
   const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  const readDoc = serverAuthTestHooks?.lookupDoc ?? lookupFirestoreDocWithToken;
+  const emailVerified = req.user?.email_verified === true;
+  const verifiedOwner = Boolean(email && emailVerified && isSuperAdminEmail(email));
 
-  if (!sbAccess.isSuperAdmin && roleSet.size === 0 && idToken) {
+  // Prefer Admin SDK reads so custom-token staff sessions never fail Firestore REST token checks
+  const adminDb = serverAuthTestHooks?.lookupDoc ? null : getAdminFirestoreInstance();
+  const readDocWithFallback = async (
+    collectionPath: string,
+    docId: string,
+  ): Promise<Record<string, unknown> | null> => {
+    if (!docId) return null;
+    if (adminDb) {
+      try {
+        const snap = await adminDb.collection(collectionPath).doc(docId).get();
+        return snap.exists ? ((snap.data() || {}) as Record<string, unknown>) : null;
+      } catch {
+        // Fall through to token-scoped REST read if Admin SDK read fails transiently
+      }
+    }
+    if (!idToken && !serverAuthTestHooks?.lookupDoc) return null;
+    const readDoc = serverAuthTestHooks?.lookupDoc ?? lookupFirestoreDocWithToken;
+    return readDoc(collectionPath, docId, idToken).catch(() => null);
+  };
+
+  if (!verifiedOwner && !sbAccess.isSuperAdmin && roleSet.size === 0) {
     if (email) {
-      const emailAuthDoc = await readDoc('authorizedEmails', email, idToken).catch(() => null);
+      const emailAuthDoc = await readDocWithFallback('authorizedEmails', email);
       if (emailAuthDoc) {
-        const isActive = emailAuthDoc.active === true && emailAuthDoc.status === 'active';
+        const statusStr = String(emailAuthDoc.status || '').trim().toLowerCase();
+        const isActive =
+          emailAuthDoc.active === true &&
+          (!statusStr || statusStr === 'active' || statusStr === 'approved');
         if (isActive) {
           const singleRole = String(emailAuthDoc.role || '').trim().toLowerCase();
-          if (singleRole && singleRole !== 'owner') roleSet.add(singleRole);
+          if (singleRole && singleRole !== 'owner' && singleRole !== 'super_admin') {
+            roleSet.add(singleRole);
+          }
           if (Array.isArray(emailAuthDoc.roles)) {
             for (const r of emailAuthDoc.roles) {
               const clean = String(r || '').trim().toLowerCase();
-              if (clean && clean !== 'owner') roleSet.add(clean);
+              if (clean && clean !== 'owner' && clean !== 'super_admin') {
+                roleSet.add(clean);
+              }
             }
           }
         }
       }
     }
     if (roleSet.size === 0) {
-      const adminDoc = await readDoc('admins', uid, idToken).catch(() => null);
+      const adminDoc = await readDocWithFallback('admins', uid);
       if (adminDoc && adminDoc.active === true) {
         const cand = String(adminDoc.role || 'cashier').trim().toLowerCase();
-        roleSet.add(cand === 'owner' ? 'cashier' : cand);
+        roleSet.add(cand === 'owner' || cand === 'super_admin' ? 'cashier' : cand);
       }
     }
     if (roleSet.size === 0) {
-      const waiterDoc = await readDoc('waiters', uid, idToken).catch(() => null);
+      const waiterDoc = await readDocWithFallback('waiters', uid);
       if (waiterDoc && waiterDoc.status === 'approved') {
         roleSet.add('waiter');
       }
     }
     if (roleSet.size === 0) {
-      const riderDoc = await readDoc('riders', uid, idToken).catch(() => null);
+      const riderDoc = await readDocWithFallback('riders', uid);
       if (riderDoc && riderDoc.status === 'approved') {
         roleSet.add('rider');
       }
@@ -6652,7 +6680,7 @@ async function resolveSqlEndpointAccess(req: AuthRequest): Promise<ResolvedSqlAp
   }
 
   const roles = Array.from(roleSet);
-  const isSuperAdmin = sbAccess.isSuperAdmin || roles.includes('super_admin');
+  const isSuperAdmin = verifiedOwner || sbAccess.isSuperAdmin || roles.includes('super_admin');
   const isAdminOrManager = isSuperAdmin || roles.some((r) => ['admin', 'manager'].includes(r));
   const isOperationalStaff =
     isAdminOrManager || roles.some((r) => ['counter', 'cashier', 'kitchen'].includes(r));
@@ -7417,7 +7445,7 @@ app.post('/api/sql/print-jobs/finalize-bill', requireAuth, async (req: AuthReque
 // ---------------------------------------------------------------------------
 app.get('/api/automation/state', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const access = await resolveSqlEndpointAccess(req);
     const isStaff =
       access.isSuperAdmin ||
       access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier', 'kitchen'].includes(r));
@@ -7435,7 +7463,7 @@ app.get('/api/automation/state', requireAuth, async (req: AuthRequest, res: Resp
 
 app.put('/api/automation/settings', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const access = await resolveSqlEndpointAccess(req);
     if (!access.isSuperAdmin) {
       res.status(403).json({ok: false, error: 'Only Super Admin may modify AI automation settings.'});
       return;
@@ -7451,7 +7479,7 @@ app.put('/api/automation/settings', requireAuth, async (req: AuthRequest, res: R
 
 app.post('/api/automation/run-now', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const access = await resolveSqlEndpointAccess(req);
     const allowed =
       access.isSuperAdmin ||
       access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier'].includes(r));
@@ -7471,7 +7499,7 @@ app.post('/api/automation/run-now', requireAuth, async (req: AuthRequest, res: R
 
 app.post('/api/automation/orders/:id/override', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const access = await resolveSqlEndpointAccess(req);
     const allowed =
       access.isSuperAdmin ||
       access.roles.some((r) => ['admin', 'manager', 'counter', 'cashier'].includes(r));
@@ -7529,7 +7557,7 @@ app.post('/api/automation/orders/:id/override', requireAuth, async (req: AuthReq
 app.post('/api/automation/riders/heartbeat', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const access = await resolveSupabaseStaffAccess(req.user!.uid, req.user!.email);
+    const access = await resolveSqlEndpointAccess(req);
     const isAdminOrCounter =
       access.isSuperAdmin || access.roles.some((r) => ['admin', 'manager', 'counter'].includes(r));
     const targetRiderUid =

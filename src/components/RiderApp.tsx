@@ -360,7 +360,6 @@ export const RiderApp: React.FC<RiderAppProps> = ({
   useEffect(() => {
     if (!authReady) return;
     if (!user) {
-      if (!phoneSession) clearFastSessionMarker('rider');
       return;
     }
     if (profileLoaded && authEntryLoaded && user.email) {
