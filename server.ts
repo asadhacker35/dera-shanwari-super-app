@@ -695,13 +695,28 @@ export async function verifyFirebaseIdToken(req: Request, res: Response, next: N
     const isOwner = Boolean(emailVerified && isSuperAdminEmail(emailLower) && superAdminClaim !== false);
     let resolvedRole: VerifiedUser['role'] | null = isOwner ? 'owner' : null;
 
-    const readDoc = serverAuthTestHooks?.lookupDoc ?? lookupFirestoreDocWithToken;
+    const adminDbForAuth = serverAuthTestHooks?.lookupDoc ? null : getAdminFirestoreInstance();
+    const readDoc = async (collectionPath: string, docId: string, token: string): Promise<Record<string, unknown> | null> => {
+      if (adminDbForAuth && docId) {
+        try {
+          const snap = await adminDbForAuth.collection(collectionPath).doc(docId).get();
+          return snap.exists ? ((snap.data() || {}) as Record<string, unknown>) : null;
+        } catch {
+          // Fall through to token-scoped REST lookup
+        }
+      }
+      const fallbackReader = serverAuthTestHooks?.lookupDoc ?? lookupFirestoreDocWithToken;
+      return fallbackReader(collectionPath, docId, token);
+    };
 
     // 1. Check Gmail-based staff authorization registry first (enforces immediate suspension/revocation)
     if (!resolvedRole) {
       const emailAuthDoc = await readDoc('authorizedEmails', emailLower, idToken);
       if (emailAuthDoc) {
-        const isActive = emailAuthDoc.active === true && emailAuthDoc.status === 'active';
+        const statusStr = String(emailAuthDoc.status || '').trim().toLowerCase();
+        const isActive =
+          emailAuthDoc.active === true &&
+          (!statusStr || statusStr === 'active' || statusStr === 'approved');
         if (!isActive) {
           res.status(403).json({
             error: `Access ${String(emailAuthDoc.status || 'revoked')}: this Gmail account is no longer active for Dera Shanwari.`,
@@ -3934,12 +3949,26 @@ app.post('/api/orders/cancel', createRateLimiter(20, 60_000), async (req: Reques
 
     let isAuthorizedStaffCanceller = isSuperAdminEmail(caller.email);
     if (!isAuthorizedStaffCanceller && caller.email) {
-      const authHeader = req.headers.authorization || '';
-      const rawToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-      const staffDoc = rawToken
-        ? await lookupFirestoreDocWithToken('authorizedEmails', caller.email.toLowerCase(), rawToken).catch(() => null)
-        : null;
-      if (staffDoc && staffDoc.active === true && (!staffDoc.status || staffDoc.status === 'active')) {
+      const emailKey = caller.email.toLowerCase();
+      let staffDoc: Record<string, unknown> | null = null;
+      const adminDb = getAdminFirestoreInstance();
+      if (adminDb) {
+        try {
+          const snap = await adminDb.collection('authorizedEmails').doc(emailKey).get();
+          staffDoc = snap.exists ? ((snap.data() || {}) as Record<string, unknown>) : null;
+        } catch {
+          staffDoc = null;
+        }
+      }
+      if (!staffDoc) {
+        const authHeader = req.headers.authorization || '';
+        const rawToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        staffDoc = rawToken
+          ? await lookupFirestoreDocWithToken('authorizedEmails', emailKey, rawToken).catch(() => null)
+          : null;
+      }
+      const st = String(staffDoc?.status || '').toLowerCase();
+      if (staffDoc && staffDoc.active === true && (!st || st === 'active' || st === 'approved')) {
         const primaryRole = String(staffDoc.role || '').toLowerCase();
         const roleList = Array.isArray(staffDoc.roles) ? staffDoc.roles.map((r) => String(r).toLowerCase()) : [];
         const combined = new Set([primaryRole, ...roleList]);
