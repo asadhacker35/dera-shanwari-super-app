@@ -464,9 +464,9 @@ export const StaffPasswordAccountsPanel: React.FC<{
         )}
 
         {lastCreatedShare && (
-          <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3.5 space-y-2 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-bold text-emerald-700 dark:text-emerald-300">
+          <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3.5 space-y-2 text-xs overflow-hidden min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-bold text-emerald-700 dark:text-emerald-300 min-w-0">
                 Credentials Ready — Share With Staff Now
               </span>
               <button
@@ -478,7 +478,7 @@ export const StaffPasswordAccountsPanel: React.FC<{
                     'Login details copied!',
                   )
                 }
-                className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {copiedKey === 'last-created' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>Copy Details</span>
@@ -712,14 +712,14 @@ export const StaffPasswordAccountsPanel: React.FC<{
             return (
               <div
                 key={acc.emailKey}
-                className="rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-2)] p-3.5 space-y-2.5"
+                className="rounded-xl border border-[var(--ds-border)] bg-[var(--ds-surface-2)] p-3.5 space-y-2.5 overflow-hidden min-w-0"
               >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0">
+                <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-start sm:justify-between gap-2.5 min-w-0">
+                  <div className="min-w-0 max-w-full">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-bold text-[var(--ds-text)]">{acc.name}</span>
+                      <span className="text-sm font-bold text-[var(--ds-text)] break-words">{acc.name}</span>
                       <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase whitespace-nowrap shrink-0 ${
                           acc.active
                             ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                             : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
@@ -733,7 +733,7 @@ export const StaffPasswordAccountsPanel: React.FC<{
                       {acc.phone ? ` · ${acc.phone}` : ''}
                     </div>
                     {acc.notes && (
-                      <div className="text-[11px] text-[var(--ds-text-muted)] mt-0.5">
+                      <div className="text-[11px] text-[var(--ds-text-muted)] break-words mt-0.5">
                         {acc.notes}
                       </div>
                     )}
@@ -741,7 +741,7 @@ export const StaffPasswordAccountsPanel: React.FC<{
                       {acc.roles.map((r) => (
                         <span
                           key={r}
-                          className="px-2 py-0.5 rounded-md border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[10px] font-semibold uppercase text-[var(--ds-text)]"
+                          className="px-2 py-0.5 rounded-md border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[10px] font-semibold uppercase text-[var(--ds-text)] whitespace-nowrap"
                         >
                           {r}
                         </span>
@@ -754,20 +754,20 @@ export const StaffPasswordAccountsPanel: React.FC<{
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 w-full min-w-0 sm:w-auto sm:justify-end">
                     <button
                       type="button"
                       disabled={busy || isRevealing}
                       onClick={() => void handleRevealPassword(acc)}
                       data-testid={`staff-view-pw-${acc.emailKey}`}
-                      className="h-8 px-2.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer hover:border-[var(--ds-accent)] disabled:opacity-50"
+                      className="h-8 px-2.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer hover:border-[var(--ds-accent)] disabled:opacity-50"
                     >
                       {isRevealing ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                       ) : revealState?.visible && revealState?.available ? (
-                        <EyeOff className="w-3.5 h-3.5" />
+                        <EyeOff className="w-3.5 h-3.5 shrink-0" />
                       ) : (
-                        <Eye className="w-3.5 h-3.5" />
+                        <Eye className="w-3.5 h-3.5 shrink-0" />
                       )}
                       <span>{revealState?.visible && revealState?.available ? 'Hide PW' : 'View PW'}</span>
                     </button>
@@ -776,40 +776,40 @@ export const StaffPasswordAccountsPanel: React.FC<{
                       disabled={busy}
                       onClick={() => openEditPanel(acc)}
                       data-testid={`staff-edit-${acc.emailKey}`}
-                      className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                      className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${
                         isEditing
                           ? 'border-[var(--ds-accent)] bg-[var(--ds-accent)] text-white'
                           : 'border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] hover:border-[var(--ds-accent)]'
                       }`}
                     >
-                      <Edit3 className="w-3.5 h-3.5" />
+                      <Edit3 className="w-3.5 h-3.5 shrink-0" />
                       <span>Edit</span>
                     </button>
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleStatusToggle(acc)}
-                      className="h-8 px-2.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      className="h-8 px-2.5 rounded-lg border border-[var(--ds-border)] bg-[var(--ds-surface)] text-[var(--ds-text)] text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
                     >
-                      {acc.active ? <PauseCircle className="w-3.5 h-3.5" /> : <PlayCircle className="w-3.5 h-3.5" />}
+                      {acc.active ? <PauseCircle className="w-3.5 h-3.5 shrink-0" /> : <PlayCircle className="w-3.5 h-3.5 shrink-0" />}
                       <span>{acc.active ? 'Pause' : 'Enable'}</span>
                     </button>
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleForceLogout(acc)}
-                      className="h-8 px-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      className="h-8 px-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
                     >
-                      <LogOut className="w-3.5 h-3.5" />
+                      <LogOut className="w-3.5 h-3.5 shrink-0" />
                       <span>Force Logout</span>
                     </button>
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleDelete(acc)}
-                      className="h-8 px-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      className="h-8 px-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
                       <span>Delete</span>
                     </button>
                   </div>
